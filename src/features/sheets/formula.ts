@@ -69,6 +69,8 @@ export function completionAt(text: string, caret: number): CompletionContext | n
   if (last.t !== 'name' && last.t !== 'ref' && last.t !== 'bool') return null;
   if (last.e !== caret) return null;
   if (!/^[A-Za-z_][A-Za-z0-9_.]*$/.test(last.v)) return null;
+  // A cell reference (B4, AA10) is not the start of a function or name.
+  if (last.t === 'ref' && /^\$?[A-Za-z]{1,3}\$?\d+$/.test(last.v)) return null;
   // Only after an operator, '(', ',' or '='.
   let prev: Token | undefined;
   for (let i = toks.length - 2; i >= 0; i--) {

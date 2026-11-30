@@ -222,7 +222,7 @@ fn recommend_tax_year(_a: &Map<String, Value>, today: NaiveDate) -> Recommendati
         today.year()
     };
     rec(
-        json!({ "country": "US", "year": year, "residency": "resident" }),
+        json!({ "year": year }),
         if before_deadline {
             "Before April 16 most people are still preparing last year's return."
         } else {

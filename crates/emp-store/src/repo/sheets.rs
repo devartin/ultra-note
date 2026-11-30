@@ -35,6 +35,9 @@ pub struct RangeResult {
     /// Cells and layout of the window.
     #[serde(flatten)]
     pub data: RangeData,
+    /// The sheet's conditional-format rules (so the rule editor lists them after a reload; the browser backend
+    /// sends the same).
+    pub rules: Vec<CondFormatRule>,
 }
 
 /// Result of edits (`sheet_set_cells`, `sheet_paste`, `sheet_clear`, …).
@@ -86,6 +89,41 @@ pub struct SheetPatch {
     /// Hidden.
     #[serde(default)]
     pub hidden: Option<bool>,
+}
+
+/// `sheet_selection_stats` result: the status bar's figures for a selection, computed in one pass.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelectionStats {
+    /// Sum of the numbers.
+    pub sum: f64,
+    /// Count of numbers.
+    pub count: usize,
+    /// Count of non-empty cells.
+    pub count_a: usize,
+    /// Average of the numbers (`None` without numbers).
+    pub average: Option<f64>,
+    /// Smallest number.
+    pub min: Option<f64>,
+    /// Largest number.
+    pub max: Option<f64>,
+}
+
+impl SelectionStats {
+    fn add(&mut self, v: &emp_sheets::Value) {
+        match v {
+            emp_sheets::Value::Empty => {}
+            emp_sheets::Value::Number(n) if n.is_finite() => {
+                self.count_a += 1;
+                self.count += 1;
+                self.sum += n;
+                self.min = Some(self.min.map_or(*n, |m| m.min(*n)));
+                self.max = Some(self.max.map_or(*n, |m| m.max(*n)));
+            }
+            emp_sheets::Value::Text(t) if t.is_empty() => {}
+            _ => self.count_a += 1,
+        }
+    }
 }
 
 fn check_rect(r: &Rect) -> Result<()> {
@@ -200,14 +238,54 @@ impl Store {
     /// `sheet_get_range`: one tile of cells (display strings, kinds, styles) plus layout and conditional formats.
     pub fn sheet_get_range(&self, sheet_id: &str, rect: Rect) -> Result<RangeResult> {
         check_rect(&rect)?;
-        if rect.area() > MAX_RANGE_AREA {
+        // A one-row or one-column strip (the axis sizes of a whole sheet) only reads what exists in it.
+        let strip = rect.r0 == rect.r1 || rect.c0 == rect.c1;
+        if rect.area() > MAX_RANGE_AREA && !strip {
             return Err(StoreError::TooLarge("range"));
         }
         self.sheet_view(sheet_id, |e, sid| {
             Ok(RangeResult {
                 rev: e.rev(),
                 data: e.wb.range_data(sid, &rect),
+                rules: e
+                    .wb
+                    .sheet(sid)
+                    .map(|s| s.cond_formats.clone())
+                    .unwrap_or_default(),
             })
+        })
+    }
+
+    /// `sheet_selection_stats`: sum, counts, average, min and max of the cells in `rects` (overlaps counted once;
+    /// spilled values included). At most 64 rectangles.
+    pub fn sheet_selection_stats(&self, sheet_id: &str, rects: &[Rect]) -> Result<SelectionStats> {
+        if rects.is_empty() || rects.len() > 64 {
+            return Err(StoreError::invalid_field(
+                "rects",
+                "invalid number of ranges",
+            ));
+        }
+        for r in rects {
+            check_rect(r)?;
+        }
+        self.sheet_view(sheet_id, |e, sid| {
+            let mut st = SelectionStats::default();
+            let Some(sheet) = e.wb.sheet(sid) else {
+                return Ok(st);
+            };
+            for (i, rect) in rects.iter().enumerate() {
+                for (r, c, v) in sheet.values_in(rect) {
+                    // A cell inside an earlier rectangle was counted there.
+                    if rects[..i].iter().any(|p| p.contains(r, c)) {
+                        continue;
+                    }
+                    st.add(&v);
+                }
+            }
+            if st.count > 0 {
+                st.average = Some(st.sum / st.count as f64);
+            }
+            Ok(st)
         })
     }
 

@@ -232,7 +232,9 @@ fn duplicate_turn_into_page_outline_and_blocks() {
     // Templates.
     e.store.page_set_template(&kid, true).unwrap();
     let tpls = e.store.template_list(&ws).unwrap();
-    assert_eq!(tpls.len(), 1);
+    // 1.0: the built-in templates follow the user's own.
+    assert_eq!(tpls.iter().filter(|t| !t.builtin).count(), 1);
+    assert!(!tpls[0].builtin);
     let applied = e.store.template_apply(&kid, &ws, None).unwrap();
     assert_eq!(applied.flags.template, None);
     assert!(e.store.page_get(&applied.id).unwrap().doc.is_some());

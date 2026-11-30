@@ -16,14 +16,74 @@
       "title": "Where and for which year?",
       "quick": true,
       "skippable": false,
-      "help": "The v1 estimator covers US federal tax; other countries use the Generic organizer. State is used for the checklist only.",
+      "help": "The estimator covers US federal tax. Other countries get the Generic organizer, without an estimate.",
       "recommend": "recommend_tax_year",
       "default": {
         "country": "US",
-        "state": "",
-        "year": 2026,
-        "residency": "resident"
-      }
+        "year": 2026
+      },
+      "options": [
+        {
+          "value": "US",
+          "label": "United States",
+          "description": "Federal estimate, quarterly payments and US deadlines."
+        },
+        {
+          "value": "CA",
+          "label": "Canada",
+          "description": "Generic organizer: documents, deductions and deadlines you add. No tax estimate."
+        },
+        {
+          "value": "GB",
+          "label": "United Kingdom",
+          "description": "Generic organizer: documents, deductions and deadlines you add. No tax estimate."
+        },
+        {
+          "value": "AU",
+          "label": "Australia",
+          "description": "Generic organizer: documents, deductions and deadlines you add. No tax estimate."
+        },
+        {
+          "value": "IE",
+          "label": "Ireland",
+          "description": "Generic organizer: documents, deductions and deadlines you add. No tax estimate."
+        },
+        {
+          "value": "DE",
+          "label": "Germany",
+          "description": "Generic organizer: documents, deductions and deadlines you add. No tax estimate."
+        },
+        {
+          "value": "FR",
+          "label": "France",
+          "description": "Generic organizer: documents, deductions and deadlines you add. No tax estimate."
+        },
+        {
+          "value": "NL",
+          "label": "Netherlands",
+          "description": "Generic organizer: documents, deductions and deadlines you add. No tax estimate."
+        },
+        {
+          "value": "ES",
+          "label": "Spain",
+          "description": "Generic organizer: documents, deductions and deadlines you add. No tax estimate."
+        },
+        {
+          "value": "IT",
+          "label": "Italy",
+          "description": "Generic organizer: documents, deductions and deadlines you add. No tax estimate."
+        },
+        {
+          "value": "IN",
+          "label": "India",
+          "description": "Generic organizer: documents, deductions and deadlines you add. No tax estimate."
+        },
+        {
+          "value": "OTHER",
+          "label": "Another country",
+          "description": "Generic organizer: documents, deductions and deadlines you add. No tax estimate."
+        }
+      ]
     },
     {
       "id": "household",
@@ -265,17 +325,6 @@
           "label": "Not sure"
         }
       ]
-    },
-    {
-      "id": "documents",
-      "kind": "toggle",
-      "title": "Documents",
-      "quick": false,
-      "skippable": true,
-      "default": {
-        "storeOriginals": true
-      },
-      "help": "Store originals encrypted in Ultranote (recommended) or track status only."
     },
     {
       "id": "reminders",

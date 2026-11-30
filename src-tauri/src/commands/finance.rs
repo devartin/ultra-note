@@ -15,7 +15,7 @@
 //!
 //! Statement imports are staged in memory between `finance_import_start`, `_preview` and `_commit` (bounded, 30 min).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
@@ -137,11 +137,36 @@ fn s(d: Decimal) -> String {
 pub struct InstanceDb {
     /// Schema (properties, roles, views).
     pub schema: DbSchema,
-    /// Live rows in manual order.
-    pub rows: Vec<RowDto>,
+    /// Live rows in manual order (shared with the row cache of [`load_rows`]).
+    pub rows: SharedRows,
     /// Manifest property key → property id, from the instance's record key map (empty for databases the app did
     /// not generate).
     pub prop_keys: BTreeMap<String, String>,
+}
+
+/// Rows shared with the row cache of [`load_rows`] (cheap to clone); reads like a `Vec<RowDto>`.
+#[derive(Clone, Debug, Default)]
+pub struct SharedRows(Arc<Vec<RowDto>>);
+
+impl std::ops::Deref for SharedRows {
+    type Target = Vec<RowDto>;
+    fn deref(&self) -> &Vec<RowDto> {
+        &self.0
+    }
+}
+
+impl<'a> IntoIterator for &'a SharedRows {
+    type Item = &'a RowDto;
+    type IntoIter = std::slice::Iter<'a, RowDto>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl From<Vec<RowDto>> for SharedRows {
+    fn from(v: Vec<RowDto>) -> Self {
+        SharedRows(Arc::new(v))
+    }
 }
 
 impl InstanceDb {
@@ -504,13 +529,41 @@ pub fn load_instance(
     Ok((lay.workspace_id, load_rows(store, lay.dbs)?))
 }
 
+/// Rows of a database at a `(data_rev, schema_rev)`.
+type RowsEntry = ((i64, i64), SharedRows);
+
+/// The rows [`load_rows`] read last, by database id: a write to one database of an instance (a budget assignment,
+/// a goal) then re-reads only that database, not the instance's 20k transactions. Dropped on lock.
+static ROWS: LazyLock<Mutex<HashMap<String, RowsEntry>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Databases whose rows [`ROWS`] keeps at once.
+const MAX_CACHED_ROW_SETS: usize = 64;
+
 fn load_rows(
     store: &Store,
     dbs: Vec<(String, DbSchema, BTreeMap<String, String>)>,
 ) -> ApiResult<BTreeMap<String, InstanceDb>> {
     let mut out = BTreeMap::new();
     for (key, schema, prop_keys) in dbs {
-        let rows = super::db::all_rows(store, &schema.database.id, None)?;
+        let id = schema.database.id.clone();
+        let rev = (schema.database.data_rev, schema.database.schema_rev);
+        let cached = ROWS
+            .lock()
+            .get(&id)
+            .filter(|(r, _)| *r == rev)
+            .map(|(_, rows)| rows.clone());
+        let rows = match cached {
+            Some(rows) => rows,
+            None => {
+                let rows = SharedRows::from(super::db::all_rows(store, &id, None)?);
+                let mut cache = ROWS.lock();
+                if cache.len() >= MAX_CACHED_ROW_SETS && !cache.contains_key(&id) {
+                    cache.clear();
+                }
+                cache.insert(id, (rev, rows.clone()));
+                rows
+            }
+        };
         out.insert(
             key,
             InstanceDb {
@@ -695,9 +748,26 @@ static LEDGERS: LazyLock<Mutex<LedgerCache>> = LazyLock::new(|| Mutex::new(HashM
 /// Instances whose ledger is cached at once.
 const MAX_CACHED_LEDGERS: usize = 8;
 
-/// Drops every cached ledger (vault lock, tests).
+/// Drops every cached ledger and row set (vault lock, tests).
 pub fn clear_ledger_cache() {
     LEDGERS.lock().clear();
+    ROWS.lock().clear();
+}
+
+/// Per-instance build gates (single flight): after a write, the 6–8 views Money refetches at once wait for one
+/// ledger build instead of each building their own.
+pub type BuildGates = LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>>;
+
+/// [`BuildGates`] of [`Ledger::load`].
+static LEDGER_GATES: BuildGates = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The gate of `id` in `gates` (gates nobody holds are dropped as the map grows).
+pub fn build_gate(gates: &BuildGates, id: &str) -> Arc<Mutex<()>> {
+    let mut m = gates.lock();
+    if m.len() >= 64 {
+        m.retain(|_, g| Arc::strong_count(g) > 1);
+    }
+    Arc::clone(m.entry(id.to_owned()).or_default())
 }
 
 /// The vault's base currency (USD when unset or invalid).
@@ -714,26 +784,42 @@ impl Ledger {
     /// The ledger of `instance_id`, from the session cache while none of the instance's databases changed (one
     /// schema read per database to check), else freshly loaded.
     pub fn load(store: &Store, instance_id: &str) -> ApiResult<Arc<Self>> {
-        let lay = instance_layout(store, instance_id)?;
-        let currency = base_currency(store);
-        let key: LedgerKey = (
-            lay.dbs
-                .iter()
-                .map(|(k, s, _)| {
-                    (
-                        k.clone(),
-                        s.database.id.clone(),
-                        s.database.data_rev,
-                        s.database.schema_rev,
-                    )
-                })
-                .collect(),
-            currency.clone(),
-        );
-        if let Some((k, l)) = LEDGERS.lock().get(instance_id)
-            && *k == key
-        {
-            return Ok(Arc::clone(l));
+        let fingerprint = || -> ApiResult<(InstanceLayout, String, LedgerKey)> {
+            let lay = instance_layout(store, instance_id)?;
+            let currency = base_currency(store);
+            let key: LedgerKey = (
+                lay.dbs
+                    .iter()
+                    .map(|(k, s, _)| {
+                        (
+                            k.clone(),
+                            s.database.id.clone(),
+                            s.database.data_rev,
+                            s.database.schema_rev,
+                        )
+                    })
+                    .collect(),
+                currency.clone(),
+            );
+            Ok((lay, currency, key))
+        };
+        let cached = |key: &LedgerKey| {
+            LEDGERS
+                .lock()
+                .get(instance_id)
+                .filter(|(k, _)| k == key)
+                .map(|(_, l)| Arc::clone(l))
+        };
+        let (_, _, key) = fingerprint()?;
+        if let Some(l) = cached(&key) {
+            return Ok(l);
+        }
+        // Single flight: whoever holds the gate builds; the others wait, then find the fresh ledger in the cache.
+        let gate = build_gate(&LEDGER_GATES, instance_id);
+        let _building = gate.lock();
+        let (lay, currency, key) = fingerprint()?;
+        if let Some(l) = cached(&key) {
+            return Ok(l);
         }
         let dbs = load_rows(store, lay.dbs)?;
         let mut l = Self::build(dbs, currency)?;
@@ -763,7 +849,7 @@ impl Ledger {
             c.as_ref().and_then(|c| r.values.get(c))
         }
         if let Some(d) = dbs.get("payees") {
-            for r in &d.rows {
+            for r in d.rows.iter() {
                 l.payees.insert(r.id.clone(), d.title(r));
             }
         }
@@ -781,7 +867,7 @@ impl Ledger {
             let reconciled = d
                 .col_id("acct.reconciled", &[])
                 .or_else(|| d.keyed_id("last_reconciled", &["Last reconciled"]));
-            for r in &d.rows {
+            for r in d.rows.iter() {
                 let c = text(get(r, &cur));
                 let kind = account_type(option_key(r, ty, ACCT_TYPES).as_deref());
                 l.acct_meta.insert(
@@ -825,7 +911,7 @@ impl Ledger {
                 .col_id("cat.icon", &[])
                 .or_else(|| d.keyed_id("icon", &["Icon"]));
             let target = d.col_id("cat.target", &["Target"]);
-            for r in &d.rows {
+            for r in d.rows.iter() {
                 l.cat_meta.insert(
                     r.id.clone(),
                     CatMeta {
@@ -879,16 +965,24 @@ impl Ledger {
             let tags = d
                 .col("txn.tags", &[])
                 .or_else(|| d.keyed("tags", &["Tags"]));
+            // Rows that exist (deleted rows are gone from `d.rows`; relations to them linger until restored).
+            let live: HashSet<&str> = d.rows.iter().map(|r| r.id.as_str()).collect();
             let mut parents = HashSet::new();
-            for r in &d.rows {
+            for r in d.rows.iter() {
                 if let Some(p) = rel(get(r, &sp)) {
                     parents.insert(p);
                 }
             }
-            for r in &d.rows {
+            for r in d.rows.iter() {
                 let (Some(date), Some(amount)) = (date(get(r, &dt)), amount(get(r, &am))) else {
                     continue;
                 };
+                // The part of a deleted split goes with it: its money was the parent's (restoring the parent
+                // brings it back).
+                let split_parent = rel(get(r, &sp));
+                if split_parent.as_deref().is_some_and(|p| !live.contains(p)) {
+                    continue;
+                }
                 let raw_s = text(r.values.get(&raw));
                 l.txn_meta.insert(
                     r.id.clone(),
@@ -922,9 +1016,10 @@ impl Ledger {
                     raw: raw_s,
                     memo: text(get(r, &memo)),
                     category_id: rel(get(r, &cat)),
-                    transfer_id: rel(get(r, &tr)),
+                    // A transfer whose other side was deleted is an ordinary transaction again.
+                    transfer_id: rel(get(r, &tr)).filter(|t| live.contains(t.as_str())),
                     import_id: Some(text(get(r, &imp))).filter(|s| !s.is_empty()),
-                    split_parent: rel(get(r, &sp)),
+                    split_parent,
                     has_splits: parents.contains(&r.id),
                 });
             }
@@ -933,7 +1028,7 @@ impl Ledger {
             let m = d.keyed_id("month", &["Month"]);
             let cat = d.keyed_id("category", &["Category"]);
             let asg = d.keyed_id("assigned", &["Assigned"]);
-            for r in &d.rows {
+            for r in d.rows.iter() {
                 let get = |c: &Option<String>| c.as_ref().and_then(|c| r.values.get(c));
                 let (Ok(month), Some(category_id)) =
                     (text(get(&m)).trim().parse::<YearMonth>(), rel(get(&cat)))
@@ -977,18 +1072,26 @@ impl Ledger {
     }
 
     /// Emergency-fund balance (`ef_balance`, §15.5), the same definition as the mock's `emergencyBalance`: the
-    /// balance as of `today` of the account linked to the emergency-fund goal; else that goal's saved amount; else
-    /// the total of the open savings accounts.
+    /// balance as of `today` of the account linked to the emergency-fund goal; else the larger of that goal's saved
+    /// amount and the open savings accounts' total (money in savings is the fund until the goal names an account);
+    /// else the savings total.
     #[must_use]
     pub fn ef_balance(&self, today: NaiveDate) -> Decimal {
+        let savings: Decimal = self
+            .accounts
+            .iter()
+            .filter(|a| a.kind == AccountType::Savings && !a.closed)
+            .map(|a| self.balance(a, today))
+            .sum();
         if let Some(d) = self.dbs.get("goals") {
             let kind = d.col("goal.kind", &["Kind", "Type"]);
             let acct = d.col_id("goal.account", &["Account"]);
             let saved = d.col_id("goal.saved", &["Saved"]);
-            if let Some(r) = d.rows.iter().find(|r| {
-                d.option_name(r, kind)
-                    .is_some_and(|k| norm(&k).contains("emergency"))
-            }) {
+            if let Some(r) = d
+                .rows
+                .iter()
+                .find(|r| option_key(r, kind, GOAL_KINDS).as_deref() == Some("emergency"))
+            {
                 let linked = acct
                     .as_ref()
                     .and_then(|c| rel(r.values.get(c)))
@@ -996,14 +1099,12 @@ impl Ledger {
                 if let Some(a) = linked {
                     return self.balance(a, today);
                 }
-                return amount(saved.as_ref().and_then(|c| r.values.get(c))).unwrap_or_default();
+                return amount(saved.as_ref().and_then(|c| r.values.get(c)))
+                    .unwrap_or_default()
+                    .max(savings);
             }
         }
-        self.accounts
-            .iter()
-            .filter(|a| a.kind == AccountType::Savings && !a.closed)
-            .map(|a| self.balance(a, today))
-            .sum()
+        savings
     }
 
     fn db(&self, key: &str) -> ApiResult<&InstanceDb> {
@@ -1236,6 +1337,8 @@ fn debt_free_date(l: &Ledger, today: NaiveDate) -> Option<String> {
 pub struct PortfolioMarks {
     today: NaiveDate,
     now_value: Decimal,
+    /// Cash in the investment accounts (sale proceeds and income stay there): part of the value.
+    cash: emp_finance::portfolio::cash::CashBook,
     txns: Vec<emp_finance::portfolio::InvTxn>,
     closes: HashMap<String, BTreeMap<NaiveDate, Decimal>>,
     fallback: HashMap<String, Decimal>,
@@ -1250,9 +1353,11 @@ impl PortfolioMarks {
         today: NaiveDate,
     ) -> Self {
         let book = data.book();
+        let cash = emp_finance::portfolio::cash::replay(&data.txns);
         let now_value =
             emp_finance::portfolio::holdings::value(&book, prices, &data.securities, today)
-                .total_value;
+                .total_value
+                + cash.total();
         let mut cost: HashMap<String, (Decimal, Decimal)> = HashMap::new();
         for l in &book.lots {
             let e = cost.entry(l.security.clone()).or_default();
@@ -1276,6 +1381,7 @@ impl PortfolioMarks {
         PortfolioMarks {
             today,
             now_value,
+            cash,
             txns: data.txns.clone(),
             closes,
             fallback,
@@ -1288,26 +1394,27 @@ impl PortfolioMarks {
         self.txns.iter().map(|t| t.date).min()
     }
 
-    /// Portfolio's value at the end of `d` (today and later: the live valuation).
+    /// Portfolio's value at the end of `d` (today and later: the live valuation): positions plus account cash.
     #[must_use]
     pub fn value_at(&self, d: NaiveDate) -> Decimal {
         if d >= self.today {
             return self.now_value;
         }
         let pos = super::portfolio::positions_by_day(&self.txns, &[d]);
-        pos.first().map_or(Decimal::ZERO, |p| {
-            p.iter()
-                .map(|(sym, q)| {
-                    let close = self
-                        .closes
-                        .get(sym)
-                        .and_then(|m| m.range(..=d).next_back().map(|(_, c)| *c));
-                    *q * close
-                        .or_else(|| self.fallback.get(sym).copied())
-                        .unwrap_or_default()
-                })
-                .sum()
-        })
+        self.cash.total_on(d)
+            + pos.first().map_or(Decimal::ZERO, |p| {
+                p.iter()
+                    .map(|(sym, q)| {
+                        let close = self
+                            .closes
+                            .get(sym)
+                            .and_then(|m| m.range(..=d).next_back().map(|(_, c)| *c));
+                        *q * close
+                            .or_else(|| self.fallback.get(sym).copied())
+                            .unwrap_or_default()
+                    })
+                    .sum()
+            })
     }
 }
 
@@ -1593,7 +1700,7 @@ fn overview_of(
     if let Some(d) = l.dbs.get("recurring") {
         let am = d.col_id("rec.amount", &["Amount"]);
         let ap = d.col_id("rec.autopay", &["Autopay"]);
-        for r in &d.rows {
+        for r in d.rows.iter() {
             let Some(due) = recurring_next(d, r) else {
                 continue;
             };
@@ -1946,7 +2053,7 @@ pub fn networth_series(
         let li = d.keyed_id("liabilities", &["Liabilities"]);
         let source = d.keyed("source", &["Source"]);
         let dcol = d.keyed_id("date", &["Date"]);
-        for r in &d.rows {
+        for r in d.rows.iter() {
             let Some(m) = snapshot_month(d, r, &dcol) else {
                 continue;
             };
@@ -2249,10 +2356,38 @@ pub struct BudgetMonthDto {
     categories: Vec<BudgetCategoryDto>,
     to_be_assigned: String,
     currency: String,
+    /// The budget method (`fifty_thirty_twenty`, `zero_based`, `pay_yourself_first`, `envelopes`, `track_only`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    method: Option<BudgetMethod>,
+    /// Income the month budgets with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    income: Option<String>,
+    /// Left to spend (`leftBudget − leftSpent`; methods without To be assigned).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left_to_spend: Option<String>,
+    /// What the method allows for spending this month (see `BudgetMonth::left_budget`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left_budget: Option<String>,
+    /// Spending counted against it (see `BudgetMonth::left_spent`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left_spent: Option<String>,
+    /// The savings share of income (pay yourself first), 0–1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    savings_share: Option<f64>,
 }
 
 fn budget_dto(bm: &BudgetMonth, currency: &str) -> BudgetMonthDto {
     BudgetMonthDto {
+        method: None,
+        income: Some(s(bm.income)),
+        left_to_spend: bm.left_to_spend.map(s),
+        left_budget: bm.left_budget.map(s),
+        left_spent: bm.left_spent.map(s),
+        savings_share: bm
+            .groups
+            .iter()
+            .find(|g| g.group == budget::GROUP_SAVINGS)
+            .map(|g| emp_finance::money::to_f64(g.share)),
         categories: bm
             .categories
             .iter()
@@ -2277,10 +2412,9 @@ pub async fn finance_budget_month(app: AppHandle, req: MonthReq) -> ApiResult<Bu
     blocking(move || {
         let store = app.state::<AppState>().session()?;
         let l = Ledger::load(&store, &req.instance_id)?;
-        Ok(budget_dto(
-            &budget_month(&store, &req.instance_id, &l, m)?,
-            &l.currency,
-        ))
+        let mut dto = budget_dto(&budget_month(&store, &req.instance_id, &l, m)?, &l.currency);
+        dto.method = Some(budget_config(&store, &req.instance_id).method);
+        Ok(dto)
     })
     .await
 }
@@ -2587,7 +2721,7 @@ fn aliases_of(l: &Ledger) -> emp_finance::payee::PayeeAliases {
     if let Some(d) = l.dbs.get("payees") {
         let al = d.keyed_id("aliases", &["Aliases"]);
         let dc = d.keyed_id("default_category", &["Default category"]);
-        for r in &d.rows {
+        for r in d.rows.iter() {
             let p = emp_finance::payee::PayeeRef {
                 payee_id: r.id.clone(),
                 name: d.title(r),
@@ -2877,13 +3011,26 @@ fn commit_import(
     let raw = d
         .col_id("txn.raw", &[])
         .unwrap_or_else(|| d.title_id().to_owned());
-    // Status/select cells hold option ids; resolve them once by option name.
+    // Status/select cells hold option ids; resolve them once by option key (renamed options still match).
     let cleared_col = d.col("txn.cleared", &["Cleared"]);
-    let cleared_opt = |want: &str| cleared_col.and_then(|p| InstanceDb::option_id(p, want));
+    let cleared_opt = |want: &str| cleared_col.and_then(|p| option_for_key(p, want, CLEARED));
     let (opt_cleared, opt_uncleared) = (cleared_opt("cleared"), cleared_opt("uncleared"));
     let source = d
         .col("txn.source", &["Source"])
-        .and_then(|p| InstanceDb::option_id(p, "import").map(|o| (p.id.clone(), o)));
+        .and_then(|p| option_for_key(p, "import", TXN_SOURCES).map(|o| (p.id.clone(), o)));
+    let payee_col = d.col_id("txn.payee", &["Payee"]);
+    // The clean payee of a row (a rule's rename, a payee alias or the user's edit) is kept as a Payee relation; the
+    // title keeps the bank's description. Payee rows by lower-case name, created once per name.
+    let mut payee_ids: HashMap<String, String> = l
+        .dbs
+        .get("payees")
+        .map(|p| {
+            p.rows
+                .iter()
+                .map(|r| (p.title(r).trim().to_lowercase(), r.id.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
     let reviewed = d.col_id("txn.reviewed", &["Reviewed"]);
     let cur = l
         .accounts
@@ -2921,10 +3068,30 @@ fn commit_import(
         }
         let o = overrides.get(&r.idx);
         let mut v = BTreeMap::new();
-        let title = o
+        v.insert(raw.clone(), CellValue::text(&r.raw_payee));
+        let payee = o
             .and_then(|o| o.payee.clone())
-            .unwrap_or_else(|| r.raw_payee.clone());
-        v.insert(raw.clone(), CellValue::text(&title));
+            .unwrap_or_else(|| r.payee.clone());
+        let payee = payee.trim();
+        if let Some(col) = &payee_col
+            && !payee.is_empty()
+            && payee != emp_finance::payee::normalize(&r.raw_payee)
+        {
+            let key = payee.to_lowercase();
+            let id = match payee_ids.get(&key) {
+                Some(id) => Some(id.clone()),
+                None => {
+                    let id = payee_row(store, &l, payee)?;
+                    if let Some(id) = &id {
+                        payee_ids.insert(key, id.clone());
+                    }
+                    id
+                }
+            };
+            if let Some(id) = id {
+                v.insert(col.clone(), rel_cell(Some(&id)));
+            }
+        }
         if let Some(p) = &dt {
             v.insert(
                 p.clone(),
@@ -3036,6 +3203,14 @@ fn commit_import(
             .db("accounts")?
             .col_id("acct.opening", &["Opening balance"])
     {
+        // Banks print a card or loan balance either way round (−1,063.59 or 1,063.59 owed); for a liability it is
+        // always an amount owed, so count it as negative (as `reconcile.ts` reads the statement figure).
+        let liability = l
+            .accounts
+            .iter()
+            .find(|a| a.id == account_id)
+            .is_some_and(|a| a.kind.is_liability());
+        let closing = if liability { -closing.abs() } else { closing };
         let value = closing - through_statement;
         if !value.is_zero() {
             store.db_rows_update(vec![RowUpdate::one(
@@ -3212,76 +3387,191 @@ pub async fn finance_rules_apply(
     Ok(state
         .jobs
         .spawn("finance_rules_apply", true, store.now(), sink, move |ctx| {
-            let l = Ledger::load(&store, &req.instance_id)?;
-            let mut rules = rules_of(&store, &req.instance_id)?;
-            let set = RuleSet::compile(&rules).map_err(fin_err)?;
-            let d = l.db("transactions")?;
-            let cat = d.col_id("txn.category", &["Category"]).ok_or_else(|| {
-                ApiError::invalid("instanceId", "transactions have no category column")
-            })?;
-            let names: HashMap<&str, &str> = l
-                .categories
-                .iter()
-                .map(|c| (c.id.as_str(), c.name.as_str()))
-                .collect();
-            let mut updates = Vec::new();
-            let mut sample = Vec::new();
-            let mut applied: HashMap<String, u64> = HashMap::new();
-            let total = l.txns.len() as u64;
-            for (i, t) in l.txns.iter().enumerate() {
-                if i % 500 == 0 {
-                    ctx.check_cancelled()?;
-                    ctx.report(i as u64, total, Some("Matching"));
-                }
-                if t.is_transfer()
-                    || (req.scope == RulesScope::Uncategorized && t.category_id.is_some())
-                {
-                    continue;
-                }
-                let o = set.apply(&RuleTxn {
-                    payee: &t.payee,
-                    raw: &t.raw,
-                    memo: &t.memo,
-                    amount: t.amount,
-                    account_id: &t.account_id,
-                    date: t.date,
-                });
-                let Some(to) = o.category_id.clone() else {
-                    continue;
-                };
-                if t.category_id.as_deref() == Some(to.as_str()) {
-                    continue;
-                }
-                for r in &o.matched {
-                    *applied.entry(r.clone()).or_default() += 1;
-                }
-                if sample.len() < 20 {
-                    sample.push(json!({
-                        "rowId": t.id,
-                        "from": t.category_id.as_deref().and_then(|c| names.get(c)).copied(),
-                        "to": names.get(to.as_str()).copied().unwrap_or(to.as_str()),
-                    }));
-                }
-                updates.push(RowUpdate::one(
-                    &t.id,
-                    &cat,
-                    Some(CellValue::Relation { v: vec![to] }),
-                ));
-            }
-            let changed = updates.len();
-            if !req.dry_run && changed > 0 {
-                for chunk in updates.chunks(1_000) {
-                    ctx.check_cancelled()?;
-                    store.db_rows_update(chunk.to_vec())?;
-                }
-                for r in &mut rules {
-                    r.times_applied += applied.get(&r.id).copied().unwrap_or(0);
-                }
-                store.kv_set_any(RULES_NS, &req.instance_id, json!(rules), None)?;
-            }
-            ctx.report(total, total, Some("Done"));
-            Ok(json!({ "changed": changed, "sample": sample }))
+            rules_apply(&store, ctx, &req.instance_id, req.scope, req.dry_run)
         }))
+}
+
+/// The body of `finance_rules_apply` (also called by tests): runs the rules over the ledger and, unless `dry_run`,
+/// writes what they decide — the category, a renamed payee (a Payees row, created once per name) and a transfer link
+/// to the matching amount in another account — and adds to each rule's `timesApplied`.
+pub fn rules_apply(
+    store: &Store,
+    ctx: &crate::jobs::JobCtx,
+    instance_id: &str,
+    scope: RulesScope,
+    dry_run: bool,
+) -> ApiResult<Value> {
+    let l = Ledger::load(store, instance_id)?;
+    let mut rules = rules_of(store, instance_id)?;
+    let set = RuleSet::compile(&rules).map_err(fin_err)?;
+    let d = l.db("transactions")?;
+    let cat = d.col_id("txn.category", &["Category"]);
+    let payee_col = d.col_id("txn.payee", &["Payee"]);
+    let transfer_col = d.col_id("txn.transfer", &["Transfer"]);
+    let names: HashMap<&str, &str> = l
+        .categories
+        .iter()
+        .map(|c| (c.id.as_str(), c.name.as_str()))
+        .collect();
+    let acct_name: HashMap<&str, &str> = l
+        .accounts
+        .iter()
+        .map(|a| (a.id.as_str(), a.name.as_str()))
+        .collect();
+    // Payee rows by lower-case name, so a rename used many times creates its row once.
+    let mut payee_ids: HashMap<String, String> = l
+        .dbs
+        .get("payees")
+        .map(|p| {
+            p.rows
+                .iter()
+                .map(|r| (p.title(r).trim().to_lowercase(), r.id.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    // Counterparts already claimed by a transfer this run.
+    let mut paired: HashSet<String> = HashSet::new();
+    let mut updates: Vec<RowUpdate> = Vec::new();
+    let mut sample = Vec::new();
+    let mut applied: HashMap<String, u64> = HashMap::new();
+    let mut changed = 0usize;
+    let total = l.txns.len() as u64;
+    for (i, t) in l.txns.iter().enumerate() {
+        if i % 500 == 0 {
+            ctx.check_cancelled()?;
+            ctx.report(i as u64, total, Some("Matching"));
+        }
+        if t.is_transfer()
+            || paired.contains(&t.id)
+            || (scope == RulesScope::Uncategorized && t.category_id.is_some())
+        {
+            continue;
+        }
+        let o = set.apply(&RuleTxn {
+            payee: &t.payee,
+            raw: &t.raw,
+            memo: &t.memo,
+            amount: t.amount,
+            account_id: &t.account_id,
+            date: t.date,
+        });
+        if o.matched.is_empty() {
+            continue;
+        }
+        let mut values: BTreeMap<String, Option<CellValue>> = BTreeMap::new();
+        let mut what: Vec<String> = Vec::new();
+        if let (Some(to), Some(col)) = (&o.category_id, &cat)
+            && t.category_id.as_deref() != Some(to.as_str())
+            && !t.has_splits
+            && names.contains_key(to.as_str())
+        {
+            values.insert(
+                col.clone(),
+                Some(CellValue::Relation {
+                    v: vec![to.clone()],
+                }),
+            );
+            what.push(
+                names
+                    .get(to.as_str())
+                    .copied()
+                    .unwrap_or_default()
+                    .to_owned(),
+            );
+        }
+        if let (Some(name), Some(col)) = (
+            o.rename_payee
+                .as_deref()
+                .map(str::trim)
+                .filter(|n| !n.is_empty()),
+            &payee_col,
+        ) && name != t.payee
+        {
+            let key = name.to_lowercase();
+            let id = match payee_ids.get(&key) {
+                Some(id) => Some(id.clone()),
+                None if dry_run => Some(String::new()),
+                None => {
+                    let id = payee_row(store, &l, name)?;
+                    if let Some(id) = &id {
+                        payee_ids.insert(key, id.clone());
+                    }
+                    id
+                }
+            };
+            if let Some(id) = id {
+                values.insert(col.clone(), Some(rel_cell(Some(&id))));
+                what.push(format!("“{name}”"));
+            }
+        }
+        if o.mark_transfer
+            && let Some(col) = &transfer_col
+        {
+            // The matching amount, the other way, in another of the user's accounts within the transfer
+            // window, not linked yet (closest date first).
+            let counterpart = l
+                .txns
+                .iter()
+                .filter(|c| {
+                    c.account_id != t.account_id
+                        && acct_name.contains_key(c.account_id.as_str())
+                        && c.amount == -t.amount
+                        && c.transfer_id.is_none()
+                        && c.counts()
+                        && c.split_parent.is_none()
+                        && !paired.contains(&c.id)
+                        && (c.date - t.date).num_days().abs()
+                            <= emp_finance::transfers::TRANSFER_DAYS
+                })
+                .min_by_key(|c| ((c.date - t.date).num_days().abs(), c.id.clone()))
+                .map(|c| (c.id.clone(), c.account_id.clone()));
+            if let Some((cid, cacct)) = &counterpart {
+                values.insert(col.clone(), Some(rel_cell(Some(cid))));
+                updates.push(RowUpdate::one(cid, col, Some(rel_cell(Some(&t.id)))));
+                paired.insert(cid.clone());
+                let other = acct_name
+                    .get(cacct.as_str())
+                    .copied()
+                    .unwrap_or("another account");
+                what.push(if t.amount < Decimal::ZERO {
+                    format!("transfer to {other}")
+                } else {
+                    format!("transfer from {other}")
+                });
+            }
+        }
+        if values.is_empty() {
+            continue;
+        }
+        for r in &o.matched {
+            *applied.entry(r.clone()).or_default() += 1;
+        }
+        changed += 1;
+        if sample.len() < 20 {
+            sample.push(json!({
+                "rowId": t.id,
+                "from": t.category_id.as_deref().and_then(|c| names.get(c)).copied(),
+                "to": format!("{} → {}", t.payee, what.join(", ")),
+            }));
+        }
+        updates.push(RowUpdate {
+            id: t.id.clone(),
+            values,
+            base_rev: None,
+        });
+    }
+    if !dry_run && changed > 0 {
+        for chunk in updates.chunks(1_000) {
+            ctx.check_cancelled()?;
+            store.db_rows_update(chunk.to_vec())?;
+        }
+        for r in &mut rules {
+            r.times_applied += applied.get(&r.id).copied().unwrap_or(0);
+        }
+        store.kv_set_any(RULES_NS, instance_id, json!(rules), None)?;
+    }
+    ctx.report(total, total, Some("Done"));
+    Ok(json!({ "changed": changed, "sample": sample }))
 }
 
 // ───────────────────────────────────────────────────────────────────────────── recurring
@@ -3460,9 +3750,9 @@ pub async fn finance_recurring_accept(app: AppHandle, req: AcceptReq) -> ApiResu
                 );
             }
             if let Some(p) = &kind
-                && let Some(opt) = InstanceDb::option_id(p, &i.kind)
+                && let Some(opt) = option_for_key(p, &i.kind, REC_KINDS)
             {
-                v.insert(p.id.clone(), CellValue::Select { v: Some(opt) });
+                v.insert(p.id.clone(), option_cell(p, opt));
             }
             rows.push(v);
         }
@@ -3638,7 +3928,7 @@ pub async fn finance_forecast(app: AppHandle, req: ForecastReq) -> ApiResult<For
             let sc = d.col_id("rec.schedule", &["Schedule"]);
             let ac = d.col_id("rec.account", &["Account"]);
             let kind = d.col("rec.kind", &["Kind"]);
-            for r in &d.rows {
+            for r in d.rows.iter() {
                 let Some(CellValue::Recurrence { v: Some(rv) }) = sc.as_ref().and_then(|c| r.values.get(c)) else {
                     continue;
                 };
@@ -3646,7 +3936,7 @@ pub async fn finance_forecast(app: AppHandle, req: ForecastReq) -> ApiResult<For
                 else {
                     continue;
                 };
-                let income = d.option_name(r, kind).is_some_and(|k| norm(&k) == "income");
+                let income = option_key(r, kind, REC_KINDS).as_deref() == Some("income");
                 if !income && amt > Decimal::ZERO {
                     amt = -amt;
                 }
@@ -4447,14 +4737,37 @@ pub fn txns_update(store: &Store, instance_id: &str, updates: &[TxnPatch]) -> Ap
                 values.insert(p.clone(), Some(CellValue::text(m)));
             }
         }
+        let my_parts = parts.get(t.id.as_str());
         if let Some(s) = &u.date {
             let day = validate::ymd("date", s)?;
+            if t.split_parent.is_some() && day != t.date {
+                return Err(ApiError::invalid(
+                    "date",
+                    "this is part of a split: change the transaction's date instead",
+                ));
+            }
             if let Some(p) = &dt {
                 values.insert(p.clone(), Some(date_cell(day)));
+                // A split's parts are the same transaction: they move with it.
+                for part in my_parts.into_iter().flatten() {
+                    out.push(RowUpdate::one(&part.id, p, Some(date_cell(day))));
+                }
             }
         }
         if let Some(s) = &u.amount {
             let v = dec("amount", s)?;
+            if my_parts.is_some_and(|p| !p.is_empty()) && v != t.amount {
+                return Err(ApiError::invalid(
+                    "amount",
+                    "this transaction is split: change its parts, or remove the split first",
+                ));
+            }
+            if t.split_parent.is_some() && v != t.amount {
+                return Err(ApiError::invalid(
+                    "amount",
+                    "this is part of a split: edit the split instead",
+                ));
+            }
             if let Some(p) = &am {
                 values.insert(
                     p.clone(),
@@ -4519,6 +4832,69 @@ pub async fn finance_txns_update(app: AppHandle, req: TxnsUpdateReq) -> ApiResul
         let store = state.session()?;
         Ok(UpdatedDto {
             updated: txns_update(&store, &req.instance_id, &req.updates)?,
+        })
+    })
+    .await
+}
+
+/// `finance_txns_delete` request.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TxnsDeleteReq {
+    instance_id: String,
+    ids: Vec<String>,
+}
+
+/// An `{ ids }` result.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeletedDto {
+    ids: Vec<String>,
+}
+
+/// `finance_txns_delete` (testable body): deletes transactions with their split parts (a part stands for its whole
+/// split). Returns every row deleted, for undo (`db_rows_restore`).
+pub fn txns_delete(store: &Store, instance_id: &str, ids: &[String]) -> ApiResult<Vec<String>> {
+    let l = Ledger::load(store, instance_id)?;
+    let d = l.db("transactions")?;
+    let sp = d.col_id("txn.split_parent", &["Split parent"]);
+    let parent_of = |r: &RowDto| sp.as_ref().and_then(|c| rel(r.values.get(c)));
+    let rows: HashMap<&str, &RowDto> = d.rows.iter().map(|r| (r.id.as_str(), r)).collect();
+    let mut want: BTreeSet<String> = BTreeSet::new();
+    for id in ids {
+        let Some(r) = rows.get(id.as_str()) else {
+            return Err(ApiError::not_found("transaction"));
+        };
+        match parent_of(r).filter(|p| rows.contains_key(p.as_str())) {
+            Some(p) => want.insert(p),
+            None => want.insert(id.clone()),
+        };
+    }
+    for r in d.rows.iter() {
+        if parent_of(r).is_some_and(|p| want.contains(&p)) {
+            want.insert(r.id.clone());
+        }
+    }
+    let out: Vec<String> = want.into_iter().collect();
+    for chunk in out.chunks(1_000) {
+        store.db_rows_delete(chunk)?;
+    }
+    Ok(out)
+}
+
+/// `finance_txns_delete({ instanceId, ids }) → { ids }`: deletes transactions and their split parts (restorable).
+#[tauri::command]
+pub async fn finance_txns_delete(app: AppHandle, req: TxnsDeleteReq) -> ApiResult<DeletedDto> {
+    validate::id("instanceId", &req.instance_id)?;
+    validate::list_len("ids", req.ids.len(), 5_000)?;
+    for id in &req.ids {
+        validate::id("ids", id)?;
+    }
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let store = state.session()?;
+        Ok(DeletedDto {
+            ids: txns_delete(&store, &req.instance_id, &req.ids)?,
         })
     })
     .await
@@ -6641,8 +7017,38 @@ mod tests {
         let q = t.elapsed();
         assert_eq!(v.counts.txns, 20_000);
         assert!(page.total > 0);
+        // A budget assignment changes only the Budgets database: the 20k transaction rows come from the row cache.
+        let cat = l
+            .categories
+            .iter()
+            .find(|c| !c.is_income)
+            .unwrap()
+            .id
+            .clone();
+        assign_many(&store, &inst, m, &[(cat.clone(), Decimal::new(2500, 2))]).unwrap();
+        let t = Instant::now();
+        let _ = Ledger::load(&store, &inst).unwrap();
+        let after_assign = t.elapsed();
+        // Categorising one row invalidates the transactions; the views Money refetches at once (8 here) share one build.
+        let id = l.txns[0].id.clone();
+        let patch: Vec<TxnPatch> =
+            serde_json::from_value(json!([{ "id": id, "categoryId": cat }])).unwrap();
+        txns_update(&store, &inst, &patch).unwrap();
+        let t = Instant::now();
+        let loaded: Vec<Arc<Ledger>> = std::thread::scope(|sc| {
+            let hs: Vec<_> = (0..8)
+                .map(|_| sc.spawn(|| Ledger::load(&store, &inst).unwrap()))
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let eight = t.elapsed();
+        assert!(
+            loaded.iter().all(|x| Arc::ptr_eq(x, &loaded[0])),
+            "one build, shared"
+        );
         println!(
-            "20k txns: ledger cold {cold:?}, cached {warm:?}, ledger view {view:?}, overview (cached ledger) {ov:?}, search {q:?}"
+            "20k txns: ledger cold {cold:?}, cached {warm:?}, ledger view {view:?}, overview (cached ledger) {ov:?}, search {q:?}, \
+             after a budget assignment {after_assign:?}, 8 concurrent loads after categorising one row {eight:?}"
         );
     }
 
@@ -6696,6 +7102,462 @@ mod tests {
             l.cleared_balance(a, "2026-01-31".parse().unwrap()),
             d("5553.63"),
             "OFX rows are cleared"
+        );
+    }
+
+    fn checking_of(l: &Ledger) -> String {
+        l.accounts
+            .iter()
+            .find(|a| a.kind == AccountType::Checking)
+            .unwrap()
+            .id
+            .clone()
+    }
+
+    fn add_txn(
+        store: &Store,
+        inst: &str,
+        acct: &str,
+        payee: &str,
+        amount: &str,
+        date: &str,
+    ) -> String {
+        txn_create(
+            store,
+            &TxnCreateReq {
+                instance_id: inst.into(),
+                date: date.into(),
+                payee: payee.into(),
+                amount: amount.into(),
+                account_id: acct.into(),
+                category_id: None,
+                memo: None,
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn deleting_a_split_takes_its_parts_and_their_money() {
+        let (_dir, store) = test_support::temp_store();
+        let inst = empty_money(&store);
+        let l = Ledger::load(&store, &inst).unwrap();
+        let acct = checking_of(&l);
+        let cats: Vec<String> = l
+            .categories
+            .iter()
+            .filter(|c| !c.is_income)
+            .map(|c| c.id.clone())
+            .collect();
+        let today = local_today(&store);
+        let opening = l.balance(l.accounts.iter().find(|a| a.id == acct).unwrap(), today);
+        let shop = add_txn(&store, &inst, &acct, "Split Shop", "-100.00", "2026-01-12");
+        txn_split(
+            &store,
+            &serde_json::from_value(json!({ "instanceId": inst, "parentId": shop, "parts": [
+                { "categoryId": cats[0], "amount": "-60" }, { "categoryId": cats[1], "amount": "-40" }] }))
+            .unwrap(),
+        )
+        .unwrap();
+        let bal = |store: &Store| {
+            let l = Ledger::load(store, &inst).unwrap();
+            let a = l.accounts.iter().find(|a| a.id == acct).unwrap();
+            (l.balance(a, today), ledger_view(&l, today).counts.txns)
+        };
+        assert_eq!(bal(&store), (opening - d("100"), 1));
+        // Deleting the parent (what the row menu and bulk Delete call) removes the parts too.
+        let gone = txns_delete(&store, &inst, std::slice::from_ref(&shop)).unwrap();
+        assert_eq!(gone.len(), 3, "the parent and its two parts");
+        assert_eq!(bal(&store), (opening, 0), "the money goes with the split");
+        // Undo restores all three.
+        store.db_rows_restore(&gone).unwrap();
+        assert_eq!(bal(&store), (opening - d("100"), 1));
+        // A part stands for its whole split.
+        let part = Ledger::load(&store, &inst)
+            .unwrap()
+            .txns
+            .iter()
+            .find(|t| t.split_parent.as_deref() == Some(shop.as_str()))
+            .unwrap()
+            .id
+            .clone();
+        assert_eq!(txns_delete(&store, &inst, &[part]).unwrap().len(), 3);
+        store.db_rows_restore(&gone).unwrap();
+        // Deleting only the parent elsewhere (the raw database) leaves orphan parts: they no longer count.
+        store.db_rows_delete(std::slice::from_ref(&shop)).unwrap();
+        assert_eq!(bal(&store), (opening, 0));
+    }
+
+    #[test]
+    fn a_split_parent_moves_its_parts_and_keeps_its_amount() {
+        let (_dir, store) = test_support::temp_store();
+        let inst = empty_money(&store);
+        let l = Ledger::load(&store, &inst).unwrap();
+        let acct = checking_of(&l);
+        let cats: Vec<String> = l
+            .categories
+            .iter()
+            .filter(|c| !c.is_income)
+            .map(|c| c.id.clone())
+            .collect();
+        let p = add_txn(&store, &inst, &acct, "Market", "-50.00", "2026-11-21");
+        txn_split(
+            &store,
+            &serde_json::from_value(json!({ "instanceId": inst, "parentId": p, "parts": [
+                { "categoryId": cats[0], "amount": "-30" }, { "categoryId": cats[1], "amount": "-20" }] }))
+            .unwrap(),
+        )
+        .unwrap();
+        let patch = |v: Value| {
+            txns_update(
+                &store,
+                &inst,
+                &serde_json::from_value::<Vec<TxnPatch>>(v).unwrap(),
+            )
+        };
+        assert!(
+            patch(json!([{ "id": p, "amount": "-75.00" }])).is_err(),
+            "a split's amount is its parts'"
+        );
+        patch(json!([{ "id": p, "date": "2026-10-01" }])).unwrap();
+        let l = Ledger::load(&store, &inst).unwrap();
+        let day: NaiveDate = "2026-10-01".parse().unwrap();
+        let parts: Vec<&Txn> = l
+            .txns
+            .iter()
+            .filter(|t| t.split_parent.as_deref() == Some(p.as_str()))
+            .collect();
+        assert_eq!(parts.len(), 2);
+        assert!(
+            parts.iter().all(|t| t.date == day),
+            "the parts move with the parent"
+        );
+        assert!(patch(json!([{ "id": parts[0].id, "date": "2026-09-01" }])).is_err());
+    }
+
+    #[test]
+    fn rules_rename_payees_and_link_transfers() {
+        let (_dir, store) = test_support::temp_store();
+        let inst = empty_money(&store);
+        let l = Ledger::load(&store, &inst).unwrap();
+        let checking = checking_of(&l);
+        let savings = account_create(
+            &store,
+            &serde_json::from_value(
+                json!({ "instanceId": inst, "name": "Savings", "type": "savings" }),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let fuel = l
+            .categories
+            .iter()
+            .find(|c| !c.is_income)
+            .unwrap()
+            .id
+            .clone();
+        let shell = add_txn(
+            &store,
+            &inst,
+            &checking,
+            "SHELL OIL 57444",
+            "-41.20",
+            "2026-01-08",
+        );
+        let out = add_txn(
+            &store,
+            &inst,
+            &checking,
+            "ONLINE TRANSFER",
+            "-500.00",
+            "2026-01-10",
+        );
+        let inn = add_txn(
+            &store,
+            &inst,
+            &savings,
+            "ONLINE TRANSFER",
+            "500.00",
+            "2026-01-11",
+        );
+        let rules: Vec<Rule> = serde_json::from_value(json!([
+            { "id": "r1", "name": "Shell fuel", "priority": 10, "continue": false,
+              "when": { "all": [{ "field": "raw", "op": "contains", "value": "SHELL" }] },
+              "then": { "categoryId": fuel, "renamePayee": "Shell Gas" } },
+            { "id": "r2", "name": "Transfers", "priority": 20, "continue": false,
+              "when": { "all": [{ "field": "raw", "op": "contains", "value": "TRANSFER" }, { "field": "amount", "op": "lt", "value": 0 }] },
+              "then": { "markTransfer": true } },
+        ]))
+        .unwrap();
+        store
+            .kv_set_any(RULES_NS, &inst, json!(rules), None)
+            .unwrap();
+        let dry = rules_apply(
+            &store,
+            &crate::jobs::JobCtx::detached(),
+            &inst,
+            RulesScope::All,
+            true,
+        )
+        .unwrap();
+        assert_eq!(dry["changed"], 2);
+        assert_eq!(
+            Ledger::load(&store, &inst)
+                .unwrap()
+                .txns
+                .iter()
+                .find(|t| t.id == shell)
+                .unwrap()
+                .payee,
+            "SHELL OIL 57444",
+            "a dry run writes nothing"
+        );
+        let r = rules_apply(
+            &store,
+            &crate::jobs::JobCtx::detached(),
+            &inst,
+            RulesScope::All,
+            false,
+        )
+        .unwrap();
+        assert_eq!(r["changed"], 2);
+        let l = Ledger::load(&store, &inst).unwrap();
+        let t = |id: &str| l.txns.iter().find(|t| t.id == id).unwrap();
+        assert_eq!(t(&shell).payee, "Shell Gas", "renamed through a Payees row");
+        assert_eq!(t(&shell).category_id.as_deref(), Some(fuel.as_str()));
+        assert_eq!(
+            t(&out).transfer_id.as_deref(),
+            Some(inn.as_str()),
+            "linked to the matching deposit"
+        );
+        assert_eq!(t(&inn).transfer_id.as_deref(), Some(out.as_str()));
+        let applied: Vec<u64> = rules_of(&store, &inst)
+            .unwrap()
+            .iter()
+            .map(|r| r.times_applied)
+            .collect();
+        assert_eq!(applied, vec![1, 1]);
+        // A second run finds nothing left to do.
+        let again = rules_apply(
+            &store,
+            &crate::jobs::JobCtx::detached(),
+            &inst,
+            RulesScope::All,
+            false,
+        )
+        .unwrap();
+        assert_eq!(again["changed"], 0);
+    }
+
+    #[test]
+    fn a_card_statement_owed_balance_counts_as_owed_whichever_sign_the_bank_printed() {
+        let (_dir, store) = test_support::temp_store();
+        let inst = empty_money(&store);
+        let card = account_create(
+            &store,
+            &serde_json::from_value(
+                json!({ "instanceId": inst, "name": "Amex", "type": "credit_card" }),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../crates/emp-finance/tests/fixtures/card.qfx"
+        ))
+        .unwrap();
+        assert!(
+            text.contains("<BALAMT>-1063.59"),
+            "fixture prints the owed balance as negative"
+        );
+        let bytes = text
+            .replace("<BALAMT>-1063.59", "<BALAMT>1063.59")
+            .into_bytes();
+        let opts = ImportOptions {
+            confirmed_large: true,
+            ..ImportOptions::default()
+        };
+        let st = emp_finance::import::start(&bytes, Some("card_pos.qfx"), &opts).unwrap();
+        let id = emp_store::model::ids::new_id();
+        IMPORTS.lock().insert(
+            id.clone(),
+            StagedImport {
+                instance_id: inst.clone(),
+                name: "card_pos.qfx".into(),
+                bytes: Arc::new(bytes),
+                format: st.format,
+                fingerprint: st.header_fingerprint,
+                expires: Instant::now() + IMPORT_TTL,
+            },
+        );
+        let (_, r) = commit_import(
+            &store,
+            &crate::jobs::JobCtx::detached(),
+            &id,
+            &st.mapping_guess,
+            &card,
+            &[],
+            &HashMap::new(),
+            None,
+        )
+        .unwrap();
+        assert!(r["openingBalance"].is_string(), "{r}");
+        let l = Ledger::load(&store, &inst).unwrap();
+        let a = l.accounts.iter().find(|a| a.id == card).unwrap();
+        let as_of = l
+            .txns
+            .iter()
+            .filter(|t| t.account_id == card)
+            .map(|t| t.date)
+            .max()
+            .unwrap();
+        assert_eq!(
+            l.balance(a, as_of.max("2026-01-31".parse().unwrap())),
+            d("-1063.59"),
+            "owed 1,063.59, as the statement says"
+        );
+    }
+
+    #[test]
+    fn investment_trades_move_money_between_holdings_and_account_cash() {
+        let (_dir, store) = test_support::temp_store();
+        let money = empty_money(&store);
+        let ws = store.workspace_list().unwrap().remove(0).id;
+        let pf = store
+            .lifeapp_install(
+                &serde_json::from_value(json!({ "appId": "portfolio", "answers": {}, "mode": "quick", "disabledKeys": [], "workspaceId": ws, "sampleData": false })).unwrap(),
+                &emp_store::NoProgress,
+            )
+            .unwrap()
+            .instance_id;
+        let today = local_today(&store);
+        let nw = || {
+            let marks = portfolio_marks_cached(&store, None, &money, today, None)
+                .unwrap()
+                .map(|(m, _)| m);
+            let l = Ledger::load(&store, &money).unwrap();
+            l.net_worth_point(today, marks.as_ref().map(|m| m.value_at(today)))
+                .unwrap()
+                .net_worth
+        };
+        let base = nw();
+        let day = |n: i64| (today - chrono::Duration::days(n)).to_string();
+        let t = |v: Value| {
+            super::super::portfolio::trade(&store, &serde_json::from_value(v).unwrap()).unwrap()
+        };
+        let buy = t(
+            json!({ "instanceId": pf, "date": day(30), "type": "buy", "symbol": "VTI", "qty": "10", "price": "200" }),
+        );
+        // Offline (no prices), holdings are valued at cost: the buy brings 2,000 of new money into the account.
+        assert_eq!(nw() - base, d("2000"));
+        t(
+            json!({ "instanceId": pf, "date": day(20), "type": "sell", "symbol": "VTI", "qty": "4", "price": "250", "accountId": buy.account_id }),
+        );
+        // The sale's 1,000 stays as cash; 6 shares at cost (1,200): +200, the realised gain.
+        assert_eq!(nw() - base, d("2200"));
+        t(
+            json!({ "instanceId": pf, "date": day(10), "type": "dividend", "symbol": "VTI", "amount": "30", "accountId": buy.account_id }),
+        );
+        assert_eq!(
+            nw() - base,
+            d("2230"),
+            "the dividend is cash in the account"
+        );
+        t(
+            json!({ "instanceId": pf, "date": day(5), "type": "withdraw", "amount": "1030", "accountId": buy.account_id }),
+        );
+        assert_eq!(nw() - base, d("1200"), "cash taken out leaves Investments");
+        // The value 15 days ago (after the sale, before the dividend) is 1,200 + 1,000 cash.
+        let marks = portfolio_marks_cached(&store, None, &money, today, None)
+            .unwrap()
+            .unwrap()
+            .0;
+        assert_eq!(
+            marks.value_at(today - chrono::Duration::days(15)),
+            d("2200")
+        );
+    }
+
+    #[test]
+    fn the_budget_month_explains_left_to_spend() {
+        let (_dir, store) = test_support::temp_store();
+        let inst = empty_money(&store);
+        store
+            .kv_set_any(
+                BUDGET_NS,
+                &inst,
+                json!({ "method": "track_only", "monthStartDay": 1 }),
+                None,
+            )
+            .unwrap();
+        let l = Ledger::load(&store, &inst).unwrap();
+        let acct = checking_of(&l);
+        let income = l
+            .categories
+            .iter()
+            .find(|c| c.is_income)
+            .unwrap()
+            .id
+            .clone();
+        let spend = l
+            .categories
+            .iter()
+            .find(|c| !c.is_income && !c.is_saving)
+            .unwrap()
+            .id
+            .clone();
+        let mk = |p: &str, a: &str, c: &str| {
+            txn_create(
+                &store,
+                &TxnCreateReq {
+                    instance_id: inst.clone(),
+                    date: "2026-03-05".into(),
+                    payee: p.into(),
+                    amount: a.into(),
+                    account_id: acct.clone(),
+                    category_id: Some(c.into()),
+                    memo: None,
+                },
+            )
+            .unwrap()
+        };
+        mk("Payroll", "3000.00", &income);
+        mk("Market", "-120.00", &spend);
+        let l = Ledger::load(&store, &inst).unwrap();
+        let mut dto = budget_dto(
+            &budget_month(&store, &inst, &l, "2026-03".parse().unwrap()).unwrap(),
+            "USD",
+        );
+        dto.method = Some(budget_config(&store, &inst).method);
+        let v = serde_json::to_value(&dto).unwrap();
+        assert_eq!(v["method"], "track_only");
+        assert_eq!(
+            (
+                v["income"].as_str(),
+                v["leftBudget"].as_str(),
+                v["leftSpent"].as_str(),
+                v["leftToSpend"].as_str()
+            ),
+            (Some("3000"), Some("3000"), Some("120"), Some("2880"))
+        );
+    }
+
+    #[test]
+    fn the_emergency_fund_is_the_savings_until_the_goal_names_an_account() {
+        let (_dir, store) = test_support::temp_store();
+        let inst = empty_money(&store);
+        let savings = account_create(
+            &store,
+            &serde_json::from_value(json!({ "instanceId": inst, "name": "Savings", "type": "savings", "opening": "10504.12" })).unwrap(),
+        )
+        .unwrap();
+        goal_upsert(&store, &serde_json::from_value(json!({ "instanceId": inst, "name": "Emergency fund", "kind": "emergency", "target": "15000", "saved": "500" })).unwrap()).unwrap();
+        let l = Ledger::load(&store, &inst).unwrap();
+        assert!(l.accounts.iter().any(|a| a.id == savings));
+        assert_eq!(
+            l.ef_balance(local_today(&store)),
+            d("10504.12"),
+            "not the goal's 500"
         );
     }
 }

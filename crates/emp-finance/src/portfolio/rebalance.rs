@@ -208,8 +208,9 @@ impl State<'_> {
             return Decimal::ZERO;
         }
         let Some((sym, price)) = self.proxy(class, account) else {
-            self.notes
-                .push(format!("No security to buy for {class}; set a class proxy"));
+            self.notes.push(format!(
+                "Nothing held in {class} to buy more of: add a {class} holding with Add trade"
+            ));
             return Decimal::ZERO;
         };
         let qty = self.round_qty(amount / price);
@@ -360,7 +361,7 @@ impl State<'_> {
                         }
                         if self.proxy(uc, acct).is_none() {
                             self.notes
-                                .push(format!("No security to buy for {uc}; set a class proxy"));
+                                .push(format!("Nothing held in {uc} to buy more of: add a {uc} holding with Add trade"));
                             continue;
                         }
                         let got = self.sell(acct, oc, x);

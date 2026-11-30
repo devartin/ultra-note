@@ -337,6 +337,10 @@ pub fn restore_backup(
     if result.is_err() {
         let _ = std::fs::remove_file(target_dir.join("vault.db"));
         let _ = std::fs::remove_dir_all(target_dir.join("assets"));
+        // Leave nothing behind for a failed attempt (a wrong password): `remove_dir` only removes empty folders, so
+        // anything that was already there stays.
+        let _ = std::fs::remove_dir(target_dir.join("tmp"));
+        let _ = std::fs::remove_dir(target_dir);
     }
     result
 }

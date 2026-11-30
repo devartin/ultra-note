@@ -17,8 +17,9 @@ import { navigate } from '@/app/router';
 import { cn } from '@/lib/cn';
 import { isMac, shortcutLabel } from '@/lib/platform';
 import { notify } from '@/stores/toasts';
+import { useWorkspace } from '@/stores/workspace';
+import { useDesktopDrop } from '@/features/shell/ImportDialog';
 import { useTree } from '@/stores/tree';
-import { useUi } from '@/stores/ui';
 import { Banner } from '@/ui/Banner';
 import { Button } from '@/ui/Button';
 import { EmptyState } from '@/ui/EmptyState';
@@ -91,6 +92,7 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
   const [conflict, setConflict] = useState<ConflictInfo | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const wsDefaults = useWorkspace((s) => s.workspace?.defaults);
   const titleRef = useRef<HTMLTextAreaElement>(null);
   const showSkeleton = useSkeletonDelay(loading && !data);
 
@@ -148,26 +150,27 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
     });
   }, [pageId, editor]);
 
-  // ── files dropped from the OS in the desktop app (file:dropped → ui.droppedFiles)
-  const dropped = useUi((s) => s.droppedFiles);
-  useEffect(() => {
-    if (!dropped || !editor || readOnly || !meta) return;
-    useUi.getState().setDroppedFiles(null);
-    void (async () => {
-      try {
-        const job = await api.asset.importGrants({ grantIds: dropped.grants.map((g) => g.grantId), workspaceId: meta.workspaceId });
-        const assets = await job.result;
-        const at = editor.view.posAtCoords({ left: dropped.x, top: dropped.y })?.pos;
-        if (at != null) editor.commands.setTextSelection(at);
-        const nodes = assets.map((a) =>
-          makeContainer(editor.schema, a.mime.startsWith('image/') ? editor.schema.nodes.image.create({ assetId: a.id, width: null, align: 'center', caption: '', pendingUrl: null }) : editor.schema.nodes.file.create({ assetId: a.id })),
-        );
-        insertBlocksSlice(editor.view, new Slice(Fragment.from(nodes), 0, 0));
-      } catch (e) {
-        notify.fromError(e, "Couldn't add those files");
-      }
-    })();
-  }, [dropped, editor, readOnly, meta]);
+  // ── files dropped from the OS onto the page in the desktop app (file:dropped, routed by the Import dialog)
+  useDesktopDrop(
+    rootRef,
+    editor && !readOnly && meta
+      ? (grants, at) =>
+          void (async () => {
+            try {
+              const job = await api.asset.importGrants({ grantIds: grants.map((g) => g.grantId), workspaceId: meta.workspaceId });
+              const assets = await job.result;
+              const pos = editor.view.posAtCoords({ left: at.x, top: at.y })?.pos;
+              if (pos != null) editor.commands.setTextSelection(pos);
+              const nodes = assets.map((a) =>
+                makeContainer(editor.schema, a.mime.startsWith('image/') ? editor.schema.nodes.image.create({ assetId: a.id, width: null, align: 'center', caption: '', pendingUrl: null }) : editor.schema.nodes.file.create({ assetId: a.id })),
+              );
+              insertBlocksSlice(editor.view, new Slice(Fragment.from(nodes), 0, 0));
+            } catch (e) {
+              notify.fromError(e, "Couldn't add those files");
+            }
+          })()
+      : null,
+  );
 
   // ── very large documents (§7.11): suggest splitting
   const large = useMemo(() => (data?.doc ? JSON.stringify(data.doc).length > 2 * 1024 * 1024 : false), [data?.doc]);
@@ -257,12 +260,12 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
       { id: 'page.font.sans', title: 'Page font: Default', section: 'Page', icon: 'type', run: () => patchMeta({ flags: { font: 'sans' } }) },
       { id: 'page.font.serif', title: 'Page font: Serif', section: 'Page', icon: 'type', run: () => patchMeta({ flags: { font: 'serif' } }) },
       { id: 'page.font.mono', title: 'Page font: Mono', section: 'Page', icon: 'type', run: () => patchMeta({ flags: { font: 'mono' } }) },
-      { id: 'page.fullWidth', title: 'Toggle full width', section: 'Page', icon: 'move-horizontal', run: () => patchMeta({ flags: { fullWidth: !meta?.flags.fullWidth } }) },
-      { id: 'page.smallText', title: 'Toggle small text', section: 'Page', icon: 'a-large-small', run: () => patchMeta({ flags: { smallText: !meta?.flags.smallText } }) },
+      { id: 'page.fullWidth', title: 'Toggle full width', section: 'Page', icon: 'move-horizontal', run: () => patchMeta({ flags: { fullWidth: !(meta?.flags.fullWidth ?? wsDefaults?.fullWidth) } }) },
+      { id: 'page.smallText', title: 'Toggle small text', section: 'Page', icon: 'a-large-small', run: () => patchMeta({ flags: { smallText: !(meta?.flags.smallText ?? wsDefaults?.smallText) } }) },
       { id: 'page.lock', title: meta?.flags.locked ? 'Unlock page' : 'Lock page', section: 'Page', icon: 'lock', run: () => patchMeta({ flags: { locked: !meta?.flags.locked } }) },
       { id: 'page.toggleAll', title: 'Expand or collapse all toggles', section: 'Page', icon: 'chevrons-up-down', shortcut: 'mod+alt+t', run: () => void (editor && toggleAll(editor.state, (tr) => editor.view.dispatch(tr))) },
     ]);
-  }, [hooks, patchMeta, meta?.flags.fullWidth, meta?.flags.smallText, meta?.flags.locked, editor]);
+  }, [hooks, patchMeta, meta?.flags.fullWidth, meta?.flags.smallText, meta?.flags.locked, editor, wsDefaults]);
 
   // Flush when leaving the page.
   useEffect(() => () => void saverRef.current?.flush(), [pageId]);
@@ -323,18 +326,24 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
     );
   }
 
-  const font = meta.flags.font ?? 'sans';
+  // A page's own style wins; otherwise the workspace's defaults for new pages (Settings) apply.
+  const font = meta.flags.font ?? wsDefaults?.font ?? 'sans';
+  const fullWidth = meta.flags.fullWidth ?? wsDefaults?.fullWidth ?? false;
+  const smallText = meta.flags.smallText ?? wsDefaults?.smallText ?? false;
   return (
     <div
       ref={rootRef}
-      className={cn('emp-page', meta.flags.fullWidth && 'is-full-width', meta.cover && 'has-cover')}
+      className={cn('emp-page', fullWidth && 'is-full-width', meta.cover && 'has-cover')}
       data-font={font}
-      data-small-text={meta.flags.smallText ? '' : undefined}
+      data-small-text={smallText ? '' : undefined}
       onMouseDown={(e) => {
         // Clicks in the page margins place the caret on that line (and below the last block, at the end).
         if (!editor || readOnly || e.button !== 0) return;
+        // React bubbles events out of portals (slash, mention and block menus, popovers): only real clicks on the page
+        // itself count, otherwise the menu would lose its click.
+        if (!(e.currentTarget as HTMLElement).contains(e.target as Node)) return;
         const t = e.target as HTMLElement;
-        if (t.closest('.ProseMirror, .emp-page-head, .emp-cover, .emp-find, button, input, textarea, a, [role="dialog"], .emp-editor-tail')) return;
+        if (t.closest('.ProseMirror, .emp-page-head, .emp-cover, .emp-find, button, input, textarea, a, [role="dialog"], [role="menu"], [role="listbox"], .emp-editor-tail')) return;
         const r = editor.view.dom.getBoundingClientRect();
         if (e.clientY < r.top) return;
         e.preventDefault();
@@ -430,8 +439,8 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
           docRev={data.docRev}
           readOnly={readOnly}
           font={font}
-          smallText={!!meta.flags.smallText}
-          fullWidth={!!meta.flags.fullWidth}
+          smallText={smallText}
+          fullWidth={fullWidth}
           hooks={hooks}
           hoverRoot={rootRef.current}
           onReady={onReady}

@@ -304,41 +304,10 @@ fn import_inner(
     {
         s.hidden = false;
     }
-    // Keep cached values for comparison, then recalculate.
-    let cached: Vec<(CellKey, Value)> = if cfg!(debug_assertions) {
-        wb.sheets
-            .iter()
-            .flat_map(|s| {
-                s.positions()
-                    .into_iter()
-                    .filter_map(|(r, c)| {
-                        s.cell(r, c)
-                            .filter(|x| x.input.is_formula())
-                            .map(|x| (CellKey::new(s.id, r, c), x.value.clone()))
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    // Recalculate (cached values from the file are only a fallback for formulas we can't read).
     wb.rebuild_deps();
     let _ = wb.recalc_all();
     adopt_spill_children(&mut wb);
-    if cfg!(debug_assertions) {
-        let mismatches = cached
-            .iter()
-            .filter(|(k, v)| {
-                let now = wb.value(k.sheet(), k.row(), k.col());
-                !values_close(v, &now)
-            })
-            .count();
-        if mismatches > 0 {
-            warnings.push(format!(
-                "debug: {mismatches} formula results differ from the cached values in the file"
-            ));
-        }
-    }
     cap_warnings(&mut warnings);
     Ok(ImportResult {
         workbook: wb,
@@ -355,13 +324,6 @@ pub(crate) fn cap_warnings(warnings: &mut Vec<String>) {
         let more = warnings.len() - MAX_WARNINGS;
         warnings.truncate(MAX_WARNINGS);
         warnings.push(format!("… and {more} more warning(s)."));
-    }
-}
-
-fn values_close(a: &Value, b: &Value) -> bool {
-    match (a.scalar(), b.scalar()) {
-        (Value::Number(x), Value::Number(y)) => (x - y).abs() <= 1e-9 * y.abs().max(1.0),
-        (x, y) => x == y || (x.is_empty() && matches!(y, Value::Number(n) if *n == 0.0)),
     }
 }
 

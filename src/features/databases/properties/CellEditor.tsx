@@ -13,7 +13,7 @@ import { parseMoneyInput } from '@/lib/money';
 import { parseNatural } from '@/lib/nlp';
 import { notify } from '@/stores/toasts';
 import { usePrivacy } from '@/stores/privacy';
-import { useVault } from '@/stores/vault';
+import { selectIsEncrypted, useVault } from '@/stores/vault';
 import { useWorkspace } from '@/stores/workspace';
 import { Button } from '@/ui/Button';
 import { Calendar } from '@/ui/DatePicker';
@@ -119,8 +119,13 @@ function useAutoFocus<T extends HTMLInputElement | HTMLTextAreaElement>(selectAl
     const el = ref.current;
     if (!el) return;
     el.focus();
-    if (selectAll) el.select();
-    else el.setSelectionRange(el.value.length, el.value.length);
+    // email / number / date inputs have no text selection API (WebKit throws InvalidStateError).
+    try {
+      if (selectAll) el.select();
+      else el.setSelectionRange(el.value.length, el.value.length);
+    } catch {
+      /* caret stays where focus put it */
+    }
   }, [selectAll]);
   return ref;
 }
@@ -699,6 +704,7 @@ function SecretEditor({ prop, row, cell, onCommit, onClose }: CellEditorProps) {
   const [needAuth, setNeedAuth] = useState(false);
   const [pw, setPw] = useState('');
   const hidden = usePrivacy((s) => s.hidden);
+  const encrypted = useVault(selectIsEncrypted);
   const masked = cell?.t === 'secret' ? cell.v?.masked : undefined;
   useEffect(() => {
     if (!revealed) return;
@@ -755,7 +761,7 @@ function SecretEditor({ prop, row, cell, onCommit, onClose }: CellEditorProps) {
         <input type="password" className="edb-input flex-1" value={value} onChange={(e) => setValue(e.target.value)} placeholder={masked ? 'Replace value' : 'Enter a value'} autoComplete="off" spellCheck={false} data-1p-ignore aria-label="Secret value" />
         <Button size="sm" type="submit" variant="primary" disabled={!value}>Save</Button>
       </form>
-      <div className="edb-hint">Stored encrypted. Excluded from search, export and previews.</div>
+      <div className="edb-hint">{encrypted ? 'Stored encrypted. ' : ''}Kept out of search, exports and previews.</div>
     </div>
   );
 }

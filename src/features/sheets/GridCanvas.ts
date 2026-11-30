@@ -605,9 +605,15 @@ export class GridCanvas {
     const wrap = !!st.align?.wrap && cd.k === 2;
     if (!wrap && !merged && tw > w - PAD * 2) {
       if (cd.k === 1) {
-        // Numbers that don't fit show #### like Excel.
-        const hashW = this.measure(ctx, '#', font);
-        text = '#'.repeat(Math.max(1, Math.floor((w - PAD * 2) / Math.max(1, hashW))));
+        // A General number that doesn't fit is shortened (fewer decimals, then 1.23E+17) as Excel does; formatted
+        // numbers that don't fit show ####.
+        const room = w - PAD * 2;
+        const short = !numFmt || /^general$/i.test(numFmt) ? fitGeneral(shown, (t) => this.measure(ctx, t, font) <= room) : null;
+        if (short) text = short;
+        else {
+          const hashW = this.measure(ctx, '#', font);
+          text = '#'.repeat(Math.max(1, Math.floor(room / Math.max(1, hashW))));
+        }
       } else if (cd.k === 2 && hAlign === 'left') {
         // Overflow into empty cells to the right.
         let cc = c + 1;
@@ -1302,4 +1308,23 @@ function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: numbe
   ctx.lineTo(x, y + rr);
   ctx.quadraticCurveTo(x, y, x + rr, y);
   ctx.closePath();
+}
+
+/** The longest rounding of a General number display that fits (decimals first, then scientific), or null. */
+export function fitGeneral(shown: string, fits: (t: string) => boolean): string | null {
+  const n = Number(shown.replace(/\u2212/g, '-').replace(/,/g, ''));
+  if (!/^[-\u2212]?[\d,]*\.?\d+(e[+-]?\d+)?$/i.test(shown) || !Number.isFinite(n)) return null;
+  const minus = (t: string) => t.replace(/^-/, '\u2212');
+  const dot = shown.indexOf('.');
+  if (dot >= 0 && Math.abs(n) >= 1e-4 && Math.abs(n) < 1e15) {
+    for (let d = shown.length - dot - 2; d >= 0; d--) {
+      const t = minus(Number(n.toFixed(d)).toString());
+      if (fits(t)) return t;
+    }
+  }
+  for (let d = 5; d >= 0; d--) {
+    const t = minus(n.toExponential(d).replace(/\.?0+e/, 'e').replace('e', 'E').replace(/E\+?(-?)(\d)$/, 'E+$10$2').replace('E+-', 'E-'));
+    if (fits(t)) return t;
+  }
+  return null;
 }

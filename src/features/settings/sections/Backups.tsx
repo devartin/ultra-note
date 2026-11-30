@@ -6,12 +6,20 @@
  *
  * Automatic backups are snapshots (`.empsnap`) taken daily and when you quit. They are always sealed: with the
  * workspace key when it is encrypted, otherwise with a backup password the person sets here (never written as plain
- * files, since they often sit in a synced folder). The folder is chosen in the native folder dialog (Rust).
+ * files, since they often sit in a synced folder). The folder is chosen in the native folder dialog (Rust). Backups
+ * in the data folder or a folder chosen earlier stay where they are and stay in the history; retention only prunes
+ * where new backups go.
+ *
+ * A restore opens the backup as a new workspace and restarts into it; the workspace that was open stays on this
+ * computer, and "Other workspaces on this computer" (shown once there is more than one) switches back.
+ *
+ * Every backup password (automatic backups, a backup file) follows the workspace password rule: at least 10
+ * characters.
  */
-import { Archive, ArchiveRestore, CheckCircle2, Download, FolderOpen, HardDriveDownload, Lock, ShieldCheck, Upload, XCircle } from "lucide-react";
+import { Archive, ArchiveRestore, CheckCircle2, Download, FolderOpen, HardDriveDownload, Lock, LockOpen, ShieldCheck, Upload, XCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, backendMode, errorMessage, hasCode } from "@/backend";
-import type { FileGrant, JobEvent, SnapshotInfo, VaultSettings } from "@/backend/types";
+import type { FileGrant, JobEvent, SnapshotInfo, VaultDirInfo, VaultSettings } from "@/backend/types";
 import { navigate } from "@/app/router";
 import { formatDate, formatRelative, formatTime, isoDay } from "@/lib/dates";
 import { formatBytes } from "@/lib/format";
@@ -23,6 +31,7 @@ import { SIDEBAR_DEFAULT, useUi } from "@/stores/ui";
 import { useVault } from "@/stores/vault";
 import { useWorkspace } from "@/stores/workspace";
 import { useShallow } from "zustand/react/shallow";
+import { AlertDialog } from "@/ui/AlertDialog";
 import { Banner } from "@/ui/Banner";
 import { Button } from "@/ui/Button";
 import { Checkbox } from "@/ui/Checkbox";
@@ -41,6 +50,9 @@ import { withReauth } from "../reauth";
 import { useSecurityInfo } from "../security/score";
 
 const emptyReq = <T,>(r: { onEvent: (e: JobEvent) => void }) => r as unknown as T;
+/** Backup passwords follow the workspace password rule (Rust enforces the same). */
+export const BACKUP_PASSWORD_MIN = 10;
+const longEnough = (pw: string) => [...pw].length >= BACKUP_PASSWORD_MIN;
 const TRASH_DAYS = [7, 14, 30, 60, 90, 180, 365];
 const BACKUP_FILTERS = [{ name: "Ultranote backups", extensions: ["empbackup", "empsnap"] }];
 
@@ -74,11 +86,12 @@ export function BackupsSection() {
   }, []);
 
   const encrypted = status?.encrypted ?? !!useVault.getState().status?.encrypted;
-  const canSnapshot = encrypted || !!status?.backupPasswordSet;
   const automatic = !!status?.automatic;
 
   const snapshotNow = async () => {
-    if (!canSnapshot) return setPwDialog({ then: "snapshot" });
+    // Read the latest status: this also runs right after the backup password was saved.
+    const st = useSecurityInfo.getState().snapStatus;
+    if (!(st?.encrypted || st?.backupPasswordSet)) return setPwDialog({ then: "snapshot" });
     try {
       await snapJob.start((onEvent) => api.snapshot.now(emptyReq<Parameters<typeof api.snapshot.now>[0]>({ onEvent })));
       await refresh();
@@ -89,7 +102,8 @@ export function BackupsSection() {
   };
 
   const setAutomatic = async (on: boolean) => {
-    if (on && !canSnapshot) return setPwDialog({});
+    const st = useSecurityInfo.getState().snapStatus;
+    if (on && !(st?.encrypted || st?.backupPasswordSet)) return setPwDialog({});
     await setVault({ snapshots: { ...s, enabled: on } });
     await refresh();
   };
@@ -111,6 +125,7 @@ export function BackupsSection() {
       await api.snapshot.setFolder({ grantId: null });
       await useSettings.getState().load();
       await refresh();
+      notify.success("New backups go to Ultranote’s data folder", { description: "Earlier backups stay where they are and still show here." });
     } catch (e) {
       notify.fromError(e, "Couldn’t change the folder");
     }
@@ -212,6 +227,7 @@ export function BackupsSection() {
             Choose file…
           </Button>
         </Row>
+        <OtherWorkspaces />
       </Group>
 
       <Group>
@@ -228,7 +244,7 @@ export function BackupsSection() {
             Import…
           </Button>
         </Row>
-        <Row id="export-everything" label="Export everything" description="One zip with every page, database, spreadsheet, attachment and calendar, in open formats.">
+        <Row id="export-everything" label="Export everything" description="Every page, database, spreadsheet, attachment and calendar in open formats, in a folder you choose.">
           <Button size="sm" variant="secondary" icon={Download} onClick={() => setExportOpen(true)}>
             Export everything…
           </Button>
@@ -239,7 +255,7 @@ export function BackupsSection() {
       </Group>
 
       <MoreOptions section="data">
-        <SnapshotHistory snapshots={snapshots} />
+        <SnapshotHistory snapshots={snapshots} onRestore={setRestoreGrant} />
         <Group title="Backup file and password">
           <Row id="backup-file" label="Save a backup file" description="One .empbackup file with everything, to move to another computer or keep an archive.">
             <Button size="sm" variant="secondary" icon={HardDriveDownload} onClick={() => setBackupOpen(true)}>
@@ -292,14 +308,14 @@ export function BackupsSection() {
 
 // ───────────────────────────────────────────────────────────────────────────── history
 
-function SnapshotHistory({ snapshots }: { snapshots: SnapshotInfo[] | null }) {
+function SnapshotHistory({ snapshots, onRestore }: { snapshots: SnapshotInfo[] | null; onRestore: (g: FileGrant) => void }) {
   return (
-    <Group id="snapshot-list" title="Backup history" description="Verify re-checks a backup’s seal without restoring it.">
+    <Group id="snapshot-list" title="Backup history" description="Verify checks a backup without restoring it. Restore opens it as a new workspace.">
       {snapshots && snapshots.length ? (
         <ol className="st-snaps">
           {snapshots.map((sn, i) => (
             <li key={sn.id}>
-              <SnapshotRow sn={sn} latest={i === 0} />
+              <SnapshotRow sn={sn} latest={i === 0} onRestore={onRestore} />
             </li>
           ))}
         </ol>
@@ -310,7 +326,7 @@ function SnapshotHistory({ snapshots }: { snapshots: SnapshotInfo[] | null }) {
   );
 }
 
-function SnapshotRow({ sn, latest }: { sn: SnapshotInfo; latest: boolean }) {
+function SnapshotRow({ sn, latest, onRestore }: { sn: SnapshotInfo; latest: boolean; onRestore: (g: FileGrant) => void }) {
   const [verify, setVerify] = useState<{ p: number } | { ok: boolean } | null>(null);
   const run = async () => {
     setVerify({ p: 0 });
@@ -333,7 +349,7 @@ function SnapshotRow({ sn, latest }: { sn: SnapshotInfo; latest: boolean }) {
           {latest ? <span className="st-tag">Latest</span> : null}
         </div>
         <div className="st-snap-meta tabular">
-          {formatBytes(sn.bytes)} · {sn.location === "folder" ? "chosen folder" : "data folder"}
+          {formatBytes(sn.bytes)} · {sn.location === "folder" ? "chosen folder" : sn.location === "earlier" ? "a folder chosen before" : "data folder"}
         </div>
       </div>
       {verify && "p" in verify ? (
@@ -349,7 +365,92 @@ function SnapshotRow({ sn, latest }: { sn: SnapshotInfo; latest: boolean }) {
           Verify
         </Button>
       )}
+      <Button
+        size="xs"
+        variant="ghost"
+        icon={ArchiveRestore}
+        onClick={async () => {
+          try {
+            onRestore(await api.snapshot.grant({ id: sn.id }));
+          } catch (e) {
+            notify.fromError(e, "Couldn’t open this backup");
+          }
+        }}
+      >
+        Restore
+      </Button>
     </div>
+  );
+}
+
+// ───────────────────────────────────────────────────────────────────────────── other workspaces
+
+function vaultLabel(v: VaultDirInfo): string {
+  if (v.restoredAt) return `Restored ${formatDate(v.restoredAt)}, ${formatTime(v.restoredAt)}`;
+  if (v.createdDay) {
+    const [y, m, d] = v.createdDay.split("-").map(Number);
+    return `Created ${formatDate(new Date(y, m - 1, d).getTime())}`;
+  }
+  return "Workspace";
+}
+
+/**
+ * Every workspace on this computer beside the open one (restores add one). Shown only when there is another one;
+ * Open makes it the one Ultranote opens and restarts into it. Names live inside each (encrypted) workspace, so rows
+ * are told apart by when they were created or restored and last used.
+ */
+function OtherWorkspaces() {
+  const [list, setList] = useState<VaultDirInfo[] | null>(null);
+  const [confirm, setConfirm] = useState<VaultDirInfo | null>(null);
+  useEffect(() => {
+    let live = true;
+    api.backup
+      .vaults()
+      .then((l) => live && setList(l))
+      .catch(() => live && setList(null));
+    return () => {
+      live = false;
+    };
+  }, []);
+  const others = (list ?? []).filter((v) => !v.current);
+  if (!others.length) return null;
+  const open = async (v: VaultDirInfo) => {
+    try {
+      await api.backup.vaultOpen({ dir: v.dir });
+      notify.info("Restarting…");
+    } catch (e) {
+      notify.fromError(e, "Couldn’t switch workspaces");
+    }
+  };
+  return (
+    <>
+      <Row id="other-workspaces" label="Other workspaces on this computer" description="Restoring a backup adds one. Open switches to it; Ultranote restarts, and this one stays here." />
+      {others.map((v) => (
+        <Block key={v.dir} className="st-vault">
+          <span className="st-vault-icon" aria-hidden>
+            {v.encrypted ? <Lock size={14} /> : <LockOpen size={14} />}
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="st-snap-title">{vaultLabel(v)}</div>
+            <div className="st-snap-meta">
+              {v.encrypted ? "Encrypted" : "Not encrypted"}
+              {v.modifiedAt ? ` · last changed ${formatRelative(v.modifiedAt)}` : ""}
+            </div>
+          </div>
+          <Button size="sm" variant="secondary" onClick={() => setConfirm(v)}>
+            Open
+          </Button>
+        </Block>
+      ))}
+      <AlertDialog
+        open={!!confirm}
+        onOpenChange={(o) => !o && setConfirm(null)}
+        title="Switch to this workspace?"
+        description={`Ultranote restarts and opens it${confirm?.encrypted ? ", asking for its password" : ""}. This workspace isn’t changed and stays listed here.`}
+        confirmLabel="Switch and restart"
+        onConfirm={() => (confirm ? open(confirm) : undefined)}
+      />
+    </>
   );
 }
 
@@ -451,8 +552,7 @@ function BackupPasswordDialog({ open, onClose, onSaved }: { open: boolean; onClo
       setError(null);
     }
   }, [open]);
-  const long = [...pw].length >= 10;
-  const ok = long && pw === confirm;
+  const ok = longEnough(pw) && pw === confirm;
   const save = async () => {
     if (!ok || busy) return;
     setBusy(true);
@@ -487,7 +587,7 @@ function BackupPasswordDialog({ open, onClose, onSaved }: { open: boolean; onClo
       }
     >
       <div className="flex flex-col gap-3">
-        <PasswordField value={pw} onChange={setPw} label="Backup password" size="lg" purpose="new" helper="At least 10 characters." autoFocus />
+        <PasswordField value={pw} onChange={setPw} label="Backup password" size="lg" purpose="new" helper={`At least ${BACKUP_PASSWORD_MIN} characters.`} autoFocus />
         <PasswordField value={confirm} onChange={setConfirm} label="Confirm" size="lg" purpose="new" error={confirm && confirm !== pw ? "Passwords don’t match" : undefined} onEnter={() => void save()} />
         {error ? (
           <Banner tone="danger" inline>
@@ -521,7 +621,7 @@ function CreateBackupDialog({ open, onOpenChange, encrypted }: { open: boolean; 
   const done = job.state.phase === "done";
   // Rust refuses unprotected backup files of an unencrypted workspace, so a password is required there.
   const needsPw = !encrypted || usePw;
-  const ready = !needsPw || ([...pw].length >= 8 && pw === confirm);
+  const ready = !needsPw || (longEnough(pw) && pw === confirm);
 
   const run = async () => {
     try {
@@ -580,7 +680,7 @@ function CreateBackupDialog({ open, onOpenChange, encrypted }: { open: boolean; 
           )}
           {needsPw ? (
             <div className="flex flex-col gap-3">
-              <PasswordField value={pw} onChange={setPw} label="Backup password" size="lg" purpose="new" helper="At least 8 characters. Ultranote can’t recover it." />
+              <PasswordField value={pw} onChange={setPw} label="Backup password" size="lg" purpose="new" helper={`At least ${BACKUP_PASSWORD_MIN} characters. Ultranote can’t recover it.`} />
               <PasswordField value={confirm} onChange={setConfirm} label="Confirm" size="lg" purpose="new" error={confirm && confirm !== pw ? "Passwords don’t match" : undefined} />
             </div>
           ) : null}
@@ -622,8 +722,9 @@ function RestoreDialog({ grant, onClose }: { grant: FileGrant | null; onClose: (
       setPw("");
       setWords("");
     } catch (e) {
-      // Grants are single use: ask for the file again after a failed attempt.
-      setG(null);
+      // A wrong password keeps the chosen file (Rust redeems the grant only on success); anything else asks for it again.
+      const retry = hasCode(e, "BAD_PASSWORD", "CRYPTO", "AUTH_REQUIRED");
+      if (!retry) setG(null);
       setError(hasCode(e, "BAD_PASSWORD", "CRYPTO") ? "That password or recovery key doesn’t open this backup." : hasCode(e, "AUTH_REQUIRED") ? "This backup is protected. Enter its password or recovery key." : errorMessage(e));
     }
   };
@@ -633,6 +734,7 @@ function RestoreDialog({ grant, onClose }: { grant: FileGrant | null; onClose: (
       const [ng] = await api.file.pick({ purpose: "restore", filters: BACKUP_FILTERS, multiple: false });
       if (ng) {
         setG(ng);
+        setError(null);
         job.reset();
       }
     } catch (e) {
@@ -657,7 +759,7 @@ function RestoreDialog({ grant, onClose }: { grant: FileGrant | null; onClose: (
       dismissible={!running}
       size="md"
       title="Restore from a backup"
-      description={done ? undefined : "Ultranote checks the backup, opens it with its password and restores it as a new workspace. This one isn’t changed."}
+      description={done ? undefined : "Ultranote checks the backup, opens it with its password and restores it as a new workspace, then restarts into it. This one isn’t changed: switch back to it any time in Backups & data."}
       footer={
         done ? (
           <Button variant="primary" onClick={() => void openRestored()}>
@@ -738,7 +840,8 @@ function ExportEverythingDialog({ open, onOpenChange, encrypted }: { open: boole
   const run = async () => {
     try {
       await withReauth("export everything", async () => {
-        const g = await api.file.saveGrant({ purpose: "export", suggestedName: `Ultranote Export ${isoDay()}.zip`, filters: [{ name: "Zip archive", extensions: ["zip"] }] });
+        // Rust writes a new folder with this name (Markdown, CSV, Excel and calendar files plus a checksum list).
+        const g = await api.file.saveGrant({ purpose: "export", suggestedName: `Ultranote Export ${isoDay()}`, filters: [] });
         if (!g) return null;
         setFile(g.displayName);
         return job.start((onEvent) => api.export.everything({ grantId: g.grantId, onEvent }));
@@ -754,7 +857,7 @@ function ExportEverythingDialog({ open, onOpenChange, encrypted }: { open: boole
       dismissible={!running}
       size="md"
       title="Export everything"
-      description={done ? undefined : `${pages} ${pages === 1 ? "page" : "pages"}, ${dbs} ${dbs === 1 ? "database" : "databases"} and ${sheets} ${sheets === 1 ? "spreadsheet" : "spreadsheets"} as Markdown, CSV, Excel and calendar files in one zip, with a checksum for each file.`}
+      description={done ? undefined : `${pages} ${pages === 1 ? "page" : "pages"}, ${dbs} ${dbs === 1 ? "database" : "databases"} and ${sheets} ${sheets === 1 ? "spreadsheet" : "spreadsheets"} as Markdown, CSV, Excel and calendar files in a new folder, with a checksum for each file.`}
       footer={
         done ? (
           <Button variant="primary" onClick={() => onOpenChange(false)}>
@@ -775,9 +878,9 @@ function ExportEverythingDialog({ open, onOpenChange, encrypted }: { open: boole
       {running || done ? (
         <JobProgress state={job.state} title={file ?? "Export"} onCancel={job.cancel} doneLabel={job.state.result ? `Saved ${formatBytes(job.state.result.bytes)}` : "Saved"} />
       ) : encrypted ? (
-        <Checkbox checked={ack} onCheckedChange={setAck} label="I understand the zip isn’t encrypted" description="Anyone with the file can read it. You’ll confirm your password." />
+        <Checkbox checked={ack} onCheckedChange={setAck} label="I understand the export isn’t encrypted" description="Anyone with the folder can read it. You’ll confirm your password." />
       ) : (
-        <p className="st-hint">The zip isn’t encrypted. Keep it somewhere private.</p>
+        <p className="st-hint">The export isn’t encrypted. Keep it somewhere private.</p>
       )}
     </Dialog>
   );

@@ -5,9 +5,11 @@
 //!   the 1904 date system.
 //! * [`xlsx_export::export_xlsx`]: values and formulas with cached results, styles and number formats,
 //!   sizes, merges, freeze panes, defined names and conditional formats (cell rules and data bars).
+//! * [`legacy_import::import_legacy`]: `.xls` and `.ods` values (and xls formulas) through calamine.
 //! * [`csv`]: delimiter and encoding sniffing, streaming import, export with formula-injection protection.
 
 pub mod csv;
+pub mod legacy_import;
 pub mod xlsx_export;
 pub mod xlsx_import;
 pub mod xlsx_styles;

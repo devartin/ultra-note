@@ -162,3 +162,8 @@ export const catVar = (i: number) => (i < 0 ? "var(--cat-other)" : `var(--cat-${
 
 export const blockText = (c: string) => `var(--block-${c}-text)`;
 export const blockBg = (c: string) => `var(--block-${c}-bg)`;
+
+/** `n` with the singular or plural noun: `plural(1, "trade")` → "1 trade", `plural(3, "holding")` → "3 holdings". */
+export function plural(n: number, one: string, many = `${one}s`): string {
+  return `${n.toLocaleString()} ${n === 1 ? one : many}`;
+}

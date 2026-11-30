@@ -15,7 +15,9 @@ import {
 import { api } from '@/backend';
 import type { AggFn, CellValue, Id, Property, RowDTO } from '@/backend/types';
 import { cn } from '@/lib/cn';
-import { isMac } from '@/lib/platform';
+import { isMac, shortcutLabel } from '@/lib/platform';
+import { formatNumber } from '@/lib/format';
+import { formatDateCell, formatMoneyValue, formatNumberValue, moneyCurrency, numberConfig } from '../engine/format';
 import { notify } from '@/stores/toasts';
 import { Button } from '@/ui/Button';
 import { IconButton } from '@/ui/IconButton';
@@ -239,6 +241,22 @@ const Row = memo(function Row({ row, index, cols, title, range, padLeft, padRigh
 
 // ───────────────────────────────────────────────────────────────────────────── footer
 
+const RAW_NUMBER = /^-?\d+(\.\d+)?(e[+-]?\d+)?$/i;
+const RAW_DATE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?)?$/;
+const COUNTS: AggFn[] = ['count', 'count_values', 'count_unique', 'empty', 'not_empty', 'checked', 'unchecked'];
+
+/** Footer values from the desktop backend are plain ("125.34", "2026-12-04"): show them in the column's format. */
+function displayAgg(fn: AggFn, value: string, prop: Property): string {
+  if (RAW_DATE.test(value)) return formatDateCell({ start: value, time: value.includes('T') }, prop) || value;
+  if (!RAW_NUMBER.test(value)) return value;
+  const n = Number(value);
+  if (COUNTS.includes(fn)) return formatNumber(n);
+  const decimals = typeof prop.config?.decimals === 'number' ? (prop.config.decimals as number) : undefined;
+  if (prop.type === 'money') return formatMoneyValue(value, moneyCurrency(prop), decimals);
+  if (prop.type === 'number' || prop.type === 'progress' || prop.type === 'rating') return formatNumberValue(n, numberConfig(prop));
+  return formatNumber(n, { maximumFractionDigits: 2 });
+}
+
 function FooterCell({ col, fn, value, onChange, sticky }: { col: Col; fn?: AggFn; value?: string; onChange: (fn: AggFn | null) => void; sticky?: boolean }) {
   const fns = aggsFor(col.prop);
   return (
@@ -249,7 +267,7 @@ function FooterCell({ col, fn, value, onChange, sticky }: { col: Col; fn?: AggFn
             <>
               <span className="edb-tf-label">{AGG_SHORT[fn]}</span>
               <span className="edb-tf-value tabular-nums" data-sensitive={col.prop.type === 'money' ? '' : undefined}>
-                {value == null ? '…' : <RollText text={value} sensitive={col.prop.type === 'money'} countUpKey={`edb-tf:${col.prop.id}:${fn}`} />}
+                {value == null ? '…' : <RollText text={displayAgg(fn, value, col.prop)} sensitive={col.prop.type === 'money'} countUpKey={`edb-tf:${col.prop.id}:${fn}`} />}
               </span>
             </>
           ) : (
@@ -757,7 +775,7 @@ export function TableView() {
               <Plus size={14} aria-hidden /> New
             </button>
           ) : null}
-          {!grouped && snap.ready && snap.total === 0 ? <div className="edb-table-empty">{view.filter || controller.hasSearch() ? 'No rows match.' : 'No rows yet. Press New or ⌥⇧N to add one.'}</div> : null}
+          {!grouped && snap.ready && snap.total === 0 ? <div className="edb-table-empty">{view.filter || controller.hasSearch() ? 'No rows match.' : `No rows yet. Press New or ${shortcutLabel('alt+shift+n')} to add one.`}</div> : null}
           {footer}
         </div>
       </div>
@@ -779,6 +797,8 @@ export function TableView() {
               const { r, c } = editing;
               setEditing(null);
               gridRef.current?.focus({ preventScroll: true });
+              // The editor popover gives focus back to the page when it unmounts: take it back for the grid keys.
+              setTimeout(() => gridRef.current?.focus({ preventScroll: true }), 0);
               if (reason === 'tab') moveActive(r, c + 1);
               else if (reason === 'enter' && editorKind(editingProp) === 'overlay' && editingProp.type !== 'text') moveActive(r + 1, c);
             }}

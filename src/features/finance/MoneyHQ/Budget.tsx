@@ -29,10 +29,11 @@ import { HeroMoney } from "./widgets";
 
 export default function Budget() {
   const { instanceId, month, reloadOverview, overview } = useMoney();
-  // Zero-based and envelope budgets report "to be assigned"; the Overview omits it for the other methods.
-  const usesTba = !overview || overview.toBeAssigned !== undefined;
   const l = useLedgerCtx();
   const bm = useAsync(() => api.finance.budgetMonth({ instanceId, month }), [instanceId, month]);
+  // Zero-based and envelope budgets report "to be assigned"; the other methods report what is left to spend.
+  const method = bm.data?.method;
+  const usesTba = method ? method === "zero_based" || method === "envelopes" : !overview || overview.toBeAssigned !== undefined;
   useDbChanged(l.dbIds, bm.reload, 300);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   // groups below a collapsing/expanding group glide on the compositor (no height animation)
@@ -127,22 +128,31 @@ export default function Budget() {
         </div>
         ) : (
           // Budgets that are not zero-based (50/30/20, pay yourself first, tracking) have no "to be assigned": the
-          // headline is what is left to spend this month (`finance_overview.leftToSpend`, the Overview's figure).
+          // headline is what is left to spend this month (`finance_budget_month.leftToSpend`, the Overview's figure),
+          // and the figures beside it are the two it is made of.
           <div className="min-w-0">
             <div className="text-caption text-secondary font-medium">Left to spend · {monthLabel(month)}</div>
             <div className="mt-1 flex items-baseline gap-3">
-              {overview ? <HeroMoney value={num(overview.leftToSpend?.amount)} currency={overview.leftToSpend?.currency ?? bm.data?.currency ?? ""} /> : <Skeleton width={180} height={36} radius={6} />}
+              {bm.data ? <HeroMoney value={num(bm.data.leftToSpend)} currency={bm.data.currency} /> : <Skeleton width={180} height={36} radius={6} />}
             </div>
-            <div className="mt-1 text-body-sm text-tertiary">Assigned to spending categories, less what they have spent.</div>
+            <div className={cn("mt-1 text-body-sm", num(bm.data?.leftToSpend) < -0.004 ? "text-warning-text" : "text-tertiary")}>{leftCaption(bm.data)}</div>
           </div>
         )}
-        <div className="fh-budget-figs">
-          <Fig label="Assigned" value={totals.assigned} />
-          {/* `budget.activity` (definitions.ts): net movement in every non-income category, savings & debt payments
-              included. Never labelled "Spent": that word belongs to the spending figures on Overview and Home. */}
-          <Fig label="Activity" value={activity} figure="budget.activity" />
-          <Fig label="Available" value={totals.available} />
-        </div>
+        {usesTba ? (
+          <div className="fh-budget-figs">
+            <Fig label="Assigned" value={totals.assigned} />
+            {/* `budget.activity` (definitions.ts): net movement in every non-income category, savings & debt payments
+                included. Never labelled "Spent": that word belongs to the spending figures on Overview and Home. */}
+            <Fig label="Activity" value={activity} figure="budget.activity" />
+            <Fig label="Available" value={totals.available} />
+          </div>
+        ) : (
+          <div className="fh-budget-figs">
+            <Fig label="Income" value={num(bm.data?.income)} />
+            <Fig label={method === "track_only" ? "To spend" : "Can spend"} value={num(bm.data?.leftBudget)} />
+            <Fig label="Spent" value={num(bm.data?.leftSpent)} />
+          </div>
+        )}
         <div className="flex flex-col gap-1.5 flex-none">
           <Button size="sm" variant="primary" icon={Target} onClick={fillTargets}>
             Assign to targets
@@ -247,6 +257,22 @@ export default function Budget() {
       </section>
     </div>
   );
+}
+
+/** How "Left to spend" is made, per method (the same parts as Rust `BudgetMonth::left_budget` / `left_spent`). */
+function leftCaption(b: BudgetMonth | undefined): string {
+  if (!b) return "";
+  const f = (v?: string) => fmtWhole(num(v), { currency: b.currency });
+  switch (b.method) {
+    case "fifty_thirty_twenty":
+      return `Needs and wants get 80% of this month's income (${f(b.income)}), less what they have spent (${f(b.leftSpent)}).`;
+    case "pay_yourself_first":
+      return `This month's income (${f(b.income)}) less your ${Math.round((b.savingsShare ?? 0.2) * 100)}% savings target, less spending other than saving (${f(b.leftSpent)}).`;
+    case "track_only":
+      return `This month's income (${f(b.income)}) less everything spent (${f(b.leftSpent)}).`;
+    default:
+      return "";
+  }
 }
 
 function Fig({ label, value, figure }: { label: string; value: number; figure?: FigureId }) {

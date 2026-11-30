@@ -104,6 +104,11 @@ function rewritePageRefs(doc: TipTapDoc, map: Record<string, string>): TipTapDoc
 }
 
 export const handlers: MockHandlers = {
+  // The browser prints the page itself (the desktop app opens the system print dialog).
+  page_print: () => {
+    window.setTimeout(() => window.print(), 50);
+  },
+
   page_get: (req, ctx) => {
     const rec = ctx.pages.require(req.id);
     const { doc, rev } = pageDocOrNull(ctx, rec);

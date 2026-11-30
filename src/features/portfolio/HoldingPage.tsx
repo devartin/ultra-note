@@ -18,7 +18,7 @@ import { PriceFlash } from "@/ui/PriceFlash";
 import { Sensitive } from "@/ui/Sensitive";
 import { Skeleton } from "@/ui/Skeleton";
 import { Textarea } from "@/ui/Textarea";
-import { daysBetween, dayLabel, fmtPct, fmtPrice, fmtPriceMove, fmtQty, num, todayIso, fmtWhole } from "../finance/shared/format";
+import { daysBetween, dayLabel, fmtPct, fmtPrice, fmtPriceMove, fmtQty, num, todayIso, fmtWhole, plural } from "../finance/shared/format";
 import { Disclaimer, FreshnessBadge, MarketStateChip, Section, Signed, Stat } from "../finance/shared/ui";
 import PriceChart from "../markets/CandleChart";
 import { ticker, useSymbolInfo } from "../markets/data";
@@ -101,9 +101,13 @@ export default function HoldingPage({ instanceId, symbol, summary }: { instanceI
             {h ? (
               <div className="grid grid-cols-2 gap-3 mt-4 pt-3 border-t border-subtle">
                 <Stat label="Cost basis" value={<Sensitive>{fmtWhole(h.costBasis.amount, { currency: h.costBasis.currency })}</Sensitive>} size="sm" />
-                <Stat label="Unrealised" value={<Signed value={value - num(h.costBasis.amount)}><Sensitive>{fmtWhole(value - num(h.costBasis.amount), { signed: true })}</Sensitive></Signed>} sub={fmtPct(num(h.costBasis.amount) ? (value - num(h.costBasis.amount)) / num(h.costBasis.amount) : 0, 1, true)} size="sm" />
+                {price === null ? (
+                  <Stat label="Unrealised" value={<span className="text-tertiary">—</span>} sub="No price yet" size="sm" />
+                ) : (
+                  <Stat label="Unrealised" value={<Signed value={value - num(h.costBasis.amount)}><Sensitive>{fmtWhole(value - num(h.costBasis.amount), { signed: true })}</Sensitive></Signed>} sub={fmtPct(num(h.costBasis.amount) ? (value - num(h.costBasis.amount)) / num(h.costBasis.amount) : 0, 1, true)} size="sm" />
+                )}
                 <Stat label="Avg cost" value={fmtPrice(num(h.costBasis.amount) / Math.max(1e-9, num(h.qty)))} size="sm" />
-                <Stat label="Dividends received" value={<Sensitive>{fmtWhole(divTotal)}</Sensitive>} sub={`${divs.length} payments`} size="sm" />
+                <Stat label="Dividends received" value={<Sensitive>{fmtWhole(divTotal)}</Sensitive>} sub={plural(divs.length, "payment")} size="sm" />
               </div>
             ) : null}
           </div>

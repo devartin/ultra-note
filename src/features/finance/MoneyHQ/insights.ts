@@ -35,7 +35,7 @@ export function localInsights(instanceId: Id, ov: FinanceOverview | undefined, l
   const ef = l.goals.find((g) => g.kind === "emergency");
   if (ef) {
     const saved = ef.accountId ? (l.acct.get(ef.accountId)?.balance ?? ef.saved) : ef.saved;
-    if (saved < ef.target) {
+    if (saved < ef.target && num(ov.essentialMonthly?.amount) > 0) {
       add({ ruleId: "ef-below-target", severity: "tip", title: `Emergency fund covers ${ov.efMonths.toFixed(1)} months of essentials`, body: `${fmtPct(saved / ef.target, 0)} of the ${fmtWhole(ef.target)} target.`, math: [{ label: "Saved", value: fmtMoney(saved) }, { label: "Target", value: fmtMoney(ef.target) }, { label: "Months of essentials", value: ov.efMonths.toFixed(2) }], actions: [{ label: "Open goals", route: tab("goals") }] });
     }
   }

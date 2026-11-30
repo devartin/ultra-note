@@ -109,3 +109,12 @@ export const ASSET_CLASS_OPTIONS = [
   { value: "crypto", label: "Crypto" },
   { value: "other", label: "Other" },
 ];
+
+/**
+ * How many holdings have no price (offline, never fetched). Their value is their cost, so their gain is unknown —
+ * shown as "—", never as $0.
+ */
+export function unpriced(s: { holdings: { price?: number | null }[] } | null | undefined): { count: number; all: boolean } {
+  const n = s ? s.holdings.filter((h) => h.price === null || h.price === undefined).length : 0;
+  return { count: n, all: !!s && s.holdings.length > 0 && n === s.holdings.length };
+}

@@ -155,8 +155,16 @@ pub struct BudgetMonth {
     pub carry_tba_prev: Decimal,
     /// To be assigned (zero-based and envelopes).
     pub to_be_assigned: Option<Decimal>,
-    /// Left to spend (50/30/20, pay-yourself-first, track-only).
+    /// Left to spend (50/30/20, pay-yourself-first, track-only): `left_budget − left_spent`.
     pub left_to_spend: Option<Decimal>,
+    /// What the month allows for spending under the method: the needs and wants targets (50/30/20), income less
+    /// the savings target (pay yourself first) or income (track only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_budget: Option<Decimal>,
+    /// Spending counted against [`Self::left_budget`]: net spending in the needs and wants groups (50/30/20), all
+    /// spending except saving (pay yourself first) or all spending (track only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_spent: Option<Decimal>,
     /// Per-category lines (non-income categories).
     pub categories: Vec<CategoryMonth>,
     /// Group targets (50/30/20 and pay-yourself-first).
@@ -273,7 +281,7 @@ pub fn compute(
         }
         let carry = prev_tba + released;
         let tba = assignable + carry - assigned_total;
-        let (groups, left_to_spend) = match cfg.method {
+        let (groups, left) = match cfg.method {
             BudgetMethod::FiftyThirtyTwenty => {
                 let g: Vec<GroupTarget> = fifty_thirty_twenty(assignable)
                     .into_iter()
@@ -287,12 +295,10 @@ pub fn compute(
                         target,
                     })
                     .collect();
-                let lts = g
-                    .iter()
-                    .filter(|x| x.group != GROUP_SAVINGS)
-                    .map(|x| x.target - x.actual)
-                    .sum();
-                (g, Some(lts))
+                let spend = g.iter().filter(|x| x.group != GROUP_SAVINGS);
+                let budget: Decimal = spend.clone().map(|x| x.target).sum();
+                let spent: Decimal = spend.map(|x| x.actual).sum();
+                (g, Some((budget, spent)))
             }
             BudgetMethod::PayYourselfFirst => {
                 let share =
@@ -314,9 +320,9 @@ pub fn compute(
                     target,
                     actual: saved,
                 }];
-                (g, Some(assignable - target - (spending - saved)))
+                (g, Some((assignable - target, spending - saved)))
             }
-            BudgetMethod::TrackOnly => (Vec::new(), Some(assignable - spending)),
+            BudgetMethod::TrackOnly => (Vec::new(), Some((assignable, spending))),
             BudgetMethod::ZeroBased | BudgetMethod::Envelopes => (Vec::new(), None),
         };
         out.push(BudgetMonth {
@@ -328,7 +334,9 @@ pub fn compute(
             spending,
             carry_tba_prev: carry,
             to_be_assigned: cfg.method.uses_tba().then_some(tba),
-            left_to_spend,
+            left_to_spend: left.map(|(b, x)| b - x),
+            left_budget: left.map(|(b, _)| b),
+            left_spent: left.map(|(_, x)| x),
             categories: cats,
             groups,
             uncategorized: uncategorized.get(&m).copied().unwrap_or_default(),
@@ -553,6 +561,9 @@ mod tests {
         assert_eq!(m.groups[0].actual, dec("1500"));
         // (2000 − 1500) + (1200 − 300)
         assert_eq!(m.left_to_spend, Some(dec("1400.00")));
+        // The parts the Budget page shows: 80% of income for needs and wants, less what they spent.
+        assert_eq!(m.left_budget, Some(dec("3200.00")));
+        assert_eq!(m.left_spent, Some(dec("1800")));
     }
 
     #[test]

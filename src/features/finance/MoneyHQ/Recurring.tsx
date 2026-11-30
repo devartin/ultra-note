@@ -68,7 +68,7 @@ export default function Recurring() {
                 icon={Repeat}
                 title="No subscriptions yet"
                 body="Accept a detected subscription, or add one to the Recurring database."
-                action={l.dbs.recurring ? <Button size="sm" variant="secondary" onClick={() => navigate({ t: "db", id: l.dbs.recurring! })}>Open the Recurring database</Button> : undefined}
+                action={l.dbs.recurring ? <Button size="sm" variant="secondary" onClick={() => navigate({ t: "db", id: l.dbs.recurring! })}>Open the database</Button> : undefined}
               />
             )}
           </Section>

@@ -1,17 +1,24 @@
 //! Upkeep of installed apps: the vault-open upgrade of pre-1.0 installs and the calculated columns and rules
 //! that keep generated databases consistent after every write.
 //!
-//! * [`Store::lifeapp_upgrade_all`] runs once per unlocked session (idempotent, recorded per instance as
-//!   `InstancePayload.upgraded`). Level 1 brings an install made with an older manifest to the 1.0 shape: semantic
-//!   roles on generated properties (`task.status`, `habit.name`, `iacct.type`, …) and in the database's role map,
-//!   properties the 1.0 manifest added, and option ids equal to the manifest option keys (see
-//!   [`crate::lifeapps::build::option_key_id`]) in options, cells (live and trashed rows), views and row templates.
+//! * [`Store::lifeapp_upgrade_all`] runs once per unlocked session, before the first instance listing
+//!   (`workspace_open`), idempotent and recorded per instance as `InstancePayload.upgraded`. Level 1 brings an
+//!   install made with an older manifest to the 1.0 shape: semantic roles on generated properties (`task.status`,
+//!   `habit.name`, `iacct.type`, …) and in the database's role map, properties the 1.0 manifest added, and option ids
+//!   equal to the manifest option keys (see [`crate::lifeapps::build::option_key_id`]) in options, cells (live and
+//!   trashed rows), views and row templates. Level 2 gives generated pages and databases whose title the user never
+//!   changed their 1.0 names (Life OS → Tasks, Projects → Lists, Money HQ → Money, Portfolio → Investments, Tax Year
+//!   … → Taxes), and turns Spreadsheet Studio's generated spreadsheets into ordinary spreadsheets next to the hub.
 //! * [`Store::lifeapp_react`] runs after writes to app databases (the app calls it from its `db:changed`
-//!   listener): Tasks keeps `Done` / `Completed at` in step with the status and spawns the next occurrence of a
-//!   completed recurring task; Habits refreshes the streak and 30-day-rate columns. Every rule is idempotent, so the
-//!   writes it makes (which change the database again) settle after one more pass.
+//!   listener): Tasks keeps the status and the `Done` checkbox in step (whichever the user changed wins) and
+//!   `Completed at` with them, spawns the next occurrence of a completed recurring task and takes it back when the
+//!   completed one is reopened; Habits refreshes the streak and 30-day-rate columns. Every rule is idempotent, so
+//!   the writes it makes (which change the database again) settle after one more pass.
+//! * [`Store::lifeapp_pages_changed`] ticks Habits' "Do a weekly reflection" once a to-do on the weekly review page
+//!   is checked.
 //! * [`Store::lifeapp_add_workbook`] creates a new spreadsheet from a Spreadsheet Studio template.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock, Weak};
 
@@ -39,19 +46,60 @@ use crate::repo::databases::{
     bump, insert_prop, load_db, load_props, load_schema, save_db, save_prop,
 };
 use crate::repo::lifeapps::{
-    InstanceRow, disk_fingerprint, list_instances, load_instance, manifest_of, save_instance,
-    wb_insert,
+    InstanceRow, Respawn, disk_fingerprint, list_instances, load_instance, manifest_of,
+    save_instance, wb_insert,
 };
-use crate::repo::pages::{decode_page, load_meta, load_page, position_key};
+use crate::repo::pages::{decode_page, load_meta, load_page, position_key, write_payload};
 use crate::repo::rows::{load_rows, row_loc};
 use crate::vault::{Session, StoreEvent};
 use crate::{Result, Store, StoreError};
 
 /// Current upgrade level of an instance (`InstancePayload.upgraded`); fresh installs are created at this level.
-pub const UPGRADE_LEVEL: u32 = 1;
+pub const UPGRADE_LEVEL: u32 = 2;
 
-/// Sessions whose instances were already checked by [`Store::lifeapp_upgrade_all`] (dropped with the session).
-static UPGRADED: LazyLock<Mutex<Vec<Weak<Session>>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+/// A session whose instances [`Store::lifeapp_upgrade_all`] already checked (dropped with the session), with the
+/// error of an upgrade that ran on behalf of an instance listing, kept for the next explicit call to report.
+struct UpgradeMark {
+    session: Weak<Session>,
+    error: Option<StoreError>,
+}
+
+static UPGRADED: LazyLock<Mutex<Vec<UpgradeMark>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+
+thread_local! {
+    /// Set while this thread runs the upgrade: a metric provider that lists instances must not start it again.
+    static UPGRADING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Clears [`UPGRADING`] when the upgrade ends (also on an error or a panic).
+struct UpgradingGuard;
+
+impl UpgradingGuard {
+    fn new() -> Self {
+        UPGRADING.with(|u| u.set(true));
+        Self
+    }
+}
+
+impl Drop for UpgradingGuard {
+    fn drop(&mut self) {
+        UPGRADING.with(|u| u.set(false));
+    }
+}
+
+/// The last reconciled "done" state of task rows (row id → done) in this session, so the Tasks upkeep can tell
+/// which side of a disagreement between the status and the `Done` checkbox the user changed. A row it has not seen
+/// yet follows its status.
+static TASK_DONE: LazyLock<Mutex<TaskDone>> =
+    LazyLock::new(|| Mutex::new((Weak::new(), BTreeMap::new())));
+/// The session [`TASK_DONE`] belongs to, and its rows.
+type TaskDone = (Weak<Session>, BTreeMap<String, bool>);
+/// Bound of [`TASK_DONE`] (it starts over when full).
+const TASK_DONE_MAX: usize = 200_000;
+/// When pages the vault-open upgrade renamed or moved are announced a second time (see `upgrade_all`).
+const ANNOUNCE_AGAIN: std::time::Duration = std::time::Duration::from_millis(1_500);
+/// Completed recurring tasks remembered for "reopen takes the next one back".
+const RESPAWNS_MAX: usize = 500;
 
 // ───────────────────────────────────────────────────────────────────────────── helpers
 
@@ -262,6 +310,86 @@ fn upgrade_db(
     Ok((schema, data))
 }
 
+/// Spreadsheets made from Spreadsheet Studio templates that are remembered per instance.
+pub(crate) const STUDIO_WORKBOOKS_MAX: usize = 1_000;
+
+/// Level 2 for Spreadsheet Studio: its generated spreadsheets (`wb_*` keys) become ordinary spreadsheets next to the
+/// hub (no longer app-owned, out of the key map, remembered in `workbooks`). Returns the pages changed.
+fn release_workbooks(
+    tx: &rusqlite::Connection,
+    codec: &crate::codec::Codec,
+    cur: &InstanceRow,
+    payload: &mut crate::repo::lifeapps::InstancePayload,
+    now: i64,
+) -> Result<Vec<String>> {
+    let keys: Vec<(String, String)> = payload
+        .key_map
+        .iter()
+        .filter(|(k, _)| k.starts_with("wb_"))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let parent = match load_page(tx, &payload.root_page_id)? {
+        Some(r) if r.deleted_at.is_none() => r.parent_id.filter(|p| {
+            load_page(tx, p)
+                .ok()
+                .flatten()
+                .is_some_and(|x| x.deleted_at.is_none())
+        }),
+        _ => None,
+    };
+    let mut out = Vec::new();
+    for (k, id) in keys {
+        payload.key_map.remove(&k);
+        payload.fingerprints.remove(&id);
+        payload.touched.remove(&id);
+        let Some(row) = load_page(tx, &id)? else {
+            continue;
+        };
+        let mut pp = decode_page(codec, &row)?;
+        if pp.app_instance_id.as_deref() != Some(cur.id.as_str()) {
+            continue;
+        }
+        if !payload.workbooks.contains(&id) {
+            payload.workbooks.push(id.clone());
+        }
+        pp.app_instance_id = None;
+        pp.template_key = None;
+        write_payload(tx, codec, &row, &pp, row.rev + 1, now)?;
+        if row.deleted_at.is_none()
+            && row.parent_id.as_deref() == Some(payload.root_page_id.as_str())
+        {
+            let key = position_key(
+                tx,
+                &cur.workspace_id,
+                parent.as_deref(),
+                None,
+                None,
+                Some(&id),
+            )?;
+            tx.prepare_cached("UPDATE pages SET parent_id = ?2, sort_key = ?3 WHERE id = ?1")?
+                .execute(params![id, parent, key])?;
+        }
+        out.push(id);
+    }
+    Ok(out)
+}
+
+/// Whether a document has a checked to-do.
+fn has_checked_todo(nodes: &[crate::model::TipTapNode]) -> bool {
+    nodes.iter().any(|n| {
+        (n.kind == "todoItem"
+            && n.attrs
+                .as_ref()
+                .and_then(|a| a.get("checked"))
+                .and_then(Value::as_bool)
+                == Some(true))
+            || n.content.as_deref().is_some_and(has_checked_todo)
+    })
+}
+
 /// A property of an app database by role (database role map, then the property's own role), else by manifest key.
 fn prop_of<'a>(
     props: &'a [Property],
@@ -282,6 +410,14 @@ fn prop_of<'a>(
         })
         .or_else(|| key_map.get(&format!("{db_key}.prop:{key}")).cloned())?;
     props.iter().find(|p| p.id == id)
+}
+
+/// The "Next" status option (by key, else by name).
+fn is_next(id: &str, opts: &[crate::query::model::SelectOption]) -> bool {
+    id == "next"
+        || opts
+            .iter()
+            .any(|o| o.id == id && o.name.eq_ignore_ascii_case("next"))
 }
 
 fn option_of(v: Option<&CellValue>) -> Option<&str> {
@@ -343,24 +479,55 @@ impl Store {
     /// An instance that fails to upgrade is left as it is (and retried next session); the first error is returned
     /// after every other instance was handled.
     pub fn lifeapp_upgrade_all(&self) -> Result<usize> {
+        self.upgrade_all(false)
+    }
+
+    /// Runs the vault-open upgrade before instances are listed, unless this thread is the one running it. An
+    /// error is kept for the next [`Store::lifeapp_upgrade_all`] call (the app's upkeep worker logs it).
+    pub(crate) fn lifeapp_ensure_upgraded(&self) {
+        if !UPGRADING.with(Cell::get) {
+            let _ = self.upgrade_all(true);
+        }
+    }
+
+    fn upgrade_all(&self, keep_error: bool) -> Result<usize> {
         let s = self.session()?;
         let mut done = UPGRADED.lock();
-        done.retain(|w| w.strong_count() > 0);
+        done.retain(|w| w.session.strong_count() > 0);
         let weak = Arc::downgrade(&s);
-        if done.iter().any(|w| Weak::ptr_eq(w, &weak)) {
-            return Ok(0);
+        if let Some(mark) = done.iter_mut().find(|w| Weak::ptr_eq(&w.session, &weak)) {
+            return match mark.error.take() {
+                Some(e) if !keep_error => Err(e),
+                Some(e) => {
+                    mark.error = Some(e);
+                    Ok(0)
+                }
+                None => Ok(0),
+            };
+        }
+        let guard = UpgradingGuard::new();
+        {
+            let mut t = TASK_DONE.lock();
+            if !Weak::ptr_eq(&t.0, &weak) {
+                *t = (weak.clone(), BTreeMap::new());
+            }
         }
         let instances = self.read(|c| list_instances(c, &s.codec, None))?;
         let mut n = 0;
         let mut first_err = None;
+        let mut renamed: Vec<(String, Vec<String>)> = Vec::new();
         for inst in instances
             .iter()
             .filter(|i| !i.payload.detached && i.payload.upgraded < UPGRADE_LEVEL)
         {
             match self.upgrade_instance(&s, inst) {
-                Ok(dbs) => {
+                Ok((dbs, pages)) => {
                     n += 1;
                     self.invalidate_metrics(&inst.id);
+                    self.announce_pages(&s, &inst.workspace_id, &pages);
+                    if !pages.is_empty() {
+                        renamed.push((inst.workspace_id.clone(), pages));
+                    }
                     for d in dbs {
                         self.db_changed(&d);
                     }
@@ -370,27 +537,92 @@ impl Store {
                 }
             }
         }
-        done.push(weak);
+        done.push(UpgradeMark {
+            session: weak.clone(),
+            error: None,
+        });
         drop(done);
         let upkeep = self.lifeapp_upkeep_all();
-        match first_err {
+        drop(guard);
+        if keep_error && !renamed.is_empty() {
+            // Run on behalf of `workspace_open`, whose page tree was read before this upgrade: say it again once the
+            // app has loaded that tree, so the new names and places show without a reload.
+            let store = self.clone();
+            let _ = std::thread::Builder::new()
+                .name("app-upgrade-announce".into())
+                .spawn(move || {
+                    std::thread::sleep(ANNOUNCE_AGAIN);
+                    if let Ok(s) = store.session() {
+                        for (ws, pages) in renamed {
+                            store.announce_pages(&s, &ws, &pages);
+                        }
+                    }
+                });
+        }
+        let err = first_err.or_else(|| upkeep.err());
+        match err {
+            Some(e) if keep_error => {
+                if let Some(mark) = UPGRADED
+                    .lock()
+                    .iter_mut()
+                    .find(|w| Weak::ptr_eq(&w.session, &weak))
+                {
+                    mark.error = Some(e);
+                }
+                Ok(n)
+            }
             Some(e) => Err(e),
-            None => upkeep.map(|()| n),
+            None => Ok(n),
         }
     }
 
-    fn upgrade_instance(&self, s: &Arc<Session>, inst: &InstanceRow) -> Result<Vec<String>> {
+    /// Re-indexes pages whose title or place changed and announces them in `tree:changed`.
+    fn announce_pages(&self, s: &Arc<Session>, workspace_id: &str, ids: &[String]) {
+        if ids.is_empty() {
+            return;
+        }
+        let Ok(loaded) = self.read(|c| {
+            let mut out = Vec::new();
+            for id in ids {
+                if let Some(meta) = load_meta(c, &s.codec, id)? {
+                    let doc = crate::repo::docs::load_doc(c, &s.codec, id)?.map(|d| d.0);
+                    out.push((meta, doc));
+                }
+            }
+            Ok(out)
+        }) else {
+            return;
+        };
+        let mut metas = Vec::new();
+        for (meta, doc) in loaded {
+            self.index_page(s, &meta, doc.as_ref());
+            metas.push(meta);
+        }
+        self.emit(StoreEvent::TreeChanged {
+            workspace_id: workspace_id.to_owned(),
+            upserted: metas,
+            removed: Vec::new(),
+        });
+    }
+
+    /// Upgrades one instance. Returns `(databases changed, pages renamed or moved)`.
+    fn upgrade_instance(
+        &self,
+        s: &Arc<Session>,
+        inst: &InstanceRow,
+    ) -> Result<(Vec<String>, Vec<String>)> {
         let (_, b, _, _) = self.rebuild(inst, &inst.payload.answers)?;
         let ids = IdGen::new(&inst.id)?;
         let sess = Arc::clone(s);
         let iid = inst.id.clone();
+        let now = self.now();
         self.write(move |tx| {
             let codec = &sess.codec;
             let Some(cur) = load_instance(tx, codec, &iid)? else {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), Vec::new()));
             };
             if cur.payload.upgraded >= UPGRADE_LEVEL || cur.payload.detached {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), Vec::new()));
             }
             let mut payload = cur.payload.clone();
             // Records the app generated and the user has not changed keep their "untouched" fingerprint.
@@ -423,7 +655,52 @@ impl Store {
                     payload.fingerprints.insert(id, after);
                 }
             }
+            // Level 2: 1.0 names for generated pages and databases the user never renamed (the title still hashes
+            // to what the app generated).
+            let fresh = b.fingerprints();
+            let titles = b
+                .pages
+                .iter()
+                .map(|p| (&p.id, &p.payload.title))
+                .chain(b.dbs.iter().map(|d| (&d.id, &d.page.title)));
+            let mut pages = Vec::new();
+            for (id, title) in titles {
+                let generated = payload.fingerprints.get(id).and_then(|f| f.get("title"));
+                let new = fresh.get(id).and_then(|f| f.get("title"));
+                let (Some(generated), Some(new)) = (generated.cloned(), new.cloned()) else {
+                    continue;
+                };
+                if generated == new {
+                    continue;
+                }
+                let Some(row) = load_page(tx, id)? else {
+                    continue;
+                };
+                if row.deleted_at.is_some() {
+                    continue;
+                }
+                let mut pp = decode_page(codec, &row)?;
+                if build::fp::page(&pp.title, None).get("title") != Some(&generated) {
+                    continue;
+                }
+                pp.title.clone_from(title);
+                write_payload(tx, codec, &row, &pp, row.rev + 1, now)?;
+                payload
+                    .fingerprints
+                    .entry(id.clone())
+                    .or_default()
+                    .insert("title".into(), new);
+                pages.push(id.clone());
+            }
+            // Level 2: Spreadsheet Studio's spreadsheets are ordinary spreadsheets next to the hub (like the ones
+            // its template cards make), so they list under Spreadsheets.
+            if cur.app_id == "spreadsheet-studio" {
+                pages.extend(release_workbooks(tx, codec, &cur, &mut payload, now)?);
+            }
             for (k, v) in &b.key_map {
+                if cur.app_id == "spreadsheet-studio" && k.starts_with("wb_") {
+                    continue;
+                }
                 payload
                     .key_map
                     .entry(k.clone())
@@ -431,7 +708,7 @@ impl Store {
             }
             payload.upgraded = UPGRADE_LEVEL;
             save_instance(tx, codec, &cur, &payload)?;
-            Ok(changed)
+            Ok((changed, pages))
         })
     }
 
@@ -498,10 +775,12 @@ impl Store {
         first_err.map_or(Ok(out), Err)
     }
 
-    /// Tasks: `Done` follows the status (the Lists progress rollup reads it), `Completed at` is set when a task is
-    /// done and cleared when it is reopened, and completing a recurring task creates its next occurrence (the
-    /// completed one keeps its history and hands the repeat rule to the new one). Checks off "Create a list with a
-    /// next action" once a list has a Next task.
+    /// Tasks: the status and the `Done` checkbox stay in step (the Lists progress rollup reads `Done`): when only
+    /// one of them changed since the last pass, the other follows it, else the status wins. `Completed at` is set
+    /// when a task is done and cleared when it is reopened. Completing a recurring task creates its next
+    /// occurrence (the completed one keeps its history and hands the repeat rule to the new one); reopening the
+    /// completed one takes the new one back (to the Trash) while it is still open, and the rule returns. Checks off
+    /// "Create a list with a next action" once a list has a Next task.
     fn upkeep_tasks(
         &self,
         s: &Arc<Session>,
@@ -538,7 +817,7 @@ impl Store {
         );
         let (completed, done_flag, project) = (
             p("task.completed", "completed_at"),
-            p("task.done", "done_flag"),
+            p("task.done", "done_flag").filter(|df| df.kind == PropType::Checkbox),
             p("task.project", "project"),
         );
         let opts = status.select_options();
@@ -553,6 +832,11 @@ impl Store {
             .or_else(|| opts.iter().find(|o| o.name.eq_ignore_ascii_case("next")))
             .or_else(|| opts.iter().find(|o| o.group != Some(StatusGroup::Complete)))
             .map(|o| o.id.clone());
+        let done_opt = opts
+            .iter()
+            .find(|o| o.id == "done")
+            .or_else(|| opts.iter().find(|o| o.group == Some(StatusGroup::Complete)))
+            .map(|o| o.id.clone());
         let status_cell = |id: Option<String>| match status.kind {
             PropType::Select => CellValue::Select { v: id },
             _ => CellValue::Status { v: id },
@@ -566,116 +850,232 @@ impl Store {
                 tz: None,
             }),
         };
+        let live: BTreeMap<&str, &crate::query::compute::RowRec> =
+            rows.iter().map(|r| (r.id.as_str(), r)).collect();
+        let respawns = &inst.payload.respawns;
+        let weak = Arc::downgrade(s);
         let mut updates = Vec::new();
         let mut creates = Vec::new();
+        let mut take_back: Vec<String> = Vec::new();
+        let mut settled: Vec<String> = Vec::new();
         let mut has_next_action = false;
-        for r in &rows {
-            let v = &r.payload.values;
-            let st = option_of(v.get(&status.id));
-            if let (Some(pp), Some(st)) = (project, st)
-                && (st == "next"
-                    || opts
-                        .iter()
-                        .any(|o| o.id == st && o.name.eq_ignore_ascii_case("next")))
-                && matches!(v.get(&pp.id), Some(CellValue::Relation { v }) if !v.is_empty())
-            {
-                has_next_action = true;
+        {
+            let mut synced = TASK_DONE.lock();
+            if !Weak::ptr_eq(&synced.0, &weak) || synced.1.len() > TASK_DONE_MAX {
+                *synced = (weak.clone(), BTreeMap::new());
             }
-            if only.is_some_and(|ids| !ids.contains(&r.id)) {
-                continue;
-            }
-            let done = st.is_some_and(is_done);
-            let mut vals: BTreeMap<String, Option<CellValue>> = BTreeMap::new();
-            if let Some(df) = done_flag.filter(|df| df.kind == PropType::Checkbox) {
-                let cur = matches!(v.get(&df.id), Some(CellValue::Check { v: true }));
-                if cur != done {
+            let synced = &mut synced.1;
+            for r in &rows {
+                let v = &r.payload.values;
+                let st = option_of(v.get(&status.id));
+                let status_done = st.is_some_and(is_done);
+                let flag =
+                    done_flag.map(|df| matches!(v.get(&df.id), Some(CellValue::Check { v: true })));
+                if only.is_some_and(|ids| !ids.contains(&r.id)) {
+                    // Unchanged rows: remember the state they agree on.
+                    if flag.is_none_or(|f| f == status_done) {
+                        synced.entry(r.id.clone()).or_insert(status_done);
+                    }
+                    if let (Some(pp), Some(st)) = (project, st)
+                        && is_next(st, &opts)
+                        && matches!(v.get(&pp.id), Some(CellValue::Relation { v }) if !v.is_empty())
+                    {
+                        has_next_action = true;
+                    }
+                    continue;
+                }
+                let last = synced.get(&r.id).copied();
+                // Only the checkbox changed since the last pass: the status follows it.
+                let done = match (flag, last) {
+                    (Some(f), Some(l)) if f != status_done && status_done == l => f,
+                    _ => status_done,
+                };
+                synced.insert(r.id.clone(), done);
+                let mut vals: BTreeMap<String, Option<CellValue>> = BTreeMap::new();
+                let mut st_now = st.map(str::to_owned);
+                if done != status_done {
+                    let target = if done {
+                        done_opt.clone()
+                    } else {
+                        next_opt.clone()
+                    };
+                    if target.is_some() {
+                        vals.insert(status.id.clone(), Some(status_cell(target.clone())));
+                        st_now = target;
+                    }
+                }
+                if let (Some(pp), Some(st)) = (project, st_now.as_deref())
+                    && is_next(st, &opts)
+                    && matches!(v.get(&pp.id), Some(CellValue::Relation { v }) if !v.is_empty())
+                {
+                    has_next_action = true;
+                }
+                if let (Some(df), Some(f)) = (done_flag, flag)
+                    && f != done
+                {
                     vals.insert(df.id.clone(), Some(CellValue::Check { v: done }));
                 }
-            }
-            if let Some(cp) = completed.filter(|cp| cp.kind == PropType::Date) {
-                let has = matches!(v.get(&cp.id), Some(CellValue::Date { v: Some(_) }));
-                if done && !has {
-                    vals.insert(cp.id.clone(), Some(today_cell.clone()));
-                } else if !done && has {
-                    vals.insert(cp.id.clone(), None);
+                if let Some(cp) = completed.filter(|cp| cp.kind == PropType::Date) {
+                    let has = matches!(v.get(&cp.id), Some(CellValue::Date { v: Some(_) }));
+                    if done && !has {
+                        vals.insert(cp.id.clone(), Some(today_cell.clone()));
+                    } else if !done && has {
+                        vals.insert(cp.id.clone(), None);
+                    }
                 }
-            }
-            if done
-                && let Some(rp) = recurrence
-                && let Some(CellValue::Recurrence { v: Some(rv) }) = v.get(&rp.id)
-            {
-                let old_due = due.and_then(|d| day_of(v.get(&d.id)));
-                if let Some(next) = next_due(rv, old_due.map(|x| x.0), today) {
-                    let mut nv: BTreeMap<String, CellValue> = BTreeMap::new();
-                    let skip: BTreeSet<&str> = [Some(status), completed, done_flag, due, scheduled]
-                        .into_iter()
-                        .flatten()
-                        .map(|x| x.id.as_str())
-                        .collect();
-                    for prop in props {
-                        if skip.contains(prop.id.as_str())
-                            || prop.kind.is_read_only()
-                            || prop.kind == PropType::Secret
-                            || prop.role.as_deref() == Some("task.top3")
-                        {
-                            continue;
-                        }
-                        if let Some(c) = v.get(&prop.id) {
-                            nv.insert(prop.id.clone(), c.clone());
-                        }
+                // Reopened after it spawned its next occurrence: take that one back while it is still open, and
+                // give the rule back.
+                if !done && let Some(rs) = respawns.get(&r.id) {
+                    settled.push(r.id.clone());
+                    let next_live = live.get(rs.next.as_str()).copied();
+                    let next_open = next_live.is_some_and(|n| {
+                        !option_of(n.payload.values.get(&status.id)).is_some_and(is_done)
+                    });
+                    if next_open {
+                        take_back.push(rs.next.clone());
                     }
-                    nv.insert(status.id.clone(), status_cell(next_opt.clone()));
-                    if let Some(d) = due {
-                        let dv = old_due.map_or_else(
-                            || DateValue {
-                                start: next.format("%Y-%m-%d").to_string(),
-                                end: None,
-                                time: false,
-                                tz: None,
-                            },
-                            |(_, dv)| moved(dv, next),
-                        );
-                        nv.insert(d.id.clone(), CellValue::Date { v: Some(dv) });
-                    }
-                    if let (Some(sp), Some((old, _))) = (scheduled, old_due)
-                        && let Some((sday, sv)) = day_of(v.get(&sp.id))
+                    if (next_open || next_live.is_none())
+                        && let Some(rp) = recurrence
+                        && let Ok(rule) = serde_json::from_value::<RecurrenceValue>(rs.rule.clone())
                     {
-                        let shifted = sday + (next - old);
-                        nv.insert(
-                            sp.id.clone(),
-                            CellValue::Date {
-                                v: Some(moved(sv, shifted)),
-                            },
-                        );
+                        vals.insert(rp.id.clone(), Some(CellValue::Recurrence { v: Some(rule) }));
                     }
-                    creates.push((r.id.clone(), nv));
-                    vals.insert(rp.id.clone(), None);
                 }
-            }
-            if !vals.is_empty() {
-                updates.push(RowUpdate {
-                    id: r.id.clone(),
-                    values: vals,
-                    base_rev: None,
-                });
+                if done
+                    && let Some(rp) = recurrence
+                    && let Some(CellValue::Recurrence { v: Some(rv) }) = v.get(&rp.id)
+                {
+                    let old_due = due.and_then(|d| day_of(v.get(&d.id)));
+                    if let Some(next) = next_due(rv, old_due.map(|x| x.0), today) {
+                        let mut nv: BTreeMap<String, CellValue> = BTreeMap::new();
+                        let skip: BTreeSet<&str> =
+                            [Some(status), completed, done_flag, due, scheduled]
+                                .into_iter()
+                                .flatten()
+                                .map(|x| x.id.as_str())
+                                .collect();
+                        for prop in props {
+                            if skip.contains(prop.id.as_str())
+                                || prop.kind.is_read_only()
+                                || prop.kind == PropType::Secret
+                                || prop.role.as_deref() == Some("task.top3")
+                            {
+                                continue;
+                            }
+                            if let Some(c) = v.get(&prop.id) {
+                                nv.insert(prop.id.clone(), c.clone());
+                            }
+                        }
+                        nv.insert(status.id.clone(), status_cell(next_opt.clone()));
+                        if let Some(df) = done_flag {
+                            nv.insert(df.id.clone(), CellValue::Check { v: false });
+                        }
+                        if let Some(d) = due {
+                            let dv = old_due.map_or_else(
+                                || DateValue {
+                                    start: next.format("%Y-%m-%d").to_string(),
+                                    end: None,
+                                    time: false,
+                                    tz: None,
+                                },
+                                |(_, dv)| moved(dv, next),
+                            );
+                            nv.insert(d.id.clone(), CellValue::Date { v: Some(dv) });
+                        }
+                        if let (Some(sp), Some((old, _))) = (scheduled, old_due)
+                            && let Some((sday, sv)) = day_of(v.get(&sp.id))
+                        {
+                            let shifted = sday + (next - old);
+                            nv.insert(
+                                sp.id.clone(),
+                                CellValue::Date {
+                                    v: Some(moved(sv, shifted)),
+                                },
+                            );
+                        }
+                        creates.push((r.id.clone(), serde_json::to_value(rv)?, nv));
+                        vals.insert(rp.id.clone(), None);
+                    }
+                }
+                if !vals.is_empty() {
+                    updates.push(RowUpdate {
+                        id: r.id.clone(),
+                        values: vals,
+                        base_rev: None,
+                    });
+                }
             }
         }
         for chunk in updates.chunks(crate::repo::rows::MAX_BATCH) {
             self.db_rows_update(chunk.to_vec())?;
         }
-        for (after, values) in creates {
-            self.db_row_create(RowCreate {
+        if !take_back.is_empty() {
+            self.db_rows_delete(&take_back)?;
+        }
+        let mut spawned = Vec::new();
+        for (after, rule, values) in creates {
+            let row = self.db_row_create(RowCreate {
                 database_id: db_id.to_owned(),
                 values: Some(values),
-                after_id: Some(after),
+                after_id: Some(after.clone()),
                 view_id: None,
                 template_id: None,
             })?;
+            spawned.push((after, row.id, rule));
+        }
+        if !spawned.is_empty() || !settled.is_empty() {
+            self.save_respawns(s, &inst.id, spawned, &settled)?;
         }
         if has_next_action && !inst.payload.checklist.contains_key("project") {
             self.lifeapp_event("project.next_action_set", &Map::new())?;
         }
         Ok(())
+    }
+
+    /// Records the next occurrences created for completed recurring tasks and forgets the ones `settled` (reopened).
+    fn save_respawns(
+        &self,
+        s: &Arc<Session>,
+        instance_id: &str,
+        spawned: Vec<(String, String, Value)>,
+        settled: &[String],
+    ) -> Result<()> {
+        let now = self.now();
+        let (sess, iid, settled) = (Arc::clone(s), instance_id.to_owned(), settled.to_vec());
+        self.write(move |tx| {
+            let Some(cur) = load_instance(tx, &sess.codec, &iid)? else {
+                return Ok(());
+            };
+            let mut p = cur.payload.clone();
+            for id in &settled {
+                p.respawns.remove(id);
+            }
+            for (orig, next, rule) in spawned {
+                p.respawns.insert(
+                    orig,
+                    Respawn {
+                        next,
+                        rule,
+                        at: now,
+                    },
+                );
+            }
+            while p.respawns.len() > RESPAWNS_MAX {
+                let Some(oldest) = p
+                    .respawns
+                    .iter()
+                    .min_by_key(|(_, r)| r.at)
+                    .map(|(k, _)| k.clone())
+                else {
+                    break;
+                };
+                p.respawns.remove(&oldest);
+            }
+            if p != cur.payload {
+                save_instance(tx, &sess.codec, &cur, &p)?;
+            }
+            Ok(())
+        })
     }
 
     /// Habits: the `Current streak`, `Best streak` and `30-day rate` columns of every habit.
@@ -735,6 +1135,39 @@ impl Store {
         let db = h.id.clone();
         self.lifeapp_set_computed(&db, updates)?;
         Ok(())
+    }
+
+    /// Upkeep after document saves: once a to-do on Habits' weekly review page is checked, the
+    /// `habits.reflection_done` event ticks "Do a weekly reflection". Returns what was ticked as
+    /// `(instance id, item id)`.
+    pub fn lifeapp_pages_changed(&self, page_ids: &[String]) -> Result<Vec<(String, String)>> {
+        if page_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let s = self.session()?;
+        let instances = self.read(|c| list_instances(c, &s.codec, None))?;
+        let mut out = Vec::new();
+        for inst in instances
+            .iter()
+            .filter(|i| !i.payload.detached && i.app_id == "habits")
+        {
+            if inst.payload.checklist.contains_key("reflect") {
+                continue;
+            }
+            let Some(weekly) = inst.payload.key_map.get("weekly") else {
+                continue;
+            };
+            if !page_ids.contains(weekly) {
+                continue;
+            }
+            let doc = self.read(|c| crate::repo::docs::load_doc(c, &s.codec, weekly))?;
+            if doc.is_some_and(|(d, _)| has_checked_todo(&d.content)) {
+                // The manifest's `autoTick` for the item (`habits.reflection_done`) decides what is ticked.
+                out = self.lifeapp_event("habits.reflection_done", &Map::new())?;
+                break;
+            }
+        }
+        Ok(out)
     }
 
     /// Writes app-calculated (`computed`) cells of one database in one transaction, skipping cells that already
@@ -815,15 +1248,13 @@ impl Store {
             return Err(StoreError::invalid("this app was detached"));
         }
         let m = manifest_of(&inst.app_id)?;
-        let known = m
-            .step("intent")
-            .and_then(|st| st.options.as_ref())
-            .is_some_and(|o| o.iter().any(|o| o.value == intent));
-        if !known || intent == "import" {
+        if !crate::repo::lifeapps::studio_template(m, intent) {
             return Err(StoreError::invalid_field("intent", "unknown template"));
         }
+        // The `wb_*` templates are built only for this call (`answers.add_workbook`), never as part of the app.
         let mut answers = inst.payload.answers.clone();
         answers.insert("intent".into(), Value::String(intent.to_owned()));
+        answers.insert("add_workbook".into(), Value::String(intent.to_owned()));
         // A fresh id namespace: every call builds new page and sheet ids.
         let cx = self.build_ctx(&new_id(), None)?;
         let sel = plan::select(
@@ -844,10 +1275,11 @@ impl Store {
         w.page.app_instance_id = None;
         w.page.template_key = None;
         let now = self.now();
-        let (sess, ws, root) = (
+        let (sess, ws, root, iid) = (
             Arc::clone(&s),
             inst.workspace_id.clone(),
             inst.payload.root_page_id.clone(),
+            inst.id.clone(),
         );
         let meta = self.write(move |tx| {
             let codec = &sess.codec;
@@ -888,6 +1320,14 @@ impl Store {
             let key = position_key(tx, &ws, parent.as_deref(), None, None, None)?;
             w.parent_id.clone_from(&parent);
             wb_insert(tx, codec, &w, &ws, &key, now)?;
+            // Remembered for the app's spreadsheet checks and its checklist.
+            if let Some(cur) = load_instance(tx, codec, &iid)? {
+                let mut p = cur.payload.clone();
+                p.workbooks.push(w.id.clone());
+                let extra = p.workbooks.len().saturating_sub(STUDIO_WORKBOOKS_MAX);
+                p.workbooks.drain(..extra);
+                save_instance(tx, codec, &cur, &p)?;
+            }
             load_meta(tx, codec, &w.id)?.ok_or(StoreError::NotFound("page"))
         })?;
         self.index_page(&s, &meta, None);

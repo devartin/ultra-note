@@ -12,7 +12,7 @@
 import { BackendError } from '../../errors';
 import type {
   AggFn, CellValue, ChartData, ChartSpec, DbInfo, DbQueryGroup, DbQueryReq, DbQueryResult, DbSchema, Filter, GroupBy, Icon, Id,
-  PageMeta, Property, PropType, RichText, RowDTO, RowTemplate, Sort, TipTapDoc, View, Layout, BlockColor, SelectOptionInput,
+  PageMeta, Property, PropType, RichText, RowDTO, RowPreview, RowTemplate, Sort, TipTapDoc, TipTapNode, View, Layout, BlockColor, SelectOptionInput,
 } from '../../types';
 import type { MockCtx, MockHandlers } from '../ctx';
 import { fnv1a } from '@/lib/hash';
@@ -1067,7 +1067,8 @@ export interface NewView {
 function defaultViewFor(ctx: MockCtx, dbId: Id, layout: Layout, base?: View): Omit<View, 'id' | 'name' | 'sortKey'> {
   const props = propsOf(ctx, dbId);
   const primary = T.dbs(ctx).require(dbId).primaryPropId;
-  const visible = base?.visibleProps ?? props.filter((p) => !p.hidden).map((p) => p.id);
+  // As on desktop: tables show every column; other layouts start with the first four properties.
+  const visible = base?.visibleProps ?? props.filter((p) => !p.hidden).slice(0, layout === 'table' ? undefined : 4).map((p) => p.id);
   const v: Omit<View, 'id' | 'name' | 'sortKey'> = {
     layout,
     sorts: base?.sorts ?? [],
@@ -1745,6 +1746,31 @@ export const handlers: MockHandlers = {
     };
     if (i > 0) out.prevId = order[i - 1].id;
     if (i >= 0 && i < order.length - 1) out.nextId = order[i + 1].id;
+    return out;
+  },
+
+  db_rows_preview: (req, ctx) => {
+    if (req.ids.length > 500) throw new BackendError('TOO_LARGE', 'Too many rows');
+    const out: Record<Id, RowPreview> = {};
+    const KINDS = new Set(['paragraph', 'heading', 'bulletItem', 'numberedItem', 'todoItem', 'quote', 'callout']);
+    for (const id of req.ids) {
+      const doc = ctx.docs.get(id)?.doc;
+      if (!doc) continue;
+      const prev: RowPreview = { lines: [] };
+      const walk = (nodes: TipTapNode[] | undefined) => {
+        for (const n of nodes ?? []) {
+          if (prev.lines.length >= 6 && prev.imageId) return;
+          if (n.type === 'image' && !prev.imageId && typeof n.attrs?.assetId === 'string') prev.imageId = n.attrs.assetId as Id;
+          if (KINDS.has(n.type) && prev.lines.length < 6) {
+            const text = (n.content ?? []).map((c) => c.text ?? '').join('');
+            if (text) prev.lines.push({ kind: n.type === 'heading' ? 'h' : n.type === 'todoItem' ? (n.attrs?.checked ? 'done' : 'todo') : n.type === 'bulletItem' ? 'li' : 'p', text: text.slice(0, 280) });
+          }
+          walk(n.content);
+        }
+      };
+      walk(doc.content);
+      out[id] = prev;
+    }
     return out;
   },
 

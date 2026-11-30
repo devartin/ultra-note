@@ -329,8 +329,12 @@ const step = async (ctx: MockCallCtx, done: number, total: number, label: string
 
 export const handlers: MockHandlers = {
   backup_create: async (req, ctx) => {
-    if (typeof req.password === 'string' && req.password.length > 0 && [...req.password].length < 8) {
-      throw new BackendError('INVALID', 'Use at least 8 characters for the backup password', { field: 'password' });
+    if (typeof req.password === 'string' && req.password.length > 0 && [...req.password].length < 10) {
+      throw new BackendError('INVALID', 'Backup passwords need at least 10 characters', { field: 'password' });
+    }
+    // As Rust: a backup file of an unencrypted workspace is always sealed with a backup password.
+    if (!req.password && !vaultRecord(ctx).encrypted) {
+      throw new BackendError('INVALID', 'Backups of an unencrypted workspace need a backup password', { field: 'password' });
     }
     const total = 5;
     await step(ctx, 0, total, 'Saving pending changes');
@@ -386,5 +390,17 @@ export const handlers: MockHandlers = {
     ctx.progress(total, total, 'Done');
     ctx.emit('vault:status', statusOf(ctx));
     return { vaultId: v.vaultId ?? '', pages: c.manifest.counts.pages };
+  },
+
+  // The preview holds one vault: a restore replaces it in memory, so the open one is the only one listed.
+  backup_vaults: (_req, ctx) => {
+    const v = vaultRecord(ctx);
+    return [{ dir: v.vaultId ?? 'preview', current: true, encrypted: v.encrypted, createdDay: null, restoredAt: null, modifiedAt: ctx.clock.now() }];
+  },
+
+  backup_vault_open: (req, ctx) => {
+    const v = vaultRecord(ctx);
+    if (req.dir === (v.vaultId ?? 'preview')) throw new BackendError('INVALID', 'This workspace is already open', { field: 'dir' });
+    throw new BackendError('INVALID', 'Unknown workspace', { field: 'dir' });
   },
 };

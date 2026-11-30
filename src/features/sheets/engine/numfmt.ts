@@ -396,6 +396,10 @@ export function formatValue(n: number, code: string | undefined): Formatted {
   if (!code || /^general$/i.test(code.trim())) return { text: formatGeneral(n) };
   if (!Number.isFinite(n)) return { text: '#NUM!' };
   const secs = sectionsOf(code);
+  // "Plain text" (`@`, alone in its format): a number shows as typed (General), within the section's literals.
+  if (secs.length === 1 && /@/.test(skeleton(secs[0].body)) && !/[0#?]/.test(skeleton(secs[0].body))) {
+    return { text: literal(secs[0].body).replace('@', formatGeneral(n)), color: secs[0].color };
+  }
   let sec: Section;
   let v = n;
   const hasConds = secs.some((s) => s.cond);

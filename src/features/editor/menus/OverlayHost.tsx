@@ -138,8 +138,9 @@ function LanguageOverlay({ editor, req, onDone }: { editor: Editor; req: Overlay
 
 // ───────────────────────────────────────────────────────────────────────────── inline maths
 
-export function MathEditor({ initial, display, onCommit, onCancel, onDelete }: { initial: string; display: boolean; onCommit: (latex: string) => void; onCancel: () => void; onDelete?: () => void }) {
+export function MathEditor({ initial, display, onCommit, onCancel, onDelete, onDraft }: { initial: string; display: boolean; onCommit: (latex: string) => void; onCancel: () => void; onDelete?: () => void; onDraft?: (latex: string) => void }) {
   const [latex, setLatex] = useState(initial);
+  useEffect(() => onDraft?.(latex), [latex, onDraft]);
   const [error, setError] = useState<string | null>(null);
   const preview = useRef<HTMLDivElement>(null);
   useEffect(() => {

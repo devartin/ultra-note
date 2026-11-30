@@ -352,6 +352,13 @@ pub async fn import_detect(app: AppHandle, req: GrantReq) -> ApiResult<DetectDto
         if kind == ImportKind::Unknown && is_markdown_name(&name) {
             kind = ImportKind::Markdown;
         }
+        // A Notion export whose first entry is a plain folder: look through the whole entry list.
+        if kind == ImportKind::Unknown
+            && head.starts_with(b"PK\x03\x04")
+            && emp_store::import::zipfs::path_looks_like_notion(&path)
+        {
+            kind = ImportKind::NotionZip;
+        }
         Ok(DetectDto {
             kind: kind_name(kind),
             details: json!({ "name": name, "size": size }),

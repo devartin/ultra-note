@@ -4,9 +4,15 @@
 
 /* ── the dialog */
 
+/* Toasts dock at the bottom centre (18px up, up to ~90px tall). Settings sits higher than other dialogs and stops
+   above that dock, so a toast never covers its last rows or buttons. */
+.emp-dialog-pos:has(> .st-dialog) {
+  padding-top: max(24px, 6vh);
+}
 .emp-dialog.st-dialog {
   --dlg-w: 960px;
-  height: min(680px, calc(100vh - 12vh - 32px));
+  height: min(680px, calc(100vh - max(24px, 6vh) - 112px));
+  min-height: min(420px, calc(100vh - 48px));
   max-height: none;
 }
 .emp-dialog-body.st-dialog-body {
@@ -287,6 +293,27 @@
 }
 .st-note {
   margin: -6px 2px 18px;
+}
+/* An inline offer under a row (the region's usual currency): text left, two buttons right. */
+.st-offer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: color-mix(in oklab, var(--accent-solid) 6%, transparent);
+}
+.st-offer-text {
+  margin: 0;
+  flex: 1;
+  min-width: 200px;
+  font-size: calc(13rem / 14);
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+.st-offer-actions {
+  display: flex;
+  gap: 8px;
+  flex: none;
 }
 .st-mono {
   font-family: var(--font-mono-code);
@@ -862,6 +889,22 @@
 .st-snap-meta {
   font-size: calc(12rem / 14);
   color: var(--text-tertiary);
+}
+.st-vault {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+}
+.st-vault-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--bg-surface-2);
+  color: var(--text-secondary);
 }
 .st-verify {
   display: inline-flex;

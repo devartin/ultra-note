@@ -294,6 +294,31 @@ pub async fn sheet_get_range(app: AppHandle, req: SheetRectReq) -> ApiResult<Ran
     .await
 }
 
+/// `sheet_selection_stats` request.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SelectionStatsReq {
+    sheet_id: String,
+    rects: Vec<Rect>,
+}
+
+/// `sheet_selection_stats({ sheetId, rects }) → { sum, count, countA, average, min, max }`: the status bar figures of
+/// a selection in one pass.
+#[tauri::command]
+pub async fn sheet_selection_stats(
+    app: AppHandle,
+    req: SelectionStatsReq,
+) -> ApiResult<emp_store::repo::sheets::SelectionStats> {
+    validate::id("sheetId", &req.sheet_id)?;
+    rects("rects", &req.rects)?;
+    validate::list_len("rects", req.rects.len(), 64)?;
+    blocking(move || {
+        let store = session(&app)?;
+        guarded(|| store.sheet_selection_stats(&req.sheet_id, &req.rects))
+    })
+    .await
+}
+
 /// `sheet_get_cell` request.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

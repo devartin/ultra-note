@@ -29,14 +29,16 @@ export interface PriceChartProps {
   /** Show SMA toggles (Portfolio hides them below "Advanced" experience). */
   indicators?: boolean;
   onRangeChange?: (r: ChartRange, bars: Ohlcv[]) => void;
+  /** No prices can be loaded (the page's availability check): say so instead of waiting on the request. */
+  unavailable?: "offline" | "unavailable";
 }
 
-export default function PriceChart({ symbol, currency = baseCurrency(), height = 340, defaultRange = "6m", defaultMode = "line", indicators = true }: PriceChartProps) {
+export default function PriceChart({ symbol, currency = baseCurrency(), height = 340, defaultRange = "6m", defaultMode = "line", indicators = true, unavailable }: PriceChartProps) {
   const [range, setRange] = useState<ChartRange>(defaultRange);
   const [mode, setMode] = useState<CandleMode>(defaultMode);
   const [smas, setSmas] = useState<number[]>([20, 50]);
   const [hover, setHover] = useState<Ohlcv | null>(null);
-  const { bars, stale, loading } = useBars(symbol, range);
+  const { bars, stale, loading, error } = useBars(symbol, range);
   const first = bars[0];
   const shown = hover ?? bars[bars.length - 1];
   const change = shown && first ? shown.close - first.open : 0;
@@ -86,5 +88,17 @@ export default function PriceChart({ symbol, currency = baseCurrency(), height =
     </div>
   );
   const sma = useMemo(() => (indicators && mode !== "line" ? smas : []), [indicators, mode, smas]);
+  // No cached bars and none can be fetched (or the fetch failed): a plain explanation, not a loading block or
+  // "not enough history".
+  if (!bars.length && (unavailable || (error && !loading))) {
+    return (
+      <div className="mk-chart-empty well flex flex-col items-center justify-center gap-1 rounded-[12px] px-6 text-center" style={{ height }} role="status" data-static="">
+        <span className="text-body font-medium text-primary">No price history to show</span>
+        <span className="max-w-[420px] text-body-sm text-secondary">
+          {unavailable === "offline" ? "Offline mode is on, so no prices are loaded. Turn it off in Settings, Privacy & security." : "Prices couldn’t be loaded. Check your connection and try again."}
+        </span>
+      </div>
+    );
+  }
   return <LwCandles data={bars} mode={mode} sma={sma} volume height={height} currency={currency} onCrosshair={setHover} header={header} loading={loading && !bars.length} cached={stale ? "Offline · cached prices" : false} summaryLabel={`${symbol} price`} />;
 }

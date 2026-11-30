@@ -5,9 +5,9 @@ import { Textarea } from "@/ui/Textarea";
 import { humanize } from "./fields";
 import { isObj, type StepProps } from "./types";
 
+/** Labels of object-valued toggle fields (every one of them does something; see WizardSheet.tsx). */
 const TOGGLE_LABEL: Record<string, [string, string]> = {
-  encrypt: ["Turn on encryption", "Protects everything in this workspace with your password."],
-  hideAmounts: ["Hide amounts on launch", "Numbers show as ••••• until you reveal them."],
+  hideAmounts: ["Hide amounts on launch", "Numbers show as ••••• until you reveal them. The same switch as in Settings, Privacy & security."],
 };
 
 export function TextStep({ step, value, onChange }: StepProps) {

@@ -20,7 +20,7 @@ import { createEnv, instancesTable, isoDay, lucide, type InstanceRecord, type En
 import { installLifeOs, sampleLifeOs } from '@/features/lifeapps/mock/lifeos';
 import { habitItems, installHabits, refreshHabitStats, sampleLog } from '@/features/lifeapps/mock/habits';
 import { installMoneyHq, installPortfolio, installTax } from '@/features/lifeapps/mock/finance';
-import { installSheets, addWorkbook, addStudioSpreadsheet } from '@/features/lifeapps/mock/sheets';
+import { installSheets, addStudioSpreadsheet } from '@/features/lifeapps/mock/sheets';
 import { insightsFor, metricsFor, rawMetrics } from '@/features/lifeapps/mock/metrics';
 import { cellDate, cellText, c } from '@/features/lifeapps/mock/env';
 import { iconOf } from '../lib/icons';
@@ -258,6 +258,16 @@ function changedSteps(before: Record<string, unknown>, after: Record<string, unk
   return [...keys].filter((k) => JSON.stringify(before[k] ?? null) !== JSON.stringify(after[k] ?? null));
 }
 
+/** Keys of the app's required (non-optional) databases whose page is in the Trash. */
+function trashedCoreDbs(ctx: MockCtx, inst: InstanceRecord): string[] {
+  const m = requireManifest(inst.appId);
+  const pages = ctx.db.table<{ id: Id; deletedAt?: number | null }>('pages');
+  return m.templates
+    .filter((t) => t.kind === 'database' && !t.optional && inst.keyMap[t.key])
+    .map((t) => t.key)
+    .filter((k) => !!pages.get(inst.keyMap[k])?.deletedAt);
+}
+
 function tuneupDiff(ctx: MockCtx, inst: InstanceRecord, answers: Record<string, unknown>): PlanDiff {
   const m = requireManifest(inst.appId);
   const today = isoDay(ctx.clock.now());
@@ -265,12 +275,16 @@ function tuneupDiff(ctx: MockCtx, inst: InstanceRecord, answers: Record<string, 
   const plan = buildPlan(m, next, 'guided', [], today);
   const changed = changedSteps(inst.answers, next);
   const add = plan.items.filter((i) => i.enabled && !inst.keyMap[i.key] && i.kind !== 'reminder' && i.kind !== 'rule' && i.kind !== 'recurring');
+  // As in Rust: a database the app needs that is in the Trash comes back with the tune-up.
+  for (const k of trashedCoreDbs(ctx, inst)) {
+    const item = plan.items.find((i) => i.key === k);
+    if (item && !add.some((a) => a.key === k)) add.push(item);
+  }
   const update: PlanDiff['update'] = [];
   const keep: string[] = [];
   const affects: Record<string, string[]> = {
     'life-os': ['areas_db:areas', 'tasks:priority', 'weekly:rituals'],
     habits: ['habits_db:pick', 'weekly:identity'],
-    'spreadsheet-studio': ['workbook:intent'],
     'money-hq': ['categories:method', 'how:method', 'accounts:accounts', 'recurring:bills', 'goals:goals'],
     portfolio: ['targets_db:targets', 'ips:targets', 'ips:rebalance', 'inv_accounts:accounts'],
     'tax-organizer': ['documents_db:income', 'hub:jurisdiction', 'estimates_db:income'],
@@ -280,12 +294,6 @@ function tuneupDiff(ctx: MockCtx, inst: InstanceRecord, answers: Record<string, 
     const fields = map.filter((s) => s.startsWith(`${key}:`)).map((s) => s.split(':')[1]).filter((f) => changed.includes(f));
     if (fields.length) update.push({ key, fields, conflict: fields.some((f) => (inst.touched[key] ?? []).includes(f)) });
     else keep.push(key);
-  }
-  if (inst.appId === 'spreadsheet-studio' && changed.includes('intent')) {
-    const intent = String(next.intent ?? 'blank');
-    add.push({ key: `workbook:${intent}`, kind: 'sheet', title: plan.items.find((i) => i.key === 'workbook')?.title ?? 'Workbook', optional: false, enabled: true });
-    const idx = update.findIndex((u) => u.key === 'workbook');
-    if (idx >= 0) update.splice(idx, 1);
   }
   return { add, update, keep };
 }
@@ -297,6 +305,11 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
   const diff = tuneupDiff(ctx, inst, answers);
   const db = dbApi(ctx);
   const changed: Id[] = [];
+  const restore = trashedCoreDbs(ctx, inst).map((k) => inst.keyMap[k]);
+  if (restore.length) {
+    ctx.pages.restore(restore);
+    changed.push(...restore);
+  }
   const total = Math.max(1, diff.add.length + diff.update.length) + 1;
   let done = 0;
   const tick = async (label: string) => {
@@ -304,12 +317,6 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
     progress(done, total, label);
     if (!ctx.seeding) await ctx.sleep(160);
   };
-  if (inst.appId === 'spreadsheet-studio') {
-    for (const a of diff.add.filter((x) => x.key.startsWith('workbook:'))) {
-      await tick(`Building ${a.title}`);
-      changed.push(addWorkbook(ctx, inst, String(next.intent ?? 'blank'), (next.structure as string[]) ?? []));
-    }
-  }
   if (inst.appId === 'life-os' && inst.keyMap.areas_db) {
     const prev = new Set((inst.answers.areas as string[] | undefined) ?? []);
     const added = ((next.areas as string[] | undefined) ?? []).filter((a) => !prev.has(a));

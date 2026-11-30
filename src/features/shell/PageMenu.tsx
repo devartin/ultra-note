@@ -2,9 +2,10 @@
  * Page actions shared by the sidebar row context menu, its `…` button and the top bar's page menu. One list of
  * descriptors, rendered with either the dropdown or the context-menu parts (same skin, §5.6).
  */
-import { Copy, CornerUpLeft, FilePlus2, FileText, FolderInput, FolderKanban, Link, PanelRight, Pencil, Star, StarOff, Trash2 } from "lucide-react";
+import { Copy, CornerUpLeft, FilePlus2, FileText, FolderInput, FolderKanban, LayoutTemplate, Link, PanelRight, Pencil, Star, StarOff, Trash2 } from "lucide-react";
 import type { ComponentType, ReactNode } from "react";
 import { navigate } from "@/app/router";
+import { api } from "@/backend";
 import type { Id, PageMeta } from "@/backend/types";
 import { notify } from "@/stores/toasts";
 import { appIndexOf, isAppOwned, useTree } from "@/stores/tree";
@@ -38,7 +39,8 @@ export function pageActions(meta: PageMeta, opts: { onRename?: () => void; curre
   const fav = ws.isFavorite(meta.id);
   const out: PageAction[] = [];
   if (!opts.current) {
-    out.push({ kind: "item", id: "peek", icon: PanelRight, label: "Open in side peek", shortcut: "shift+enter", run: () => useUi.getState().openPeek(routeForPage(meta)) });
+    // Opened once the menu has closed: the menu hands focus back to its trigger, which would dismiss a peek opened earlier.
+    out.push({ kind: "item", id: "peek", icon: PanelRight, label: "Open in side peek", shortcut: "shift+enter", run: () => void setTimeout(() => useUi.getState().openPeek(routeForPage(meta)), 60) });
   }
   out.push({
     kind: "item",
@@ -61,19 +63,43 @@ export function pageActions(meta: PageMeta, opts: { onRename?: () => void; curre
     });
   }
   if (opts.onRename) out.push({ kind: "item", id: "rename", icon: Pencil, label: "Rename", shortcut: "f2", run: opts.onRename });
-  out.push({
-    kind: "item",
-    id: "dup",
-    icon: Copy,
-    label: "Duplicate",
-    run: async () => {
-      const copy = await useTree.getState().duplicate(meta.id, true);
-      if (copy) {
-        useTree.getState().reveal(copy.id);
-        notify.success(`Duplicated “${meta.title || "Untitled"}”`);
-      }
-    },
-  });
+  const appsIdx = appIndexOf(ws.lifeapps);
+  // Documents, databases and spreadsheets duplicate with everything inside them; an app's hub can't (one per app).
+  if (!appsIdx.hubs.has(meta.id)) {
+    out.push({
+      kind: "item",
+      id: "dup",
+      icon: Copy,
+      label: "Duplicate",
+      run: async () => {
+        const copy = await useTree.getState().duplicate(meta.id, true);
+        if (copy) {
+          useTree.getState().reveal(copy.id);
+          notify.success(`Duplicated “${meta.title || "Untitled"}”`);
+        }
+      },
+    });
+  }
+  // Templates (New → From a template…): any document can become one, and back.
+  if (meta.kind === "doc" && !isAppOwned(meta, appsIdx) && !appsIdx.hubs.has(meta.id)) {
+    const on = !!meta.flags.template;
+    out.push({
+      kind: "item",
+      id: "template",
+      icon: on ? FileText : LayoutTemplate,
+      label: on ? "Stop using as template" : "Use as template",
+      run: async () => {
+        try {
+          const next = await api.page.setTemplate({ id: meta.id, template: !on });
+          useTree.getState().upsert([next]);
+          if (on) notify.success(`“${meta.title || "Untitled"}” is a document again`);
+          else notify.success(`“${meta.title || "Untitled"}” is now a template`, { description: "Start a page from it with New, From a template…" });
+        } catch (e) {
+          notify.fromError(e, "Couldn't change the template");
+        }
+      },
+    });
+  }
   out.push({ kind: "item", id: "link", icon: Link, label: "Copy link", shortcut: opts.current ? "mod+l" : undefined, run: () => copyPageLink(meta.id) });
   if (meta.parentId) {
     out.push({

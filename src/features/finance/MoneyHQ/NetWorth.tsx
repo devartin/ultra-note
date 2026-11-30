@@ -39,7 +39,7 @@ export default function NetWorth() {
     <div className="flex flex-col gap-4">
       <Section
         title="Net worth history"
-        subtitle={first && lastPt ? <Delta money={toMoney(Math.round(lastPt.net - first.net))} percent={first.net ? (lastPt.net - first.net) / Math.abs(first.net) : undefined} label="over this period" /> : null}
+        subtitle={first && lastPt ? <Delta money={toMoney(Math.round((lastPt.net - first.net) * 100) / 100)} percent={first.net ? (lastPt.net - first.net) / Math.abs(first.net) : undefined} label="over this period" /> : null}
         actions={<Segmented size="sm" value={range} onValueChange={setRange} aria-label="Range" options={[{ value: "1y", label: "1Y" }, { value: "3y", label: "3Y" }, { value: "5y", label: "5Y" }, { value: "all", label: "All" }]} />}
       >
         <LineChart

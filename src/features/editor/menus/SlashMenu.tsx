@@ -213,8 +213,17 @@ export function SlashMenu({ editor, state }: { editor: Editor; state: SuggestSta
       return out;
     }
     const recentBoost = (id: string) => (recent.includes(id) ? 12 - recent.indexOf(id) * 2 : 0);
+    // An exact name beats a prefix, a prefix beats a fuzzy match; recent use only orders within a tier
+    // ("/table" is Table, not a recently used Table of contents).
+    const ql = q.toLowerCase();
+    const tier = (item: SlashItem) => {
+      const names = [item.title, ...(item.aliases ?? [])].map((n) => n.toLowerCase());
+      if (names.some((n) => n === ql)) return 0;
+      if (names.some((n) => n.startsWith(ql) || n.split(/\s+/).some((w) => w.startsWith(ql)))) return 1;
+      return 2;
+    };
     return scored
-      .sort((a, b) => b.r.score + recentBoost(b.item.id) - (a.r.score + recentBoost(a.item.id)))
+      .sort((a, b) => tier(a.item) - tier(b.item) || b.r.score + recentBoost(b.item.id) - (a.r.score + recentBoost(a.item.id)))
       .slice(0, 24)
       .map(({ item, r }) => toRow(item, r.indices, 'Best matches'));
   }, [query, sub, hits, editor, run, state, view]);

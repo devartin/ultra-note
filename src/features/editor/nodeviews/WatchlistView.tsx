@@ -5,7 +5,7 @@ import { lazy, Suspense, useEffect, useState } from 'react';
 import { api } from '@/backend';
 import type { Watchlist } from '@/backend/types';
 import { cn } from '@/lib/cn';
-import { notify } from '@/stores/toasts';
+import { navigate } from '@/app/router';
 import { Button } from '@/ui/Button';
 import { Skeleton } from '@/ui/Skeleton';
 
@@ -60,21 +60,8 @@ export default function WatchlistView({ node, updateAttributes, editor }: NodeVi
               {l.name} <span className="emp-chip-count">{l.symbols.length}</span>
             </button>
           ))}
-          <Button
-            size="sm"
-            variant="ghost"
-            icon={Plus}
-            onClick={async () => {
-              try {
-                const res = await api.watchlist.save({ name: 'My watchlist', symbols: [{ key: 'EMPX:XNAS' }, { key: 'NOVA:XNAS' }, { key: 'ORBT:XNAS' }] });
-                cache = null;
-                updateAttributes({ watchlistId: res.id });
-              } catch (e) {
-                notify.fromError(e, "Couldn't create a watchlist");
-              }
-            }}
-          >
-            New watchlist
+          <Button size="sm" variant="ghost" icon={Plus} onClick={() => navigate({ t: 'markets' })}>
+            {lists.length ? 'Another watchlist in Markets' : 'Create a watchlist in Markets'}
           </Button>
         </div>
       ) : null}

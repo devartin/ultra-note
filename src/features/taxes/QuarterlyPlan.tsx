@@ -44,7 +44,7 @@ export default function QuarterlyPlan() {
   const { whole: fmtWhole } = taxMoney(tx.currency);
   const p = tx.profile;
   const plan = useQuarterly();
-  const [recording, setRecording] = useState<{ period: string; suggested: string } | null>(null);
+  const [recording, setRecording] = useState<{ period: string; suggested: string; due: string } | null>(null);
   if (!p) return <Skeleton height={360} radius={10} />;
   const method = METHODS.find((x) => x.value === p.method) ?? METHODS[0];
   const next = plan.data?.due.find((d) => d.status !== "paid" && d.date >= todayIso());
@@ -88,7 +88,9 @@ export default function QuarterlyPlan() {
             </thead>
             <tbody>
               {plan.data.due.map((d) => {
-                const paidRow = tx.payments.find((x) => x.period === d.period);
+                // Every payment recorded for the period (a second payment is a row of its own); the latest date shows.
+                const paidRows = tx.payments.filter((x) => x.period === d.period && x.paidOn);
+                const lastPaid = paidRows.map((x) => x.paidOn!).sort().at(-1);
                 const isPaid = d.status === "paid";
                 return (
                   <tr key={d.period} data-status={d.status}>
@@ -96,7 +98,7 @@ export default function QuarterlyPlan() {
                     <td className="text-secondary">{dayLabel(d.date, true)}</td>
                     <td>
                       {isPaid ? (
-                        <Badge tone="neutral" icon={Check}>Paid {paidRow?.paidOn ? dayLabel(paidRow.paidOn) : ""}</Badge>
+                        <Badge tone="neutral" icon={Check}>Paid {lastPaid ? dayLabel(lastPaid) : ""}{paidRows.length > 1 ? ` · ${paidRows.length} payments` : ""}</Badge>
                       ) : d.status === "late" ? (
                         <Badge tone="danger">Past due</Badge>
                       ) : d.status === "due_soon" ? (
@@ -111,11 +113,10 @@ export default function QuarterlyPlan() {
                       <Sensitive align="end">{isPaid ? fmtWhole(d.paid) : fmtWhole(d.suggested)}</Sensitive>
                     </td>
                     <td className="num">
-                      {!isPaid && num(d.suggested) > 0 ? (
-                        <Button size="xs" variant="secondary" icon={CalendarCheck} onClick={() => setRecording({ period: d.period, suggested: d.suggested })}>
-                          Record payment
-                        </Button>
-                      ) : null}
+                      {/* A payment can always be recorded: one the plan did not suggest, or a second one for a period. */}
+                      <Button size="xs" variant={isPaid ? "ghost" : "secondary"} icon={CalendarCheck} onClick={() => setRecording({ period: d.period, suggested: isPaid ? "0" : d.suggested, due: d.date })}>
+                        {isPaid ? "Add payment" : "Record payment"}
+                      </Button>
                     </td>
                   </tr>
                 );
@@ -128,12 +129,12 @@ export default function QuarterlyPlan() {
         <Info size={16} />
         <span className="text-body-sm">Pay through IRS Direct Pay or EFTPS. Ultranote never makes payments. Record them here to keep the plan and reminders accurate.</span>
       </div>
-      {recording ? <RecordDialog period={recording.period} suggested={recording.suggested} onClose={() => setRecording(null)} /> : null}
+      {recording ? <RecordDialog period={recording.period} suggested={recording.suggested} due={recording.due} onClose={() => setRecording(null)} /> : null}
     </div>
   );
 }
 
-function RecordDialog({ period, suggested, onClose }: { period: string; suggested: string; onClose: () => void }) {
+function RecordDialog({ period, suggested, due, onClose }: { period: string; suggested: string; due: string; onClose: () => void }) {
   const tx = useTax();
   const [amount, setAmount] = useState<string | null>(num(suggested) ? num(suggested).toFixed(2) : null);
   const [date, setDate] = useState(todayIso());
@@ -146,7 +147,7 @@ function RecordDialog({ period, suggested, onClose }: { period: string; suggeste
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={!amount || num(amount) <= 0} onClick={() => void tx.recordPayment(period, num(amount), date).then(onClose)}>
+          <Button variant="primary" disabled={!amount || num(amount) <= 0} onClick={() => void tx.recordPayment(period, num(amount), date, due).then(onClose)}>
             Record
           </Button>
         </>

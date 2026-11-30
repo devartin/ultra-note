@@ -20,7 +20,8 @@ interface Reading {
 const ADDITIVE: AggFn[] = ['count', 'sum', 'count_values', 'not_empty', 'empty', 'checked', 'unchecked'];
 
 function combine(agg: AggFn, values: number[]): number | null {
-  if (!values.length) return null;
+  // Nothing to count is a count of 0 (an empty database), not a value that is still loading.
+  if (!values.length) return ADDITIVE.includes(agg) ? 0 : null;
   if (ADDITIVE.includes(agg)) return values.reduce((s, v) => s + v, 0);
   if (agg === 'min') return Math.min(...values);
   if (agg === 'max') return Math.max(...values);
@@ -101,8 +102,8 @@ export default function KpiBlockView({ node, updateAttributes, editor }: NodeVie
       <KpiTile
         label={title}
         loading={!reading && !error}
-        value={reading?.currency && reading.value != null ? { amount: String(reading.value), currency: reading.currency } : reading?.value ?? null}
-        format={reading?.display && !reading.currency ? () => reading.display as string : (n) => formatNumber(n, { maximumFractionDigits: 2 })}
+        value={reading?.currency && reading.value != null ? { amount: String(reading.value), currency: reading.currency } : reading ? (reading.value ?? 0) : null}
+        format={reading && reading.value == null && !reading.display ? () => '—' : reading?.display && !reading.currency ? () => reading.display as string : (n) => formatNumber(n, { maximumFractionDigits: 2 })}
         noCents={(reading?.value ?? 0) >= 1000}
         spark={reading?.spark && reading.spark.length > 1 ? reading.spark : undefined}
         delta={reading?.delta != null && Number.isFinite(reading.delta) ? { value: reading.delta, format: 'percent', label: 'vs last month' } : undefined}

@@ -6,13 +6,13 @@ import { AnimatePresence, m } from 'motion/react';
 import { ChevronDown, Download, FileSpreadsheet, FileText, FileUp, Search, Sheet as SheetIcon, TableProperties } from 'lucide-react';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { registerFlush } from '@/app/boot';
+import { navigate } from '@/app/router';
 import { api, hasCode } from '@/backend';
 import type { Id } from '@/backend/types';
 import { PageIcon } from '@/features/shell/PageIcon';
 import { RouteSkeleton } from '@/features/shell/RouteSkeleton';
 import { notify } from '@/stores/toasts';
 import { useTree } from '@/stores/tree';
-import { useUi } from '@/stores/ui';
 import { Button } from '@/ui/Button';
 import { EmptyState } from '@/ui/EmptyState';
 import { IconButton } from '@/ui/IconButton';
@@ -72,7 +72,7 @@ export default function SheetPage({ pageId, sheetId }: SheetPageProps) {
   if (ctrl.loadError) {
     return (
       <div className="flex h-full min-h-[420px] items-center justify-center p-8">
-        <EmptyState icon={SheetIcon} title="This workbook couldn’t be opened" body={ctrl.loadError} actions={<Button onClick={() => window.location.reload()}>Reload</Button>} />
+        <EmptyState icon={SheetIcon} title="This spreadsheet couldn’t be opened" body={ctrl.loadError} actions={<Button onClick={() => window.location.reload()}>Reload</Button>} />
       </div>
     );
   }
@@ -82,7 +82,7 @@ export default function SheetPage({ pageId, sheetId }: SheetPageProps) {
       <AnimatePresence mode="wait" initial={false}>
         {!ctrl.loaded ? (
           <m.div key="sk" className="emp-sheet-page" exit={{ opacity: 0, transition: transitions.pageOut }}>
-            <RouteSkeleton variant="grid" label="Loading workbook" />
+            <RouteSkeleton variant="grid" label="Loading spreadsheet" />
           </m.div>
         ) : (
           <m.div key="page" className="emp-sheet-page" initial={{ opacity: 0 }} animate={{ opacity: 1, transition: transitions.crossfade }}>
@@ -129,7 +129,7 @@ const SheetHeader = memo(function SheetHeader({ ctrl, pageId, onFind }: { ctrl: 
         filters: [format === 'xlsx' ? { name: 'Excel workbook', extensions: ['xlsx'] } : { name: 'CSV', extensions: ['csv'] }],
       });
       if (!grant) return;
-      const id = notify.info(format === 'xlsx' ? 'Exporting workbook…' : `Exporting “${sheetName}”…`, { duration: Infinity });
+      const id = notify.info(format === 'xlsx' ? 'Exporting spreadsheet…' : `Exporting “${sheetName}”…`, { duration: Infinity });
       try {
         const job = await api.sheet.export({ workbookId: ctrl.workbookId, format, sheetId: format === 'csv' ? ctrl.sheetId : undefined, grantId: grant.grantId });
         await job.result;
@@ -141,16 +141,41 @@ const SheetHeader = memo(function SheetHeader({ ctrl, pageId, onFind }: { ctrl: 
       }
     } catch (e) {
       if (hasCode(e, 'REAUTH_REQUIRED')) {
-        notify.warning('Confirm your password to export', { description: 'Exports leave the vault unencrypted. Re-enter your password in Settings → Security, then try again.' });
+        notify.warning('Confirm your password to export', { description: 'Exported files aren’t encrypted. Enter your password in Settings, Privacy & security, then try again.' });
         return;
       }
       notify.fromError(e, 'Couldn’t export');
     }
   };
 
+  // A file (CSV included) always becomes a spreadsheet here; the general Import dialog turns a CSV into a database.
+  const importAsSpreadsheet = async () => {
+    try {
+      const grants = await api.file.pick({ purpose: 'import', filters: [{ name: 'Spreadsheets', extensions: ['xlsx', 'xlsm', 'xls', 'ods', 'csv', 'tsv'] }], multiple: false });
+      const g = grants[0];
+      const ws = meta?.workspaceId;
+      if (!g || !ws) return;
+      const id = notify.info(`Importing “${g.displayName}”…`, { duration: Infinity });
+      try {
+        const job = await api.sheet.importFile({ grantId: g.grantId, workspaceId: ws, parentId: meta?.parentId ?? null, asDatabase: false });
+        const r = await job.result;
+        notify.dismiss(id);
+        useTree.getState().upsert([r.page]);
+        useTree.getState().reveal(r.page.id);
+        navigate({ t: 'page', id: r.page.id });
+        notify.success(`Created “${r.page.title || 'Untitled spreadsheet'}”`, r.warnings.length ? { description: r.warnings.slice(0, 2).join(' ') } : undefined);
+      } catch (e) {
+        notify.dismiss(id);
+        throw e;
+      }
+    } catch (e) {
+      notify.fromError(e, 'Couldn’t import that file');
+    }
+  };
+
   const insertCsv = async (file: File) => {
     if (file.size > 20 * 1024 * 1024) {
-      notify.warning('That file is too large to insert', { description: 'Import it as a new workbook instead.' });
+      notify.warning('That file is too large to insert', { description: 'Import it as a new spreadsheet instead.' });
       return;
     }
     const text = await file.text();
@@ -166,7 +191,7 @@ const SheetHeader = memo(function SheetHeader({ ctrl, pageId, onFind }: { ctrl: 
         className="emp-wb-title"
         value={shown}
         placeholder="Untitled spreadsheet"
-        aria-label="Workbook title"
+        aria-label="Spreadsheet title"
         spellCheck={false}
         onChange={(e) => setTitle(e.target.value)}
         onBlur={commitTitle}
@@ -191,8 +216,8 @@ const SheetHeader = memo(function SheetHeader({ ctrl, pageId, onFind }: { ctrl: 
         </MenuTrigger>
         <MenuContent align="end" width={280}>
           <MenuLabel>Import</MenuLabel>
-          <MenuItem icon={FileSpreadsheet} onSelect={() => useUi.getState().setImportOpen(true)}>
-            Excel or CSV as a new workbook…
+          <MenuItem icon={FileSpreadsheet} onSelect={() => void importAsSpreadsheet()}>
+            Excel, OpenDocument or CSV as a new spreadsheet…
           </MenuItem>
           <MenuItem icon={TableProperties} onSelect={() => fileRef.current?.click()}>
             CSV into this sheet at <SelectionAnchor ctrl={ctrl} />…

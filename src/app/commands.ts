@@ -309,7 +309,7 @@ export function registerAppCommands(): () => void {
     { id: 'go.lifeapps', title: 'Apps', section: 'Go to', icon: 'layout-grid', keywords: ['life apps', 'gallery', 'add an app', 'money', 'habits', 'tasks'], when: inShell, run: go({ t: 'lifeapps' }) },
     { id: 'go.trash', title: 'Trash', section: 'Go to', icon: 'trash-2', keywords: ['deleted', 'restore'], when: inShell, run: go({ t: 'trash' }) },
     { id: 'settings.open', title: 'Settings', section: 'Go to', icon: 'settings', keywords: ['preferences', 'options'], shortcut: 'mod+,', when: inShell, run: go({ t: 'settings', section: 'general' }) },
-    { id: 'settings.security', title: 'Security center', section: 'Privacy & security', icon: 'shield-check', keywords: ['encryption', 'password', 'recovery', 'backup'], when: inShell, run: go({ t: 'settings', section: 'security' }) },
+    { id: 'settings.security', title: 'Privacy & security settings', section: 'Privacy & security', icon: 'shield-check', keywords: ['security center', 'encryption', 'password', 'recovery', 'backup'], when: inShell, run: go({ t: 'settings', section: 'security' }) },
 
     // Page
     {
@@ -477,7 +477,7 @@ export function registerAppCommands(): () => void {
         const v = useSettings.getState().vault;
         if (v) useSettings.setState({ vault: { ...v, offline } });
         notify.info(offline ? 'Offline mode on' : 'Offline mode off', {
-          description: offline ? 'Ultranote will not connect to the internet.' : 'Integrations can connect again.',
+          description: offline ? 'Ultranote will not connect to the internet.' : 'Google, market data and update checks can connect again.',
         });
       },
     },

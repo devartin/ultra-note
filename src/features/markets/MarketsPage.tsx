@@ -178,7 +178,7 @@ function SymbolDetail({ symbol, status }: { symbol: SymbolKey; status: MarketAva
       </div>
 
       <div className="mt-4">
-        <PriceChart symbol={symbol} currency={q?.currency ?? baseCurrency()} height={330} />
+        <PriceChart symbol={symbol} currency={q?.currency ?? baseCurrency()} height={330} unavailable={down ? (status as "offline" | "unavailable") : undefined} />
       </div>
 
       <div className="mk-stats">

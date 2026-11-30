@@ -28,6 +28,17 @@ const HEALTH: Record<ProviderInfo["health"], { label: string; cls: string }> = {
   unknown: { label: "Not checked yet", cls: "is-unknown" },
 };
 
+/** Transport errors read as plain words (the raw text is for logs, not people). */
+function friendlyTestError(name: string, raw?: string): string {
+  const e = (raw ?? "").toLowerCase();
+  if (!e) return `${name} didn’t respond.`;
+  if (/offline mode/.test(e)) return "Offline mode is on, so nothing was sent.";
+  if (/network|connect|dns|timed out|timeout/.test(e)) return `Couldn’t reach ${name}. Check your internet connection and try again.`;
+  if (/401|403|unauthori|forbidden|api key|invalid key/.test(e)) return `${name} didn’t accept the key. Check it and save it again.`;
+  if (/rate|429|quota/.test(e)) return `${name} is limiting requests right now. Try again in a few minutes.`;
+  return raw ?? `${name} didn’t respond.`;
+}
+
 export const PROVIDER_DISCLOSURE = "Providers see which symbols you look up and your IP address. Ultranote never sends quantities, cost basis, account names or balances.";
 
 function ProviderRow({ p, index, count, onChange, onMove }: { p: ProviderInfo; index: number; count: number; onChange: (p: ProviderInfo) => void; onMove: (dir: -1 | 1) => void }) {
@@ -136,7 +147,7 @@ function ProviderRow({ p, index, count, onChange, onMove }: { p: ProviderInfo; i
       <AnimatePresence>
         {test ? (
           <m.p initial={{ opacity: 0, y: -2 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className={cn("mt-2 pl-[38px] text-caption", test.ok ? "text-gain-text" : "text-loss-text")} role="status">
-            {test.ok ? `Reached ${p.name} in ${test.latencyMs} ms.` : test.error ?? "The provider didn’t respond."}
+            {test.ok ? `Reached ${p.name} in ${test.latencyMs} ms.` : friendlyTestError(p.name, test.error)}
           </m.p>
         ) : null}
       </AnimatePresence>

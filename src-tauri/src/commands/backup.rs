@@ -4,6 +4,7 @@
 use emp_crypto::{ExposeSecret, KdfParams, SecretString};
 use emp_store::backup::restore::{RestoreCredentials, restore_backup};
 use emp_store::backup::snapshot::SnapshotInfo;
+use emp_store::backup::vaults::{RESTORED_PREFIX, VaultDirInfo};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State, Webview};
 use tauri_plugin_dialog::DialogExt;
@@ -13,7 +14,7 @@ use super::vault::JobOnlyReq;
 use super::{Empty, job_sink};
 use crate::error::{ApiError, ApiResult, ErrorCode};
 use crate::events::MAIN_WINDOW;
-use crate::grants::{GrantMode, GrantPurpose};
+use crate::grants::{self, FileGrant, GrantMode, GrantPurpose};
 use crate::jobs::JobRef;
 use crate::state::{AppState, blocking};
 use crate::validate;
@@ -31,8 +32,12 @@ pub struct BackupCreateReq {
     on_event: tauri::ipc::JavaScriptChannelId,
 }
 
+/// Backup passwords (a backup file's, automatic backups') follow the workspace password rule.
+pub const BACKUP_PASSWORD_MIN_CHARS: usize = 10;
+
 /// `backup_create({ grantId, password?, onEvent })` (job) ⇒ `{ bytes }`: a `.empbackup` at a save grant
-/// (`file_save_grant({ purpose: 'backup' })`). Unencrypted vaults require a backup password.
+/// (`file_save_grant({ purpose: 'backup' })`). Unencrypted vaults require a backup password (at least 10
+/// characters, like the workspace password and the automatic backups' password).
 #[tauri::command]
 pub async fn backup_create(
     webview: Webview,
@@ -43,6 +48,12 @@ pub async fn backup_create(
     let password = req.password.filter(|p| !p.expose_secret().is_empty());
     if let Some(p) = &password {
         validate::password("password", p.expose_secret())?;
+        if p.expose_secret().chars().count() < BACKUP_PASSWORD_MIN_CHARS {
+            return Err(ApiError::invalid(
+                "password",
+                "Backup passwords need at least 10 characters",
+            ));
+        }
     }
     let store = state.session()?;
     if password.is_none() && !store.is_encrypted()? {
@@ -87,7 +98,22 @@ pub struct RestoredDto {
 /// Directory name for a restored vault: never the name of an existing vault (restore never overwrites, §9.21).
 #[must_use]
 pub fn restored_dir_name(now_ms: i64) -> String {
-    format!("restored-{now_ms}")
+    format!("{RESTORED_PREFIX}{now_ms}")
+}
+
+/// Restarts the app once the current command's result has reached the UI, closing the open vault cleanly first.
+/// `<data>/current-vault` decides which vault the new process opens.
+fn restart_soon(app: &AppHandle) {
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(super::app::RESTART_DELAY).await;
+        let st = handle.state::<AppState>();
+        if let Some(store) = st.store_opt() {
+            st.persist_net_log(&store);
+            let _ = store.close();
+        }
+        handle.restart();
+    });
 }
 
 /// `backup_restore({ grantId, password?, recoveryWords?, onEvent })` (job) ⇒ `{ vaultId, pages }`.
@@ -123,9 +149,12 @@ pub async fn backup_restore(
             "Enter the password or recovery key for this backup",
         ));
     }
+    // Peek, don't redeem: a mistyped password must not force the person to choose the file again. The grant is
+    // redeemed once the restore succeeds.
     let source = state
         .grants
-        .take(&req.grant_id, GrantPurpose::Restore, GrantMode::Read)?;
+        .peek(&req.grant_id, GrantPurpose::Restore, GrantMode::Read)?;
+    let grant_id = req.grant_id.clone();
     let sink = job_sink(&webview, &req.on_event);
     let app = webview.app_handle().clone();
     let now = chrono::Utc::now().timestamp_millis();
@@ -151,24 +180,115 @@ pub async fn backup_restore(
                 ctx,
             )?;
             drop(creds);
+            let _ = state
+                .grants
+                .take(&grant_id, GrantPurpose::Restore, GrantMode::Read);
             state.set_current_vault(&name)?;
             tracing::info!(pages = restored.pages, "backup restored into a new vault");
-            // Restart into the restored vault once the result has reached the UI.
-            let handle = app.clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(super::app::RESTART_DELAY).await;
-                let st = handle.state::<AppState>();
-                if let Some(store) = st.store_opt() {
-                    st.persist_net_log(&store);
-                    let _ = store.close();
-                }
-                handle.restart();
-            });
+            // Restart into the restored vault once the result has reached the UI. The vault that was open stays on
+            // disk: `backup_vaults` lists it and `backup_vault_open` switches back.
+            restart_soon(&app);
             Ok(RestoredDto {
                 vault_id: restored.vault_id,
                 pages: restored.pages,
             })
         }))
+}
+
+/// `backup_vaults` entry: a vault directory on this computer (`VaultDirInfo`) and whether it is the open one.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultDirDto {
+    #[serde(flatten)]
+    info: VaultDirInfo,
+    /// The vault open now.
+    current: bool,
+}
+
+/// The vault directory names under `<data>/vaults/` that hold a vault.
+fn vault_dir_names(state: &AppState) -> ApiResult<Vec<String>> {
+    Ok(emp_store::Store::list_vaults(&state.paths.data_dir)?
+        .into_iter()
+        .filter(|n| crate::state::is_vault_dir_name(n))
+        .collect())
+}
+
+/// `backup_vaults({}) → VaultDirInfo[]`: every workspace (vault directory) on this computer, the open one first,
+/// then by last change. Restoring a backup adds one and switches to it; this is how Settings offers the way back.
+/// Reads only plaintext metadata (no names, no keys). Needs an unlocked vault.
+#[tauri::command]
+pub async fn backup_vaults(app: AppHandle, req: Empty) -> ApiResult<Vec<VaultDirDto>> {
+    let _ = req;
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let store = state.session()?;
+        let current = store
+            .paths()
+            .root()
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_owned);
+        let mut out: Vec<VaultDirDto> = vault_dir_names(&state)?
+            .into_iter()
+            .filter_map(|name| {
+                let info =
+                    emp_store::backup::vaults::describe(&state.paths.vaults_dir().join(&name));
+                match info {
+                    Ok(info) => Some(VaultDirDto {
+                        current: current.as_deref() == Some(name.as_str()),
+                        info,
+                    }),
+                    Err(e) => {
+                        tracing::warn!(code = e.code(), "skipping an unreadable vault directory");
+                        None
+                    }
+                }
+            })
+            .collect();
+        out.sort_by_key(|v| {
+            (
+                !v.current,
+                std::cmp::Reverse(v.info.modified_at.unwrap_or(0)),
+            )
+        });
+        Ok(out)
+    })
+    .await
+}
+
+/// `backup_vault_open` request.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VaultOpenReq {
+    dir: String,
+}
+
+/// `backup_vault_open({ dir })`: makes another vault on this computer (from `backup_vaults`) the one to open and
+/// restarts into it. The open vault is closed, not changed; an encrypted one asks for its password after the
+/// restart. Needs an unlocked vault.
+#[tauri::command]
+pub async fn backup_vault_open(app: AppHandle, req: VaultOpenReq) -> ApiResult<()> {
+    validate::non_empty("dir", &req.dir, 80)?;
+    if !crate::state::is_vault_dir_name(&req.dir) {
+        return Err(ApiError::invalid("dir", "Unknown workspace"));
+    }
+    let handle = app.clone();
+    blocking(move || {
+        let state = handle.state::<AppState>();
+        let store = state.session()?;
+        if store.paths().root().file_name().and_then(|n| n.to_str()) == Some(req.dir.as_str()) {
+            return Err(ApiError::invalid("dir", "This workspace is already open"));
+        }
+        if !vault_dir_names(&state)?.contains(&req.dir) {
+            return Err(ApiError::invalid("dir", "Unknown workspace"));
+        }
+        state.set_current_vault(&req.dir)?;
+        tracing::info!("switching to another vault on this computer");
+        Ok(())
+    })
+    .await?;
+    restart_soon(&app);
+    Ok(())
 }
 
 /// `snapshot_list({}) → { id, at, bytes, schemaVersion, location }[]`.
@@ -237,7 +357,7 @@ pub struct SnapshotStatus {
     backup_password_set: bool,
     /// Automatic snapshots will run: enabled, and encrypted or with a backup password.
     automatic: bool,
-    /// Where new snapshots are written (absolute path, for display and "Show folder").
+    /// The chosen snapshot folder, or the data folder's `snapshots/` (absolute path, for display).
     folder_path: String,
     /// New snapshots go to a folder the user chose (`false`: the Ultranote data folder).
     custom_folder: bool,
@@ -255,7 +375,11 @@ fn snapshot_status_of(store: &emp_store::Store) -> ApiResult<SnapshotStatus> {
         encrypted,
         backup_password_set,
         automatic: enabled && (encrypted || backup_password_set),
-        folder_path: target.to_string_lossy().into_owned(),
+        folder_path: chosen
+            .as_deref()
+            .unwrap_or(target.as_path())
+            .to_string_lossy()
+            .into_owned(),
         custom_folder: chosen.is_some(),
         folder_unavailable: chosen.is_some() && !in_folder,
     })
@@ -321,6 +445,16 @@ pub async fn snapshot_choose_folder(
             .dialog()
             .file()
             .set_title("Choose a folder for automatic backups");
+        // Start in the current choice's parent, else the home folder (GTK would otherwise open "Recent", where a
+        // folder can't be picked by typing its path).
+        let current = handle
+            .state::<AppState>()
+            .session()?
+            .snapshot_folder()?
+            .and_then(|d| d.parent().map(std::path::Path::to_path_buf));
+        if let Some(start) = current.or_else(|| handle.path().home_dir().ok()) {
+            b = b.set_directory(start);
+        }
         if let Some(w) = handle.get_webview_window(MAIN_WINDOW) {
             b = b.set_parent(&w);
         }
@@ -367,6 +501,29 @@ pub async fn snapshot_reveal(app: AppHandle, req: Empty) -> ApiResult<()> {
     app.opener()
         .open_path(dir.to_string_lossy(), None::<&str>)
         .map_err(|_| ApiError::new(ErrorCode::Io, "Could not open the backups folder"))
+}
+
+/// `snapshot_grant` request.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SnapshotGrantReq {
+    id: String,
+}
+
+/// `snapshot_grant({ id }) → FileGrant`: a restore grant for a snapshot in the list, so it can be restored from
+/// Settings without browsing the data folder (pass it to `backup_restore`).
+#[tauri::command]
+pub async fn snapshot_grant(app: AppHandle, req: SnapshotGrantReq) -> ApiResult<FileGrant> {
+    validate::non_empty("id", &req.id, 64)?;
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let path = state.session()?.snapshot_path(&req.id)?;
+        let path = grants::canonicalize_for(&path, GrantMode::Read)?;
+        state
+            .grants
+            .issue(path, GrantPurpose::Restore, GrantMode::Read)
+    })
+    .await
 }
 
 /// `snapshot_verify` request.

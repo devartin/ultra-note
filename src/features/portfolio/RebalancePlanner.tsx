@@ -21,7 +21,7 @@ import { Sensitive } from "@/ui/Sensitive";
 import { Skeleton } from "@/ui/Skeleton";
 import { Select } from "@/ui/Select";
 import { Switch } from "@/ui/Switch";
-import { assignColors, fmtPp, fmtQty, num, fmtWhole } from "../finance/shared/format";
+import { assignColors, fmtPp, fmtQty, num, fmtWhole, plural } from "../finance/shared/format";
 import { Quiet, Section } from "../finance/shared/ui";
 import { ticker } from "../markets/data";
 import { CLASS_ORDER, usePortfolioBook } from "./data";
@@ -60,6 +60,10 @@ export default function RebalancePlanner({ instanceId, summary: s }: { instanceI
     const colors = assignColors(list.map((x) => x.assetClass));
     return list.map((a) => ({ ...a, after: plan?.after.find((x) => x.assetClass === a.assetClass)?.pct ?? a.current, color: seriesColor(t, colors.get(a.assetClass) ?? 0) }));
   }, [s, plan, t]);
+  const outside = plan?.stillOutside ?? [];
+  const planNotes = plan?.notes ?? [];
+  // New cash the plan could not place (nothing held to buy in an underweight class, the minimum trade, whole shares).
+  const cashLeft = plan && num(cash ?? "0") > 0 ? Math.max(0, num(plan.cashLeft ?? "0")) : 0;
   const buys = plan?.trades.filter((x) => x.side === "buy").reduce((a, x) => a + num(x.amount), 0) ?? 0;
   const sells = plan?.trades.filter((x) => x.side === "sell").reduce((a, x) => a + num(x.amount), 0) ?? 0;
   const copy = async () => {
@@ -88,7 +92,7 @@ export default function RebalancePlanner({ instanceId, summary: s }: { instanceI
             <Switch checked={fractional} onCheckedChange={setFractional} label="Fractional shares" description="Off rounds to whole shares (crypto stays fractional)." />
           </div>
         </Section>
-        <Section className="fh-span-8" title="Before and after" subtitle={plan ? `${plan.trades.length} trades · buys ${fmtWhole(buys)} · sells ${fmtWhole(sells)}` : null}>
+        <Section className="fh-span-8" title="Before and after" subtitle={plan ? `${plural(plan.trades.length, "trade")} · buys ${fmtWhole(buys)} · sells ${fmtWhole(sells)}` : null}>
           <div className="pf-ba">
             {classes.map((c) => (
               <div key={c.assetClass} className="pf-ba-row">
@@ -152,7 +156,11 @@ export default function RebalancePlanner({ instanceId, summary: s }: { instanceI
             <Skeleton height={160} />
           </div>
         ) : plan.trades.length === 0 ? (
-          <Quiet icon={Scale} title="Nothing to trade" body="Within bands with these settings. Add new cash or allow taxable sales to see more options." />
+          outside.length ? (
+            <Quiet icon={Scale} title="Nothing to trade with these settings" body={`${outside.join(", ")} ${outside.length === 1 ? "is" : "are"} outside ${outside.length === 1 ? "its band" : "their bands"}. ${planNotes.length ? `${planNotes.join(". ")}. ` : ""}${taxable ? "Add new cash to move closer." : "Add new cash, or allow sales in taxable accounts."}`} />
+          ) : (
+            <Quiet icon={Scale} title="Nothing to trade" body="Every class is within its band. Add new cash to see where it would go." />
+          )
         ) : (
           <table className="fh-table">
             <thead>
@@ -198,6 +206,14 @@ export default function RebalancePlanner({ instanceId, summary: s }: { instanceI
           </table>
         )}
       </Section>
+      {cashLeft >= 1 ? (
+        <div className="fh-alert" data-tone="warning">
+          <Info size={16} />
+          <span className="text-body-sm">
+            <Sensitive>{fmtWhole(cashLeft)}</Sensitive> of the new cash stays uninvested. {planNotes.length ? `${planNotes.join(". ")}.` : "Lower the smallest trade or allow fractional shares to place more of it."}
+          </span>
+        </div>
+      ) : null}
       <div className="fh-alert" data-tone="info">
         <Info size={16} />
         <span className="text-body-sm">Prices move between planning and trading; amounts are approximate. Selling in a taxable account can create a tax bill; the estimate uses your FIFO lots.</span>

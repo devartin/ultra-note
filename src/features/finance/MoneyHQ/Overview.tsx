@@ -323,10 +323,11 @@ function SideMetrics() {
         label="Emergency fund"
         value={
           <Figure id="efMonths" inputs={[...(ov.efBalance ? [{ label: "Fund balance", value: fmtWhole(ov.efBalance.amount, { currency: ov.efBalance.currency }) }] : []), ...(ov.essentialMonthly ? [{ label: "Essentials a month", value: fmtWhole(ov.essentialMonthly.amount, { currency: ov.essentialMonthly.currency }) }] : [])]} action={{ label: "Open goals", onSelect: () => go("goals") }}>
-            {`${ov.efMonths.toFixed(1)} months`}
+            {num(ov.essentialMonthly?.amount) > 0 ? `${ov.efMonths.toFixed(1)} months` : "—"}
           </Figure>
         }
-        sub={ov.efMonths >= 6 ? "of essentials · goal reached" : "of essentials · goal 6 months"}
+        // Months need a monthly figure: with no spending in categories marked essential, say so instead of "0.0".
+        sub={num(ov.essentialMonthly?.amount) > 0 ? (ov.efMonths >= 6 ? "of essentials · goal reached" : "of essentials · goal 6 months") : `${fmtWhole(ov.efBalance?.amount ?? 0, { currency: ov.efBalance?.currency })} saved · mark essential categories to count months`}
       />
       <MetricCard
         label={dfLabel}

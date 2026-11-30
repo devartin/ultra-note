@@ -857,9 +857,19 @@ pub fn convert(md: &str, opts: MdOptions, r: &mut dyn Resolve) -> Result<MdResul
         .map(parse_front_matter)
         .unwrap_or_default();
     let mut blocks = b.frames.pop().map(|f| f.children).unwrap_or_default();
-    if opts.front_matter_callout && !front_matter.is_empty() {
+    // The page's own metadata (an Ultranote / Obsidian export's title, id and dates) is not shown again.
+    let shown: Vec<&(String, String)> = front_matter
+        .iter()
+        .filter(|(k, _)| {
+            !matches!(
+                k.to_ascii_lowercase().as_str(),
+                "title" | "id" | "emp_id" | "created" | "updated" | "aliases"
+            )
+        })
+        .collect();
+    if opts.front_matter_callout && !shown.is_empty() {
         let mut inl = Vec::new();
-        for (i, (k, v)) in front_matter.iter().enumerate() {
+        for (i, (k, v)) in shown.iter().enumerate() {
             if i > 0 {
                 inl.push(TipTapNode::new("hardBreak"));
             }

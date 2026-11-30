@@ -6,6 +6,10 @@
  * tile, the sheet closes and the build stage (BuildStage.tsx) builds the workspace in front of the user from the real
  * install job, then hands off to the new app page. "Undo {App} setup" is offered for 10 minutes once it lands.
  * Tune-up mode re-runs the same steps with stored answers, previews the PlanDiff and applies it in the sheet.
+ *
+ * Answers the frontend acts on after Create: Money's "Hide amounts" turns on Settings → Privacy "Hide numbers on
+ * launch" (and hides them now); Spreadsheet Studio's "Import a file" lands on the hub with the import dialog open
+ * (any other choice is made by the backend as an ordinary spreadsheet next to the hub).
  */
 import { ArrowLeft, Check } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
@@ -14,8 +18,10 @@ import { api, errorMessage } from "@/backend";
 import type { GenerationPlan, LifeAppManifest, PlanDiff, Step } from "@/backend/types";
 import { navigate } from "@/app/router";
 import { cn } from "@/lib/cn";
+import { usePrivacy } from "@/stores/privacy";
 import { useSettings } from "@/stores/settings";
 import { notify } from "@/stores/toasts";
+import { useUi } from "@/stores/ui";
 import { useUndo } from "@/stores/undo";
 import { useVault } from "@/stores/vault";
 import { useWorkspace } from "@/stores/workspace";
@@ -178,7 +184,9 @@ export function WizardSheet() {
   const today = useMemo(() => new Date().toISOString().slice(0, 10), []);
   const steps = useMemo(() => {
     if (!manifest) return [] as Step[];
-    const list = visibleSteps(manifest, answers, tuneup ? "guided" : mode, today);
+    let list = visibleSteps(manifest, answers, tuneup ? "guided" : mode, today);
+    // Studio's first spreadsheet is picked once, at setup; afterwards the hub's template cards make more.
+    if (tuneup && manifest.id === "spreadsheet-studio") list = list.filter((s) => s.id !== "intent");
     return manifest.sensitivity === "high" && !encrypted && !tuneup ? [ENCRYPT, ...list] : list;
   }, [manifest, answers, mode, tuneup, encrypted, today]);
   const step = steps[Math.min(index, steps.length - 1)];
@@ -258,6 +266,15 @@ export function WizardSheet() {
         const res = await job.result;
         setResult(res);
         void api.kv.set({ ns: "ui.lifeapps", key: `answers:${res.instanceId}`, value: resolved }).catch(() => undefined);
+        // Money → Privacy: "Hide amounts on launch" is the app-wide setting of the same name.
+        const privacy = resolved.privacy as { hideAmounts?: unknown } | undefined;
+        if (manifest.id === "money-hq" && privacy?.hideAmounts === true) {
+          await useSettings
+            .getState()
+            .setVault({ hideNumbersOnLaunch: true })
+            .then(() => usePrivacy.getState().setHidden(true))
+            .catch((e) => notify.fromError(e, "Couldn’t turn on Hide amounts"));
+        }
         // Undo for 10 minutes (§13.4): inverse is lifeapp_uninstall {keepContent:false}. The toast follows the landing.
         const title = appTitle;
         const cmd = {
@@ -300,6 +317,8 @@ export function WizardSheet() {
     const toast = notifyRef.current;
     notifyRef.current = null;
     if (toast) window.setTimeout(toast, 700);
+    // Studio → "Import a file": the file is picked now, in the same import dialog the hub's Import button opens.
+    if (manifest.id === "spreadsheet-studio" && resolved.intent === "import") window.setTimeout(() => useUi.getState().setImportOpen(true), 900);
   };
 
   const openApp = () => {
@@ -491,7 +510,7 @@ export function WizardSheet() {
               </AnimatePresence>
             </div>
             <aside className="la-wiz-side" aria-label="Preview">
-              {tuneup && diff ? <DiffPreview diff={diff} /> : null}
+              {tuneup && diff ? <DiffPreview diff={diff} note={manifest.id === "spreadsheet-studio" ? "These answers shape the spreadsheets you make from now on; existing ones keep their sheets." : undefined} /> : null}
               <PlanPreview manifest={manifest} plan={plan} answers={resolved} disabled={disabled} onToggle={(key, on) => setDisabled((d) => (on ? d.filter((k) => k !== key) : [...d, key]))} currency={currency} />
             </aside>
           </m.div>
@@ -537,7 +556,7 @@ function WhyChip({ text, source }: { text: string; source?: string }) {
   );
 }
 
-function DiffPreview({ diff }: { diff: PlanDiff }) {
+function DiffPreview({ diff, note }: { diff: PlanDiff; note?: string }) {
   const conflicts = diff.update.filter((u) => u.conflict);
   return (
     <div className="la-diff panel" data-flat="">
@@ -555,7 +574,7 @@ function DiffPreview({ diff }: { diff: PlanDiff }) {
             <span className="truncate">{u.key.replace(/_db$/, "").replace(/_/g, " ")}</span>
           </li>
         ))}
-        {!diff.add.length && !diff.update.length ? <li className="text-tertiary">No changes yet. Change an answer to see what changes.</li> : null}
+        {!diff.add.length && !diff.update.length ? <li className="text-tertiary">{note ?? "No changes yet. Change an answer to see what changes."}</li> : null}
       </ul>
       {conflicts.length ? <p className="mt-2 text-caption text-warning-text">You edited {conflicts.length === 1 ? "this item" : "these items"}; applying keeps your edits and adds what’s new.</p> : null}
     </div>

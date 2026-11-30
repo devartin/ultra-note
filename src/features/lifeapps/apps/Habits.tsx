@@ -19,13 +19,13 @@ import { notify } from "@/stores/toasts";
 import { Button } from "@/ui/Button";
 import { Checkbox } from "@/ui/Checkbox";
 import { Card } from "@/ui/Card";
-import { EmptyState } from "@/ui/EmptyState";
 import { NumberField } from "@/ui/NumberField";
 import { Segmented } from "@/ui/Segmented";
 import { Popover, PopoverAnchor, PopoverContent } from "@/ui/Popover";
 import { Skeleton } from "@/ui/Skeleton";
 import { Tooltip } from "@/ui/Tooltip";
 import { AppHeader } from "../AppHeader";
+import { MissingData } from "../MissingData";
 import { localDay, optionFor, write } from "../cells";
 import { useAppDatabases, useStableNow, type AppDb } from "../data";
 import { addDays, heatCells, isExpected, streakStats, type GraceMode, type HabitLogEntry, type StreakStats } from "../engine/habitMath";
@@ -209,7 +209,7 @@ export default function Habits({ instance, tab: tabProp }: { instance: LifeAppIn
       />
       <div className="la-hub-body">
         {dbs && (!habitsDb || !logDb) ? (
-          <EmptyState icon={ListChecks} title="Habit databases not found" body="They may have been deleted. Tune up Habits to recreate them." />
+          <MissingData instance={instance} icon={ListChecks} title="Your habits are missing" body="The habit list or its log was deleted or moved to the Trash. Bring it back restores them from the Trash, or makes new, empty ones." />
         ) : tab === "checkin" ? (
           <div className="lo-grid">
             <div className="flex min-w-0 flex-col gap-5">

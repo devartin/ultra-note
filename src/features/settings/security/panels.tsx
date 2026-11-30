@@ -31,7 +31,7 @@ const EVENTS: Record<string, { label: string; icon: LucideIcon; tone?: "warn" | 
   enc_off: { label: "Encryption turned off", icon: ShieldOff, tone: "bad" },
   export_plain: { label: "Unencrypted export", icon: Download, tone: "warn" },
   backup_create: { label: "Backup file created", icon: Archive },
-  backup_restore: { label: "Backup restored into a new vault", icon: ArchiveRestore },
+  backup_restore: { label: "Backup restored into a new workspace", icon: ArchiveRestore },
   integrity_fail: { label: "Integrity check failed", icon: FileWarning, tone: "bad" },
   reseal: { label: "Manifest re-sealed", icon: Stamp },
   secret_reveal: { label: "Secret revealed", icon: Eye, tone: "warn" },
@@ -131,7 +131,7 @@ export function SecurityLog() {
 // ───────────────────────────────────────────────────────────────────────────── §9.20 disclosure
 
 const VISIBLE = [
-  "That a vault exists, its id, creation day and key-derivation settings",
+  "That a workspace exists, its id, creation day and password-protection settings",
   "How many workspaces, pages, rows and attachments there are",
   "The shape of the page tree and each page’s kind",
   "Created, updated and deleted times, and revisions",

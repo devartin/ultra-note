@@ -190,6 +190,26 @@ pub struct InstancePayload {
     /// Vault-open upgrade level applied ([`crate::lifeapps::upkeep::UPGRADE_LEVEL`]; 0 = installed before 1.0).
     #[serde(default)]
     pub upgraded: u32,
+    /// Tasks: completed recurring task id → the next occurrence the upkeep created for it, so reopening the
+    /// completed one takes the next one back ([`crate::lifeapps::upkeep`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub respawns: BTreeMap<String, Respawn>,
+    /// Spreadsheet Studio: ordinary spreadsheets made from its templates (newest last), read by its lint metrics
+    /// and its "Fill in the inputs" checklist item.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workbooks: Vec<String>,
+}
+
+/// The next occurrence created when a recurring task was completed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Respawn {
+    /// The new task's row id.
+    pub next: String,
+    /// The repeat rule the completed task handed over (a `RecurrenceValue`).
+    pub rule: Value,
+    /// When (ms).
+    pub at: i64,
 }
 
 fn quick() -> Mode {
@@ -750,7 +770,49 @@ fn record_ids(b: &Build) -> Vec<(String, String)> {
     v
 }
 
-fn diff(tx: &Connection, codec: &Codec, inst: &InstancePayload, b: &Build) -> Result<Diff> {
+/// Spreadsheets made from Spreadsheet Studio templates that its metrics read (the newest).
+const STUDIO_METRIC_WORKBOOKS: usize = 8;
+
+/// Whether `intent` names a Spreadsheet Studio spreadsheet template (`wb_<intent>`; "import" is not one).
+pub(crate) fn studio_template(m: &LifeAppManifest, intent: &str) -> bool {
+    intent != "import"
+        && m.step("intent")
+            .and_then(|st| st.options.as_ref())
+            .is_some_and(|o| o.iter().any(|o| o.value == intent))
+        && m.template(&format!("wb_{intent}")).is_some()
+}
+
+/// Generated databases the app cannot work without (non-optional database templates) that are in the Trash or
+/// gone. A tune-up brings them back: trashed ones are restored with their rows, purged ones are created again.
+fn missing_core_dbs(
+    tx: &Connection,
+    m: &LifeAppManifest,
+    b: &Build,
+) -> Result<Vec<(String, String, bool)>> {
+    let mut out = Vec::new();
+    for d in &b.dbs {
+        let core = m
+            .template(&d.key)
+            .is_some_and(|t| t.kind == TemplateKind::Database && !t.optional);
+        if !core {
+            continue;
+        }
+        match load_page(tx, &d.id)? {
+            None => out.push((d.key.clone(), d.id.clone(), false)),
+            Some(r) if r.deleted_at.is_some() => out.push((d.key.clone(), d.id.clone(), true)),
+            Some(_) => {}
+        }
+    }
+    Ok(out)
+}
+
+fn diff(
+    tx: &Connection,
+    codec: &Codec,
+    m: &LifeAppManifest,
+    inst: &InstancePayload,
+    b: &Build,
+) -> Result<Diff> {
     let new_fp = b.fingerprints();
     let mut out = Diff {
         add: Vec::new(),
@@ -758,10 +820,22 @@ fn diff(tx: &Connection, codec: &Codec, inst: &InstancePayload, b: &Build) -> Re
         keep: Vec::new(),
         touched: inst.touched.clone(),
     };
+    let missing = missing_core_dbs(tx, m, b)?;
+    // Rows of a core database that is created again come back with it.
+    let recreated: BTreeSet<&str> = missing
+        .iter()
+        .filter(|(_, _, trashed)| !trashed)
+        .map(|(k, _, _)| k.as_str())
+        .collect();
     for (key, id) in record_ids(b) {
         let Some(disk) = disk_fingerprint(tx, codec, b, &id)? else {
-            // Never generated, or deleted by the user: deleted records are only re-created when they are new.
-            if !inst.fingerprints.contains_key(&id) {
+            // Never generated, or deleted by the user: deleted records are only re-created when they are new, or
+            // when they are a database the app needs (and then its generated rows too).
+            let core = missing.iter().any(|(_, mid, _)| *mid == id)
+                || key
+                    .split_once(".row:")
+                    .is_some_and(|(db, _)| recreated.contains(db));
+            if !inst.fingerprints.contains_key(&id) || core {
                 out.add.push(key);
             }
             continue;
@@ -980,6 +1054,8 @@ impl Store {
             sample_rows,
             pack_id,
             upgraded: crate::lifeapps::upkeep::UPGRADE_LEVEL,
+            respawns: BTreeMap::new(),
+            workbooks: Vec::new(),
         };
         let now = self.now();
         let ws = req.workspace_id.clone();
@@ -1039,6 +1115,15 @@ impl Store {
                 removed: Vec::new(),
             });
         }
+        let mut created = created;
+        // Spreadsheet Studio: the spreadsheet picked in the wizard is an ordinary spreadsheet next to the hub, made
+        // exactly as a template card on the hub makes one (it lists under Spreadsheets, not inside the app).
+        if m.id == "spreadsheet-studio"
+            && let Some(intent) = req.answers.get("intent").and_then(Value::as_str)
+            && studio_template(m, intent)
+        {
+            created.push(self.lifeapp_add_workbook(&instance_id, intent)?.id);
+        }
         progress.progress(3, 3, "Done");
         Ok(InstallResult {
             instance_id,
@@ -1065,9 +1150,12 @@ impl Store {
         }
     }
 
-    /// `lifeapp_instances`.
+    /// `lifeapp_instances`. The first call of an unlocked session (`workspace_open` makes it while the app opens the
+    /// vault) runs the vault-open upgrade of older installs first ([`Store::lifeapp_upgrade_all`]), so roles and
+    /// option keys are in place before anything reads the app databases.
     pub fn lifeapp_instances(&self, workspace_id: &str) -> Result<Vec<LifeAppInstance>> {
         let s = self.session()?;
+        self.lifeapp_ensure_upgraded();
         let rows = self.read(|c| list_instances(c, &s.codec, Some(workspace_id)))?;
         Ok(rows
             .into_iter()
@@ -1157,8 +1245,8 @@ impl Store {
         if inst.payload.detached {
             return Err(StoreError::invalid("this app was detached"));
         }
-        let (sel, b, _, _) = self.rebuild(&inst, answers)?;
-        let d = self.read(|c| diff(c, &s.codec, &inst.payload, &b))?;
+        let (sel, b, m, _) = self.rebuild(&inst, answers)?;
+        let d = self.read(|c| diff(c, &s.codec, m, &inst.payload, &b))?;
         let add: Vec<PlanItem> = sel
             .items
             .iter()
@@ -1209,8 +1297,23 @@ impl Store {
         if inst.payload.detached {
             return Err(StoreError::invalid("this app was detached"));
         }
-        let (_, b, _, _) = self.rebuild(&inst, answers)?;
+        let (_, b, m, _) = self.rebuild(&inst, answers)?;
         progress.progress(0, 2, "Comparing");
+        // Core databases in the Trash are restored first (with their rows); the diff then sees them as live.
+        let trashed: Vec<String> = self
+            .read(|c| missing_core_dbs(c, m, &b))?
+            .into_iter()
+            .filter(|(_, _, trashed)| *trashed)
+            .map(|(_, id, _)| id)
+            .collect();
+        let restored = if trashed.is_empty() {
+            Vec::new()
+        } else {
+            self.page_restore(&trashed)?
+                .into_iter()
+                .map(|meta| meta.id)
+                .collect()
+        };
         let now = self.now();
         let accept: BTreeSet<String> = accept_conflicts.iter().cloned().collect();
         let answers = answers.clone();
@@ -1218,8 +1321,8 @@ impl Store {
         let b2 = b.clone();
         let (changed, metas, wb_changed) = self.write(move |tx| {
             let codec = &sess.codec;
-            let d = diff(tx, codec, &inst.payload, &b2)?;
-            let mut changed = Vec::new();
+            let d = diff(tx, codec, m, &inst.payload, &b2)?;
+            let mut changed = restored;
             let mut wb_changed = false;
             let mut fps = inst.payload.fingerprints.clone();
             let new_fp = b2.fingerprints();
@@ -1627,15 +1730,49 @@ impl Store {
             0
         };
         signature.push_str(&format!("|sheets:{workbook_count}"));
-        let mut lint = BTreeMap::new();
-        for t in m
+        // Spreadsheet Studio's spreadsheets: generated ones (installs before 1.0) and the ones made from its
+        // templates (the newest few, to bound the work).
+        let mut studio: Vec<String> = m
             .templates
             .iter()
             .filter(|t| t.kind == TemplateKind::Workbook)
-        {
-            if let Some(id) = key_map.get(&t.key)
-                && let Ok(items) = self.sheet_lint(id)
-            {
+            .filter_map(|t| key_map.get(&t.key).cloned())
+            .collect();
+        studio.extend(
+            inst.payload
+                .workbooks
+                .iter()
+                .rev()
+                .take(STUDIO_METRIC_WORKBOOKS)
+                .cloned(),
+        );
+        let (studio, inputs_filled) = self.read(|c| {
+            let mut live = Vec::new();
+            let mut filled = 0u32;
+            for id in &studio {
+                if !load_page(c, id)?.is_some_and(|r| r.deleted_at.is_none() && r.kind == "sheet") {
+                    continue;
+                }
+                // The first tab holds the inputs; a band rewritten after the build means someone typed there.
+                let rev: Option<i64> = c
+                    .query_row(
+                        "SELECT MAX(b.rev) FROM sheet_bands b WHERE b.sheet_id = (SELECT s.id FROM sheets s WHERE s.workbook_id = ?1 ORDER BY s.sort_key, s.id LIMIT 1)",
+                        [id],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+                if rev.is_some_and(|r| r > 1) {
+                    filled += 1;
+                }
+                live.push(id.clone());
+            }
+            Ok((live, filled))
+        })?;
+        signature.push_str(&format!("|inputs:{inputs_filled}"));
+        let mut lint = BTreeMap::new();
+        for id in &studio {
+            if let Ok(items) = self.sheet_lint(id) {
                 for i in items {
                     *lint.entry(i.rule).or_insert(0u32) += 1;
                 }
@@ -1656,6 +1793,7 @@ impl Store {
                 others,
                 lint,
                 workbook_count,
+                inputs_filled,
             },
             signature,
         ))

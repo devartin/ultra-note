@@ -1039,6 +1039,32 @@ export const handlers: MockHandlers = {
     }
   },
 
+  sheet_selection_stats: (req, ctx) => {
+    if (!req.rects.length || req.rects.length > 64) throw new BackendError('INVALID', 'Invalid number of ranges', { field: 'rects' });
+    const { calc } = requireSheet(ctx, req.sheetId);
+    let sum = 0;
+    let count = 0;
+    let countA = 0;
+    let min: number | null = null;
+    let max: number | null = null;
+    req.rects.forEach((rect, i) => {
+      for (const cv of calc.cellsIn(req.sheetId, rect)) {
+        // A cell inside an earlier rectangle was counted there.
+        if (req.rects.slice(0, i).some((p) => cv.r >= p.r0 && cv.r <= p.r1 && cv.c >= p.c0 && cv.c <= p.c1)) continue;
+        const v = cv.value;
+        if (v === null || v === '') continue;
+        countA++;
+        if (typeof v === 'number' && Number.isFinite(v)) {
+          count++;
+          sum += v;
+          min = min === null ? v : Math.min(min, v);
+          max = max === null ? v : Math.max(max, v);
+        }
+      }
+    });
+    return { sum, count, countA, average: count ? sum / count : null, min, max };
+  },
+
   sheet_functions: () => functionDocs(),
 
   sheet_lint: (req, ctx) => lint(ctx, req.workbookId),

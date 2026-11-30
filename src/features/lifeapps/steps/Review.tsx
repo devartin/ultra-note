@@ -38,10 +38,10 @@ export function summarize(step: Step, value: unknown, currency: string): string 
     case "file_import":
       return isObj(value) ? label(String(value.source ?? "blank")) : "—";
     case "jurisdiction":
-      return isObj(value) ? `${value.country ?? ""}${value.region ? ` · ${value.region}` : ""} · ${value.year ?? ""}` : "—";
+      return isObj(value) ? `${value.country ? label(String(value.country)) : ""}${value.year ? ` · ${value.year}` : ""}` : "—";
     case "toggle":
       if (typeof value === "boolean") return value ? "On" : "Off";
-      return isObj(value) ? Object.entries(value).filter(([, v]) => v === true).map(([k]) => humanValue(k)).join(", ") || "Off" : "—";
+      return isObj(value) ? Object.entries(value).filter(([, v]) => v === true).map(([k]) => (k === "hideAmounts" ? "Hide amounts on launch" : humanValue(k))).join(", ") || "Off" : "—";
     case "text":
       return typeof value === "string" ? value : "—";
     default:

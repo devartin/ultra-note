@@ -9,10 +9,21 @@
 //     second click makes a second one; `workbook_count` counts them.
 //   - Money, Investments and Taxes open their hubs; Markets shows prices or a clear "not available" message (never
 //     endless placeholders) and no demo tickers.
-//   - One instance per app (CONFLICT), apps inside a project (`parentId`), and the 1.0 names in the sidebar.
+//   - One instance per app (CONFLICT), apps inside a project (`parentId`, refused for a missing or trashed page), and
+//     the 1.0 names in the sidebar.
+//   - Tasks also: ticking Done in the database completes the task, reopening a completed repeating task takes its
+//     next occurrence back, "t … tomorrow" on Home makes a task due tomorrow, a tune-up adds an area, and a deleted
+//     task list comes back from the hub's "Bring it back" (tune-up). Studio: "Import a file" opens the import dialog
+//     and makes no spreadsheet; the spreadsheet picked at setup lists under Spreadsheets.
+//   - Everything is still there after a restart.
+//   - With E2E_OLD_HOME (an XDG data home written by Ultranote 0.3.0 with Tasks and Habits installed), the upgrade
+//     runs when the vault opens: roles and 1.0 names are in place before any app hub is opened.
 // Run: DISPLAY=:99 dbus-run-session -- node scripts/e2e/run.mjs apps-core
 //   E2E_PORT (default 4600; the native driver uses E2E_PORT+1) and ULTRANOTE_BIN override the defaults. A private D-Bus
 //   (dbus-run-session) keeps the single-instance lock of other running copies from swallowing this launch.
+import { cpSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { desktopSession, sleep } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
 import { waitBoot, onboardPlain, endSession } from '../lib/flows.mjs';
@@ -80,12 +91,21 @@ const APPS = [
 ];
 
 /** Opens the app's setup wizard, answers Quick mode with the defaults and creates the app. Returns its instance. */
-async function installViaWizard(s, u, app, failures) {
+async function installViaWizard(s, u, app, failures, choose) {
   await u.route(`#/lifeapps/${app.id}`);
   await u.waitText(`Set up ${app.name}`, 20000);
   let created = false;
+  let chose = !choose;
   for (let i = 0; i < 25 && !created; i++) {
     await sleep(450);
+    if (!chose) {
+      chose = await s.exec(
+        `const b=[...document.querySelectorAll('.la-wiz [role=radio]')].find(e=>e.textContent.includes(arguments[0]));if(!b)return false;b.click();return true`,
+        [choose],
+      );
+      if (!chose) continue;
+      await sleep(300);
+    }
     if (await clickExact(s, `Create ${app.name}`, '.la-wiz')) {
       created = true;
       break;
@@ -132,6 +152,19 @@ async function rowsOf(s, databaseId) {
 }
 
 const textOf = (v) => (v && v.t === 'text' ? v.v.map((x) => x.text).join('') : '');
+
+/** The text of the main content area (not the sidebar). */
+function mainText(s) {
+  return s.exec(`const m=document.querySelector('main');return m?m.innerText:''`);
+}
+
+/** Waits for a job started with `ipc` to finish by polling `done()`; the spec has no channel for job events. */
+async function settle(fn, ms, what, failures) {
+  return waitFor(fn, ms, what).catch((e) => {
+    failures.push(e.message);
+    return null;
+  });
+}
 const day = (d) => d.toISOString().slice(0, 10);
 const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
@@ -149,15 +182,27 @@ export default async function run({ shots }) {
     await u.shot('00-home');
 
     const inst = {};
+    const ws0 = (await call(s, 'workspace_list', {}))[0].id;
+    const sheetsBefore = (await call(s, 'workspace_open', { id: ws0 })).pages.filter((p) => p.kind === 'sheet').length;
     for (const app of APPS) {
       try {
-        inst[app.id] = await installViaWizard(s, u, app, failures);
+        // Studio is set up with "Import a file": the import dialog opens on its hub and no spreadsheet is made.
+        inst[app.id] = await installViaWizard(s, u, app, failures, app.id === 'spreadsheet-studio' ? 'Import a file' : undefined);
       } catch (e) {
         failures.push(`${app.name}: install failed: ${e.message}`);
         await u.shot(`install-${app.id}-failed`);
       }
       check(!(await u.crashed()), `${app.name}: the hub crashed after setup`);
-      check(!(await u.has('database not found')) && !(await u.has('databases not found')), `${app.name}: hub says a database is missing`);
+      const main = await mainText(s);
+      check(!/is missing|are missing|not found|Bring it back|Something went wrong/.test(main), `${app.name}: the hub says something is missing: ${main.slice(0, 160)}`);
+      if (app.id === 'spreadsheet-studio' && inst[app.id]) {
+        await u.waitText('Drop a file here or click to choose', 8000).catch(() => failures.push('Studio: "Import a file" did not open the import dialog'));
+        await u.shot('01-studio-import');
+        await s.keys('\uE00C');
+        await sleep(500);
+        const sheetsAfter = (await call(s, 'workspace_open', { id: ws0 })).pages.filter((p) => p.kind === 'sheet').length;
+        check(sheetsAfter === sheetsBefore, `Studio: "Import a file" made ${sheetsAfter - sheetsBefore} spreadsheet(s)`);
+      }
       await u.shot(`01-${app.id}`);
     }
 
@@ -216,6 +261,35 @@ export default async function run({ shots }) {
           15000,
           'the next occurrence of a recurring task',
         ).catch((e) => failures.push(`Tasks: ${e.message}`));
+        // Reopening the completed one takes the new occurrence back (to the Trash) and gives the rule back.
+        await call(s, 'db_rows_update', { updates: [{ id: created.id, values: { [R['task.status']]: { t: 'status', v: 'next' } } }] });
+        await waitFor(
+          async () => {
+            const rows = (await rowsOf(s, tasks.database.id)).filter((x) => textOf(x.values[R['task.title']]) === 'Water the plants');
+            const orig = rows.find((x) => x.id === created.id);
+            return rows.length === 1 && orig?.values[R['task.recurrence']]?.v?.rrule === 'FREQ=DAILY' && !orig.values[R['task.completed']] ? true : null;
+          },
+          15000,
+          'one open "Water the plants" that repeats again after reopening it',
+        ).catch((e) => failures.push(`Tasks: ${e.message}`));
+        // Ticking the Done checkbox in the database completes the task (and the backend keeps it that way).
+        const boxed = await call(s, 'db_row_create', {
+          databaseId: tasks.database.id,
+          values: { [R['task.title']]: { t: 'text', v: [{ text: 'Return the library book' }] }, [R['task.status']]: { t: 'status', v: 'next' } },
+        });
+        await sleep(600);
+        await call(s, 'db_rows_update', { updates: [{ id: boxed.id, values: { [R['task.done']]: { t: 'check', v: true } } }] });
+        await waitFor(
+          async () => {
+            const r = (await rowsOf(s, tasks.database.id)).find((x) => x.id === boxed.id);
+            return r?.values[R['task.status']]?.v === 'done' && r.values[R['task.done']]?.v === true && r.values[R['task.completed']]?.v ? true : null;
+          },
+          15000,
+          'the status to follow the Done checkbox',
+        ).catch((e) => failures.push(`Tasks: ${e.message}`));
+        await sleep(1500);
+        const still = (await rowsOf(s, tasks.database.id)).find((x) => x.id === boxed.id);
+        check(still?.values[R['task.done']]?.v === true && still?.values[R['task.status']]?.v === 'done', 'Tasks: the Done checkbox was undone');
         const m = await call(s, 'lifeapp_metrics', { instanceId: id, names: ['task_count', 'done_count'] });
         check(Number(m.task_count?.value) >= 4, `Tasks: task_count is ${m.task_count?.value}`);
         check(Number(m.done_count?.value) >= 2, `Tasks: done_count is ${m.done_count?.value}`);
@@ -248,8 +322,58 @@ export default async function run({ shots }) {
           10000,
           'the captured task in Tasks',
         ).catch((e) => failures.push(`Home: ${e.message}`));
+        // The "t " prefix with a date.
+        await u.fill('Add a task', 't call mum tomorrow');
+        await s.keys('\uE007');
+        const tomorrow = new Date();
+        tomorrow.setDate(tomorrow.getDate() + 1);
+        await waitFor(
+          async () => ((await rowsOf(s, tdb.database.id)).some((x) => /call mum/i.test(textOf(x.values[R['task.title']])) && x.values[R['task.due']]?.v?.start?.slice(0, 10) === localDay(tomorrow)) ? true : null),
+          10000,
+          '"t call mum tomorrow" as a task due tomorrow',
+        ).catch((e) => failures.push(`Home: ${e.message}`));
       }
       await u.shot('12-home-tasks');
+      // Tune-up: a new area becomes a row of Areas.
+      const areasDb = (await appDatabases(s, id)).byRole('area.name');
+      const answers = { areas: ['work', 'health', 'home', 'learning'] };
+      const prev = await call(s, 'lifeapp_tuneup_preview', { instanceId: id, answers });
+      check(prev.add.some((a) => /learning/i.test(a.key + a.title)), `Tune-up: adding an area does not add it: ${JSON.stringify(prev.add.map((a) => a.key))}`);
+      const tj = await ipc(s, 'lifeapp_tuneup_apply', { instanceId: id, answers, acceptConflicts: [], onEvent: '__CHANNEL__:4250' });
+      check(!tj.err, `Tune-up apply failed: ${JSON.stringify(tj.err)}`);
+      if (areasDb) {
+        const A = areasDb.database.roles;
+        await settle(async () => ((await rowsOf(s, areasDb.database.id)).some((x) => /learning/i.test(textOf(x.values[A['area.name']]))) ? true : null), 20000, 'Tune-up: the new area in Areas', failures);
+      }
+      // A deleted task list: the hub says so and "Bring it back" (tune-up) restores it with its tasks.
+      const tdb2 = (await appDatabases(s, id)).byRole('task.status');
+      if (tdb2) {
+        await call(s, 'page_delete', { ids: [tdb2.database.id] });
+        const pv = await call(s, 'lifeapp_tuneup_preview', { instanceId: id, answers: {} });
+        check(pv.add.some((a) => a.key === 'tasks'), `Tune-up preview does not bring back the deleted task list: ${JSON.stringify(pv.add.map((a) => a.key))}`);
+        await u.route(`#/app/${id}/tasks`);
+        await u.waitText('Your task list is missing', 15000).catch(() => failures.push('Tasks: no "missing" message for a deleted task list'));
+        await u.shot('13-tasks-missing');
+        const opened = await clickExact(s, 'Bring it back');
+        check(opened, 'Tasks: no "Bring it back" button');
+        if (opened) {
+          let applied = false;
+          for (let i = 0; i < 25 && !applied; i++) {
+            await sleep(450);
+            if (await clickExact(s, 'Apply tune-up', '.la-wiz')) applied = true;
+            else await clickExact(s, 'Continue', '.la-wiz');
+          }
+          check(applied, 'Tasks: the tune-up never offered "Apply tune-up"');
+          await u.waitText('Tasks is tuned up', 30000).catch(() => failures.push('Tasks: the tune-up did not finish'));
+          await clickExact(s, 'Close', '.la-wiz');
+          const [meta] = await call(s, 'page_get_meta', { ids: [tdb2.database.id] });
+          check(meta && !meta.deletedAt, 'Tasks: the task list is still in the Trash after the tune-up');
+          await u.route(`#/app/${id}/tasks`);
+          await u.click('Inbox', { ms: 2000 }).catch(() => undefined);
+          await u.waitText('Call the bank', 15000).catch(() => failures.push('Tasks: the restored task list lost its tasks'));
+          await u.shot('14-tasks-restored');
+        }
+      }
     }
 
     // ── Habits
@@ -452,7 +576,11 @@ export default async function run({ shots }) {
       await u.route(`#/app/${inst[appId].id}`);
       await sleep(2500);
       check(!(await u.crashed()), `${want}: hub crashed`);
-      check(await u.has(want), `${want}: the hub does not show its name`);
+      // The content area, not the sidebar (which always lists the names).
+      const main = await mainText(s);
+      check(main.includes(want), `${want}: the hub does not show its name`);
+      check(main.replace(/\s+/g, ' ').length > 200, `${want}: the hub shows almost nothing: ${main.slice(0, 120)}`);
+      check(!/is missing|are missing|not found|Something went wrong/.test(main), `${want}: the hub reports a problem: ${main.slice(0, 160)}`);
       await u.shot(`40-${appId}`);
     }
 
@@ -468,7 +596,7 @@ export default async function run({ shots }) {
     if (inst['spreadsheet-studio']) {
       const project = await call(s, 'page_create', { workspaceId: ws, parentId: null, kind: 'doc', title: 'Move to Lisbon', flags: { project: true } });
       await call(s, 'lifeapp_detach', { instanceId: inst['spreadsheet-studio'].id });
-      const job = await ipc(s, 'lifeapp_install', { appId: 'spreadsheet-studio', answers: {}, mode: 'quick', disabledKeys: [], workspaceId: ws, sampleData: false, parentId: project.meta.id, onEvent: '__CHANNEL__:4243' });
+      const job = await ipc(s, 'lifeapp_install', { appId: 'spreadsheet-studio', answers: { intent: 'loan' }, mode: 'quick', disabledKeys: [], workspaceId: ws, sampleData: false, parentId: project.meta.id, onEvent: '__CHANNEL__:4243' });
       check(!job.err, `install inside a project failed: ${JSON.stringify(job.err)}`);
       const inside = await waitFor(
         async () => (await call(s, 'lifeapp_instances', { workspaceId: ws })).find((x) => x.appId === 'spreadsheet-studio' && !x.detached) ?? null,
@@ -480,9 +608,27 @@ export default async function run({ shots }) {
         check(root.parentId === project.meta.id, 'the hub was not created inside the project');
         const sheet = await call(s, 'lifeapp_add_workbook', { instanceId: inside.id, intent: 'budget' });
         check(sheet.parentId === project.meta.id, 'a Studio spreadsheet of a hub in a project does not land in the project');
+        // The spreadsheet picked at setup is an ordinary spreadsheet next to the hub, like a template card's.
+        const pages = (await call(s, 'workspace_open', { id: ws })).pages;
+        const first = pages.find((p) => p.kind === 'sheet' && p.title === 'Loan calculator' && p.parentId === project.meta.id);
+        check(!!first, 'Studio: the spreadsheet picked at setup is not next to the hub');
+        check(first && !first.appInstanceId, 'Studio: the spreadsheet picked at setup belongs to the app (it would not list on its own)');
       }
-      const bad = await ipc(s, 'lifeapp_install', { appId: 'habits', answers: {}, mode: 'quick', disabledKeys: [], workspaceId: ws, sampleData: false, parentId: 'no-such-page', onEvent: '__CHANNEL__:4244' });
-      check(!!bad.err, 'install accepted a missing parent');
+    }
+    // A parent that does not exist, or is in the Trash, is refused (the job fails; no app is set up).
+    if (inst.habits) {
+      await call(s, 'lifeapp_detach', { instanceId: inst.habits.id });
+      const trashed = await call(s, 'page_create', { workspaceId: ws, parentId: null, kind: 'doc', title: 'Old plans' });
+      await call(s, 'page_delete', { ids: [trashed.meta.id] });
+      for (const [what, parentId] of [
+        ['a missing parent', 'no-such-page-0000'],
+        ['a trashed parent', trashed.meta.id],
+      ]) {
+        const bad = await ipc(s, 'lifeapp_install', { appId: 'habits', answers: {}, mode: 'quick', disabledKeys: [], workspaceId: ws, sampleData: false, parentId, onEvent: '__CHANNEL__:4244' });
+        await sleep(4000);
+        const made = (await call(s, 'lifeapp_instances', { workspaceId: ws })).some((x) => x.appId === 'habits' && !x.detached);
+        check(!!bad.err || !made, `install accepted ${what}`);
+      }
     }
 
     // ── Markets: real symbols; prices or a clear message within seconds
@@ -504,6 +650,76 @@ export default async function run({ shots }) {
   } catch (e) {
     failures.push(`threw: ${e.message}`);
     await u.shot('zz-error').catch(() => undefined);
+  } finally {
+    await endSession(s);
+  }
+
+  // ── After a restart: the same data home, everything still there.
+  const s2 = await desktopSession({ app: APP, port: PORT, nativePort: PORT + 1, dataHome: s.dataHome });
+  const u2 = ui(s2, { shotsDir: shots, prefix: `${name}-restart` });
+  try {
+    await waitBoot(s2, u2);
+    const ws = (await call(s2, 'workspace_list', {}))[0].id;
+    const opened = await call(s2, 'workspace_open', { id: ws });
+    const tasksApp = opened.lifeapps.find((x) => x.appId === 'life-os' && !x.detached);
+    check(!!tasksApp, 'Restart: Tasks is no longer installed');
+    if (tasksApp) {
+      await u2.route(`#/app/${tasksApp.id}/tasks`);
+      await u2.click('Inbox', { ms: 5000 }).catch(() => undefined);
+      await u2.waitText('Call the bank', 20000).catch(() => failures.push('Restart: the task "Call the bank" is gone'));
+    }
+    check(opened.pages.some((p) => p.kind === 'sheet' && p.title === 'Loan calculator'), 'Restart: the Studio spreadsheets are gone');
+    await u2.shot('60-restart');
+  } catch (e) {
+    failures.push(`restart: ${e.message}`);
+  } finally {
+    await endSession(s2);
+  }
+
+  // ── Optional: a workspace written by Ultranote 0.3.0 is upgraded when the vault opens.
+  if (process.env.E2E_OLD_HOME) failures.push(...(await oldVault(process.env.E2E_OLD_HOME, shots)));
+  return failures;
+}
+
+/**
+ * Opens a copy of a 0.3.0 data home (unencrypted, Tasks and Habits installed) and checks, without opening any app
+ * hub, that the vault-open upgrade already ran: the task list has its roles and its 1.0 name, a task due today
+ * shows on Home, and Home has the habits line.
+ */
+async function oldVault(src, shots) {
+  const failures = [];
+  const home = mkdtempSync(join(tmpdir(), 'ultranote-old-'));
+  cpSync(src, home, { recursive: true });
+  const s = await desktopSession({ app: APP, port: PORT, nativePort: PORT + 1, dataHome: home });
+  const u = ui(s, { shotsDir: shots, prefix: `${name}-old` });
+  try {
+    await waitBoot(s, u);
+    const ws = (await call(s, 'workspace_list', {}))[0].id;
+    const opened = await call(s, 'workspace_open', { id: ws });
+    const tasksApp = opened.lifeapps.find((x) => x.appId === 'life-os' && !x.detached);
+    if (!tasksApp) return [`old vault: no Tasks app in ${src}`];
+    const { byRole } = await appDatabases(s, tasksApp.id);
+    const tdb = byRole('task.status');
+    if (!tdb) return ['old vault: the task list has no roles after the vault opened'];
+    const R = tdb.database.roles;
+    const hub = opened.pages.find((p) => p.id === tasksApp.rootPageId);
+    if (hub?.title === 'Life OS') failures.push('old vault: the Tasks hub is still called "Life OS"');
+    const lists = byRole('project.status');
+    if (lists && /^Projects$/.test(opened.pages.find((p) => p.id === lists.database.id)?.title ?? '')) failures.push('old vault: the Lists database is still called "Projects"');
+    // Spreadsheets the 0.3 Studio generated are ordinary spreadsheets now, listed under Spreadsheets.
+    await sleep(2500);
+    const side = await s.exec(`const n=document.querySelector('nav, aside, [role=navigation]');return n?n.innerText:''`);
+    for (const p of opened.pages.filter((x) => x.kind === 'sheet' && !x.parentId && !x.deletedAt)) {
+      if (p.appInstanceId) failures.push(`old vault: the spreadsheet "${p.title}" still belongs to an app`);
+      else if (!side.includes(p.title)) failures.push(`old vault: the spreadsheet "${p.title}" is not in the sidebar`);
+    }
+    await call(s, 'db_row_create', { databaseId: tdb.database.id, values: { [R['task.title']]: { t: 'text', v: [{ text: 'Old vault due today' }] }, [R['task.status']]: { t: 'status', v: 'next' }, [R['task.due']]: { t: 'date', v: { start: localDay(), time: false } } } });
+    await u.route('#/');
+    await u.waitText('Old vault due today', 15000).catch(() => failures.push('old vault: Home does not list a task due today'));
+    if (opened.lifeapps.some((x) => x.appId === 'habits' && !x.detached)) await u.waitText('Habits ·', 10000).catch(() => failures.push('old vault: Home has no habits line'));
+    await u.shot('70-old-home');
+  } catch (e) {
+    failures.push(`old vault: ${e.message}`);
   } finally {
     await endSession(s);
   }

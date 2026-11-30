@@ -167,6 +167,55 @@ fn translated(f: &Formula, dr: i64, dc: i64) -> Formula {
     nf
 }
 
+/// Day and month names continue as a series (Mon → Tue, January → February), keeping the source's casing.
+fn name_series(s: &str, delta: i64) -> Option<String> {
+    const LISTS: [&[&str]; 4] = [
+        &["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+        &[
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday",
+            "saturday",
+            "sunday",
+        ],
+        &[
+            "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+        ],
+        &[
+            "january",
+            "february",
+            "march",
+            "april",
+            "may",
+            "june",
+            "july",
+            "august",
+            "september",
+            "october",
+            "november",
+            "december",
+        ],
+    ];
+    let lower = s.trim().to_lowercase();
+    let list = LISTS.iter().find(|l| l.contains(&lower.as_str()))?;
+    let i = list.iter().position(|x| *x == lower)? as i64;
+    let n = list.len() as i64;
+    let next = list[(i + delta).rem_euclid(n) as usize];
+    let t = s.trim();
+    Some(if t.chars().all(|c| c.is_uppercase()) {
+        next.to_uppercase()
+    } else if t.chars().next().is_some_and(char::is_uppercase) {
+        let mut c = next.chars();
+        c.next()
+            .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+            .unwrap_or_default()
+    } else {
+        next.to_owned()
+    })
+}
+
 fn text_series(s: &str) -> Option<(String, i64, usize)> {
     let digits: String = s
         .chars()
@@ -271,6 +320,18 @@ impl Workbook {
                         let input = match (&cell.input, steps.get(line).copied().flatten()) {
                             (CellInput::Value(Value::Number(_)), Some((first, step, _))) => {
                                 CellInput::Value(Value::number(first + step * offset as f64))
+                            }
+                            (CellInput::Value(Value::Text(t)), _)
+                                if mode == FillMode::Series && name_series(t, 0).is_some() =>
+                            {
+                                let j = if vertical {
+                                    sr as i64 - source.r0 as i64
+                                } else {
+                                    sc as i64 - source.c0 as i64
+                                };
+                                CellInput::Value(Value::text(
+                                    name_series(t, offset - j).unwrap_or_else(|| t.to_string()),
+                                ))
                             }
                             (CellInput::Value(Value::Text(t)), _) if mode == FillMode::Series => {
                                 match text_series(t) {
@@ -892,6 +953,15 @@ mod tests {
         );
         assert_eq!(parse_tsv("\"x\ty\"\tz\r\n"), vec![vec!["x\ty", "z"]]);
         assert_eq!(parse_tsv("\"say \"\"hi\"\"\""), vec![vec!["say \"hi\""]]);
+    }
+
+    #[test]
+    fn name_series_continue() {
+        assert_eq!(name_series("Mon", 1).as_deref(), Some("Tue"));
+        assert_eq!(name_series("Sunday", 1).as_deref(), Some("Monday"));
+        assert_eq!(name_series("DEC", 2).as_deref(), Some("FEB"));
+        assert_eq!(name_series("march", -1).as_deref(), Some("february"));
+        assert_eq!(name_series("Item", 1), None);
     }
 
     #[test]

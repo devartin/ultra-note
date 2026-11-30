@@ -372,7 +372,18 @@ export default function Transactions() {
       </AnimatePresence>
 
       {splitting ? <SplitDialog txn={splitting} onClose={() => setSplitting(null)} /> : null}
-      {adding ? <AddDialog onClose={() => setAdding(false)} /> : null}
+      {adding ? (
+        <AddDialog
+          onClose={() => setAdding(false)}
+          onAdded={(t) => {
+            // A hand-entered row is reviewed (and may be categorised): show it, not a lane it is not in.
+            const shown = filter === "all" || (filter === "uncategorized" && !t.categoryId) || (filter === "income" && t.amount > 0);
+            if (!shown) setFilter("all");
+            if (account !== "all" && account !== t.accountId) setAccount("all");
+            if (q && !t.payee.toLowerCase().includes(q.trim().toLowerCase())) setQ("");
+          }}
+        />
+      ) : null}
     </div>
   );
 }
@@ -624,7 +635,7 @@ function SplitDialog({ txn, onClose }: { txn: Txn; onClose: () => void }) {
   );
 }
 
-function AddDialog({ onClose }: { onClose: () => void }) {
+function AddDialog({ onClose, onAdded }: { onClose: () => void; onAdded: (t: { payee: string; amount: number; accountId: Id; categoryId: Id | null }) => void }) {
   const l = useLedgerCtx();
   const { reloadOverview } = useMoney();
   const [date, setDate] = useState(todayIso());
@@ -638,9 +649,11 @@ function AddDialog({ onClose }: { onClose: () => void }) {
   const save = async () => {
     if (!valid || busy) return;
     setBusy(true);
-    const ok = await l.addTxn({ date, payee: payee.trim(), amount: (outflow ? -1 : 1) * num(amount), accountId: account!, categoryId: category });
+    const t = { date, payee: payee.trim(), amount: (outflow ? -1 : 1) * num(amount), accountId: account!, categoryId: category };
+    const ok = await l.addTxn(t);
     setBusy(false);
     if (!ok) return;
+    onAdded(t);
     reloadOverview();
     notify.success("Transaction added");
     onClose();

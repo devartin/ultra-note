@@ -428,6 +428,16 @@ const c2 = (cents: number) => {
   return `${neg ? '-' : ''}${Math.floor(a / 100)}.${String(a % 100).padStart(2, '0')}`;
 };
 
+/** Rust `payment_year`: the year in the period title, else the due date's (January = the previous year's Q4), else the
+ *  paid date's (a Q4 payment made in January belongs to the previous year). */
+export function paymentYear(period: string, due: string | null, paidOn: string | null): number | null {
+  const y = period.match(/\b(19[9]\d|20\d\d|2100)\b/);
+  if (y) return Number(y[1]);
+  if (due) return due.slice(5, 7) === '01' ? Number(due.slice(0, 4)) - 1 : Number(due.slice(0, 4));
+  if (paidOn) return paidOn.slice(5, 7) === '01' && /q4/i.test(period) ? Number(paidOn.slice(0, 4)) - 1 : Number(paidOn.slice(0, 4));
+  return null;
+}
+
 /** `taxded.pct` as a fraction; above 1 is a whole percentage. */
 function share(v: number | null): number {
   if (v == null || !Number.isFinite(v) || v < 0) return 1;
@@ -475,6 +485,9 @@ function taxRecords(ctx: MockCtx, instanceId: Id, year: number): TaxRecords {
     for (const r of liveRows(ctx, t.payments.id)) {
       const cents = cellCents(r.values[R['taxpay.amount']]);
       const on = cellDate(r.values[R['taxpay.date']]);
+      // Only this tax year's payments (Rust `payment_year`).
+      const py = paymentYear(cellText(r.values[t.payments.primaryPropId]), cellDate(r.values[R['taxpay.due']]), on);
+      if (py !== null && py !== year) continue;
       if (on) paid += cents;
       payments.push({ id: r.id, period: cellText(r.values[t.payments.primaryPropId]), due: cellDate(r.values[R['taxpay.due']]), amount: c2(cents), paidOn: on, method: keyOf(ctx, R['taxpay.method'], cellSel(r.values[R['taxpay.method']]), PAY_KEYS) ?? '' });
     }
@@ -493,10 +506,9 @@ function taxRecords(ctx: MockCtx, instanceId: Id, year: number): TaxRecords {
     const realised = 'Investments · realised this year';
     if (fig.stcg) pulled.push({ label: 'Short-term gains', kind: 'stcg', amount: c2(fig.stcg), source: realised });
     if (fig.ltcg) pulled.push({ label: 'Long-term gains', kind: 'ltcg', amount: c2(fig.ltcg), source: realised });
-    if (fig.dividends) {
-      pulled.push({ label: 'Ordinary dividends', kind: 'ordinary_dividends', amount: c2(fig.dividends), source: 'Investments · taxable accounts, paid so far' });
-      pulled.push({ label: 'of which qualified', kind: 'qualified_dividends', amount: c2(Math.round(fig.dividends * 0.9)), source: 'Investments · common for broad funds (≈90%)' });
-    }
+    // Rust `pulled_from_portfolio`: all dividends count as ordinary (the qualified part is on the 1099-DIV, never
+    // assumed); a qualified amount the user enters comes out of this figure in the estimator.
+    if (fig.dividends) pulled.push({ label: 'Dividends (as ordinary)', kind: 'ordinary_dividends', amount: c2(fig.dividends), source: 'Investments · taxable accounts, paid so far' });
   }
   return {
     currency: 'USD',
@@ -538,12 +550,21 @@ export const handlers: MockHandlers = {
     const o = optionForKey(ctx, R['taxpay.method'], method, PAY_KEYS);
     if (o && R['taxpay.method']) values[R['taxpay.method']] = { t: 'select', v: o };
     const api = ctx.services.get<DbApi>('db.api')!;
-    const existing = liveRows(ctx, t.payments.id).find((r) => cellText(r.values[t.payments!.primaryPropId]).trim() === req.period.trim());
+    const due = req.due && /^\d{4}-\d{2}-\d{2}$/.test(req.due) ? req.due : null;
+    const year = req.year ?? (due ? paymentYear('', due, null) : null);
+    // Rust `payment_record`: the period's open row of this year takes the first payment; another payment for the same
+    // period is a row of its own, so a second payment never overwrites the first.
+    const existing = liveRows(ctx, t.payments.id).find((r) => {
+      if (cellText(r.values[t.payments!.primaryPropId]).trim() !== req.period.trim()) return false;
+      if (cellCents(r.values[R['taxpay.amount']]) !== 0 || cellDate(r.values[R['taxpay.date']])) return false;
+      const ry = paymentYear(req.period, cellDate(r.values[R['taxpay.due']]), null);
+      return year === null || ry === null || ry === year;
+    });
     if (existing) {
       api.updateRows(ctx, [{ id: existing.id, values }]);
       return { id: existing.id };
     }
-    return { id: api.createRow(ctx, t.payments.id, { values: { ...values, [t.payments.primaryPropId]: { t: 'text', v: [{ text: req.period.trim() }] } } }).id };
+    return { id: api.createRow(ctx, t.payments.id, { values: { ...values, [t.payments.primaryPropId]: { t: 'text', v: [{ text: req.period.trim() }] }, ...(due && R['taxpay.due'] ? { [R['taxpay.due']]: { t: 'date', v: { start: due, time: false } } as CellValue } : {}) } }).id };
   },
 
   tax_deduction_add: (req, ctx) => {

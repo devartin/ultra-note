@@ -5,19 +5,27 @@
  *
  * `#/settings/<section>[:<anchor>]` opens it (routes.tsx keeps the page you came from behind it). Old section ids
  * resolve through `meta.SECTION_ALIASES`; an anchor inside More options opens the disclosure, then scrolls to the row
- * and flashes it. Closing goes back to where you were.
+ * and flashes it. Rows that come with encryption land on the Encryption status on an unencrypted workspace; rows
+ * shown only sometimes land on their `fallback`. Closing goes back to where you were.
+ *
+ * Toasts sit outside the dialog: pressing one (its action, its close button) must not count as a click outside, so
+ * the close request that follows is ignored. "Start page: Where I left off" remembers the page under Settings, not
+ * Settings itself.
  */
 import { Search, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ComponentType } from "react";
+import { api } from "@/backend";
 import { navigate, useRoute } from "@/app/router";
 import { cn } from "@/lib/cn";
+import { useNav } from "@/stores/nav";
 import { useSettings } from "@/stores/settings";
 import { useUi } from "@/stores/ui";
+import { useVault } from "@/stores/vault";
 import { Dialog } from "@/ui/Dialog";
 import { Skeleton } from "@/ui/Skeleton";
 import { fuzzyAny } from "@/features/search/fuzzy";
 import { closeSettings } from "./close";
-import { resolveTarget, SECTIONS, SETTING_ENTRIES, type SectionId } from "./meta";
+import { landingFor, resolveTarget, SECTIONS, SETTING_ENTRIES, type SectionId } from "./meta";
 import { useSettingsUi } from "./parts";
 import { ReauthHost } from "./reauth";
 import { AboutSection } from "./sections/About";
@@ -55,18 +63,39 @@ function flash(anchor: string): boolean {
   return true;
 }
 
+/** Presses and focus inside the toaster in the last second: the dialog's "outside" close requests to ignore. */
+function useToastPress(): () => boolean {
+  const last = useRef(0);
+  useEffect(() => {
+    const mark = (e: Event) => {
+      if (e.target instanceof Element && e.target.closest(".emp-toaster")) last.current = Date.now();
+    };
+    document.addEventListener("pointerdown", mark, true);
+    document.addEventListener("focusin", mark, true);
+    return () => {
+      document.removeEventListener("pointerdown", mark, true);
+      document.removeEventListener("focusin", mark, true);
+    };
+  }, []);
+  return () => Date.now() - last.current < 1000 || !!document.activeElement?.closest(".emp-toaster");
+}
+
 export default function SettingsPage({ section }: SettingsPageProps) {
   const route = useRoute();
   const target = useMemo(() => resolveTarget(section), [section]);
   const active = target.section;
   const loaded = useSettings((s) => s.loaded && !!s.vault);
+  const encrypted = useVault((s) => !!s.status?.encrypted);
   const [q, setQ] = useState("");
   const pane = useRef<HTMLDivElement>(null);
+  const toastPress = useToastPress();
   // Only the main outlet's instance answers the route (a side peek of a settings link renders nothing).
   const mine = route.t === "settings";
 
   useEffect(() => {
     if (!useSettings.getState().vault) void useSettings.getState().load().catch(() => undefined);
+    // More options start closed each time Settings opens.
+    return () => useSettingsUi.setState({ more: {} });
   }, []);
 
   // `#/settings/shortcuts` and friends: shortcuts live in the Ctrl+/ overlay.
@@ -76,14 +105,26 @@ export default function SettingsPage({ section }: SettingsPageProps) {
     useUi.getState().setShortcutsOpen(true);
   }, [mine, target.shortcuts]);
 
+  // "Where I left off" should reopen the page under Settings. The nav store remembers each route 600 ms after it
+  // changes (stores/nav.ts), Settings included, so once it has, remember the page underneath instead.
+  useEffect(() => {
+    if (!mine) return;
+    const behind = [...useNav.getState().back].reverse().find((r) => r.t !== "settings") ?? { t: "home" as const };
+    const timer = window.setTimeout(() => void api.kv.set({ ns: "ui.nav", key: "lastRoute", value: behind }).catch(() => undefined), 900);
+    return () => window.clearTimeout(timer);
+  }, [mine, section]);
+
   // Deep-link anchor: open More options when the row lives there, wait for it to render, then scroll and flash it.
+  // A row this workspace doesn't show lands on the one that stands in for it.
   useEffect(() => {
     if (!mine || !target.anchor || !loaded) return;
-    if (target.more) useSettingsUi.getState().setMore(active, true);
+    const land = target.entry ? landingFor(target.entry, encrypted) : { anchor: target.anchor, more: target.more };
+    if (land.more) useSettingsUi.getState().setMore(active, true);
     let tries = 0;
     let timer = 0;
     const tick = () => {
-      if (flash(target.anchor as string) || ++tries > 25) {
+      if (flash(land.anchor) || ++tries > 25) {
+        if (tries > 25 && target.entry?.fallback) flash(target.entry.fallback);
         // Drop the anchor from the URL once shown (keeps back/forward clean).
         navigate({ t: "settings", section: active }, { replace: true });
         return;
@@ -92,7 +133,7 @@ export default function SettingsPage({ section }: SettingsPageProps) {
     };
     timer = window.setTimeout(tick, 80);
     return () => window.clearTimeout(timer);
-  }, [mine, target.anchor, target.more, active, loaded]);
+  }, [mine, target.anchor, target.more, target.entry, active, loaded, encrypted]);
 
   // A new section starts at the top.
   useEffect(() => {
@@ -106,12 +147,17 @@ export default function SettingsPage({ section }: SettingsPageProps) {
     const title = (id: SectionId) => SECTIONS.find((s) => s.id === id)?.title ?? "";
     return [
       ...SECTIONS.map((s) => ({ key: s.id as string, title: s.title, sub: s.description, r: fuzzyAny(query, s.title, s.keywords) })),
-      ...SETTING_ENTRIES.map((e) => ({ key: `${e.section}:${e.id}`, title: e.title, sub: e.more ? `${title(e.section)} · More options` : title(e.section), r: fuzzyAny(query, e.title, e.keywords ?? []) })),
+      ...SETTING_ENTRIES.map((e) => ({
+        key: `${e.section}:${e.id}`,
+        title: e.title,
+        sub: e.needs === "encryption" && !encrypted ? `${title(e.section)} · comes with encryption` : e.more ? `${title(e.section)} · More options` : title(e.section),
+        r: fuzzyAny(query, e.title, e.keywords ?? []),
+      })),
     ]
       .filter((h) => h.r && h.r.match > 0.3)
       .sort((a, b) => (b.r?.match ?? 0) - (a.r?.match ?? 0))
       .slice(0, 12);
-  }, [q]);
+  }, [q, encrypted]);
 
   if (!mine) return null;
 
@@ -125,7 +171,7 @@ export default function SettingsPage({ section }: SettingsPageProps) {
   return (
     <Dialog
       open
-      onOpenChange={(o) => !o && closeSettings()}
+      onOpenChange={(o) => !o && !toastPress() && closeSettings()}
       dismissible={!q}
       size="xl"
       title="Settings"

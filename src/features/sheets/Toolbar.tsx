@@ -385,15 +385,21 @@ function FreezeItems({ ctrl }: { ctrl: GridController }) {
 }
 
 function FunctionItems({ ctrl }: { ctrl: GridController }) {
+  // The menu gives focus back to its button as it closes; the cell editor opens after that so Enter commits it.
+  const edit = (text: string) =>
+    void setTimeout(() => {
+      ctrl.focusGrid?.();
+      ctrl.beginEdit({ mode: 'enter', text });
+    }, 30);
   return (
     <>
       {FUNCTIONS.map((fn) => (
-        <MenuItem key={fn} onSelect={() => ctrl.beginEdit({ mode: 'enter', text: ctrl.autoSumFormula(fn) })}>
+        <MenuItem key={fn} onSelect={() => edit(ctrl.autoSumFormula(fn))}>
           {fn.charAt(0) + fn.slice(1).toLowerCase()}
         </MenuItem>
       ))}
       <MenuSeparator />
-      <MenuItem onSelect={() => ctrl.beginEdit({ mode: 'enter', text: '=' })}>More functions…</MenuItem>
+      <MenuItem onSelect={() => edit('=')}>More functions…</MenuItem>
     </>
   );
 }

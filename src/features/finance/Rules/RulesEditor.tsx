@@ -245,7 +245,7 @@ export default function RulesEditor({ instanceId, open, onOpenChange }: { instan
                   <Input label="Rename payee to" value={draft.then.renamePayee ?? ""} placeholder="Keep as is" onChange={(e) => setDraft({ ...draft, then: { ...draft.then, renamePayee: e.target.value || undefined } })} />
                 </div>
                 <div className="flex flex-col gap-3 mt-4">
-                  <Switch size="sm" checked={!!draft.then.markTransfer} onCheckedChange={(v) => setDraft({ ...draft, then: { ...draft.then, markTransfer: v || undefined } })} label="Treat as a transfer (excluded from income and spending)" />
+                  <Switch size="sm" checked={!!draft.then.markTransfer} onCheckedChange={(v) => setDraft({ ...draft, then: { ...draft.then, markTransfer: v || undefined } })} label="Treat as a transfer: link it with the matching amount in another of your accounts (then it is not income or spending)" />
                   <Switch size="sm" checked={draft.continue} onCheckedChange={(v) => setDraft({ ...draft, continue: v })} label="Keep checking later rules after this one matches" />
                 </div>
               </div>
