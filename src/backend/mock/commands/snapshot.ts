@@ -207,6 +207,13 @@ export const handlers: MockHandlers = {
     return status(ctx);
   },
 
+  snapshot_grant: (req, ctx) => {
+    const rec = table(ctx).require(req.id, 'Snapshot');
+    const text = payloadsOf(ctx).get(rec.id);
+    if (!text) throw new BackendError('UNSUPPORTED', 'This backup was made before this preview session, so it can only be restored in the desktop app.');
+    return ctx.grants.register(new File([text], `${rec.id}.empsnap`), 'restore');
+  },
+
   snapshot_reveal: () => {
     throw new BackendError('UNSUPPORTED', 'The backups folder lives on your device in the desktop app.');
   },

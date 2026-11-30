@@ -106,6 +106,12 @@ export interface Commands {
   /** Native folder dialog (Rust); `null` when cancelled. */
   snapshot_choose_folder: C<Empty, T.SnapshotStatus | null>;
   snapshot_reveal: C<Empty, void>;
+  /** A restore grant for a snapshot in the list (then `backup_restore`). */
+  snapshot_grant: C<{ id: string }, T.FileGrant>;
+  /** Every workspace (vault directory) on this computer, the open one first: restores add one (1.0). */
+  backup_vaults: C<Empty, T.VaultDirInfo[]>;
+  /** Make another listed vault the one to open; the app restarts into it (1.0). */
+  backup_vault_open: C<{ dir: string }, void>;
   import_detect: C<{ grantId: Id }, T.ImportDetectResult>;
   import_markdown: J<{ grantId: Id; workspaceId: Id; parentId: Id | null }, { pages: number; warnings: string[] }>;
   import_notion: J<{ grantId: Id; workspaceId: Id; parentId: Id | null }, T.NotionImportResult>;
@@ -161,6 +167,7 @@ export interface Commands {
   template_apply: C<{ templateId: string; workspaceId: Id; parentId: Id | null }, T.PageMeta>;
   page_set_template: C<{ id: Id; template: boolean }, T.PageMeta>;
   daily_note_open: C<{ date: string }, T.PageMeta>;
+  page_print: C<Empty, void>;
 
   // ── Versions
   version_list: C<{ targetId: Id; targetKind: T.VersionTargetKind }, T.VersionMeta[]>;
@@ -216,6 +223,7 @@ export interface Commands {
     T.ChartData
   >;
   db_row_get: C<{ id: Id }, T.DbRowGetResult>;
+  db_rows_preview: C<{ ids: Id[] }, Record<Id, T.RowPreview>>;
   db_row_create: C<
     { databaseId: Id; values?: Record<Id, T.CellValue>; afterId?: Id; viewId?: Id; templateId?: Id },
     T.RowDTO
@@ -300,6 +308,7 @@ export interface Commands {
   sheet_undo: C<{ workbookId: Id }, { changedSheets: Id[] }>;
   sheet_redo: C<{ workbookId: Id }, { changedSheets: Id[] }>;
   sheet_eval: C<{ workbookId?: Id; sheetId?: Id; formula: string }, { display: string; value: unknown; error?: string }>;
+  sheet_selection_stats: C<{ sheetId: Id; rects: T.Rect[] }, T.SelectionStats>;
   sheet_functions: C<Empty, T.SheetFunctionInfo[]>;
   sheet_lint: C<{ workbookId: Id }, T.SheetLintIssue[]>;
   sheet_import_file: J<
@@ -456,6 +465,8 @@ export interface Commands {
     { instanceId: Id; name: string; type: string; opening?: string; institution?: string; apr?: number; limit?: string; minPayment?: string; onBudget?: boolean },
     { id: Id }
   >;
+  /** Deletes transactions with their split parts (a part stands for its whole split); `ids` = every row deleted. */
+  finance_txns_delete: C<{ instanceId: Id; ids: Id[] }, { ids: Id[] }>;
 
   // ── Portfolio and tax
   portfolio_rebuild: J<{ instanceId: Id }, { lots: number; realizedEvents: number }>;
@@ -471,6 +482,8 @@ export interface Commands {
   portfolio_trade: C<
     {
       instanceId: Id;
+      /** Replace this transaction instead of adding one. */
+      id?: Id;
       date: string;
       type: T.PortfolioTradeType;
       symbol?: string;
@@ -484,6 +497,8 @@ export interface Commands {
     },
     { id: Id; accountId: Id; securityId: Id | null }
   >;
+  portfolio_trade_delete: C<{ instanceId: Id; id: Id }, void>;
+  portfolio_account_create: C<{ instanceId: Id; name: string; type: string }, { id: Id }>;
   tax_packs: C<Empty, T.TaxPackInfo[]>;
   tax_estimate: C<T.TaxInput, T.TaxEstimate>;
   tax_quarterly_plan: C<
@@ -501,7 +516,7 @@ export interface Commands {
   tax_records: C<{ instanceId: Id; year: number }, T.TaxRecords>;
   tax_doc_status: C<{ instanceId: Id; id: Id; status: T.TaxDocStatus }, void>;
   tax_payment_record: C<
-    { instanceId: Id; period: string; amount: string; date: string; method?: 'online' | 'check' | 'withholding' },
+    { instanceId: Id; period: string; amount: string; date: string; method?: 'online' | 'check' | 'withholding'; due?: string; year?: number },
     { id: Id }
   >;
   tax_deduction_add: C<
@@ -648,6 +663,9 @@ export const COMMAND_FLAGS: { readonly [K in CommandName]: CommandFlags & (Comma
   snapshot_set_backup_password: none,
   snapshot_choose_folder: none,
   snapshot_reveal: none,
+  snapshot_grant: none,
+  backup_vaults: none,
+  backup_vault_open: none,
   import_detect: none,
   import_markdown: job,
   import_notion: job,
@@ -681,6 +699,7 @@ export const COMMAND_FLAGS: { readonly [K in CommandName]: CommandFlags & (Comma
   template_apply: none,
   page_set_template: none,
   daily_note_open: none,
+  page_print: none,
 
   version_list: none,
   version_get: none,
@@ -703,6 +722,7 @@ export const COMMAND_FLAGS: { readonly [K in CommandName]: CommandFlags & (Comma
   db_query_range: none,
   db_chart_data: none,
   db_row_get: none,
+  db_rows_preview: none,
   db_row_create: none,
   db_rows_update: none,
   db_rows_delete: none,
@@ -748,6 +768,7 @@ export const COMMAND_FLAGS: { readonly [K in CommandName]: CommandFlags & (Comma
   sheet_undo: none,
   sheet_redo: none,
   sheet_eval: none,
+  sheet_selection_stats: none,
   sheet_functions: none,
   sheet_lint: none,
   sheet_import_file: job,
@@ -811,6 +832,7 @@ export const COMMAND_FLAGS: { readonly [K in CommandName]: CommandFlags & (Comma
   finance_goal_upsert: none,
   finance_budget_assign_many: none,
   finance_account_create: none,
+  finance_txns_delete: none,
 
   portfolio_rebuild: job,
   portfolio_summary: none,
@@ -820,6 +842,8 @@ export const COMMAND_FLAGS: { readonly [K in CommandName]: CommandFlags & (Comma
   portfolio_realized: none,
   portfolio_book: none,
   portfolio_trade: none,
+  portfolio_trade_delete: none,
+  portfolio_account_create: none,
   tax_packs: none,
   tax_estimate: none,
   tax_quarterly_plan: none,

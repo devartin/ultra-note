@@ -456,6 +456,10 @@ impl NumberFormat {
     /// Format a value.
     pub fn format(&self, v: &Value, loc: &NumLocale, date1904: bool) -> Formatted {
         match v {
+            // "Plain text" (`@`): a number is shown as typed (General), inside the section's literals.
+            Value::Number(x) if self.sections.len() == 1 && self.sections[0].has_text() => {
+                self.format(&Value::text(general(*x, loc)), loc, date1904)
+            }
             Value::Number(x) => self.format_number(*x, loc, date1904),
             Value::Text(s) => {
                 let sec = if self.sections.len() >= 4 {
@@ -1164,6 +1168,19 @@ mod tests {
 
     fn f(x: f64, code: &str) -> String {
         format_number_with_code(x, code, &NumLocale::default())
+    }
+
+    #[test]
+    fn plain_text_format_shows_numbers() {
+        let loc = NumLocale::default();
+        assert_eq!(
+            format_value(&Value::Number(42.5), "@", &loc, false).text,
+            "42.5"
+        );
+        assert_eq!(
+            format_value(&Value::Number(3.0), "@\" kg\"", &loc, false).text,
+            "3 kg"
+        );
     }
 
     #[test]

@@ -113,6 +113,8 @@ export function applyBootPrefs(p: BootPrefs): void {
   if (applied && root.getAttribute("data-accent") !== p.accent) crossfadeColors(240);
   applied = true;
   current = p;
+  // No glass in 1.0: drop the attribute index.html's first-paint snippet still sets (nothing reads it).
+  root.removeAttribute("data-glass");
   setAttr("data-theme", resolveTheme(p.theme));
   setAttr("data-accent", p.accent);
   setAttr("data-motion", resolveMotion(p.motion));

@@ -201,19 +201,15 @@ pub async fn lifeapp_install(
     validate::opt_id("parentId", req.parent_id.as_deref())?;
     let store = state.session()?;
     ensure_packs(&store);
+    let name = store
+        .lifeapp_manifest(&req.app_id)
+        .map(|m| m.title)
+        .unwrap_or_else(|_| "This app".into());
     if store
         .lifeapp_installed(&req.workspace_id, &req.app_id)?
         .is_some()
     {
-        let name = store
-            .lifeapp_manifest(&req.app_id)
-            .map(|m| m.title)
-            .unwrap_or_else(|_| "This app".into());
-        return Err(ApiError::new(
-            ErrorCode::Conflict,
-            format!("{name} is already set up. Use Tune up to change it."),
-        )
-        .with_field("appId"));
+        return Err(already_installed(&name));
     }
     let sink = job_sink(&webview, &req.on_event);
     let parent_id = req.parent_id;
@@ -233,9 +229,24 @@ pub async fn lifeapp_install(
         move |ctx| -> ApiResult<InstallResult> {
             store
                 .lifeapp_install_in(&install, parent_id.as_deref(), ctx)
-                .map_err(|e| cancelled_or(ctx, e.into()))
+                .map_err(|e| match e {
+                    // A second install that raced this one past the check above.
+                    emp_store::StoreError::Conflict { .. } => already_installed(&name),
+                    e => cancelled_or(ctx, e.into()),
+                })
         },
     ))
+}
+
+/// The refusal of a second instance of an app in a workspace. The wire code is `CONFLICT` (SPEC §11.1 has no
+/// `ALREADY_INSTALLED` code; the browser preview refuses the same way), with `details.field = "appId"` and this
+/// message, whether the duplicate is caught before the job starts or by the store while two installs race.
+fn already_installed(name: &str) -> ApiError {
+    ApiError::new(
+        ErrorCode::Conflict,
+        format!("{name} is already set up. Use Tune up to change it."),
+    )
+    .with_field("appId")
 }
 
 /// A `{ workspaceId }` request.
@@ -530,8 +541,18 @@ pub async fn lifeapp_add_workbook(app: AppHandle, req: AddWorkbookReq) -> ApiRes
 enum Upkeep {
     /// `db:changed` of a database (changed rows, or `None` for "anything").
     Db(String, Option<Vec<String>>),
+    /// `page:changed` of a document save.
+    Page(String),
     /// `vault:status` (unlock, lock, settings changes).
     Status,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PageChangedMsg {
+    id: String,
+    #[serde(default)]
+    doc_rev: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -546,19 +567,34 @@ struct DbChangedMsg {
 const UPKEEP_DEBOUNCE: Duration = Duration::from_millis(150);
 /// Idle wake-up (a new day moves streaks and recurring dates).
 const UPKEEP_IDLE: Duration = Duration::from_secs(600);
+/// Wake-up until the first pass of an unlocked session ran (the vault-open upgrade must not wait for an event; an
+/// unencrypted vault opens without one).
+const UPKEEP_FIRST: Duration = Duration::from_secs(1);
+/// Document saves remembered per pass.
+const MAX_PAGES: usize = 256;
 /// Money balances are refreshed on unlock at most this often (writes refresh them anyway).
 const MONEY_REFRESH: Duration = Duration::from_secs(600);
 
-/// Starts the app upkeep worker. It listens to `db:changed` and `vault:status` (the store's event sink must not call
-/// back into the store, so the listeners only queue work) and, on its own thread: runs the vault-open upgrade, keeps
-/// Tasks / Habits columns and recurring tasks current ([`Store::lifeapp_react`]) and refreshes Money's account
-/// `Balance` / `Cleared balance` columns from the ledger.
+/// Starts the app upkeep worker. It listens to `db:changed`, `page:changed` and `vault:status` (the store's event
+/// sink must not call back into the store, so the listeners only queue work) and, on its own thread: runs the
+/// vault-open upgrade as soon as a vault is unlocked (`workspace_open` usually ran it already), keeps Tasks / Habits
+/// columns and recurring tasks current ([`Store::lifeapp_react`]), ticks checklist items that follow document saves
+/// ([`Store::lifeapp_pages_changed`]) and refreshes Money's account `Balance` / `Cleared balance` columns from the
+/// ledger.
 pub fn start_upkeep(app: &AppHandle) {
     let (tx, rx) = std::sync::mpsc::channel::<Upkeep>();
     let db_tx = tx.clone();
     app.listen_any(crate::events::DB_CHANGED, move |e| {
         if let Ok(m) = serde_json::from_str::<DbChangedMsg>(e.payload()) {
             let _ = db_tx.send(Upkeep::Db(m.database_id, m.row_ids));
+        }
+    });
+    let page_tx = tx.clone();
+    app.listen_any(crate::events::PAGE_CHANGED, move |e| {
+        if let Ok(m) = serde_json::from_str::<PageChangedMsg>(e.payload())
+            && m.doc_rev.is_some()
+        {
+            let _ = page_tx.send(Upkeep::Page(m.id));
         }
     });
     app.listen_any(crate::events::VAULT_STATUS, move |_| {
@@ -578,6 +614,7 @@ fn run_upkeep(app: &AppHandle, rx: &Receiver<Upkeep>) {
     let mut money_at: Option<Instant> = None;
     loop {
         let mut changes: BTreeMap<String, Option<BTreeSet<String>>> = BTreeMap::new();
+        let mut pages: BTreeSet<String> = BTreeSet::new();
         let mut status = false;
         let mut add = |m: Upkeep| match m {
             Upkeep::Db(id, rows) => {
@@ -587,9 +624,19 @@ fn run_upkeep(app: &AppHandle, rx: &Receiver<Upkeep>) {
                     _ => *e = None,
                 }
             }
+            Upkeep::Page(id) => {
+                if pages.len() < MAX_PAGES {
+                    pages.insert(id);
+                }
+            }
             Upkeep::Status => status = true,
         };
-        match rx.recv_timeout(UPKEEP_IDLE) {
+        let wait = if last_day.is_none() {
+            UPKEEP_FIRST
+        } else {
+            UPKEEP_IDLE
+        };
+        match rx.recv_timeout(wait) {
             Ok(m) => {
                 add(m);
                 let until = Instant::now() + UPKEEP_DEBOUNCE;
@@ -616,6 +663,12 @@ fn run_upkeep(app: &AppHandle, rx: &Receiver<Upkeep>) {
         ensure_packs(&store);
         let result = crate::jobs::catch_panics(|| {
             upkeep_pass(&store, &changes, status, &mut last_day, &mut money_at);
+            if !pages.is_empty() {
+                let ids: Vec<String> = pages.iter().cloned().collect();
+                if let Err(e) = store.lifeapp_pages_changed(&ids) {
+                    tracing::warn!(code = e.code(), "app upkeep failed");
+                }
+            }
         });
         if result.is_err() {
             tracing::warn!("app upkeep panicked");

@@ -1,4 +1,4 @@
-/** Mock-only: Spreadsheet Studio generator (§16.5) — the hub plus a workbook built for the chosen intent. */
+/** Mock-only: Spreadsheet Studio generator (§16.5) — the hub, plus an ordinary spreadsheet for the chosen template. */
 import type { Id } from '@/backend/types';
 import type { MockCtx } from '@/backend/mock/ctx';
 import { createWorkbook } from '@/backend/mock/commands/sheet';
@@ -8,20 +8,6 @@ import { isoDay, lucide, type Env, type InstanceRecord } from './env';
 import { buildForIntent } from './workbooks';
 
 const ICONS: Record<string, string> = { loan: 'landmark', budget: 'receipt', decision: 'scale', project: 'hammer', timesheet: 'timer', inventory: 'package', split: 'calculator', compound: 'sprout', blank: 'chart-column' };
-
-export function addWorkbook(ctx: MockCtx, inst: InstanceRecord, intent: string, structure: string[]): Id {
-  const res = createWorkbook(ctx, {
-    workspaceId: inst.workspaceId,
-    parentId: inst.rootPageId,
-    title: SHEET_TITLES[intent] ?? 'Spreadsheet',
-    icon: lucide(ICONS[intent] ?? 'chart-column'),
-    silent: ctx.seeding,
-    build: (b) => buildForIntent(b, intent, { structure, today: isoDay(ctx.clock.now()) }),
-  });
-  ctx.db.table<{ id: Id; appInstanceId?: Id }>('pages').update(res.page.id, (p) => void (p.appInstanceId = inst.id));
-  inst.created.push(res.page.id);
-  return res.page.id;
-}
 
 /**
  * `lifeapp_add_workbook` (Rust `Store::lifeapp_add_workbook`): a new, ordinary spreadsheet from a template, next to
@@ -49,9 +35,12 @@ export async function installSheets(env: Env): Promise<void> {
   const { ctx, answers } = env;
   const intent = String(answers.intent ?? 'blank');
   const structure = Array.isArray(answers.structure) ? (answers.structure as string[]) : ['inputs', 'calculations', 'output', 'checks', 'changelog'];
-  await env.step(`Building your ${SHEET_TITLES[intent] ?? 'spreadsheet'}`);
-  const id = addWorkbook(ctx, env.inst, intent, structure);
-  env.inst.keyMap.workbook = id;
+  // As on desktop: the spreadsheet picked in the wizard is an ordinary spreadsheet next to the hub (it lists under
+  // Spreadsheets); "Import a file" makes none (the wizard opens the import dialog once the app is set up).
+  if (intent !== 'import') {
+    await env.step(`Building your ${SHEET_TITLES[intent] ?? 'spreadsheet'}`);
+    addStudioSpreadsheet(ctx, env.inst, intent, structure);
+  }
   if (env.on('guide')) {
     await env.step('Writing the build guide');
     env.page('guide', {
@@ -62,8 +51,7 @@ export async function installSheets(env: Env): Promise<void> {
 - **Outputs** are bold.
 - Constants live in **named ranges** on the Inputs sheet.
 - A **Checks** row turns green when the model is consistent.
-- Header rows are frozen and dates are ISO (2026-11-26).
-${answers.excel_compat ? '\n> [!info] Excel-compatible mode is on: workbooks avoid functions only Ultranote has, like STOCK and FX.' : ''}`),
+- Header rows are frozen and dates are ISO (2026-11-26).`),
     });
   }
 }

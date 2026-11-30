@@ -238,10 +238,14 @@ const taxOrganizer: LifeAppManifest = {
   disclaimer: TAX_DISCLAIMER,
   steps: [
     {
-      id: 'jurisdiction', kind: 'jurisdiction', title: 'Where do you file?', quick: true, skippable: false,
-      help: 'The v1 estimator covers US federal tax. Other countries get the organizer and checklists.',
-      default: { country: 'US', region: 'CA', year: 2026, residency: 'resident' },
-      options: [{ value: 'US', label: 'United States', description: 'Federal estimator · pack verified Oct 2026' }, { value: 'GB', label: 'United Kingdom', description: 'Generic organizer' }, { value: 'CA', label: 'Canada', description: 'Generic organizer' }, { value: 'DE', label: 'Germany', description: 'Generic organizer' }, { value: 'OTHER', label: 'Somewhere else', description: 'Generic organizer' }],
+      id: 'jurisdiction', kind: 'jurisdiction', title: 'Where and for which year?', quick: true, skippable: false,
+      help: 'The estimator covers US federal tax. Other countries get the Generic organizer, without an estimate.',
+      default: { country: 'US', year: 2026 },
+      // As in crates/emp-store/lifeapps/tax-organizer.json.
+      options: [
+        { value: 'US', label: 'United States', description: 'Federal estimate, quarterly payments and US deadlines.' },
+        ...([['CA', 'Canada'], ['GB', 'United Kingdom'], ['AU', 'Australia'], ['IE', 'Ireland'], ['DE', 'Germany'], ['FR', 'France'], ['NL', 'Netherlands'], ['ES', 'Spain'], ['IT', 'Italy'], ['IN', 'India'], ['OTHER', 'Another country']] as const).map(([value, label]) => ({ value, label, description: 'Generic organizer: documents, deductions and deadlines you add. No tax estimate.' })),
+      ],
     },
     {
       id: 'household', kind: 'choice_cards', title: 'What is your filing status?', quick: true, skippable: false,
@@ -290,7 +294,6 @@ const taxOrganizer: LifeAppManifest = {
         { value: 'not_sure', label: 'Not sure yet' },
       ],
     },
-    { id: 'documents', kind: 'toggle', title: 'Store original documents encrypted?', quick: false, skippable: true, default: true, help: 'Recommended. Otherwise only each document’s status is tracked.' },
     { id: 'reminders', kind: 'number', title: 'Remind me before deadlines (days)', quick: false, skippable: true, default: 14, min: 1, max: 60, step: 1 },
     review(),
   ],
@@ -335,6 +338,7 @@ export const SHEET_INTENTS: { value: string; label: string; description: string;
   { value: 'split', label: 'Split expenses', description: 'Who paid, balances and who pays whom.', icon: 'split' },
   { value: 'compound', label: 'Savings / compound interest', description: 'FV growth with an inflation-adjusted column.', icon: 'sprout' },
   { value: 'blank', label: 'Blank, well-structured', description: 'Inputs, Calculations, Output and Checks sheets.', icon: 'table-2' },
+  { value: 'import', label: 'Import a file', description: 'Pick an Excel, CSV or other file once the app is set up.', icon: 'file-up' },
 ];
 
 const spreadsheetStudio: LifeAppManifest = {
@@ -348,8 +352,10 @@ const spreadsheetStudio: LifeAppManifest = {
   sensitivity: 'normal',
   estMinutes: 2,
   steps: [
-    { id: 'intent', kind: 'choice_cards', title: 'What do you want to build?', quick: true, skippable: false, default: 'blank', options: SHEET_INTENTS },
-    { id: 'excel_compat', kind: 'toggle', title: 'Will you share this with Excel users?', quick: false, skippable: true, default: false, help: 'When on, spreadsheets stick to functions that round-trip to Excel and warn about ones only Ultranote has (STOCK, FX).' },
+    {
+      id: 'intent', kind: 'choice_cards', title: 'What do you want to build first?', quick: true, skippable: false, default: 'blank', options: SHEET_INTENTS,
+      help: 'It opens as an ordinary spreadsheet under Spreadsheets. The other templates stay one click away in the app.',
+    },
     {
       id: 'structure', kind: 'multi_chips', title: 'Which sections should the spreadsheet have?', quick: false, skippable: true, default: ['inputs', 'calculations', 'output', 'checks', 'changelog'],
       why: 'Separating inputs from formulas makes models easier to audit.',
@@ -357,15 +363,12 @@ const spreadsheetStudio: LifeAppManifest = {
         { value: 'inputs', label: 'Inputs' }, { value: 'calculations', label: 'Calculations' }, { value: 'output', label: 'Output' }, { value: 'checks', label: 'Checks' }, { value: 'changelog', label: 'Changelog' },
       ],
     },
-    {
-      id: 'chart', kind: 'choice_cards', title: 'Add a chart?', quick: false, skippable: true, default: 'line',
-      options: [{ value: 'none', label: 'None', icon: 'ban' }, { value: 'line', label: 'Line', icon: 'chart-line' }, { value: 'bar', label: 'Bar', icon: 'chart-column' }, { value: 'area', label: 'Area', icon: 'chart-area' }, { value: 'donut', label: 'Donut', icon: 'chart-pie' }],
-    },
     review(),
   ],
   templates: [
     tpl('studio', 'dashboard', 'Spreadsheet Studio', { icon: 'lucide:sheet', note: 'Templates and recent spreadsheets' }),
-    tpl('workbook', 'workbook', 'Spreadsheet', { icon: 'chart-column' }),
+    // The spreadsheet picked in the wizard is made next to the hub as an ordinary spreadsheet, not part of the app (as on
+    // desktop), so it is not a template here.
     tpl('guide', 'page', 'How these spreadsheets are built', { icon: 'ruler', optional: true }),
   ],
   metrics: [
@@ -374,7 +377,7 @@ const spreadsheetStudio: LifeAppManifest = {
   ],
   advisor: [],
   checklist: [
-    { id: 'inputs', label: 'Fill the inputs' },
+    { id: 'inputs', label: 'Fill in a spreadsheet’s inputs' },
     { id: 'checks', label: 'Review the checks sheet' },
     { id: 'export', label: 'Export to Excel' },
   ],
@@ -436,13 +439,12 @@ const lifeOs: LifeAppManifest = {
       itemSchema: { daily: 'recurrence', shutdown: 'recurrence', weekly: 'recurrence', monthly: 'recurrence' },
       why: 'A short daily plan and a weekly review keep the lists current.',
     },
-    { id: 'capture', kind: 'toggle', title: 'Understand dates as you type?', quick: false, skippable: true, default: true, help: '“Call mom tomorrow 6pm !high #home” becomes a task with a due date, priority and tag.' },
     review(),
   ],
   templates: [
     tpl('os', 'dashboard', 'Tasks', { icon: 'lucide:kanban', note: 'Tasks, lists and goals' }),
     tpl('tasks', 'database', 'Tasks', { icon: 'circle-check', note: 'Inbox, Due, Upcoming, Board, Someday, Waiting, Completed' }),
-    tpl('projects', 'database', 'Projects', { icon: 'target' }),
+    tpl('projects', 'database', 'Lists', { icon: 'target' }),
     tpl('areas_db', 'database', 'Areas', { icon: 'compass' }),
     tpl('resources', 'database', 'Resources', { icon: 'library', when: 'answers.style == "para" or answers.style == "mix"' }),
     tpl('daily', 'database', 'Daily notes', { icon: 'notebook' }),

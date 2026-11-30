@@ -346,20 +346,51 @@ fn pulled_from_portfolio(
         });
     }
     if !divs.is_zero() {
+        // Investments does not know which dividends are qualified (that is on the 1099-DIV), so they all count as
+        // ordinary here — never an assumed split. A qualified amount the user enters comes out of this figure (the
+        // estimator subtracts it), so dividends are never counted twice.
         out.push(PulledDto {
-            label: "Ordinary dividends".into(),
+            label: "Dividends (as ordinary)".into(),
             kind: "ordinary_dividends".into(),
             amount: m2(divs),
             source: "Investments · taxable accounts, paid so far".into(),
         });
-        out.push(PulledDto {
-            label: "of which qualified".into(),
-            kind: "qualified_dividends".into(),
-            amount: m2(divs * Decimal::new(9, 1)),
-            source: "Investments · common for broad funds (≈90%)".into(),
-        });
     }
     Ok(out)
+}
+
+/// The tax year an estimated payment belongs to: the year in its period title (`Q1 2026`), else its due date's (a
+/// January due date is the previous year's fourth payment), else its paid date's (a fourth-quarter payment made in
+/// January belongs to the previous year). `None` when the row says nothing.
+#[must_use]
+pub fn payment_year(
+    period: &str,
+    due: Option<chrono::NaiveDate>,
+    paid_on: Option<chrono::NaiveDate>,
+) -> Option<i32> {
+    if let Some(y) = period
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|w| w.len() == 4)
+        .find_map(|w| w.parse::<i32>().ok())
+        .filter(|y| (1990..=2100).contains(y))
+    {
+        return Some(y);
+    }
+    let q4 = period.to_ascii_uppercase().contains("Q4");
+    if let Some(d) = due {
+        return Some(if d.month() == 1 {
+            d.year() - 1
+        } else {
+            d.year()
+        });
+    }
+    paid_on.map(|d| {
+        if d.month() == 1 && q4 {
+            d.year() - 1
+        } else {
+            d.year()
+        }
+    })
 }
 
 /// `tax_records` (testable body).
@@ -467,9 +498,14 @@ pub fn records(store: &Store, instance_id: &str, year: i32) -> ApiResult<TaxReco
             d.col_id("taxpay.amount", &["Paid amount"]),
             d.col_id("taxpay.date", &["Paid date"]),
         );
-        for r in &d.rows {
+        for r in d.rows.iter() {
             let a = amount(get(r, &am).as_ref()).unwrap_or_default();
             let paid_on = date(get(r, &on).as_ref());
+            let due_on = date(get(r, &due).as_ref());
+            // Only this tax year's payments (a previous year's rows stay in the database).
+            if payment_year(&d.title(r), due_on, paid_on).is_some_and(|y| y != year) {
+                continue;
+            }
             if paid_on.is_some() {
                 paid += a;
             }
@@ -580,10 +616,16 @@ pub async fn tax_doc_status(app: AppHandle, req: DocStatusReq) -> ApiResult<()> 
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PaymentReq {
     instance_id: String,
-    /// Period title (`Q1 2026`).
+    /// Period title (`Q1`).
     period: String,
     amount: String,
     date: String,
+    /// The period's due date (from the plan): finds this year's row, and dates a new one.
+    #[serde(default)]
+    due: Option<String>,
+    /// The tax year (default: the due date's).
+    #[serde(default)]
+    year: Option<i32>,
     /// `online` (default), `check` or `withholding`.
     #[serde(default)]
     method: Option<String>,
@@ -649,7 +691,39 @@ pub fn payment_record(store: &Store, req: &PaymentReq) -> ApiResult<String> {
         v.insert(p.id.clone(), option_cell(p, o));
     }
     let period = req.period.trim();
-    match d.rows.iter().find(|r| d.title(r).trim() == period) {
+    let due = req
+        .due
+        .as_deref()
+        .map(|s| validate::ymd("due", s))
+        .transpose()?;
+    let year = req.year.or_else(|| {
+        due.map(|d| {
+            if d.month() == 1 {
+                d.year() - 1
+            } else {
+                d.year()
+            }
+        })
+    });
+    let (due_col, paid_col, on_col) = (
+        d.col_id("taxpay.due", &["Due date"]),
+        d.col_id("taxpay.amount", &["Paid amount"]),
+        d.col_id("taxpay.date", &["Paid date"]),
+    );
+    fn cell<'a>(r: &'a RowDto, c: &Option<String>) -> Option<&'a CellValue> {
+        c.as_ref().and_then(|c| r.values.get(c))
+    }
+    // Each payment keeps its own amount and date: the period's row of this year takes the first one; another
+    // payment for the same period becomes a row of its own (so a second payment never overwrites the first).
+    let open_row = d.rows.iter().find(|r| {
+        d.title(r).trim() == period
+            && amount(cell(r, &paid_col)).is_none_or(|a| a.is_zero())
+            && date(cell(r, &on_col)).is_none()
+            && year.is_none_or(|y| {
+                payment_year(period, date(cell(r, &due_col)), None).is_none_or(|ry| ry == y)
+            })
+    });
+    match open_row {
         Some(r) => {
             store.db_rows_update(vec![RowUpdate {
                 id: r.id.clone(),
@@ -660,6 +734,9 @@ pub fn payment_record(store: &Store, req: &PaymentReq) -> ApiResult<String> {
         }
         None => {
             v.insert(d.title_id().to_owned(), CellValue::text(period));
+            if let (Some(c), Some(dd)) = (&due_col, due) {
+                v.insert(c.clone(), date_cell(dd));
+            }
             store
                 .db_rows_insert_bulk(d.id(), vec![v], None)?
                 .into_iter()
@@ -905,16 +982,43 @@ mod tests {
         );
         assert!(deduction_add(&store, &serde_json::from_value(json!({ "instanceId": inst, "desc": "X", "date": "2026-05-01", "category": "yacht", "amount": "1", "year": 2026 })).unwrap()).is_err());
 
-        let id = payment_record(&store, &serde_json::from_value(json!({ "instanceId": inst, "period": "Q1 2026", "amount": "1200", "date": "2026-04-15" })).unwrap()).unwrap();
-        let again = payment_record(&store, &serde_json::from_value(json!({ "instanceId": inst, "period": "Q1 2026", "amount": "1250", "date": "2026-04-14", "method": "check" })).unwrap()).unwrap();
-        assert_eq!(id, again, "the period's row is updated");
+        // Two payments for one quarter (probe E: $500 on Apr 10, then $700 on Apr 14): both are kept.
+        let id = payment_record(&store, &serde_json::from_value(json!({ "instanceId": inst, "period": "Q1", "amount": "500", "date": "2026-04-10", "due": "2026-04-15", "year": 2026 })).unwrap()).unwrap();
+        let again = payment_record(&store, &serde_json::from_value(json!({ "instanceId": inst, "period": "Q1", "amount": "700", "date": "2026-04-14", "method": "check", "due": "2026-04-15", "year": 2026 })).unwrap()).unwrap();
+        assert_ne!(id, again, "a second payment is a row of its own");
         let r = records(&store, &inst, 2026).unwrap();
-        let p = r.payments.iter().find(|p| p.id == id).unwrap();
+        let p = r.payments.iter().find(|p| p.id == again).unwrap();
         assert_eq!(
-            (p.amount.as_str(), p.paid_on.as_deref(), p.method.as_str()),
-            ("1250.00", Some("2026-04-14"), "check")
+            (
+                p.amount.as_str(),
+                p.paid_on.as_deref(),
+                p.method.as_str(),
+                p.due.as_deref()
+            ),
+            ("700.00", Some("2026-04-14"), "check", Some("2026-04-15"))
         );
-        assert_eq!(r.paid_estimated, "1250.00");
+        assert_eq!(r.paid_estimated, "1200.00");
+        // A payment of another tax year is not this year's.
+        payment_record(&store, &serde_json::from_value(json!({ "instanceId": inst, "period": "Q4", "amount": "900", "date": "2026-01-12", "due": "2026-01-15", "year": 2025 })).unwrap()).unwrap();
+        assert_eq!(
+            records(&store, &inst, 2026).unwrap().paid_estimated,
+            "1200.00"
+        );
+        assert_eq!(
+            records(&store, &inst, 2025).unwrap().paid_estimated,
+            "900.00"
+        );
+    }
+
+    #[test]
+    fn payments_belong_to_the_tax_year_of_their_period() {
+        let day = |s: &str| Some(s.parse::<chrono::NaiveDate>().unwrap());
+        assert_eq!(payment_year("Q1 2026", None, None), Some(2026));
+        assert_eq!(payment_year("Q4", day("2027-01-15"), None), Some(2026));
+        assert_eq!(payment_year("Q2", day("2026-06-15"), None), Some(2026));
+        assert_eq!(payment_year("Q4", None, day("2027-01-10")), Some(2026));
+        assert_eq!(payment_year("Q1", None, day("2027-01-10")), Some(2027));
+        assert_eq!(payment_year("Q1", None, None), None);
     }
 
     #[test]
@@ -945,10 +1049,8 @@ mod tests {
             pulled.get("ordinary_dividends").map(String::as_str),
             Some("30.00")
         );
-        assert_eq!(
-            pulled.get("qualified_dividends").map(String::as_str),
-            Some("27.00")
-        );
+        // Investments cannot know the qualified part: no assumed split, so dividends are never counted twice.
+        assert_eq!(pulled.get("qualified_dividends"), None);
         assert!(
             records(&store, &tax, 2025).unwrap().pulled.is_empty(),
             "nothing realised in 2025"

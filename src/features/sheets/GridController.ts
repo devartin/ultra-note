@@ -9,7 +9,7 @@ import { api, listen, type Unlisten } from '@/backend';
 import type { CellStyle, CondFormatRule, PackedCells, Rect, SheetMeta } from '@/backend/types';
 import { notify } from '@/stores/toasts';
 import { Axis } from './axis';
-import { cellKey, cellName, colName, MAX_COLS, MAX_ROWS, normRect, parseCell, rectContains, rectName, rectsIntersect } from './engine/addr';
+import { cellKey, cellName, colName, keyCol, MAX_COLS, MAX_ROWS, normRect, parseCell, rectContains, rectName, rectsIntersect } from './engine/addr';
 import { tokenize } from './engine/lexer';
 import { adjustDecimals } from './engine/numfmt';
 import { toTSV } from './engine/ops';
@@ -138,6 +138,8 @@ export class GridController {
   resizeGuide: { axis: 'rows' | 'cols'; index: number; size: number } | null = null;
   /** Input of the active cell (formula bar). */
   activeInput = '';
+  /** Which cell `activeInput` belongs to (it loads after the selection moves). */
+  private activeInputAt = '';
   activeInfo: { error?: string; spillOf?: string; spill?: Rect | null } = {};
   /** For spill children: the anchor's formula, shown dimmed in the formula bar. */
   activeGhost = '';
@@ -270,10 +272,10 @@ export class GridController {
     this.marquee = this.marquee?.sheetId === sheetId ? this.marquee : null;
     if (!keepSel) this.sel = { ranges: [{ r0: 0, c0: 0, r1: 0, c1: 0 }], active: { r: 0, c: 0 }, anchor: { r: 0, c: 0 } };
     this.updateCounts();
-    // Sizes for the whole sheet: one thin strip per axis.
+    // Sizes for the whole sheet: one thin strip per axis, along the last row / column so no cells come with them.
     const [colStrip, rowStrip] = await Promise.all([
-      api.sheet.getRange({ sheetId, rect: { r0: 0, c0: 0, r1: 0, c1: MAX_COLS - 1 } }),
-      api.sheet.getRange({ sheetId, rect: { r0: 0, c0: 0, r1: MAX_ROWS - 1, c1: 0 } }),
+      api.sheet.getRange({ sheetId, rect: { r0: MAX_ROWS - 1, c0: 0, r1: MAX_ROWS - 1, c1: MAX_COLS - 1 } }),
+      api.sheet.getRange({ sheetId, rect: { r0: 0, c0: MAX_COLS - 1, r1: MAX_ROWS - 1, c1: MAX_COLS - 1 } }),
     ]);
     if (this.sheetId !== sheetId || this.disposed) return;
     this.cols.setMany(colStrip.colWidths);
@@ -689,7 +691,28 @@ export class GridController {
   }
 
   /** ⌘ + arrow: jump to the edge of the data region (Excel semantics, using loaded tiles). */
-  jump(dr: number, dc: number, extend = false): void {
+  /** Loads the tiles a Ctrl+Arrow scan from `from` will cross (up to the used area), so the jump isn't cut short at
+   *  the edge of what happens to be on screen. */
+  private async loadPath(from: Pos, dr: number, dc: number, maxR: number, maxC: number): Promise<void> {
+    const waits: Promise<void>[] = [];
+    let r = from.r;
+    let c = from.c;
+    for (let i = 0; i < 48 && r >= 0 && c >= 0 && r <= maxR + 1 && c <= maxC + 1; i++) {
+      const k = tileKey(Math.floor(r / TILE_ROWS), Math.floor(c / TILE_COLS));
+      let t = this.tiles.get(k);
+      if (!t) {
+        const [tr, tc] = k.split(':').map(Number);
+        t = { key: k, tr, tc, cells: new Map(), state: 'loading', stale: true, req: 0, used: performance.now() };
+        this.tiles.set(k, t);
+      }
+      if (t.state !== 'ready' || t.stale) waits.push(this.fetchTile(t));
+      r += dr * TILE_ROWS;
+      c += dc * TILE_COLS;
+    }
+    if (waits.length) await Promise.all(waits);
+  }
+
+  async jump(dr: number, dc: number, extend = false): Promise<void> {
     const p = this.primary;
     const a = this.sel.anchor;
     const from = extend ? { r: a.r === p.r0 ? p.r1 : p.r0, c: a.c === p.c0 ? p.c1 : p.c0 } : this.sel.active;
@@ -699,6 +722,7 @@ export class GridController {
     };
     const maxR = Math.max(this.sheet?.maxRow ?? 0, this.extentByUse.r);
     const maxC = Math.max(this.sheet?.maxCol ?? 0, this.extentByUse.c);
+    await this.loadPath(from, dr, dc, maxR, maxC);
     let r = from.r;
     let c = from.c;
     const step = () => {
@@ -779,6 +803,7 @@ export class GridController {
       const info = await api.sheet.getCell({ sheetId, row: r, col: c });
       if (req !== this.infoReq) return;
       this.activeInput = info.input;
+      this.activeInputAt = `${sheetId}:${r}:${c}`;
       this.activeInfo = { error: info.error, spillOf: info.spillOf };
       this.activeGhost = '';
       const anchor = info.spillOf && !info.input ? parseCell(info.spillOf) : null;
@@ -807,13 +832,25 @@ export class GridController {
   beginEdit(opts: { mode: 'enter' | 'edit'; text?: string; origin?: 'cell' | 'bar' } = { mode: 'edit' }): void {
     if (this.edit) return;
     const { r, c } = this.sel.active;
-    const original = this.activeInput;
+    // A double-click or F2 right after the selection moved can come before the new cell's input has loaded: never
+    // open the editor with the previous cell's content; fill it in once it arrives.
+    const fresh = this.activeInputAt === `${this.sheetId}:${r}:${c}`;
+    const original = fresh ? this.activeInput : '';
     const text = opts.text ?? original;
     this.edit = { sheetId: this.sheetId, r, c, text, caret: text.length, mode: opts.mode, origin: opts.origin ?? 'cell', point: null, original };
     this.marquee = null;
     this.scrollIntoView?.(r, c);
     this.paint('overlay');
     this.emit();
+    if (!fresh && opts.text === undefined) {
+      void this.refreshActive().then(() => {
+        const e = this.edit;
+        if (!e || e.r !== r || e.c !== c || e.text !== '' || this.activeInputAt !== `${this.sheetId}:${r}:${c}`) return;
+        this.edit = { ...e, text: this.activeInput, caret: this.activeInput.length, original: this.activeInput };
+        this.paint('overlay');
+        this.emit();
+      });
+    }
   }
 
   setEditText(text: string, caret: number, opts: { keepPoint?: boolean } = {}): void {
@@ -1114,14 +1151,39 @@ export class GridController {
     this.paint();
   }
 
+  /** The width that fits the loaded contents of column `c` (Excel's "AutoFit"), or null when it holds nothing. */
+  private fitColumnWidth(c: number): number | null {
+    const ctx = document.createElement('canvas').getContext('2d');
+    if (!ctx) return null;
+    const family = getComputedStyle(document.body).fontFamily || 'sans-serif';
+    let max = 0;
+    for (const t of this.tiles.values()) {
+      for (const [k, cd] of t.cells) {
+        if (keyCol(k) !== c || !cd.d) continue;
+        const st = this.style(cd.s);
+        ctx.font = `${st.font?.i ? 'italic ' : ''}${st.font?.b ? 600 : 400} ${st.font?.size ?? 13}px ${family}`;
+        max = Math.max(max, ctx.measureText(cd.d).width);
+      }
+    }
+    return max ? Math.min(800, Math.max(40, Math.ceil(max + 18))) : null;
+  }
+
   async resize(axis: 'rows' | 'cols', indices: number[], size: number | 'auto'): Promise<void> {
+    // Columns fit their contents; each column gets its own width.
+    if (size === 'auto' && axis === 'cols') {
+      const fits = indices.map((i) => [i, this.fitColumnWidth(i)] as const);
+      for (const [i, w] of fits) if (w !== null) await this.resize('cols', [i], w);
+      const empty = fits.filter(([, w]) => w === null).map(([i]) => i);
+      if (!empty.length) return;
+      indices = empty;
+    }
     this.resizeGuide = null;
     if (typeof size === 'number') for (const i of indices) (axis === 'rows' ? this.rows : this.cols).set(i, Math.round(size));
     this.paint();
     this.emit();
     await this.run(axis === 'rows' ? 'resize rows' : 'resize columns', () => api.sheet.resize({ sheetId: this.sheetId, axis, indices, size }), { reload: 'none' });
     if (size === 'auto') {
-      const strip = await api.sheet.getRange({ sheetId: this.sheetId, rect: axis === 'cols' ? { r0: 0, c0: 0, r1: 0, c1: MAX_COLS - 1 } : { r0: 0, c0: 0, r1: MAX_ROWS - 1, c1: 0 } });
+      const strip = await api.sheet.getRange({ sheetId: this.sheetId, rect: axis === 'cols' ? { r0: MAX_ROWS - 1, c0: 0, r1: MAX_ROWS - 1, c1: MAX_COLS - 1 } : { r0: 0, c0: MAX_COLS - 1, r1: MAX_ROWS - 1, c1: MAX_COLS - 1 } });
       if (axis === 'cols') this.cols.setMany(strip.colWidths, [0, MAX_COLS - 1]);
       else this.rows.setMany(strip.rowHeights, [0, MAX_ROWS - 1]);
       this.paint();
@@ -1149,7 +1211,9 @@ export class GridController {
       // Sort the contiguous data region around the active cell.
       rect = this.currentRegion(this.sel.active);
     }
-    const hasHeader = this.looksLikeHeader(rect);
+    // An explicit selection is sorted whole unless its first row is styled as a header; the region found around a
+    // single cell keeps a header row that looks like one.
+    const hasHeader = single ? this.looksLikeHeader(rect) : this.boldTopRow(rect);
     await this.run('sort', () => api.sheet.sort({ sheetId: this.sheetId, rect, keys: [{ col, dir }], hasHeader }));
   }
 
@@ -1176,19 +1240,28 @@ export class GridController {
     return rect;
   }
 
+  private boldTopRow(rect: Rect): boolean {
+    if (rect.r1 <= rect.r0) return false;
+    for (let c = rect.c0; c <= Math.min(rect.c1, rect.c0 + 20); c++) {
+      const top = this.cell(rect.r0, c);
+      if (top && this.style(top.s).font?.b) return true;
+    }
+    return false;
+  }
+
+  /** A header row: bold, or all text over a row where some column holds a number under a text heading. */
   private looksLikeHeader(rect: Rect): boolean {
     if (rect.r1 <= rect.r0) return false;
-    let textTop = 0;
-    let numBelow = 0;
-    let boldTop = 0;
+    if (this.boldTopRow(rect)) return true;
+    let allText = true;
+    let textOverNumber = false;
     for (let c = rect.c0; c <= Math.min(rect.c1, rect.c0 + 20); c++) {
       const top = this.cell(rect.r0, c);
       const below = this.cell(rect.r0 + 1, c);
-      if (top?.k === 2) textTop++;
-      if (below && below.k === 1) numBelow++;
-      if (top && this.style(top.s).font?.b) boldTop++;
+      if (top && top.k !== 0 && top.k !== 2) allText = false;
+      if (top?.k === 2 && below?.k === 1) textOverNumber = true;
     }
-    return boldTop > 0 || (textTop > 0 && numBelow > 0);
+    return allText && textOverNumber;
   }
 
   async fill(source: Rect, target: Rect, mode: 'series' | 'copy' = 'series'): Promise<void> {

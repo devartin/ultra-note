@@ -2,6 +2,7 @@
 //! indicators. EMP never places trades; the rebalance planner only proposes them.
 
 pub mod alloc;
+pub mod cash;
 pub mod dividends;
 pub mod holdings;
 pub mod indicators;

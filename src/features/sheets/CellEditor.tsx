@@ -40,7 +40,9 @@ export function handleEditKey(
     }
     if (e.key === 'Tab' || (e.key === 'Enter' && !mod(e) && !e.altKey)) {
       const item = assist.items[assist.index];
-      if (item) {
+      // Enter on a name that is already typed in full commits the cell instead of accepting it again.
+      const complete = !!item && !!assist.ctx && item.name.toUpperCase() === assist.ctx.prefix.toUpperCase() && item.kind !== 'fn';
+      if (item && !(e.key === 'Enter' && complete)) {
         const next = acceptCompletion(edit.text, assist, item);
         ctrl.setEditText(next.text, next.caret);
         return true;

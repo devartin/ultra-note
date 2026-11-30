@@ -381,7 +381,22 @@ export interface SnapshotInfo {
   at: Ts;
   bytes: number;
   schemaVersion: number;
-  location: 'local' | 'folder';
+  /** `earlier`: a folder chosen before the current one (still listed and restorable; never pruned). */
+  location: 'local' | 'folder' | 'earlier';
+}
+
+/** `backup_vaults` entry (1.0): a workspace (vault directory) on this computer, described without opening it. */
+export interface VaultDirInfo {
+  dir: string;
+  /** The one open now. */
+  current: boolean;
+  encrypted: boolean;
+  /** `YYYY-MM-DD` it was first created (a restore keeps the original's). */
+  createdDay: string | null;
+  /** Restored from a backup at this time. */
+  restoredAt: Ts | null;
+  /** Last change on disk. */
+  modifiedAt: Ts | null;
 }
 
 /** `snapshot_status` (1.0): what Settings › Backups needs beyond the vault settings. */
@@ -1093,6 +1108,19 @@ export interface BudgetMonth {
   categories: { categoryId: Id; assigned: string; activity: string; available: string; rollover: string }[];
   toBeAssigned: string;
   currency: string;
+  /** The budget method. */
+  method?: 'fifty_thirty_twenty' | 'zero_based' | 'pay_yourself_first' | 'envelopes' | 'track_only';
+  /** Income the month budgets with. */
+  income?: string;
+  /** Left to spend = `leftBudget − leftSpent` (methods without To be assigned). */
+  leftToSpend?: string;
+  /** What the method allows for spending: needs + wants targets (50/30/20), income less the savings target (pay
+   *  yourself first), income (track only). */
+  leftBudget?: string;
+  /** Spending counted against it: needs + wants (50/30/20), all but saving (pay yourself first), all (track only). */
+  leftSpent?: string;
+  /** Savings share of income, 0–1 (pay yourself first). */
+  savingsShare?: number;
 }
 
 export interface ImportMapping {
@@ -1265,6 +1293,8 @@ export interface PortfolioSummary {
   divFwd12m: Money;
   maxDrift: number;
   feesPerYear: Money;
+  /** Cash in the accounts (sale proceeds, income, deposits not yet invested); included in `totalValue`. */
+  cash?: Money;
   holdings: Holding[];
   allocation: AllocationRow[];
   asOf: Ts;
@@ -1294,6 +1324,12 @@ export interface RebalancePlan {
   trades: RebalanceTrade[];
   after: { assetClass: string; pct: number }[];
   estRealizedGain: string;
+  /** Classes still outside their band after the plan. */
+  stillOutside?: string[];
+  /** New cash the plan leaves uninvested. */
+  cashLeft?: string;
+  /** Why the plan could not do more (e.g. nothing held in a class to buy). */
+  notes?: string[];
 }
 
 export interface DividendMonth {
@@ -1719,7 +1755,8 @@ export interface PortfolioBook {
   warnings: string[];
 }
 
-export type PortfolioTradeType = 'buy' | 'sell' | 'dividend' | 'interest' | 'reinvest' | 'fee';
+/** `deposit` / `withdraw` move cash into or out of the account (stored as transfers without a security). */
+export type PortfolioTradeType = 'buy' | 'sell' | 'dividend' | 'interest' | 'reinvest' | 'fee' | 'deposit' | 'withdraw';
 
 export type TaxDocStatus = 'expected' | 'received' | 'reviewed' | 'sent_to_preparer' | 'n_a';
 
@@ -1736,4 +1773,22 @@ export interface TaxRecords {
   paidEstimated: string;
   /** Portfolio's realised gains and taxable-account dividends of the year. */
   pulled: { label: string; kind: TaxInput['incomes'][number]['kind']; amount: string; source: string }[];
+}
+
+// ── Data lane (1.0): card previews and selection statistics
+
+/** `db_rows_preview` entry: the first lines of a row's page and its first image. */
+export interface RowPreview {
+  lines: { kind: 'h' | 'p' | 'li' | 'todo' | 'done'; text: string }[];
+  imageId?: Id;
+}
+
+/** `sheet_selection_stats` result (status bar). */
+export interface SelectionStats {
+  sum: number;
+  count: number;
+  countA: number;
+  average: number | null;
+  min: number | null;
+  max: number | null;
 }

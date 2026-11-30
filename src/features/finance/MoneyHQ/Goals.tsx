@@ -58,7 +58,7 @@ export default function Goals() {
           <GoalBar ratio={totalTarget ? totalSaved / totalTarget : 0} className="mt-3 max-w-[480px]" />
           <div className="text-body-sm text-tertiary mt-2">
             Needs about <Sensitive>{fmtWhole(monthly)}</Sensitive> a month across dated goals
-            {overview ? ` · emergency fund covers ${formatNumber(overview.efMonths, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} months of essentials` : ""}
+            {overview && Number(overview.essentialMonthly?.amount) > 0 ? ` · emergency fund covers ${formatNumber(overview.efMonths, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} months of essentials` : ""}
           </div>
         </div>
         <Button variant="primary" size="sm" icon={Plus} onClick={() => setAdding(true)}>

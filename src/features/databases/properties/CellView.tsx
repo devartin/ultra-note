@@ -6,6 +6,7 @@ import { AlertCircle, ArrowUpRight, Check, Lock, Paperclip, Repeat, Star, Heart,
 import { memo, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { api } from '@/backend';
 import type { AssetDTO, CellValue, Icon, Property, RichText } from '@/backend/types';
+import { isMac } from '@/lib/platform';
 import { cn } from '@/lib/cn';
 import { formatNumber, MINUS } from '@/lib/format';
 import { useQuote } from '@/stores/market';
@@ -354,10 +355,12 @@ function CellViewImpl({ prop, cell, variant = 'table', wrap, onChange, readOnly 
           href={c.v ?? '#'}
           onClick={(e) => {
             e.preventDefault();
+            // In the table a plain click selects the cell and a double click edits it; Ctrl/⌘+click opens the link.
+            if (variant === 'table' && !(e.ctrlKey || e.metaKey)) return;
             e.stopPropagation();
             if (c.v) openUrl(c.v);
           }}
-          title={c.v ?? ''}
+          title={variant === 'table' ? `${c.v ?? ''} · ${isMac ? '⌘' : 'Ctrl'}+click to open` : (c.v ?? '')}
         >
           {urlLabel(c.v ?? '')}
         </a>
@@ -369,6 +372,7 @@ function CellViewImpl({ prop, cell, variant = 'table', wrap, onChange, readOnly 
           href={`mailto:${c.v}`}
           onClick={(e) => {
             e.preventDefault();
+            if (variant === 'table' && !(e.ctrlKey || e.metaKey)) return;
             e.stopPropagation();
             openUrl(`mailto:${c.v}`);
           }}

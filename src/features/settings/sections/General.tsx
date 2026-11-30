@@ -2,8 +2,12 @@
  * General (1.0 brief §2.4): your name, region (one choice that sets number, date and time formats), time zone and
  * first day of the week (detected from the OS, shown as editable), currency and start page. More options: the date
  * format and clock, for people who want them different from their region.
+ *
+ * Your name saves as you type (after a short pause), on Enter or Tab, and when Settings closes: Esc unmounts the
+ * field without a blur. A new region that usually uses another currency offers it inline, under the Region row
+ * (a toast would sit over the dialog).
  */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/backend";
 import type { VaultSettings } from "@/backend/types";
 import { fixMinus, numberFormat } from "@/lib/format";
@@ -11,10 +15,11 @@ import { useSettings } from "@/stores/settings";
 import { notify } from "@/stores/toasts";
 import { useTree } from "@/stores/tree";
 import { useWorkspace } from "@/stores/workspace";
+import { Button } from "@/ui/Button";
 import { Input } from "@/ui/Input";
 import { Segmented } from "@/ui/Segmented";
 import { Select, type SelectOption } from "@/ui/Select";
-import { Group, MoreOptions, Row, SectionHeader } from "../parts";
+import { Block, Group, MoreOptions, Row, SectionHeader } from "../parts";
 
 /** Regions offered in the picker (locale tags); the current value is always added. */
 const REGIONS = [
@@ -86,6 +91,10 @@ export function GeneralSection() {
   const favorites = useWorkspace((s) => s.workspace?.favorites ?? []);
   const byId = useTree((s) => s.byId);
   const [name, setName] = useState(vault.profileName);
+  const latestName = useRef(name);
+  latestName.current = name;
+  /** The currency the region just chosen usually uses, offered under the Region row. */
+  const [offer, setOffer] = useState<{ currency: string; region: string } | null>(null);
 
   const regionOptions = useMemo<SelectOption[]>(() => {
     const tags = REGIONS.includes(vault.locale) ? REGIONS : [vault.locale, ...REGIONS];
@@ -121,10 +130,18 @@ export function GeneralSection() {
   const h = now.getHours();
   const mm = pad(now.getMinutes());
 
-  const commitName = () => {
-    const v = name.trim().slice(0, 80);
-    if (v !== vault.profileName) void setVault({ profileName: v });
+  const commitName = (value: string = latestName.current) => {
+    const v = value.trim().slice(0, 80);
+    const st = useSettings.getState();
+    if (st.vault && v !== st.vault.profileName) void st.setVault({ profileName: v });
   };
+  // Typing saves after a pause; leaving Settings (Esc, the close button, a click outside) saves what is left.
+  useEffect(() => {
+    const t = window.setTimeout(() => commitName(name), 600);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [name]);
+  useEffect(() => () => commitName(), []);
 
   /** One choice sets number, date and time formats; Rust derives week start, clock and date format for the region. */
   const chooseRegion = async (tag: string) => {
@@ -133,13 +150,7 @@ export function GeneralSection() {
       const r = await api.settings.detectRegion({ locale: tag });
       await setVault({ locale: r.locale, weekStart: r.weekStart, clock: r.clock, dateFormat: r.dateFormat });
       const cur = useSettings.getState().vault?.baseCurrency;
-      if (r.currency && cur && r.currency !== cur) {
-        const currency = r.currency;
-        notify.info(`Use ${currency} for amounts?`, {
-          description: `Your currency is ${cur}. Money, budgets and net worth use it.`,
-          action: { label: `Use ${currency}`, onClick: () => void useSettings.getState().setVault({ baseCurrency: currency }) },
-        });
-      }
+      setOffer(r.currency && cur && r.currency !== cur ? { currency: r.currency, region: regionLabel(r.locale, REGIONS) } : null);
     } catch (e) {
       notify.fromError(e, "Couldn’t change the region");
     }
@@ -150,12 +161,35 @@ export function GeneralSection() {
       <SectionHeader title="General" description="How Ultranote greets you, formats things and where it opens." />
 
       <Group>
-        <Row id="profile-name" label="Your name" description="Used in greetings on Home." htmlFor="st-name">
-          <Input id="st-name" size="sm" value={name} onChange={(e) => setName(e.currentTarget.value)} onBlur={commitName} onKeyDown={(e) => e.key === "Enter" && (e.currentTarget as HTMLInputElement).blur()} placeholder="Your name" maxLength={80} wrapperClassName="w-[240px]" />
+        <Row id="profile-name" label="Your name" description="Filled in where a template asks for your name (@name)." htmlFor="st-name">
+          <Input id="st-name" size="sm" value={name} onChange={(e) => setName(e.currentTarget.value)} onBlur={() => commitName()} onKeyDown={(e) => e.key === "Enter" && (e.currentTarget as HTMLInputElement).blur()} placeholder="Your name" maxLength={80} wrapperClassName="w-[240px]" />
         </Row>
         <Row id="locale" label="Region" description={`${fixMinus(numberFormat({}, vault.locale).format(1234567.89))} · dates and times as people write them there.`}>
           <Select size="sm" value={vault.locale} onValueChange={(v) => void chooseRegion(v)} options={regionOptions} searchable className="w-[240px]" listWidth={340} aria-label="Region" />
         </Row>
+        {offer && offer.currency !== vault.baseCurrency ? (
+          <Block id="currency-offer" className="st-offer">
+            <p className="st-offer-text" role="status">
+              Amounts in {offer.region} are usually in {offer.currency}. Yours are in {vault.baseCurrency}.
+            </p>
+            <div className="st-offer-actions">
+              <Button size="sm" variant="ghost" onClick={() => setOffer(null)}>
+                Keep {vault.baseCurrency}
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  const currency = offer.currency;
+                  setOffer(null);
+                  void setVault({ baseCurrency: currency });
+                }}
+              >
+                Use {offer.currency}
+              </Button>
+            </div>
+          </Block>
+        ) : null}
         <Row id="timezone" label="Time zone" description={`It’s ${now.toLocaleTimeString(undefined, { timeZone: vault.timezone, hour: "numeric", minute: "2-digit" })} there · ${tzOffset(vault.timezone)}. “Today” and “this week” in databases and apps use it.`}>
           <Select size="sm" value={vault.timezone} onValueChange={(v) => void setVault({ timezone: v })} options={tzOptions} searchable className="w-[240px]" listWidth={320} aria-label="Time zone" />
         </Row>
@@ -182,7 +216,7 @@ export function GeneralSection() {
 
       <MoreOptions section="general">
         <Group>
-          <Row id="date-format" label="Date format" description="Your region sets this. Change it here if you write dates differently.">
+          <Row id="date-format" label="Date format" description="Your region sets this; change it if you write dates differently. A database date column keeps the format chosen in its column menu.">
             <Select size="sm" value={vault.dateFormat} onValueChange={(v) => void setVault({ dateFormat: v })} options={dateOptions} className="w-[200px]" aria-label="Date format" />
           </Row>
           <Row id="clock" label="Clock">

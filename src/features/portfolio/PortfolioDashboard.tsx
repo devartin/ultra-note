@@ -26,13 +26,13 @@ import type { TabItem } from "@/ui/Tabs";
 import { DivergingBars } from "../finance/shared/charts";
 import { Figure } from "../finance/shared/Figure";
 import { figureLabel, periodReturn, portfolioParts, rangeYears } from "../finance/shared/definitions";
-import { fmtPct, fmtPp, fmtPrice, fmtQty, num, toMoney, fmtWhole } from "../finance/shared/format";
+import { fmtPct, fmtPp, fmtPrice, fmtQty, num, toMoney, fmtWhole, plural } from "../finance/shared/format";
 import { useAsync, useDbChanged, useScrubIdx, useScrubStore, type ScrubStore } from "../finance/shared/hooks";
 import { Disclaimer, HubPage, InsightCard, Quiet, Section, Signed } from "../finance/shared/ui";
 import { baseCurrency } from "../finance/shared/currency";
 import { HeroMoney, MetricCard } from "../finance/MoneyHQ/widgets";
 import { ticker } from "../markets/data";
-import { CLASS_ORDER, usePortfolioBook, usePortfolioSummary } from "./data";
+import { CLASS_ORDER, unpriced, usePortfolioBook, usePortfolioSummary } from "./data";
 import "./portfolio.css";
 
 const HoldingPage = lazy(() => import("./HoldingPage"));
@@ -94,7 +94,7 @@ export default function PortfolioDashboard({ instanceId, tab }: PortfolioDashboa
       icon={CandlestickChart}
       tone="ocean"
       title={appName("portfolio")}
-      subtitle={summary.data ? <>As of {new Date(summary.data.asOf).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })} · {summary.data.holdings.length} holdings across your accounts</> : "Loading positions…"}
+      subtitle={summary.data ? <>{unpriced(summary.data).all ? "No prices yet, valued at cost" : `Prices as of ${new Date(summary.data.asOf).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`} · {plural(summary.data.holdings.length, "holding")} across your accounts</> : "Loading positions…"}
       actions={
         <>
           <Button size="sm" variant="ghost" icon={RefreshCw} loading={rebuilding} onClick={rebuild}>
@@ -151,8 +151,8 @@ function Overview({ instanceId, summary: s, go }: { instanceId: Id; summary?: Po
       <div className="fh-span-4 flex flex-col gap-3">
         <Kpi
           label="Unrealised gain"
-          value={s ? <Signed value={num(s.unrealized.amount)}><Figure id="pf.unrealised" inputs={[{ label: "Holdings value", value: fmtWhole(parts?.holdings ?? 0, { currency: s.totalValue.currency }) }, { label: "Cost basis", value: fmtWhole(parts?.cost ?? 0, { currency: s.totalValue.currency }) }, { label: "Gain on cost", value: fmtPct(s.unrealizedPct, 1, true), sensitive: false }]}><Sensitive>{fmtWhole(s.unrealized.amount, { signed: true, currency: s.unrealized.currency })}</Sensitive></Figure></Signed> : null}
-          sub={s ? `${fmtPct(s.unrealizedPct, 1, true)} on cost` : ""}
+          value={s && unpriced(s).all ? <span className="text-tertiary">—</span> : s ? <Signed value={num(s.unrealized.amount)}><Figure id="pf.unrealised" inputs={[{ label: "Holdings value", value: fmtWhole(parts?.holdings ?? 0, { currency: s.totalValue.currency }) }, { label: "Cost basis", value: fmtWhole(parts?.cost ?? 0, { currency: s.totalValue.currency }) }, { label: "Gain on cost", value: fmtPct(s.unrealizedPct, 1, true), sensitive: false }]}><Sensitive>{fmtWhole(s.unrealized.amount, { signed: true, currency: s.unrealized.currency })}</Sensitive></Figure></Signed> : null}
+          sub={s ? (unpriced(s).all ? "No prices yet" : unpriced(s).count ? `${fmtPct(s.unrealizedPct, 1, true)} on cost · ${plural(unpriced(s).count, "holding")} at cost` : `${fmtPct(s.unrealizedPct, 1, true)} on cost`) : ""}
         />
         {/* Three returns, three names (definitions.ts): since first buy (annualised), this year (not annualised), and
             the chart range's money-weighted figure in the hero legend. */}

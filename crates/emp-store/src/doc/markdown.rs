@@ -2,7 +2,8 @@
 //!
 //! CommonMark/GFM output: headings, lists and to-dos with nesting, quotes, `> [!note]` callouts, fenced code with
 //! its language, `$$` math, GFM tables, images and files through the resolver's asset hrefs, page links as
-//! relative links. EMP-only blocks (`databaseView`, `chart`, `kpi`, `sheetEmbed`, `watchlist`, `toc`) export as a
+//! relative links. Inline databases and embedded spreadsheets that are part of the export become links to their
+//! files; other EMP-only blocks (`chart`, `kpi`, `watchlist`, `toc`, or a database outside the export) export as a
 //! fenced block with the `emp-block` info string carrying the node JSON, which makes re-import lossless.
 
 use serde_json::{Value, json};
@@ -168,6 +169,39 @@ fn render_block(
                 }
             }
         }
+        "databaseView" | "sheetEmbed"
+            if {
+                let id = content
+                    .attr_str("databaseId")
+                    .or_else(|| content.attr_str("workbookId"))
+                    .unwrap_or("");
+                r.title(id).is_some() && r.href(id).is_some()
+            } =>
+        {
+            // An inline database or embedded spreadsheet that is part of the export: a link to its file.
+            let id = content
+                .attr_str("databaseId")
+                .or_else(|| content.attr_str("workbookId"))
+                .unwrap_or("");
+            let title = r
+                .title(id)
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| {
+                    if content.kind == "databaseView" {
+                        "Database".into()
+                    } else {
+                        "Spreadsheet".into()
+                    }
+                });
+            let href = r.href(id).unwrap_or_default();
+            push_lines(
+                out,
+                indent,
+                "",
+                &format!("[{}]({})", escape(&title), url(&href)),
+            );
+            out.push('\n');
+        }
         _ => {
             // EMP-only blocks: lossless fenced JSON.
             let node = json!({ "type": content.kind, "attrs": content.attrs });
@@ -193,11 +227,7 @@ fn render_table(t: &TipTapNode, r: &dyn PageResolver, indent: &str, out: &mut St
         .map(|row| {
             row.children()
                 .iter()
-                .map(|cell| {
-                    render_inline(cell, r)
-                        .replace('|', "\\|")
-                        .replace('\n', "<br>")
-                })
+                .map(|cell| escape_pipes(&render_inline(cell, r)).replace('\n', "<br>"))
                 .collect()
         })
         .collect();
@@ -215,11 +245,27 @@ fn render_table(t: &TipTapNode, r: &dyn PageResolver, indent: &str, out: &mut St
     }
 }
 
+/// `|` that `escape` did not already escape (code spans, link targets) inside a table cell.
+fn escape_pipes(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut backslashes = 0usize;
+    for ch in s.chars() {
+        if ch == '|' && backslashes.is_multiple_of(2) {
+            out.push('\\');
+        }
+        backslashes = if ch == '\\' { backslashes + 1 } else { 0 };
+        out.push(ch);
+    }
+    out
+}
+
 fn page_link(id: &str, r: &dyn PageResolver) -> String {
-    let title = r.title(id).unwrap_or_else(|| "Untitled".into());
-    match r.href(id) {
-        Some(h) => format!("[{}]({})", escape(&title), url(&h)),
-        None => escape(&title),
+    match (r.title(id), r.href(id)) {
+        (Some(title), Some(h)) => format!("[{}]({})", escape(&title), url(&h)),
+        (Some(title), None) => escape(&title),
+        // A page outside the export: keep a link Ultranote can resolve when the file is imported again.
+        (None, _) if !id.is_empty() => format!("[Linked page](emp://page/{id})"),
+        (None, _) => String::new(),
     }
 }
 

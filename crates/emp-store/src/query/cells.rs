@@ -72,6 +72,21 @@ pub fn display(c: &CellValue, p: &Property) -> String {
     }
 }
 
+/// A bare host with an optional path (`example.com`, `www.example.com/a?b`): letters, digits and hyphens in at
+/// least two dot-separated labels before the first `/`, `?` or `#`.
+fn looks_like_host(u: &str) -> bool {
+    let host = u.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.split(':').next().unwrap_or("");
+    let labels: Vec<&str> = host.split('.').collect();
+    labels.len() >= 2
+        && labels
+            .iter()
+            .all(|l| !l.is_empty() && l.chars().all(|c| c.is_alphanumeric() || c == '-'))
+        && labels
+            .last()
+            .is_some_and(|t| t.chars().all(char::is_alphabetic))
+}
+
 /// Shortest round-trip formatting of a number (integers without a fraction).
 #[must_use]
 pub fn fmt_num(n: f64) -> String {
@@ -316,12 +331,21 @@ pub fn validate(p: &Property, v: CellValue) -> Result<Option<CellValue>> {
         }
         (T::Checkbox, C::Check { v }) => C::Check { v },
         (T::Url, C::Url { v }) => {
-            if let Some(u) = &v {
+            let mut v = v.map(|u| u.trim().to_owned());
+            if let Some(u) = &mut v {
                 if u.len() > 4096 {
                     return Err(StoreError::TooLarge("url"));
                 }
+                // "example.com" and "www.example.com/x" mean https.
+                if !u.is_empty()
+                    && !u.contains("://")
+                    && !u.starts_with("mailto:")
+                    && looks_like_host(u)
+                {
+                    u.insert_str(0, "https://");
+                }
                 if !u.is_empty() && !url_allowed(u) {
-                    return Err(bad("only http, https and mailto links are allowed"));
+                    return Err(bad("Links start with http://, https:// or mailto:"));
                 }
             }
             C::Url { v }

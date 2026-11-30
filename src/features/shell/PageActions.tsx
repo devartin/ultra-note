@@ -1,5 +1,5 @@
 /**
- * Top-bar page controls (§6.1): Favorite, the Export menu (PDF, Markdown, CSV, XLSX — HTML is P1) and the `…` page
+ * Top-bar page controls (§6.1): Favorite, the Export menu (print / PDF, Markdown, CSV, XLSX — HTML is P1) and the `…` page
  * menu (page actions plus display options: font, small text, full width, lock page).
  */
 import { Download, Ellipsis, FileJson, FileSpreadsheet, FileText, LockKeyhole, Printer, Share, Star, Table } from "lucide-react";
@@ -26,6 +26,8 @@ export function FavoriteButton({ meta }: { meta: PageMeta }) {
   );
 }
 
+const ZIP: FileFilter = { name: "Zip archive", extensions: ["zip"] };
+
 const safeName = (s: string) => (s || "Untitled").replace(/[\\/:*?"<>|]+/g, " ").trim().slice(0, 120) || "Untitled";
 
 async function exportWith(
@@ -50,7 +52,7 @@ async function exportWith(
     }
   } catch (e) {
     if (hasCode(e, "REAUTH_REQUIRED")) {
-      notify.warning("Confirm your password to export", { description: "Exports of an encrypted workspace leave the vault unencrypted. Re-enter your password in Settings → Security, then try again." });
+      notify.warning("Confirm your password to export", { description: "Exported files aren't encrypted. Enter your password in Settings, Privacy & security, then try again." });
       return;
     }
     notify.fromError(e, "Couldn't export");
@@ -61,6 +63,8 @@ export function ExportMenu({ meta }: { meta: PageMeta }) {
   const [open, setOpen] = useState(false);
   const isDb = meta.kind === "database";
   const isSheet = meta.kind === "sheet";
+  // Sub-pages, spreadsheets and a database's rows are separate files: those exports are saved as one .zip.
+  const manyFiles = isDb || meta.hasChildren;
   return (
     <Menu open={open} onOpenChange={setOpen}>
       <MenuTrigger asChild>
@@ -70,8 +74,9 @@ export function ExportMenu({ meta }: { meta: PageMeta }) {
       </MenuTrigger>
       <MenuContent align="end" width={240}>
         <MenuLabel>Export</MenuLabel>
-        <MenuItem icon={Printer} shortcut="mod+p" onSelect={() => window.setTimeout(() => window.print(), 50)}>
-          PDF…
+        {/* The system print dialog: "Save as PDF" / "Print to file" is how a page becomes a PDF. */}
+        <MenuItem icon={Printer} onSelect={() => window.setTimeout(() => void api.page.print().catch((e) => notify.fromError(e, "Couldn't open the print dialog")), 80)}>
+          Print or save as PDF…
         </MenuItem>
         {!isSheet ? (
           <MenuItem
@@ -79,14 +84,14 @@ export function ExportMenu({ meta }: { meta: PageMeta }) {
             onSelect={() =>
               void exportWith(
                 meta,
-                "md",
-                { name: "Markdown", extensions: ["md"] },
+                manyFiles ? "zip" : "md",
+                manyFiles ? ZIP : { name: "Markdown", extensions: ["md"] },
                 (grantId) => api.export.pages({ pageIds: [meta.id], format: "markdown", includeChildren: true, includeAssets: true, grantId }),
                 (r) => `${(r as { files?: number }).files ?? 1} file${(r as { files?: number }).files === 1 ? "" : "s"}`,
               )
             }
           >
-            Markdown
+            {manyFiles ? "Markdown (.zip)" : "Markdown"}
           </MenuItem>
         ) : null}
         {!isSheet && !isDb ? (
@@ -156,9 +161,22 @@ export function ExportMenu({ meta }: { meta: PageMeta }) {
           </>
         ) : null}
         <MenuSeparator />
-        <MenuItem icon={Download} onSelect={() => void exportWith(meta, "md", { name: "Markdown", extensions: ["md"] }, (grantId) => api.export.pages({ pageIds: [meta.id], format: "markdown", includeChildren: true, includeAssets: true, grantId }), () => "Page and sub-pages")}>
-          Page and sub-pages…
-        </MenuItem>
+        {meta.hasChildren ? (
+          <MenuItem
+            icon={Download}
+            onSelect={() =>
+              void exportWith(
+                meta,
+                "zip",
+                ZIP,
+                (grantId) => api.export.pages({ pageIds: [meta.id], format: "markdown", includeChildren: true, includeAssets: true, grantId }),
+                (r) => `Page and sub-pages (${(r as { files?: number }).files ?? 1} files)`,
+              )
+            }
+          >
+            Page and sub-pages (.zip)…
+          </MenuItem>
+        ) : null}
       </MenuContent>
     </Menu>
   );

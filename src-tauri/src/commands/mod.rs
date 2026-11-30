@@ -102,6 +102,9 @@ pub const ALL_COMMANDS: &[&str] = &[
     "snapshot_set_backup_password",
     "snapshot_choose_folder",
     "snapshot_reveal",
+    "snapshot_grant",
+    "backup_vaults",
+    "backup_vault_open",
     "import_detect",
     "import_markdown",
     "import_notion",
@@ -135,6 +138,7 @@ pub const ALL_COMMANDS: &[&str] = &[
     "template_apply",
     "page_set_template",
     "daily_note_open",
+    "page_print",
     // ── Versions
     "version_list",
     "version_get",
@@ -157,6 +161,7 @@ pub const ALL_COMMANDS: &[&str] = &[
     "db_query_range",
     "db_chart_data",
     "db_row_get",
+    "db_rows_preview",
     "db_row_create",
     "db_rows_update",
     "db_rows_delete",
@@ -202,6 +207,7 @@ pub const ALL_COMMANDS: &[&str] = &[
     "sheet_undo",
     "sheet_redo",
     "sheet_eval",
+    "sheet_selection_stats",
     "sheet_functions",
     "sheet_lint",
     "sheet_import_file",
@@ -265,6 +271,7 @@ pub const ALL_COMMANDS: &[&str] = &[
     "finance_goal_upsert",
     "finance_budget_assign_many",
     "finance_account_create",
+    "finance_txns_delete",
     // ── Portfolio and tax
     "portfolio_rebuild",
     "portfolio_summary",
@@ -274,6 +281,8 @@ pub const ALL_COMMANDS: &[&str] = &[
     "portfolio_realized",
     "portfolio_book",
     "portfolio_trade",
+    "portfolio_trade_delete",
+    "portfolio_account_create",
     "tax_packs",
     "tax_estimate",
     "tax_quarterly_plan",
@@ -343,7 +352,7 @@ mod tests {
                 "{c}"
             );
         }
-        assert_eq!(ALL_COMMANDS.len(), 255);
+        assert_eq!(ALL_COMMANDS.len(), 261);
     }
 
     /// The command names in SPEC §11.3 code blocks (`name(` at the start of a line).

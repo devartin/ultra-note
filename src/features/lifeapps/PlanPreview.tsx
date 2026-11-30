@@ -200,9 +200,16 @@ function miniContent(appId: string, a: Record<string, unknown>, currency: string
     }
     case "spreadsheet-studio": {
       const intent = String(a.intent ?? "blank");
-      const tabs: Record<string, string[]> = { loan: ["Inputs", "Schedule", "Scenarios"], budget: ["Overview", "Budget", "Transactions"], decision: ["Decision"], project_budget: ["Budget"], timesheet: ["Timesheet"], inventory: ["Inventory"], split: ["Expenses", "Balances"], savings: ["Growth"], blank: ["Inputs", "Calculations", "Output", "Checks"] };
+      if (intent === "import") {
+        return {
+          key: intent,
+          title: "Import a file",
+          node: <p className="text-caption text-secondary">Once the app is set up, pick an Excel, CSV or other file to bring in. It lists under Spreadsheets.</p>,
+        };
+      }
+      const tabs = studioTabs(intent, Array.isArray(a.structure) ? (a.structure as string[]) : null);
       return {
-        key: intent,
+        key: `${intent}-${tabs.join()}`,
         title: SHEET_TITLES[intent] ?? "Spreadsheet",
         node: (
           <>
@@ -212,7 +219,7 @@ function miniContent(appId: string, a: Record<string, unknown>, currency: string
               ))}
             </div>
             <div className="flex gap-1">
-              {(tabs[intent] ?? ["Sheet1"]).map((t, i) => (
+              {tabs.map((t, i) => (
                 <span key={t} className={cn("la-mini-tab", i === 0 && "is-on")}>{t}</span>
               ))}
             </div>
@@ -269,4 +276,25 @@ function miniContent(appId: string, a: Record<string, unknown>, currency: string
     default:
       return { key: "x", node: <ListChecks size={18} aria-hidden /> };
   }
+}
+
+/**
+ * The tabs a Spreadsheet Studio template gets, as `crates/emp-store/lifeapps/spreadsheet-studio.json` builds them:
+ * its own sheets, then Output / Checks / Changelog when the "structure" answer keeps them (all of them by default).
+ */
+function studioTabs(intent: string, structure: string[] | null): string[] {
+  const own: Record<string, string[]> = {
+    loan: ["Inputs", "Calculations", "Output"],
+    budget: ["Inputs", "Calculations", "Output"],
+    decision: ["Inputs", "Calculations", "Output"],
+    project: ["Inputs", "Calculations"],
+    timesheet: ["Inputs", "Log", "Calculations"],
+    inventory: ["Items", "Calculations"],
+    split: ["Inputs", "Expenses", "Balances"],
+    compound: ["Inputs", "Calculations", "Output"],
+    blank: ["Inputs", "Calculations", "Output"],
+  };
+  const keep = (name: string) => !structure?.length || structure.includes(name.toLowerCase());
+  const base = (own[intent] ?? own.blank).filter((t) => t !== "Output" || keep("Output"));
+  return [...base, ...["Checks", "Changelog"].filter(keep)];
 }

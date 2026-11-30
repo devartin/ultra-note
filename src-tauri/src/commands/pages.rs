@@ -497,3 +497,13 @@ mod tests {
         assert!(serde_json::from_value::<PageCreateReq>(base("sheet")).is_err());
     }
 }
+
+/// `page_print({})`: opens the system print dialog for the current page (its "Save as PDF" / "Print to file"
+/// option is how a page becomes a PDF). The page view hides the app chrome while printing.
+#[tauri::command]
+pub async fn page_print(webview: Webview, _req: super::Empty) -> ApiResult<()> {
+    webview.print().map_err(|e| {
+        tracing::warn!(error = %e, "print dialog");
+        ApiError::internal("print dialog")
+    })
+}

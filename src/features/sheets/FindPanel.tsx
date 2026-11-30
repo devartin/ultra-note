@@ -20,7 +20,11 @@ export function FindPanel({ ctrl }: { ctrl: GridController }) {
   const timer = useRef<number | undefined>(undefined);
 
   useEffect(() => {
-    if (f.open) requestAnimationFrame(() => inputRef.current?.select());
+    if (!f.open) return;
+    requestAnimationFrame(() => inputRef.current?.select());
+    // Reopened with the previous query: search again so Replace and the counts work straight away.
+    if (f.query && !f.results.length) void ctrl.runFind();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [f.open]);
 
   const schedule = () => {
@@ -51,7 +55,7 @@ export function FindPanel({ ctrl }: { ctrl: GridController }) {
               <input
                 ref={inputRef}
                 className="emp-find-input"
-                placeholder="Find in workbook"
+                placeholder="Find in spreadsheet"
                 aria-label="Find"
                 value={f.query}
                 onChange={(e) => {

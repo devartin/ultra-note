@@ -11,7 +11,7 @@ import { ArrowRight, CalendarDays, Check, FolderKanban, Inbox, Plus, RotateCcw, 
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { api } from "@/backend";
-import type { Id, LifeAppInstance, RowDTO } from "@/backend/types";
+import type { CellValue, Id, LifeAppInstance, RowDTO } from "@/backend/types";
 import { navigate } from "@/app/router";
 import { BarChart } from "@/charts/Bar";
 import { cn } from "@/lib/cn";
@@ -30,6 +30,7 @@ import { Tag } from "@/ui/Tag";
 import { spring } from "@/ui/motion/tokens";
 import { useReducedMotionPref } from "@/ui/motion/useReducedEffects";
 import { AppHeader } from "../AppHeader";
+import { MissingData } from "../MissingData";
 import { keyOf, localDay, optIs, optionFor, read, write } from "../cells";
 import { useAppDatabases, useMetrics, useRows, useStableNow, type AppDb } from "../data";
 import { appVars, identity } from "../identity";
@@ -128,6 +129,10 @@ function TaskRow({ row, db, today, projectName, onToggle, showStatus, ref }: { r
   );
 }
 
+/**
+ * Ticks or unticks a task. Completing a repeating task makes its next occurrence (the backend does that); the toast
+ * offers Undo, which reopens the task with the status it had, and the backend then takes the new occurrence back.
+ */
 function useToggleTask(db: AppDb | undefined, setRows: (fn: (r: RowDTO[]) => RowDTO[]) => void) {
   return async (row: RowDTO, _el: HTMLElement) => {
     if (!db) return;
@@ -135,13 +140,19 @@ function useToggleTask(db: AppDb | undefined, setRows: (fn: (r: RowDTO[]) => Row
     const done = optIs(read.opt(row, status), "done");
     const next = optionFor(status, done ? "next" : "done");
     if (!status || !next) return;
-    setRows((rows) => rows.map((r) => (r.id === row.id ? { ...r, values: { ...r.values, [status.id]: write.status(next) } } : r)));
-    try {
-      const values: Record<Id, ReturnType<typeof write.status> | null> = { [status.id]: write.status(next) };
-      const completed = db.p("task.completed");
-      if (completed) values[completed.id] = done ? null : write.date(localDay());
+    const before: CellValue | null = row.values[status.id] ?? null;
+    const completed = db.p("task.completed");
+    const setStatus = async (cell: CellValue | null, isDone: boolean) => {
+      setRows((rows) => rows.map((r) => (r.id === row.id ? { ...r, values: { ...r.values, [status.id]: cell } as RowDTO["values"] } : r)));
+      const values: Record<Id, CellValue | null> = { [status.id]: cell };
+      if (completed) values[completed.id] = isDone ? write.date(localDay()) : null;
       await api.db.rowsUpdate({ updates: [{ id: row.id, values }] });
-      if (!done && row.values[db.p("task.recurrence")?.id ?? ""]) notify.info("Next one is scheduled", { description: "This task repeats." });
+    };
+    try {
+      await setStatus(write.status(next), !done);
+      if (!done && row.values[db.p("task.recurrence")?.id ?? ""]) {
+        notify.undo("Next one is scheduled", () => setStatus(before ?? write.status(optionFor(status, "next") ?? next), false), { description: "This task repeats." });
+      }
     } catch (e) {
       notify.fromError(e, "Couldn’t update the task");
     }
@@ -285,7 +296,7 @@ export default function LifeOS({ instance, tab: tabProp }: { instance: LifeAppIn
       />
       <div className="la-hub-body">
         {dbs && !tasksDb ? (
-          <EmptyState icon={Target} title="Your task list is missing" body="It may have been deleted or moved to Trash. Restore it from Trash, or use Tune up to create it again." />
+          <MissingData instance={instance} icon={Target} title="Your task list is missing" body="It was deleted or moved to the Trash. Bring it back restores it from the Trash with all its tasks, or makes a new, empty one." />
         ) : tab === "tasks" ? (
           <TasksTab db={tasksDb} rows={tasks} today={today} projectName={projectName} onToggle={toggle} />
         ) : tab === "lists" ? (

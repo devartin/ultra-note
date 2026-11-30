@@ -1,12 +1,16 @@
 /**
- * Import (sidebar → Import, palette "Import…", onboarding "Import from Notion, Markdown or CSV"). Picks a file through
- * a grant (§9.14), detects what it is (`import_detect`) and runs the right importer as a job with progress:
- * Markdown / folders, Notion export zips, ICS, CSV (new database) and XLSX (new workbook). Bank files go to Money HQ's
- * import wizard and EMP backups to Settings → Backups, where they belong. Finished imports offer Undo.
+ * Import (New → Import…, palette "Import…", Home's Start here). Picks a file through a grant (§9.14), detects what it
+ * is (`import_detect`) and runs the right importer as a job with progress: Markdown / folders, Notion export zips,
+ * ICS, CSV (new database) and Excel / OpenDocument (.xlsx, .xls, .ods: a new spreadsheet). Bank files go to Money's
+ * import wizard and backups to Settings, Backups. Finished imports offer Undo.
+ *
+ * Desktop drag and drop: the webview never sees dropped files (Tauri takes the drop and sends `file:dropped` with
+ * read grants). This module routes each drop: to the Import dialog when it is open, else to the innermost drop target
+ * under the pointer registered with `useDesktopDrop` (a page, a database import), else into the Import dialog.
  */
 import { CalendarDays, CheckCircle2, FileArchive, FileSpreadsheet, FileText, FileUp, Landmark, RotateCcw, Table, UploadCloud } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { navigate } from "@/app/router";
 import { openFinanceImport } from "@/features/finance/ImportWizard/request";
 import { api, errorMessage, hasCode } from "@/backend";
@@ -37,10 +41,50 @@ const KIND: Partial<Record<ImportKind, { label: string; icon: typeof FileText; n
   notion_zip: { label: "Notion export", icon: FileArchive, note: "Pages and simple databases come across. Relations and formulas may not survive." },
   ics: { label: "Calendar file", icon: CalendarDays, note: "Events are added to your Ultranote calendar." },
   csv: { label: "CSV file", icon: Table, note: "Becomes a new database. Column types are detected from the values." },
-  xlsx: { label: "Excel workbook", icon: FileSpreadsheet, note: "Becomes a new workbook with formulas and formatting." },
+  xlsx: { label: "Spreadsheet", icon: FileSpreadsheet, note: "Becomes a new spreadsheet. Excel files keep their formulas and formatting; .xls and .ods files bring their values." },
 };
 
-const ACCEPT = ["md", "markdown", "zip", "csv", "xlsx", "ics", "ofx", "qfx", "qif", "empbackup"];
+const ACCEPT = ["md", "markdown", "zip", "csv", "tsv", "xlsx", "xlsm", "xls", "ods", "ics", "ofx", "qfx", "qif", "empbackup"];
+
+// ───────────────────────────────────────────────────────────────────────────── desktop drops
+
+interface DropTarget {
+  el: () => HTMLElement | null;
+  onGrants: (grants: FileGrant[], at: { x: number; y: number }) => void;
+}
+const dropTargets = new Set<DropTarget>();
+
+/**
+ * Receive files dropped from the OS on `ref` in the desktop app (the innermost registered element under the pointer
+ * wins; drops anywhere else open the Import dialog).
+ */
+export function useDesktopDrop(ref: RefObject<HTMLElement | null>, onGrants: ((grants: FileGrant[], at: { x: number; y: number }) => void) | null): void {
+  const cb = useRef(onGrants);
+  cb.current = onGrants;
+  const enabled = !!onGrants;
+  useEffect(() => {
+    if (!enabled) return;
+    const t: DropTarget = { el: () => ref.current, onGrants: (g, at) => cb.current?.(g, at) };
+    dropTargets.add(t);
+    return () => void dropTargets.delete(t);
+  }, [ref, enabled]);
+}
+
+function targetAt(x: number, y: number): DropTarget | null {
+  let best: { t: DropTarget; area: number } | null = null;
+  for (const t of dropTargets) {
+    const el = t.el();
+    if (!el || !el.isConnected) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 || x < r.left || x > r.right || y < r.top || y > r.bottom) continue;
+    // A target under an open modal dialog is not reachable.
+    const modal = document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]');
+    if (modal && !modal.contains(el)) continue;
+    const area = r.width * r.height;
+    if (!best || area < best.area) best = { t, area };
+  }
+  return best?.t ?? null;
+}
 
 export function ImportDialog() {
   const open = useUi((s) => s.importOpen);
@@ -48,18 +92,34 @@ export function ImportDialog() {
   const dropped = useUi((s) => s.droppedFiles);
   const wsId = useWorkspace((s) => s.workspace?.id);
   const [phase, setPhase] = useState<Phase>({ t: "pick" });
+  const pending = useRef<FileGrant | null>(null);
 
   useEffect(() => {
-    if (open) setPhase({ t: "pick" });
+    if (!open) return;
+    const g = pending.current;
+    pending.current = null;
+    if (g) void detect(g);
+    else setPhase({ t: "pick" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  // Desktop drag-and-drop arrives as grants via `file:dropped`.
+  // Desktop drag and drop arrives as grants via `file:dropped` (this dialog is always mounted, so it dispatches).
   useEffect(() => {
-    if (!open || !dropped?.grants.length) return;
-    void detect(dropped.grants[0]);
+    if (!dropped?.grants.length) return;
     useUi.getState().setDroppedFiles(null);
+    if (open) {
+      if (phase.t === "pick" || phase.t === "ready" || phase.t === "error" || phase.t === "done") void detect(dropped.grants[0]);
+      return;
+    }
+    const target = targetAt(dropped.x, dropped.y);
+    if (target) {
+      target.onGrants(dropped.grants, { x: dropped.x, y: dropped.y });
+      return;
+    }
+    pending.current = dropped.grants[0];
+    setOpen(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dropped, open]);
+  }, [dropped]);
 
   const detect = async (grant: FileGrant) => {
     setPhase({ t: "detecting", grant });
@@ -94,7 +154,8 @@ export function ImportDialog() {
       } else if (kind === "notion_zip") {
         const job = await api.import.notion({ grantId: grant.grantId, workspaceId: wsId, parentId: null, onEvent });
         const r = await job.result;
-        const parts = [`${r.pages} pages`, r.databases ? `${r.databases} databases (${r.rows} rows)` : null, r.assets ? `${r.assets} attachments` : null].filter(Boolean);
+        const n = (k: number, one: string, many: string) => `${k} ${k === 1 ? one : many}`;
+        const parts = [n(r.pages, 'page', 'pages'), r.databases ? `${n(r.databases, 'database', 'databases')} (${n(r.rows, 'row', 'rows')})` : null, r.assets ? n(r.assets, 'attachment', 'attachments') : null].filter(Boolean);
         const unresolved = r.unresolved.length ? [`${r.unresolved.length} links couldn't be matched: ${r.unresolved.slice(0, 3).map((u) => u.title).join(", ")}${r.unresolved.length > 3 ? "…" : ""}`] : [];
         setPhase({ t: "done", summary: `Imported ${parts.join(", ")}.`, warnings: [...unresolved, ...r.warnings], jobId: job.jobId });
       } else if (kind === "ics") {
@@ -143,10 +204,10 @@ export function ImportDialog() {
             <div className="flex flex-col gap-4">
               <FileDropZone
                 onBrowse={() => void pick()}
-                onFiles={() => notify.info("Click to choose the file", { description: "In this preview, files are opened through the file picker." })}
+                onFiles={() => void pick()}
                 icon={UploadCloud}
-                title="Choose a file to import"
-                hint="Markdown, Notion export (.zip), CSV, Excel, calendar (.ics), bank files (OFX, QFX, QIF)"
+                title="Drop a file here or click to choose"
+                hint="Markdown, Notion export (.zip), CSV, Excel (.xlsx, .xls), OpenDocument (.ods), calendar (.ics), bank files (OFX, QFX, QIF)"
                 accept={ACCEPT.map((e) => `.${e}`)}
               />
               <ul className="grid grid-cols-3 gap-2 text-caption text-tertiary" style={{ fontWeight: 400 }}>
@@ -237,8 +298,8 @@ function Ready({ grant, kind, onRun, onPickAgain, onClose }: { grant: FileGrant;
       <Redirect
         icon={Landmark}
         title="Bank statement"
-        body={hasMoney ? "Bank files go into Money HQ: pick the account, then review each transaction." : "Bank files go into Money HQ. Set it up first, then import this file there."}
-        action={hasMoney ? "Import into Money HQ" : "Set up Money HQ"}
+        body={hasMoney ? "Bank files go into Money: pick the account, then review each transaction." : "Bank files go into Money. Add the Money app first, then import this file there."}
+        action={hasMoney ? "Import the statement" : "Add an app for money"}
         onAction={() => {
           onClose();
           openFinanceImport({ grantId: grant.grantId, displayName: grant.displayName });
@@ -248,10 +309,10 @@ function Ready({ grant, kind, onRun, onPickAgain, onClose }: { grant: FileGrant;
     );
   }
   if (kind === "empbackup") {
-    return <Redirect icon={FileArchive} title="Ultranote backup" body="Backups are restored from Settings, Backups. A restore always opens as a new vault, so nothing here is overwritten." action="Open Backups" onAction={() => (onClose(), navigate({ t: "settings", section: "backups" }))} onPickAgain={onPickAgain} />;
+    return <Redirect icon={FileArchive} title="Ultranote backup" body="Backups are restored from Settings, Backups and data. A restore always opens as a new workspace, so nothing here is overwritten." action="Open Backups" onAction={() => (onClose(), navigate({ t: "settings", section: "backups" }))} onPickAgain={onPickAgain} />;
   }
   if (!info) {
-    return <Redirect icon={FileText} title="Unsupported file" body={`Ultranote can't import ${grant.displayName}. Try Markdown, a Notion export zip, CSV, XLSX or an .ics calendar.`} onPickAgain={onPickAgain} />;
+    return <Redirect icon={FileText} title="Unsupported file" body={`Ultranote can't import ${grant.displayName}. Try Markdown, a Notion export zip, CSV, an Excel or OpenDocument spreadsheet, or an .ics calendar.`} onPickAgain={onPickAgain} />;
   }
   const Icon = info.icon;
   return (
@@ -269,7 +330,7 @@ function Ready({ grant, kind, onRun, onPickAgain, onClose }: { grant: FileGrant;
       </div>
       <p className="text-body-sm text-secondary">
         {info.note}
-        {kind === "csv" && hasMoney ? " A bank statement exported as CSV can go into Money HQ instead." : null}
+        {kind === "csv" && hasMoney ? " A bank statement exported as CSV can go into Money instead." : null}
       </p>
       <div className="flex justify-end gap-2">
         <Button variant="ghost" onClick={onPickAgain}>
@@ -284,7 +345,7 @@ function Ready({ grant, kind, onRun, onPickAgain, onClose }: { grant: FileGrant;
               openFinanceImport({ grantId: grant.grantId, displayName: grant.displayName });
             }}
           >
-            Import into Money HQ
+            Use as a bank statement
           </Button>
         ) : null}
         <Button variant="primary" onClick={onRun} autoFocus>

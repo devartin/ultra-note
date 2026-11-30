@@ -226,8 +226,20 @@ fn vault_open_upgrade_brings_old_installs_to_roles_and_keys() {
     patch(&conn, "databases", &db, |v| {
         v["roles"] = json!({});
     });
+    // 0.3 names: the hub was "Life OS" and the Lists database "Projects" (as generated: the fingerprint agrees).
+    let old_title = |id: &str, title: &str, conn: &rusqlite::Connection| {
+        patch(conn, "pages", id, |v| v["title"] = json!(title));
+    };
+    old_title(&r.root_page_id, "Life OS", &conn);
+    old_title(&keys["projects"], "Projects", &conn);
+    let hub = r.root_page_id.clone();
+    let projects = keys["projects"].clone();
     patch(&conn, "lifeapp_instances", &r.instance_id, |v| {
         v.as_object_mut().unwrap().remove("upgraded");
+        for (id, t) in [(&hub, "Life OS"), (&projects, "Projects")] {
+            v["fingerprints"][id]["title"] =
+                json!(emp_store::lifeapps::build::fp::page(t, None)["title"]);
+        }
     });
     conn.execute(
         "DELETE FROM db_properties WHERE id = ?1",
@@ -262,8 +274,58 @@ fn vault_open_upgrade_brings_old_installs_to_roles_and_keys() {
             .unwrap()
             .contains("\"inbox\"")
     );
+    // 1.0 names for what the user never renamed.
+    let titles = e
+        .store
+        .page_get_meta(&[r.root_page_id.clone(), keys["projects"].clone()])
+        .unwrap();
+    assert_eq!(titles[0].title, "Tasks");
+    assert_eq!(titles[1].title, "Lists");
     // Once per session; a second call is a no-op.
     assert_eq!(e.store.lifeapp_upgrade_all().unwrap(), 0);
+}
+
+#[test]
+fn listing_instances_runs_the_vault_open_upgrade() {
+    let e = env(false);
+    let r = install(&e, "habits", json!({}), None);
+    let keys = e.store.lifeapp_key_map(&r.instance_id).unwrap();
+    let db = keys["habits"].clone();
+    let conn = e.db();
+    patch(&conn, "databases", &db, |v| v["roles"] = json!({}));
+    patch(&conn, "lifeapp_instances", &r.instance_id, |v| {
+        v.as_object_mut().unwrap().remove("upgraded");
+    });
+    drop(conn);
+    // What `workspace_open` does when the app opens the vault; no app command has run yet.
+    e.store.lifeapp_instances(&e.workspace()).unwrap();
+    let schema = e.store.db_get_schema(&db).unwrap();
+    assert!(schema.database.roles.contains_key("habit.name"));
+    // The explicit call afterwards (the app's upkeep worker) has nothing left to do.
+    assert_eq!(e.store.lifeapp_upgrade_all().unwrap(), 0);
+}
+
+#[test]
+fn a_user_renamed_title_survives_the_upgrade() {
+    let e = env(false);
+    let r = install(&e, "life-os", json!({}), None);
+    let conn = e.db();
+    patch(&conn, "pages", &r.root_page_id, |v| {
+        v["title"] = json!("My week")
+    });
+    let hub = r.root_page_id.clone();
+    patch(&conn, "lifeapp_instances", &r.instance_id, |v| {
+        v.as_object_mut().unwrap().remove("upgraded");
+        v["fingerprints"][&hub]["title"] =
+            json!(emp_store::lifeapps::build::fp::page("Life OS", None)["title"]);
+    });
+    drop(conn);
+    e.store.lifeapp_upgrade_all().unwrap();
+    let meta = e
+        .store
+        .page_get_meta(std::slice::from_ref(&r.root_page_id))
+        .unwrap();
+    assert_eq!(meta[0].title, "My week");
 }
 
 #[test]
@@ -426,7 +488,7 @@ fn completing_a_recurring_task_spawns_the_next_and_keeps_done_in_step() {
         }])
         .unwrap();
     e.store
-        .lifeapp_react(&[(db, Some(vec![row.id.clone()]))])
+        .lifeapp_react(&[(db.clone(), Some(vec![row.id.clone()]))])
         .unwrap();
     let reopened = e.store.db_row_get(&row.id).unwrap().row;
     assert_eq!(
@@ -434,6 +496,190 @@ fn completing_a_recurring_task_spawns_the_next_and_keeps_done_in_step() {
         Some(&CellValue::Check { v: false })
     );
     assert!(!reopened.values.contains_key(&k["tasks.prop:completed_at"]));
+    // … and takes the next occurrence back (it was still open), so the reopened task repeats again.
+    let live = rows(&e, &db);
+    assert_eq!(live.len(), 1, "the spawned occurrence went to the Trash");
+    assert!(matches!(
+        reopened.values.get(&k["tasks.prop:recurrence"]),
+        Some(CellValue::Recurrence { v: Some(rv) }) if rv.rrule == "FREQ=DAILY"
+    ));
+    // Completing it again spawns a new next occurrence.
+    e.store
+        .db_rows_update(vec![RowUpdate {
+            id: row.id.clone(),
+            values: BTreeMap::from([(
+                status.clone(),
+                Some(CellValue::Status {
+                    v: Some("done".into()),
+                }),
+            )]),
+            base_rev: None,
+        }])
+        .unwrap();
+    e.store
+        .lifeapp_react(&[(db.clone(), Some(vec![row.id.clone()]))])
+        .unwrap();
+    assert_eq!(rows(&e, &db).len(), 2);
+}
+
+#[test]
+fn ticking_done_in_the_database_completes_the_task() {
+    let e = env(false);
+    let r = install(&e, "life-os", json!({}), None);
+    let k = e.store.lifeapp_key_map(&r.instance_id).unwrap();
+    let db = k["tasks"].clone();
+    let (status, flag) = (
+        k["tasks.prop:status"].clone(),
+        k["tasks.prop:done_flag"].clone(),
+    );
+    let row = e
+        .store
+        .db_row_create(RowCreate {
+            database_id: db.clone(),
+            values: Some(BTreeMap::from([
+                (
+                    k["tasks.prop:title"].clone(),
+                    CellValue::text("Post the letter"),
+                ),
+                (
+                    status.clone(),
+                    CellValue::Status {
+                        v: Some("next".into()),
+                    },
+                ),
+            ])),
+            ..RowCreate::default()
+        })
+        .unwrap();
+    e.store
+        .lifeapp_react(&[(db.clone(), Some(vec![row.id.clone()]))])
+        .unwrap();
+    let set_flag = |v: bool| {
+        e.store
+            .db_rows_update(vec![RowUpdate {
+                id: row.id.clone(),
+                values: BTreeMap::from([(flag.clone(), Some(CellValue::Check { v }))]),
+                base_rev: None,
+            }])
+            .unwrap();
+        e.store
+            .lifeapp_react(&[(db.clone(), Some(vec![row.id.clone()]))])
+            .unwrap();
+        e.store.db_row_get(&row.id).unwrap().row
+    };
+    let done = set_flag(true);
+    assert_eq!(
+        done.values.get(&status),
+        Some(&CellValue::Status {
+            v: Some("done".into())
+        })
+    );
+    assert_eq!(done.values.get(&flag), Some(&CellValue::Check { v: true }));
+    assert!(done.values.contains_key(&k["tasks.prop:completed_at"]));
+    // Settles: another pass keeps it done.
+    e.store.lifeapp_react(&[(db.clone(), None)]).unwrap();
+    let again = e.store.db_row_get(&row.id).unwrap().row;
+    assert_eq!(again.values.get(&flag), Some(&CellValue::Check { v: true }));
+    // Unticking reopens it.
+    let open = set_flag(false);
+    assert_eq!(
+        open.values.get(&status),
+        Some(&CellValue::Status {
+            v: Some("next".into())
+        })
+    );
+    assert!(!open.values.contains_key(&k["tasks.prop:completed_at"]));
+}
+
+#[test]
+fn a_tune_up_brings_back_a_trashed_task_list() {
+    let e = env(false);
+    let r = install(&e, "life-os", json!({}), None);
+    let k = e.store.lifeapp_key_map(&r.instance_id).unwrap();
+    let db = k["tasks"].clone();
+    e.store
+        .db_row_create(RowCreate {
+            database_id: db.clone(),
+            values: Some(BTreeMap::from([(
+                k["tasks.prop:title"].clone(),
+                CellValue::text("Keep me"),
+            )])),
+            ..RowCreate::default()
+        })
+        .unwrap();
+    e.store.page_delete(std::slice::from_ref(&db)).unwrap();
+    let diff = e
+        .store
+        .lifeapp_tuneup_preview(&r.instance_id, &Map::new())
+        .unwrap();
+    assert!(diff.add.iter().any(|a| a.key == "tasks"), "{:?}", diff.add);
+    e.store
+        .lifeapp_tuneup_apply(&r.instance_id, &Map::new(), &[], &NoProgress)
+        .unwrap();
+    let meta = e.store.page_get_meta(std::slice::from_ref(&db)).unwrap();
+    assert!(meta[0].deleted_at.is_none());
+    assert_eq!(rows(&e, &db).len(), 1, "restored with its tasks");
+    let diff = e
+        .store
+        .lifeapp_tuneup_preview(&r.instance_id, &Map::new())
+        .unwrap();
+    assert!(!diff.add.iter().any(|a| a.key == "tasks"));
+}
+
+#[test]
+fn studio_setup_makes_an_ordinary_spreadsheet_and_import_makes_none() {
+    let e = env(false);
+    let r = install(&e, "spreadsheet-studio", json!({"intent": "loan"}), None);
+    let sheets: Vec<_> = e
+        .store
+        .page_tree(&e.workspace())
+        .unwrap()
+        .into_iter()
+        .filter(|p| p.kind == PageKind::Sheet)
+        .collect();
+    assert_eq!(sheets.len(), 1);
+    assert_eq!(sheets[0].title, "Loan calculator");
+    assert_eq!(sheets[0].parent_id, None, "top level, next to the hub");
+    assert_eq!(sheets[0].app_instance_id, None, "not part of the app");
+    assert!(r.created.contains(&sheets[0].id));
+    let filled = |e: &common::Env| {
+        e.store
+            .lifeapp_metrics(&r.instance_id, &["inputs_filled_count".to_owned()])
+            .unwrap()["inputs_filled_count"]
+            .value
+            .clone()
+    };
+    // Opening and reading it is not filling it in.
+    let info = e.store.sheet_workbook_get(&sheets[0].id).unwrap();
+    for sh in &info.sheets {
+        e.store
+            .sheet_get_range(&sh.id, emp_sheets::Rect::new(0, 0, 40, 10))
+            .unwrap();
+    }
+    assert_eq!(filled(&e), json!(0));
+    // Typing an amount on the Inputs tab ticks "Fill in a spreadsheet's inputs".
+    set_cells(&e, &info.sheets[0].id, &[(1, 1, "250000")]);
+    assert_eq!(filled(&e), json!(1));
+    let inst = &e.store.lifeapp_instances(&e.workspace()).unwrap()[0];
+    assert!(inst.checklist.iter().any(|c| c.id == "inputs" && c.done));
+    e.store.lifeapp_uninstall(&r.instance_id, false).unwrap();
+    let r2 = install(&e, "spreadsheet-studio", json!({"intent": "import"}), None);
+    let n = e
+        .store
+        .page_tree(&e.workspace())
+        .unwrap()
+        .into_iter()
+        .filter(|p| p.kind == PageKind::Sheet)
+        .count();
+    assert_eq!(
+        n, 1,
+        "Import a file makes no spreadsheet (the app opens the import dialog)"
+    );
+    assert!(
+        e.store
+            .lifeapp_add_workbook(&r2.instance_id, "import")
+            .is_err()
+    );
 }
 
 #[test]
@@ -732,4 +978,49 @@ fn split_expenses_stay_live_for_new_people_and_payments() {
     assert!((num(2, 3) - 78.75).abs() < 0.001, "Ben pays in");
     assert!((num(3, 4) - 176.25).abs() < 0.001, "Cy gets back");
     assert_eq!(e.store.sheet_get_cell(&balances, 5, 0).unwrap().display, "");
+}
+
+#[test]
+fn checking_a_to_do_on_the_weekly_habit_review_ticks_the_reflection() {
+    let e = env(false);
+    let r = install(&e, "habits", json!({}), None);
+    let keys = e.store.lifeapp_key_map(&r.instance_id).unwrap();
+    let weekly = keys["weekly"].clone();
+    let ticked = |e: &common::Env| {
+        e.store.lifeapp_instances(&e.workspace()).unwrap()[0]
+            .checklist
+            .iter()
+            .any(|c| c.id == "reflect" && c.done)
+    };
+    // Nothing checked yet: nothing ticked.
+    assert!(
+        e.store
+            .lifeapp_pages_changed(std::slice::from_ref(&weekly))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!ticked(&e));
+    let page = e.store.page_get(&weekly).unwrap();
+    let mut doc = serde_json::to_value(page.doc.unwrap()).unwrap();
+    fn check_first(v: &mut Value) -> bool {
+        if v["type"] == "todoItem" {
+            v["attrs"]["checked"] = json!(true);
+            return true;
+        }
+        v.get_mut("content")
+            .and_then(Value::as_array_mut)
+            .is_some_and(|c| c.iter_mut().any(check_first))
+    }
+    assert!(check_first(&mut doc), "the weekly review has to-dos");
+    e.store
+        .page_save_doc(
+            &weekly,
+            emp_store::model::DocOwnerKind::Page,
+            serde_json::from_value(doc).unwrap(),
+            page.doc_rev,
+        )
+        .unwrap();
+    let out = e.store.lifeapp_pages_changed(&[weekly]).unwrap();
+    assert_eq!(out, vec![(r.instance_id.clone(), "reflect".to_owned())]);
+    assert!(ticked(&e));
 }

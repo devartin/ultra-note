@@ -74,6 +74,12 @@ export function openHref(href: string): void {
   });
 }
 
+/** "Nested blocks became lines of code · Undo" after a turn-into that flattened children. */
+export async function notifyFlattened(editor: Editor): Promise<void> {
+  const { notify } = await import('@/stores/toasts');
+  notify.undo('Nested blocks became lines of code', () => void editor.commands.undo());
+}
+
 function turnIntoShortcut(editor: Editor, digit: number): boolean {
   const target = TURN_INTO.find((t) => t.shortcut === `mod+alt+${digit}`);
   const info = currentBlock(editor.state);
@@ -82,8 +88,10 @@ function turnIntoShortcut(editor: Editor, digit: number): boolean {
     editorContext(editor).hooks.turnIntoPage?.([info.id]);
     return true;
   }
-  if (turnIntoNeedsConfirm([info], target) && !window.confirm('Converting to code flattens nested blocks into text lines. Continue?')) return true;
+  const flattens = turnIntoNeedsConfirm([info], target);
   turnInto(editor.state, dispatchOf(editor), [info], target);
+  // (No blocking confirm in the desktop webview: the change is made and can be undone in one step.)
+  if (flattens) void notifyFlattened(editor);
   return true;
 }
 

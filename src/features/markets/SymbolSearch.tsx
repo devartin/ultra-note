@@ -1,8 +1,12 @@
-/** Symbol search (§11.3 market_search): debounced, stale responses dropped via reqId, keyboard navigable. */
+/**
+ * Symbol search (§11.3 market_search): debounced, stale responses dropped via reqId, keyboard navigable. A search
+ * that finds nothing says so, and one that fails says why (offline mode, or no connection), instead of showing
+ * nothing.
+ */
 import { Search } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useRef, useState } from "react";
-import { api, latestRequest } from "@/backend";
+import { api, hasCode, latestRequest } from "@/backend";
 import type { MarketSearchResult, SymbolKey } from "@/backend/types";
 import { cn } from "@/lib/cn";
 import { Kbd } from "@/ui/Kbd";
@@ -17,6 +21,8 @@ export function SymbolSearch({ onPick, placeholder = "Search symbols or companie
   const [open, setOpen] = useState(false);
   const [hi, setHi] = useState(0);
   const [loading, setLoading] = useState(false);
+  /** What the dropdown says when there are no results: nothing yet, no matches, or why the search failed. */
+  const [note, setNote] = useState<string | null>(null);
   const seq = useRef(latestRequest());
   const box = useRef<HTMLDivElement>(null);
 
@@ -24,6 +30,7 @@ export function SymbolSearch({ onPick, placeholder = "Search symbols or companie
     const needle = q.replace(/^\$/, "").trim();
     if (!needle) {
       setResults([]);
+      setNote(null);
       return;
     }
     const id = seq.current.next();
@@ -34,9 +41,14 @@ export function SymbolSearch({ onPick, placeholder = "Search symbols or companie
         .then((r) => {
           if (!seq.current.isLatest(r.reqId)) return;
           setResults(r.results);
+          setNote(r.results.length ? null : `No symbols match “${needle}”`);
           setHi(0);
         })
-        .catch(() => undefined)
+        .catch((e: unknown) => {
+          if (!seq.current.isLatest(id)) return;
+          setResults([]);
+          setNote(hasCode(e, "OFFLINE") ? "Offline mode is on, so symbols can’t be searched. Turn it off in Settings, Privacy & security." : "Search isn’t available right now. Check your connection and try again.");
+        })
         .finally(() => seq.current.isLatest(id) && setLoading(false));
     }, 120);
     return () => clearTimeout(t);
@@ -66,7 +78,7 @@ export function SymbolSearch({ onPick, placeholder = "Search symbols or companie
           placeholder={placeholder}
           aria-label="Search symbols"
           role="combobox"
-          aria-expanded={open && results.length > 0}
+          aria-expanded={open && (results.length > 0 || !!note)}
           aria-controls="mk-search-list"
           onFocus={() => setOpen(true)}
           onChange={(e) => {
@@ -99,6 +111,10 @@ export function SymbolSearch({ onPick, placeholder = "Search symbols or companie
               </li>
             ))}
           </m.ul>
+        ) : open && note && !loading && q.trim() ? (
+          <m.div id="mk-search-list" role="status" className="mk-search-list emp-pop px-3 py-2.5 text-body-sm text-secondary" initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0, transition: { duration: 0.16, ease: [0.16, 1, 0.3, 1] } }} exit={{ opacity: 0, transition: { duration: 0.1 } }}>
+            {note}
+          </m.div>
         ) : null}
       </AnimatePresence>
     </div>

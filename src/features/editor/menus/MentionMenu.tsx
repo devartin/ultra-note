@@ -92,7 +92,8 @@ export function MentionMenu({ editor, state }: { editor: Editor; state: SuggestS
       else insertPageMention(editor, id);
     };
     const self = editorContext(editor).ownerId;
-    for (const h of (hits ?? []).filter((x) => x.id !== self)) {
+    const pageHits = (hits ?? []).filter((x) => x.id !== self);
+    for (const h of pageHits) {
       out.push({
         key: `p:${h.id}`,
         group: q ? 'Pages' : 'Recent pages',
@@ -115,8 +116,11 @@ export function MentionMenu({ editor, state }: { editor: Editor; state: SuggestS
         nextMon.setDate(now.getDate() + ((8 - now.getDay()) % 7 || 7));
         dates.push({ label: 'Next Monday', value: toDateValue(nextMon, false) });
       }
-      for (const d of dates) {
-        out.push({
+      // "@tomorrow" means the date unless a page is called that: dates go first when they are what was typed.
+      const dateFirst = !!q && dates.length > 0 && !pageHits.some((h) => (h.title || '').toLowerCase().startsWith(q.toLowerCase()));
+      const at = dateFirst ? 0 : out.length;
+      dates.forEach((d, i) => {
+        out.splice(at + i, 0, {
           key: `d:${d.value.start}`,
           group: 'Dates',
           title: formatDateValue(d.value),
@@ -124,7 +128,7 @@ export function MentionMenu({ editor, state }: { editor: Editor; state: SuggestS
           icon: <Calendar size={16} strokeWidth={1.75} />,
           run: () => finish(() => insertDateMention(editor, d.value)),
         });
-      }
+      });
     }
     if (pagelink && q) {
       out.push({

@@ -71,6 +71,10 @@ export interface SettingEntry {
   keywords?: string[];
   /** Inside the section's More options. */
   more?: boolean;
+  /** Only shown on an encrypted workspace; otherwise search lands on the Encryption status, which turns it on. */
+  needs?: "encryption";
+  /** Only shown sometimes (e.g. after a restore); when absent, deep links land on this row instead. */
+  fallback?: string;
 }
 
 export const SETTING_ENTRIES: SettingEntry[] = [
@@ -100,20 +104,20 @@ export const SETTING_ENTRIES: SettingEntry[] = [
   { id: "celebrations", section: "appearance", title: "Celebrations", keywords: ["confetti"], more: true },
   // Privacy & security
   { id: "encryption", section: "security", title: "Encryption", keywords: ["encrypt", "decrypt", "password"] },
-  { id: "change-password", section: "security", title: "Password", keywords: ["change password"] },
-  { id: "recovery-key", section: "security", title: "Recovery key", keywords: ["24 words", "regenerate"] },
-  { id: "auto-lock", section: "security", title: "Lock when idle", keywords: ["auto-lock", "idle", "lock now"] },
+  { id: "change-password", section: "security", title: "Password", keywords: ["change password"], needs: "encryption" },
+  { id: "recovery-key", section: "security", title: "Recovery key", keywords: ["24 words", "regenerate"], needs: "encryption" },
+  { id: "auto-lock", section: "security", title: "Lock when idle", keywords: ["auto-lock", "idle", "lock now"], needs: "encryption" },
   { id: "hide-numbers", section: "security", title: "Hide numbers on launch", keywords: ["privacy", "mask", "amounts"] },
   { id: "offline", section: "security", title: "Offline mode", keywords: ["network", "internet"] },
   { id: "security-checklist", section: "security", title: "Security checklist", keywords: ["score"], more: true },
-  { id: "lock-triggers", section: "security", title: "Lock on sleep and screen lock", keywords: ["sleep", "screen lock", "background", "session"], more: true },
+  { id: "lock-triggers", section: "security", title: "Lock on sleep and screen lock", keywords: ["sleep", "screen lock", "background", "session"], more: true, needs: "encryption" },
   { id: "blur-inactive", section: "security", title: "Blur when inactive", more: true },
   { id: "clipboard", section: "security", title: "Clear copied secrets", keywords: ["clipboard", "copy"], more: true },
   { id: "remote-images", section: "security", title: "Images from the web", keywords: ["remote", "tracking"], more: true },
   { id: "network-log", section: "security", title: "Request log", keywords: ["network", "requests", "log"], more: true },
   { id: "security-log", section: "security", title: "Security log", keywords: ["history", "events"], more: true },
   { id: "integrity", section: "security", title: "Integrity check", keywords: ["tamper", "damaged"], more: true },
-  { id: "key-strength", section: "security", title: "Key strength", keywords: ["benchmark", "strengthen", "kdf"], more: true },
+  { id: "key-strength", section: "security", title: "Key strength", keywords: ["benchmark", "strengthen", "kdf"], more: true, needs: "encryption" },
   { id: "disk-visibility", section: "security", title: "What’s visible on disk", keywords: ["metadata", "full-disk encryption", "filevault", "bitlocker"], more: true },
   // Backups & data
   { id: "snapshots", section: "data", title: "Automatic backups", keywords: ["snapshot", "backup password", "daily"] },
@@ -121,8 +125,9 @@ export const SETTING_ENTRIES: SettingEntry[] = [
   { id: "backup-keep", section: "data", title: "Backups to keep", keywords: ["retention", "how many"] },
   { id: "backup-now", section: "data", title: "Back up now", keywords: ["snapshot now"] },
   { id: "restore", section: "data", title: "Restore from a backup", keywords: ["restore"] },
+  { id: "other-workspaces", section: "data", title: "Other workspaces on this computer", keywords: ["switch workspace", "restored", "original workspace", "go back"], fallback: "restore" },
   { id: "import", section: "data", title: "Import", keywords: ["notion", "markdown", "csv", "excel", "obsidian"] },
-  { id: "export-everything", section: "data", title: "Export everything", keywords: ["zip", "archive", "take out"] },
+  { id: "export-everything", section: "data", title: "Export everything", keywords: ["archive", "take out", "folder"] },
   { id: "trash-retention", section: "data", title: "Keep items in Trash", keywords: ["delete", "purge"] },
   { id: "snapshot-list", section: "data", title: "Backup history", keywords: ["verify", "snapshots"], more: true },
   { id: "backup-file", section: "data", title: "Save a backup file", keywords: ["empbackup", "manual backup", "move computer"], more: true },
@@ -154,6 +159,17 @@ export const ANCHOR_ALIASES: Record<string, string> = {
   effects: "motion",
 };
 
+/** The row an entry lands on in this workspace: `encryption` for rows that come with encryption when it is off. */
+export function landingFor(entry: SettingEntry, encrypted: boolean): { anchor: string; more: boolean } {
+  if (entry.needs === "encryption" && !encrypted) return { anchor: "encryption", more: false };
+  return { anchor: entry.id, more: !!entry.more };
+}
+
+/** Whether an entry's row is shown in this workspace (the palette can hide the others). */
+export function settingAvailable(entry: SettingEntry, encrypted: boolean): boolean {
+  return entry.needs !== "encryption" || encrypted;
+}
+
 export interface SettingsTarget {
   section: SectionId;
   anchor?: string;
@@ -161,6 +177,8 @@ export interface SettingsTarget {
   more: boolean;
   /** The old id meant the keyboard shortcuts overlay. */
   shortcuts?: boolean;
+  /** The entry behind the anchor (for `needs` / `fallback`). */
+  entry?: SettingEntry;
 }
 
 /** `general`, `appearance:accent`, `backups:snapshots`, `shortcuts` → where to go. */
@@ -173,5 +191,5 @@ export function resolveTarget(raw: string | undefined): SettingsTarget {
   const anchorId = rawAnchor ? (ANCHOR_ALIASES[rawAnchor] ?? rawAnchor) : direct?.id;
   const entry = anchorId ? SETTING_ENTRIES.find((e) => e.id === anchorId) : undefined;
   const section = entry?.section ?? (direct ? direct.section : resolveSection(lower));
-  return { section, anchor: anchorId, more: !!entry?.more };
+  return { section, anchor: anchorId, more: !!entry?.more, entry };
 }

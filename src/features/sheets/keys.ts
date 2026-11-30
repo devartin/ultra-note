@@ -53,11 +53,19 @@ export function handleGridKey(e: React.KeyboardEvent, ctrl: GridController, ui: 
       else ctrl.jump(0, 1, shift);
       return true;
     case 'PageDown':
-      ctrl.pageMove(1, shift);
+    case 'PageUp': {
+      const dir = k === 'PageDown' ? 1 : -1;
+      // Ctrl+PageDown / Ctrl+PageUp switch sheets (visible tabs, wrapping), as in Excel and Sheets.
+      if (e.ctrlKey && !e.metaKey) {
+        const tabs = ctrl.sheets.filter((t) => !t.hidden);
+        const i = tabs.findIndex((t) => t.id === ctrl.sheetId);
+        const next = tabs[(i + dir + tabs.length) % tabs.length];
+        if (next && next.id !== ctrl.sheetId) void ctrl.setSheet(next.id);
+        return true;
+      }
+      ctrl.pageMove(dir, shift);
       return true;
-    case 'PageUp':
-      ctrl.pageMove(-1, shift);
-      return true;
+    }
     case 'F2':
       ctrl.beginEdit({ mode: 'edit' });
       return true;
@@ -131,6 +139,7 @@ export function handleGridKey(e: React.KeyboardEvent, ctrl: GridController, ui: 
       ctrl.beginEdit({ mode: 'enter', text: shift ? new Date().toTimeString().slice(0, 5) : today() });
       return true;
     case '1':
+    case '!':
       if (!shift) return false;
       void ctrl.setNumFmt('#,##0.00');
       return true;

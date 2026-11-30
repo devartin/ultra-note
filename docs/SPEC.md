@@ -2572,7 +2572,7 @@ settings_detect_region({ locale?:string; timeZone?:string; apply?:boolean }) →
 ```ts
 backup_create({ grantId:Id; password?:string; onEvent }) (job) ⇒ { bytes:number }
 backup_restore({ grantId:Id; password?:string; recoveryWords?:string[]; onEvent }) (job) ⇒ { vaultId:string; pages:number }  // opens as new vault, app restarts into it
-snapshot_list({}) → { id:string; at:Ts; bytes:number; schemaVersion:number; location:'local'|'folder' }[]
+snapshot_list({}) → { id:string; at:Ts; bytes:number; schemaVersion:number; location:'local'|'folder'|'earlier' }[]   // 1.0: 'earlier' = a folder chosen before; listed and restorable, never pruned
 snapshot_now({ onEvent }) (job) ⇒ { id:string }
 snapshot_set_folder({ grantId:Id|null }) → void   // 1.0: null = back to the data folder; folders are chosen with snapshot_choose_folder
 snapshot_verify({ id:string; onEvent }) (job) ⇒ { ok:boolean }
@@ -2580,6 +2580,9 @@ snapshot_status({}) → { encrypted:boolean; backupPasswordSet:boolean; automati
 snapshot_set_backup_password({ password:string|null }) → SnapshotStatus   // 1.0: unencrypted workspaces only (≥10 chars); setting one turns automatic snapshots on
 snapshot_choose_folder({}) → SnapshotStatus | null   // 1.0: native folder dialog in Rust; null = cancelled; snapshots go to <folder>/Ultranote snapshots <id>/
 snapshot_reveal({}) → void   // 1.0: opens the folder new snapshots go to
+snapshot_grant({ id:string }) → FileGrant   // 1.0: a restore grant for a listed snapshot (then backup_restore)
+backup_vaults({}) → { dir:string; current:boolean; encrypted:boolean; createdDay:string|null; restoredAt:Ts|null; modifiedAt:Ts|null }[]   // 1.0: every vault directory on this computer (plaintext metadata only), so Settings can switch back after a restore
+backup_vault_open({ dir:string }) → void   // 1.0: makes another listed vault the one to open and restarts into it
 import_detect({ grantId:Id }) → { kind:'markdown'|'markdown_folder'|'notion_zip'|'csv'|'xlsx'|'ofx'|'qfx'|'qif'|'ics'|'empbackup'|'unknown'; details:Record<string,unknown> }
 import_markdown({ grantId:Id; workspaceId:Id; parentId:Id|null; onEvent }) (job) ⇒ { pages:number; warnings:string[] }
 import_notion({ grantId:Id; workspaceId:Id; parentId:Id|null; onEvent }) (job) ⇒ { pages:number; databases:number; rows:number; assets:number; unresolved:{ title:string; ref:string }[]; warnings:string[] }
@@ -2621,6 +2624,7 @@ template_list({ workspaceId:Id }) → { id:string; title:string; icon?:Icon; bui
 template_apply({ templateId:string; workspaceId:Id; parentId:Id|null }) → PageMeta
 page_set_template({ id:Id; template:boolean }) → PageMeta
 daily_note_open({ date:string /*YYYY-MM-DD*/ }) → PageMeta                                            // creates from template if missing
+page_print({}) → void   // 1.0: the system print dialog for the open page ("Save as PDF" / "Print to file"); PDF export
 ```
 
 #### Versions
@@ -2686,6 +2690,7 @@ db_query_range({ databaseId:Id; viewId:Id; dateProp:Id; from:string; to:string }
 db_chart_data({ databaseId:Id; viewId?:Id; filter?:Filter; spec:ChartSpec; maxPoints?:number })
   → { x:(string|number)[]; series:{ key:string; label:string; color?:string; values:(number|null)[] }[]; currency?:string; links?:{ source:number; target:number; value:number }[] }
 db_row_get({ id:Id }) → { row:RowDTO; doc:TipTapDoc|null; docRev:Rev; databaseId:Id; prevId?:Id; nextId?:Id }
+db_rows_preview({ ids:Id[] }) → Record<Id, { lines:{ kind:'h'|'p'|'li'|'todo'|'done'; text:string }[]; imageId?:Id }>   // 1.0: board/gallery card previews in one call (≤ 500 ids)
 db_row_create({ databaseId:Id; values?:Record<Id,CellValue>; afterId?:Id; viewId?:Id; templateId?:Id }) → RowDTO
 db_rows_update({ updates:{ id:Id; values:Record<Id,CellValue|null>; baseRev?:Rev }[] }) → RowDTO[]          // ≤ 1,000 per call
 db_rows_delete({ ids:Id[] }) → void
@@ -2740,6 +2745,7 @@ sheet_chart_set({ sheetId:Id; chart:{ id?:Id; spec:ChartSpec & { range:string };
 sheet_undo({ workbookId:Id }) → { changedSheets:Id[] }
 sheet_redo({ workbookId:Id }) → { changedSheets:Id[] }
 sheet_eval({ workbookId?:Id; sheetId?:Id; formula:string }) → { display:string; value:unknown; error?:string }   // scalar mode without workbook
+sheet_selection_stats({ sheetId:Id; rects:Rect[] }) → { sum:number; count:number; countA:number; average:number|null; min:number|null; max:number|null }   // 1.0: status bar figures in one pass (≤ 64 rects)
 sheet_functions({}) → { name:string; category:string; signature:string; description:string; example:string; args:{ name:string; optional:boolean; repeat:boolean }[] }[]
 sheet_lint({ workbookId:Id }) → { id:string; sheetId:Id; rect:Rect; rule:'hardcoded_constant'|'inconsistent_formula'|'ref_error'|'div0'|'circular'|'number_as_text'|'merged_in_data'|'unused_name'|'volatile_heavy'; message:string; fix?:string }[]
 sheet_import_file({ grantId:Id; workspaceId:Id; parentId:Id|null; asDatabase:boolean; onEvent }) (job) ⇒ { page:PageMeta; warnings:string[] }

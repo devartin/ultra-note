@@ -533,6 +533,39 @@ fn apply_plan(tx: &Connection, codec: &Codec, wb_id: &str, plan: &Plan) -> Resul
     Ok(())
 }
 
+/// Copies a workbook's sheets, cells, styles and names to `new_wb` (whose `sheet` page the caller has inserted)
+/// inside a write transaction. Old → new sheet ids go to `ids`.
+pub(crate) fn copy_workbook_tx(
+    tx: &Connection,
+    codec: &Codec,
+    src_wb: &str,
+    new_wb: &str,
+    ids: &mut BTreeMap<String, String>,
+) -> Result<()> {
+    let src = load_engine(tx, codec, src_wb, current_host())?;
+    let wb = Workbook::from_file(src.wb.to_file(), current_host()).map_err(sheet_err)?;
+    let mut eng = Engine {
+        wb,
+        id: new_wb.to_owned(),
+        sheets: Vec::new(),
+        keys: HashMap::new(),
+        wb_rev: 0,
+        wb_hash: 0,
+        sheet_rev: HashMap::new(),
+        sheet_hash: HashMap::new(),
+        band_rev: HashMap::new(),
+        band_hash: HashMap::new(),
+    };
+    let plan = eng.plan()?;
+    apply_plan(tx, codec, new_wb, &plan)?;
+    for (old_uuid, sid) in &src.sheets {
+        if let Some(n) = eng.uuid(*sid) {
+            ids.insert(old_uuid.clone(), n.to_owned());
+        }
+    }
+    Ok(())
+}
+
 /// Loads a workbook from disk into a fresh engine.
 fn load_engine(
     conn: &Connection,
@@ -668,9 +701,12 @@ impl Store {
         prune_engines(true);
     }
 
-    /// Drops cached workbook engines (call on lock; engines of ended sessions are also dropped lazily).
+    /// Drops cached workbook engines and decoded databases / query results (call on lock; entries of ended
+    /// sessions are also dropped lazily).
     pub fn sheets_drop_cache(&self) {
         prune_engines(true);
+        crate::repo::databases::prune_worlds(true);
+        crate::repo::rows::prune_queries(true);
     }
 
     /// The cached engine of a workbook (loaded on first use).

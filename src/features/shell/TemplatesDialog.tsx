@@ -12,6 +12,7 @@ import { notify } from "@/stores/toasts";
 import { useTree } from "@/stores/tree";
 import { useUi } from "@/stores/ui";
 import { useWorkspace } from "@/stores/workspace";
+import { Button } from "@/ui/Button";
 import { Dialog } from "@/ui/Dialog";
 import { EmptyState } from "@/ui/EmptyState";
 import { Segmented } from "@/ui/Segmented";
@@ -67,7 +68,7 @@ export function TemplatesDialog() {
   };
 
   return (
-    <Dialog open={open} onOpenChange={setOpen} size="lg" title="Templates" description="Mark any page as a template from its menu to add it here.">
+    <Dialog open={open} onOpenChange={setOpen} size="lg" title="Templates" description="Start a page from a template. To add your own, choose Use as template in a document's menu.">
       <div className="flex flex-wrap items-center gap-3">
         {cats.length > 1 ? (
           <Segmented size="sm" aria-label="Category" value={cat} onValueChange={setCat} options={[{ value: "all", label: "All" }, ...cats.map((c) => ({ value: c, label: c }))]} />
@@ -99,19 +100,31 @@ export function TemplatesDialog() {
         ) : shown.length ? (
           <ul className="emp-tpl-list">
             {shown.map((t) => (
-              <li key={t.id}>
-                <button type="button" className="emp-tpl-row" onClick={() => void apply(t)} disabled={!!busy} aria-busy={busy === t.id || undefined}>
+              <li key={t.id} className="flex items-center gap-1">
+                <button type="button" className="emp-tpl-row min-w-0 flex-1" onClick={() => void apply(t)} disabled={!!busy} aria-busy={busy === t.id || undefined}>
                   <span className="tile">
                     <PageIcon icon={t.icon} kind={t.kind} size={16} />
                   </span>
                   <span className="min-w-0 flex-1 truncate text-body text-primary">{t.title}</span>
-                  <span className="flex-none text-caption text-tertiary">{t.builtin ? t.category : "My template"}</span>
+                  <span className="flex-none text-caption text-tertiary">{t.builtin ? t.category : "Yours"}</span>
                 </button>
+                {!t.builtin ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setOpen(false);
+                      navigate({ t: "page", id: t.id });
+                    }}
+                  >
+                    Edit
+                  </Button>
+                ) : null}
               </li>
             ))}
           </ul>
         ) : (
-          <EmptyState icon={LayoutTemplate} title="No templates here" body="Pages you mark as templates appear in this list." />
+          <EmptyState icon={LayoutTemplate} title="No templates here" body="Documents you use as templates appear here." />
         )}
       </div>
     </Dialog>

@@ -114,7 +114,8 @@ export interface TaxData {
   addDeduction: (d: { desc: string; date: string; category: string; amount: number; payee: string; receipt: boolean }) => Promise<void>;
   /** The `taxded.receipt` property's type: a checkbox (mock) is ticked from the log dialog, files (desktop) are attached in the database. */
   receiptField: "checkbox" | "files" | null;
-  recordPayment: (period: string, amount: number, date: string) => Promise<void>;
+  /** Records an estimated payment for `period` (its `due` date files it under the plan's year). */
+  recordPayment: (period: string, amount: number, date: string, due?: string) => Promise<void>;
 }
 
 /** The currency tax figures are in: the estimate's, else the pack's (both additive), else the workspace base currency. */
@@ -182,7 +183,17 @@ export function useTaxData(instanceId: Id): TaxData {
 
   const input = useMemo<TaxInput | null>(() => {
     if (!profile || !recs.data) return null;
-    const extra = profile.pullPortfolio ? (recs.data.pulled ?? []).map((p) => ({ kind: p.kind, amount: p.amount, source: p.source })) : [];
+    // Investments' dividends arrive as ordinary dividends (it cannot know the qualified part). A qualified amount the
+    // user enters from the 1099-DIV comes out of them, so a dividend is never counted twice.
+    let qualified = profile.incomes.filter((x) => x.kind === "qualified_dividends").reduce((a, x) => a + num(x.amount), 0);
+    const extra = profile.pullPortfolio
+      ? (recs.data.pulled ?? []).map((p) => {
+          if (p.kind !== "ordinary_dividends" || qualified <= 0) return { kind: p.kind, amount: p.amount, source: p.source };
+          const take = Math.min(qualified, num(p.amount));
+          qualified -= take;
+          return { kind: p.kind, amount: (num(p.amount) - take).toFixed(2), source: `${p.source} · less the qualified part you entered` };
+        })
+      : [];
     const paidEst = recs.data.paidEstimated;
     return {
       packId: profile.packId,
@@ -231,16 +242,16 @@ export function useTaxData(instanceId: Id): TaxData {
     [instanceId, recs, year],
   );
   const recordPayment = useCallback<TaxData["recordPayment"]>(
-    async (period, amount, date) => {
+    async (period, amount, date, due) => {
       try {
-        await api.tax.paymentRecord({ instanceId, period, amount: amount.toFixed(2), date });
+        await api.tax.paymentRecord({ instanceId, period, amount: amount.toFixed(2), date, ...(due ? { due } : {}), year });
         notify.success(`${period} payment recorded`);
         recs.reload();
       } catch (e) {
         notify.fromError(e, "Couldn't record the payment");
       }
     },
-    [instanceId, recs],
+    [instanceId, recs, year],
   );
 
   return {

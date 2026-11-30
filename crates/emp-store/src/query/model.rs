@@ -1427,6 +1427,26 @@ pub struct QueryResult {
     pub took_ms: u64,
 }
 
+/// `db_rows_preview` entry: a card's content preview.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RowPreview {
+    /// Up to six lines of the row's page.
+    pub lines: Vec<PreviewLine>,
+    /// The first image's asset id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_id: Option<Id>,
+}
+
+/// One preview line: `h` (heading), `p`, `li`, `todo` or `done`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PreviewLine {
+    /// Line kind.
+    pub kind: String,
+    /// Plain text.
+    pub text: String,
+}
+
 /// `db_chart_data` result.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ChartData {

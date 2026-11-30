@@ -12,6 +12,7 @@ import { deleteBlocks, duplicateBlocks, findBlockById, turnInto, turnIntoNeedsCo
 import { editorContext } from '../lib/context';
 import { copyAsMarkdown } from '../extensions/clipboard';
 import { setBlockSelection } from '../extensions/blockSelection';
+import { notifyFlattened } from '../extensions/keymap';
 import { ColorMenu } from './ColorMenu';
 import { openOverlay } from './overlay';
 import { PagePicker } from './PagePicker';
@@ -68,8 +69,9 @@ export function BlockMenu({ editor, ids, open, onOpenChange, anchor }: BlockMenu
                       if (t.type === '$page') editorContext(editor).hooks.turnIntoPage?.(ids);
                       else {
                         const list = refresh();
-                        if (turnIntoNeedsConfirm(list, t) && !window.confirm('Converting to code flattens nested blocks into text lines. Continue?')) return;
+                        const flattens = turnIntoNeedsConfirm(list, t);
                         turnInto(editor.state, dispatch, list, t);
+                        if (flattens) void notifyFlattened(editor);
                       }
                       done();
                     }}

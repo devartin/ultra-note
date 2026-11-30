@@ -52,26 +52,9 @@ pub struct DbChanged {
     pub row_ids: Option<Vec<String>>,
 }
 
-/// Every row of `database_id` in the order of `view_id` (or manual order), through query windows.
+/// Every row of `database_id` in the order of `view_id` (or manual order), in one pass over the cached world.
 pub fn all_rows(store: &Store, database_id: &str, view_id: Option<&str>) -> ApiResult<Vec<RowDto>> {
-    let mut out = Vec::new();
-    let mut offset = 0usize;
-    loop {
-        let mut q = QueryRequest::new(database_id, view_id, validate::MAX_WINDOW);
-        q.window.offset = offset;
-        match store.db_query(q)? {
-            QueryResponse::Rows(r) => {
-                let n = r.rows.len();
-                out.extend(r.rows);
-                offset += n;
-                if n == 0 || offset >= r.total {
-                    break;
-                }
-            }
-            QueryResponse::NotModified { .. } => break,
-        }
-    }
-    Ok(out)
+    Ok(store.db_query_all(database_id, view_id)?)
 }
 
 // ───────────────────────────────────────────────────────────────────────────── validation helpers
@@ -489,8 +472,9 @@ fn check_filter(field: &str, f: &Filter, depth: usize) -> ApiResult<()> {
 pub async fn db_query(app: AppHandle, req: QueryRequest) -> ApiResult<QueryResponse> {
     validate::id("databaseId", &req.database_id)?;
     validate::opt_id("viewId", req.view_id.as_deref())?;
-    if req.window.limit == 0 || req.window.limit > validate::MAX_WINDOW {
-        return Err(ApiError::invalid("window.limit", "must be 1–500"));
+    // `limit: 0` asks for groups, totals and footers only (board columns, "N rows" counts).
+    if req.window.limit > validate::MAX_WINDOW {
+        return Err(ApiError::invalid("window.limit", "must be 0–500"));
     }
     if let Some(o) = &req.override_ {
         if let Some(s) = &o.search {
@@ -591,6 +575,31 @@ pub async fn db_chart_data(app: AppHandle, req: ChartDataReq) -> ApiResult<Chart
 }
 
 // ───────────────────────────────────────────────────────────────────────────── rows
+
+/// `db_rows_preview` request.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RowsPreviewReq {
+    ids: Vec<String>,
+}
+
+/// `db_rows_preview({ ids }) → Record<Id, { lines: { kind, text }[], imageId? }>`: board and gallery card previews in
+/// one call (rows without a page are left out).
+#[tauri::command]
+pub async fn db_rows_preview(
+    app: AppHandle,
+    req: RowsPreviewReq,
+) -> ApiResult<BTreeMap<String, emp_store::dbmodel::RowPreview>> {
+    validate::ids("ids", &req.ids, true)?;
+    validate::list_len("ids", req.ids.len(), validate::MAX_WINDOW)?;
+    blocking(move || {
+        Ok(app
+            .state::<AppState>()
+            .session()?
+            .db_rows_preview(&req.ids)?)
+    })
+    .await
+}
 
 /// `db_row_get({ id }) → { row, doc, docRev, databaseId, prevId?, nextId? }`.
 #[tauri::command]

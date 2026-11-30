@@ -7,12 +7,13 @@ import { LineChart } from "@/charts/Line";
 import { Badge } from "@/ui/Badge";
 import { Segmented } from "@/ui/Segmented";
 import { Sensitive } from "@/ui/Sensitive";
-import { dayLabel, fmtPct, fmtPp, fmtQty, num, fmtWhole } from "../finance/shared/format";
+import { dayLabel, fmtPct, fmtPp, fmtQty, num, fmtWhole, plural } from "../finance/shared/format";
 import { Figure } from "../finance/shared/Figure";
 import { figureLabel, periodReturn, rangeYears, twrFigures, vsBenchmarkPts } from "../finance/shared/definitions";
 import { useAsync } from "../finance/shared/hooks";
 import { Quiet, Section, Signed, Stat } from "../finance/shared/ui";
 import { ticker } from "../markets/data";
+import { unpriced } from "./data";
 
 /** The benchmark: the S&P 500 ETF on desktop (real market data), the demo index in the browser preview. */
 const BENCHMARK = backendMode === "tauri" ? "SPY:ARCX" : "EMP500:INDEX";
@@ -85,7 +86,7 @@ export default function Performance({ instanceId, summary: s }: { instanceId: Id
           <div className="flex flex-col gap-4">
             <Stat label="Short-term (held ≤ 1 year)" value={realized.data ? <Signed value={num(realized.data.totals.short)}><Sensitive>{fmtWhole(realized.data.totals.short, { signed: true })}</Sensitive></Signed> : "—"} />
             <Stat label="Long-term" value={realized.data ? <Signed value={num(realized.data.totals.long)}><Sensitive>{fmtWhole(realized.data.totals.long, { signed: true })}</Sensitive></Signed> : "—"} />
-            <Stat label="Unrealised today" value={s ? <Signed value={num(s.unrealized.amount)}><Sensitive>{fmtWhole(s.unrealized.amount, { signed: true, currency: s.unrealized.currency })}</Sensitive></Signed> : "—"} />
+            <Stat label="Unrealised today" value={s && !unpriced(s).all ? <Signed value={num(s.unrealized.amount)}><Sensitive>{fmtWhole(s.unrealized.amount, { signed: true, currency: s.unrealized.currency })}</Sensitive></Signed> : "—"} {...(s && unpriced(s).count ? { sub: unpriced(s).all ? "No prices yet" : `${plural(unpriced(s).count, "holding")} without a price counted at cost` } : {})} />
           </div>
         </Section>
         <Section className="fh-span-8" title="Sales this year" pad={false}>

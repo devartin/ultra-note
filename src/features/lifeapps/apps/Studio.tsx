@@ -23,7 +23,7 @@ import { Switch } from "@/ui/Switch";
 import { PageIcon } from "@/features/shell/PageIcon";
 import { GoogleSetupSheet } from "@/features/integrations/GoogleSetupSheet";
 import { AppHeader } from "../AppHeader";
-import { useManifest, useMetrics } from "../data";
+import { useManifest } from "../data";
 import { iconByName, identity } from "../identity";
 
 /** A tiny abstract thumbnail per template: header row, input cells, an output cell. */
@@ -61,18 +61,19 @@ export default function Studio({ instance }: { instance: LifeAppInstance }) {
   const [importing, setImporting] = useState(false);
   const ws = useWorkspace((s) => s.workspace);
   const color = identity("spreadsheet-studio").color;
-  const { metrics } = useMetrics(instance.id, ["workbook_count"]);
   const manifest = useManifest(instance.appId);
   const templates = useMemo(
     () => (manifest?.steps.find((st) => st.id === "intent")?.options ?? []).filter((o) => o.value !== "import" && ABOUT[o.value]),
     [manifest],
   );
   const byId = useTree((s) => s.byId);
-  const recent = useMemo(() => {
+  /** Every live spreadsheet in the workspace (what the backend's `workbook_count` counts), newest first; kept live by the tree. */
+  const sheets = useMemo(() => {
     const out = [];
     for (const p of byId.values()) if (p.kind === "sheet" && !p.deletedAt) out.push(p);
-    return out.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 12);
+    return out.sort((a, b) => b.updatedAt - a.updatedAt);
   }, [byId]);
+  const recent = sheets.slice(0, 12);
   const pathOf = (id: string) => {
     const parts: string[] = [];
     let cur = byId.get(id)?.parentId ?? null;
@@ -131,10 +132,7 @@ export default function Studio({ instance }: { instance: LifeAppInstance }) {
       <AppHeader
         instance={instance}
         title={identity("spreadsheet-studio").name}
-        subtitle={(() => {
-          const n = Number(metrics?.workbook_count?.value ?? recent.length);
-          return `Calculators and trackers built to be checked · ${n} ${n === 1 ? "spreadsheet" : "spreadsheets"}`;
-        })()}
+        subtitle={`Calculators and trackers built to be checked · ${sheets.length} ${sheets.length === 1 ? "spreadsheet" : "spreadsheets"}`}
         actions={
           <>
             <Button size="sm" variant="ghost" icon={FileUp} onClick={() => useUi.getState().setImportOpen(true)}>

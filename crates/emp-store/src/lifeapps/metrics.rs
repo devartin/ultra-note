@@ -117,6 +117,9 @@ pub struct MetricData {
     pub lint: BTreeMap<String, u32>,
     /// Live spreadsheets in the instance's workspace (Spreadsheet Studio's `workbook_count`).
     pub workbook_count: u32,
+    /// Spreadsheet Studio spreadsheets whose first sheet (the inputs) was edited after it was made
+    /// (`inputs_filled_count`).
+    pub inputs_filled: u32,
 }
 
 /// Replaces built-in metric functions (registered by the app, e.g. with `emp-finance` implementations).
@@ -415,6 +418,7 @@ pub const FUNCTIONS: &[&str] = &[
     // Spreadsheet Studio
     "sheets.lint",
     "sheets.workbook_count",
+    "sheets.inputs_filled_count",
     // Life OS
     "life.inbox_count",
     "life.overdue_count",
@@ -1970,9 +1974,9 @@ fn tax_fn(id: &str, d: &MetricData) -> Option<Out> {
                 s,
                 money(s, cur),
                 vec![line(
-                    "Money HQ \"Taxes\" sinking fund",
+                    "Money \"Taxes\" sinking fund",
                     money(s, cur),
-                    Some("from Money HQ"),
+                    Some("from Money"),
                 )],
             )
         }
@@ -1983,6 +1987,12 @@ fn tax_fn(id: &str, d: &MetricData) -> Option<Out> {
 fn sheets_fn(id: &str, d: &MetricData) -> Option<Out> {
     if id == "sheets.workbook_count" {
         return count_out(d.workbook_count as usize, "Spreadsheets");
+    }
+    if id == "sheets.inputs_filled_count" {
+        return count_out(
+            d.inputs_filled as usize,
+            "Spreadsheets with their inputs filled in",
+        );
     }
     match id.strip_prefix("sheets.lint") {
         Some("") => {

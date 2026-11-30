@@ -188,17 +188,6 @@
       }
     },
     {
-      "id": "capture",
-      "kind": "toggle",
-      "title": "Quick capture",
-      "quick": false,
-      "skippable": true,
-      "default": {
-        "nlDates": true
-      },
-      "help": "Type “call Sam tomorrow 3pm #home” and dates are understood. A global capture hotkey is not part of this version."
-    },
-    {
       "id": "finish",
       "kind": "review",
       "title": "Review and create",

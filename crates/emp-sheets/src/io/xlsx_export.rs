@@ -209,6 +209,34 @@ fn export_inner(wb: &Workbook) -> Result<Vec<u8>, SheetError> {
                             &f,
                         )
                         .map_err(xe)?;
+                        // The other cells of the spill carry their cached values (readers that don't
+                        // recalculate would otherwise see 0).
+                        if let Value::Array(a) = &cell.value {
+                            for rr in rect.r0..=rect.r1 {
+                                for cc in rect.c0..=rect.c1 {
+                                    if (rr, cc) == (r, c) {
+                                        continue;
+                                    }
+                                    let v = a.get((rr - r) as usize, (cc - c) as usize);
+                                    let col = cc as u16;
+                                    match v {
+                                        Value::Number(n) => {
+                                            ws.write_number_with_format(rr, col, *n, &f)
+                                                .map_err(xe)?;
+                                        }
+                                        Value::Text(t) => {
+                                            ws.write_string_with_format(rr, col, &**t, &f)
+                                                .map_err(xe)?;
+                                        }
+                                        Value::Bool(b) => {
+                                            ws.write_boolean_with_format(rr, col, *b, &f)
+                                                .map_err(xe)?;
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
                     } else if formula.dynamic {
                         ws.write_dynamic_array_formula_with_format(r, col, r, col, fx, &f)
                             .map_err(xe)?;

@@ -145,8 +145,8 @@ textarea.edb-input { height: auto; padding: 6px 8px; resize: none; line-height: 
 .edb-f-comb { width: 70px; flex: none; height: 28px; display: flex; align-items: center; color: var(--text-tertiary); font-size: calc(13rem / 14); padding-left: 4px; }
 .edb-f-comb-select { width: 70px; flex: none; }
 .edb-f-cond { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
-.edb-f-prop { width: 150px; flex: none; }
-.edb-f-op { width: 140px; flex: none; }
+.edb-f-prop, .edb-f-cond .emp-select-trigger.edb-f-prop { width: 150px; flex: none; }
+.edb-f-op, .edb-f-cond .emp-select-trigger.edb-f-op { width: 140px; flex: none; }
 .edb-f-value { flex: 1; min-width: 120px; display: flex; }
 .edb-f-value > * { flex: 1; min-width: 0; }
 .edb-f-value-btn {

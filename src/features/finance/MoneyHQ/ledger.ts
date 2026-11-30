@@ -265,17 +265,18 @@ export function useLedger(instanceId: Id): Ledger {
   const deleteTxns = useCallback<Ledger["deleteTxns"]>(
     async (ids) => {
       try {
-        await api.db.rowsDelete({ ids });
+        // `finance_txns_delete` takes a split's parts with it (they hold its money); undo restores every row it removed.
+        const { ids: removed } = await api.finance.txnsDelete({ instanceId, ids });
         state.reload();
         notify.undo(ids.length === 1 ? "Transaction deleted" : `${ids.length} transactions deleted`, async () => {
-          await api.db.rowsRestore({ ids });
+          await api.db.rowsRestore({ ids: removed });
           state.reload();
         });
       } catch (e) {
         notify.fromError(e, "Couldn't delete");
       }
     },
-    [state],
+    [instanceId, state],
   );
 
   const d = state.data;

@@ -9,11 +9,12 @@
 //! still live, otherwise at the root. Trash entries older than `trashRetentionDays` (default 30) are purged by
 //! maintenance.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use emp_crypto::TableTag;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use serde_json::Value;
 
 use crate::codec::{Codec, RecordLoc};
 use crate::doc::index::extract;
@@ -36,7 +37,7 @@ pub const MAX_TREE_DEPTH: usize = 256;
 /// Columns selected for a page row (`p` alias).
 pub(crate) const PAGE_COLS: &str = "p.id, p.workspace_id, p.parent_id, p.kind, p.sort_key, p.created_at, p.updated_at, \
      p.deleted_at, p.trash_root, p.rev, p.enc, p.payload, \
-     EXISTS(SELECT 1 FROM pages c WHERE c.parent_id = p.id AND c.deleted_at IS NULL)";
+     EXISTS(SELECT 1 FROM pages c WHERE c.workspace_id = p.workspace_id AND c.parent_id = p.id AND c.deleted_at IS NULL)";
 
 /// A raw page row.
 #[derive(Debug, Clone)]
@@ -252,7 +253,47 @@ fn subtree_ids(conn: &Connection, root: &str, live_only: bool) -> Result<Vec<Str
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Copies a page (and optionally its doc-page descendants) under `parent`; returns the new metas, root first.
+/// Rewrites references to copied pages, databases, views and sheets (`pageId`, `databaseId`, `viewId`,
+/// `workbookId`, `sheetId` attributes and `emp://page/…` links) so a copied page points at its copied contents.
+pub(crate) fn remap_doc_refs(doc: &mut TipTapDoc, ids: &BTreeMap<String, String>) {
+    fn node(n: &mut TipTapNode, ids: &BTreeMap<String, String>) {
+        if let Some(attrs) = n.attrs.as_mut() {
+            for k in ["pageId", "databaseId", "viewId", "workbookId", "sheetId"] {
+                if let Some(Value::String(v)) = attrs.get(k)
+                    && let Some(nv) = ids.get(v)
+                {
+                    attrs.insert(k.to_owned(), Value::String(nv.clone()));
+                }
+            }
+        }
+        for m in n.marks.iter_mut().flatten() {
+            if let Some(attrs) = m.attrs.as_mut()
+                && let Some(Value::String(h)) = attrs.get("href")
+                && let Some(rest) = h.strip_prefix("emp://page/")
+            {
+                let (pid, tail) = rest.split_at(rest.find(['#', '?']).unwrap_or(rest.len()));
+                if let Some(np) = ids.get(pid) {
+                    let href = format!("emp://page/{np}{tail}");
+                    attrs.insert("href".to_owned(), Value::String(href));
+                }
+            }
+        }
+        for c in n.content.iter_mut().flatten() {
+            node(c, ids);
+        }
+    }
+    for n in &mut doc.content {
+        node(n, ids);
+    }
+}
+
+/// Copies a page and its descendants under `parent`; pushes the new metas to `out`, root first.
+///
+/// * Documents and dashboards copy their document; databases copy schema, views, rows and row bodies; spreadsheets
+///   copy every sheet. References inside copied documents are remapped to the copies (inline databases, sheet
+///   embeds, sub-page links).
+/// * `deep = false` still copies inline children (inline databases and sheets are part of the document).
+/// * An app's hub is never copied (one instance per app); pages inside an app copy as plain pages.
 #[allow(clippy::too_many_arguments)]
 fn copy_tree(
     tx: &Transaction<'_>,
@@ -265,6 +306,7 @@ fn copy_tree(
     clear_template: bool,
     now: i64,
     out: &mut Vec<(PageMeta, Option<TipTapDoc>)>,
+    ids: &mut BTreeMap<String, String>,
     depth: usize,
 ) -> Result<()> {
     if depth > MAX_TREE_DEPTH {
@@ -272,65 +314,115 @@ fn copy_tree(
     }
     let kind = PageKind::parse(&src.kind)
         .ok_or_else(|| StoreError::Integrity("unknown page kind".into()))?;
-    if !matches!(kind, PageKind::Doc | PageKind::Dashboard) {
-        return Err(StoreError::Unsupported(
-            "only doc and dashboard pages can be duplicated here",
-        ));
-    }
     let mut payload = decode_page(codec, src)?;
-    payload.title.push_str(title_suffix);
-    payload.template_key = None;
-    if clear_template {
-        payload.flags.template = None;
-    }
-    let id = new_id();
-    insert_page(
-        tx,
-        codec,
-        &id,
-        &src.workspace_id,
-        parent,
-        kind,
-        sort_key,
-        &payload,
-        now,
-    )?;
-    let doc = match load_doc(tx, codec, &src.id)? {
-        Some((mut doc, _)) => {
-            regenerate_ids(&mut doc)?;
-            insert_or_replace_doc(tx, codec, &id, "page", &doc, 1, now)?;
-            Some(doc)
+    if depth == 0 && payload.app_instance_id.is_some() {
+        let parent_app = match &src.parent_id {
+            Some(p) => match load_page(tx, p)? {
+                Some(pr) => decode_page(codec, &pr)?.app_instance_id,
+                None => None,
+            },
+            None => None,
+        };
+        if parent_app != payload.app_instance_id {
+            return Err(StoreError::Unsupported(
+                "apps can't be duplicated; each app is installed once",
+            ));
         }
-        None => None,
-    };
-    let row = load_page(tx, &id)?.ok_or(StoreError::NotFound("page"))?;
-    out.push((to_meta(&row, payload)?, doc));
-    if deep {
-        let mut st = tx.prepare_cached(&format!(
-            "SELECT {PAGE_COLS} FROM pages p WHERE p.parent_id = ?1 AND p.deleted_at IS NULL AND p.kind IN ('doc','dashboard') ORDER BY p.sort_key"
-        ))?;
-        let kids: Vec<PageRow> = st
-            .query_map([&src.id], page_row)?
-            .collect::<rusqlite::Result<_>>()?;
-        drop(st);
-        let mut last: Option<String> = None;
-        for k in kids {
-            let key = key_between(last.as_deref(), None)?;
-            copy_tree(
+    }
+    let at = out.len();
+    let id = match kind {
+        PageKind::Database => {
+            let id = crate::repo::databases::copy_database_tx(
                 tx,
                 codec,
-                &k,
-                Some(&id),
-                &key,
+                &src.id,
+                parent,
+                sort_key,
+                title_suffix,
                 true,
-                "",
-                clear_template,
                 now,
-                out,
-                depth + 1,
+                ids,
             )?;
-            last = Some(key);
+            if clear_template && payload.flags.template.is_some() {
+                let row = load_page(tx, &id)?.ok_or(StoreError::NotFound("page"))?;
+                let mut p = decode_page(codec, &row)?;
+                p.flags.template = None;
+                write_payload(tx, codec, &row, &p, row.rev + 1, now)?;
+            }
+            id
         }
+        _ => {
+            payload.title.push_str(title_suffix);
+            payload.template_key = None;
+            payload.app_instance_id = None;
+            if clear_template {
+                payload.flags.template = None;
+            }
+            let id = new_id();
+            insert_page(
+                tx,
+                codec,
+                &id,
+                &src.workspace_id,
+                parent,
+                kind,
+                sort_key,
+                &payload,
+                now,
+            )?;
+            ids.insert(src.id.clone(), id.clone());
+            if kind == PageKind::Sheet {
+                crate::repo::workbooks::copy_workbook_tx(tx, codec, &src.id, &id, ids)?;
+            }
+            id
+        }
+    };
+    let row = load_page(tx, &id)?.ok_or(StoreError::NotFound("page"))?;
+    out.push((meta_of(codec, &row)?, None));
+    // Children (sub-pages, inline databases and sheets) before the document, so its references can be remapped.
+    let src_app = decode_page(codec, src)?.app_instance_id;
+    let mut st = tx.prepare_cached(&format!(
+        "SELECT {PAGE_COLS} FROM pages p WHERE p.workspace_id = ?1 AND p.parent_id = ?2 AND p.deleted_at IS NULL \
+         ORDER BY p.sort_key, p.id"
+    ))?;
+    let kids: Vec<PageRow> = st
+        .query_map(params![src.workspace_id, src.id], page_row)?
+        .collect::<rusqlite::Result<_>>()?;
+    drop(st);
+    let mut last: Option<String> = None;
+    for k in kids {
+        let kp = decode_page(codec, &k)?;
+        if !deep && kp.flags.inline != Some(true) {
+            continue;
+        }
+        // An app hub inside a project stays where it is (apps are installed once).
+        if kp.app_instance_id.is_some() && kp.app_instance_id != src_app {
+            continue;
+        }
+        let key = key_between(last.as_deref(), None)?;
+        copy_tree(
+            tx,
+            codec,
+            &k,
+            Some(&id),
+            &key,
+            deep,
+            "",
+            clear_template,
+            now,
+            out,
+            ids,
+            depth + 1,
+        )?;
+        last = Some(key);
+    }
+    if matches!(kind, PageKind::Doc | PageKind::Dashboard | PageKind::App)
+        && let Some((mut doc, _)) = load_doc(tx, codec, &src.id)?
+    {
+        regenerate_ids(&mut doc)?;
+        remap_doc_refs(&mut doc, ids);
+        insert_or_replace_doc(tx, codec, &id, "page", &doc, 1, now)?;
+        out[at].1 = Some(doc);
     }
     Ok(())
 }
@@ -494,6 +586,7 @@ impl Store {
                     true,
                     now,
                     &mut out,
+                    &mut BTreeMap::new(),
                     0,
                 )?;
                 let mut out = out.into_iter();
@@ -672,6 +765,7 @@ impl Store {
         let s = self.session()?;
         let now = self.now();
         let ids = ids.to_vec();
+        let sess = Arc::clone(&s);
         let removed: Vec<(String, Vec<String>)> = self.write(move |tx| {
             let mut out = Vec::new();
             for id in ids {
@@ -690,6 +784,19 @@ impl Store {
                 }
                 tx.prepare_cached("UPDATE pages SET trash_root = 1 WHERE id = ?1")?
                     .execute([&id])?;
+                // Trashed pages leave the workspace's favourites and recents (as the browser backend does).
+                if let Some(mut ws) =
+                    crate::repo::workspaces::load_ws(tx, &sess.codec, &row.workspace_id)?
+                {
+                    let gone: HashSet<&String> = sub.iter().collect();
+                    let (nf, nr) = (ws.payload.favorites.len(), ws.payload.recents.len());
+                    ws.payload.favorites.retain(|f| !gone.contains(f));
+                    ws.payload.recents.retain(|r| !gone.contains(r));
+                    if ws.payload.favorites.len() != nf || ws.payload.recents.len() != nr {
+                        ws.rev += 1;
+                        crate::repo::workspaces::save_ws(tx, &sess.codec, &ws, now)?;
+                    }
+                }
                 out.push((row.workspace_id, sub));
             }
             Ok(out)
@@ -878,6 +985,7 @@ impl Store {
                 false,
                 now,
                 &mut out,
+                &mut BTreeMap::new(),
                 0,
             )?;
             Ok(out)
@@ -1044,31 +1152,63 @@ impl Store {
         )
     }
 
-    /// `template_list`: user templates (pages flagged as templates). Built-in templates are added by the app.
+    /// `template_list`: the user's templates (pages flagged as templates, by title) followed by the built-in ones.
     pub fn template_list(&self, workspace_id: &str) -> Result<Vec<TemplateInfo>> {
-        Ok(self
+        let mut mine: Vec<TemplateInfo> = self
             .page_tree(workspace_id)?
             .into_iter()
             .filter(|m| m.flags.template == Some(true))
             .map(|m| TemplateInfo {
                 id: m.id,
-                title: m.title,
+                title: if m.title.is_empty() {
+                    "Untitled".into()
+                } else {
+                    m.title
+                },
                 icon: m.icon,
                 builtin: false,
                 category: "My templates".into(),
                 kind: m.kind,
             })
-            .collect())
+            .collect();
+        mine.sort_by(|a, b| a.title.cmp(&b.title));
+        mine.extend(builtin_templates()?.into_iter().map(|t| TemplateInfo {
+            id: t.id,
+            title: t.title,
+            icon: Some(t.icon),
+            builtin: true,
+            category: t.category,
+            kind: t.kind,
+        }));
+        Ok(mine)
     }
 
-    /// `template_apply` for user templates: a deep copy of the template page (template flag cleared).
+    /// `template_apply`: a built-in template (`builtin:*`, the same definitions as the browser backend) becomes a
+    /// new page with a fresh copy of its document; a user template is deep-copied (template flag cleared).
     pub fn template_apply(
         &self,
         template_id: &str,
         workspace_id: &str,
         parent_id: Option<&str>,
     ) -> Result<PageMeta> {
+        if template_id.starts_with("builtin:") {
+            let t = builtin_templates()?
+                .into_iter()
+                .find(|t| t.id == template_id)
+                .ok_or(StoreError::NotFound("template"))?;
+            let mut doc = t.doc;
+            regenerate_ids(&mut doc)?;
+            let mut req = PageCreate::new(workspace_id, parent_id, t.kind, &t.title);
+            req.icon = Some(t.icon);
+            req.doc = Some(doc);
+            let meta = self.page_create(req)?.meta;
+            self.tour_tick_quiet("templates");
+            return Ok(meta);
+        }
         let tpl = self.page_get(template_id)?.meta;
+        if tpl.flags.template != Some(true) {
+            return Err(StoreError::NotFound("template"));
+        }
         let mut req = PageCreate::new(workspace_id, parent_id, tpl.kind, &tpl.title);
         req.icon = tpl.icon;
         req.template_page_id = Some(template_id.to_owned());
@@ -1181,6 +1321,25 @@ impl Store {
             decode_page(&s.codec, &row)
         })
     }
+}
+
+/// A built-in page template (`src/doc/builtin_templates.json`, shared with the browser backend's
+/// `src/backend/mock/lib/templates.ts`).
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BuiltinTemplate {
+    pub id: String,
+    pub title: String,
+    pub icon: Icon,
+    pub category: String,
+    pub kind: PageKind,
+    pub doc: TipTapDoc,
+}
+
+/// The built-in templates, in gallery order.
+pub(crate) fn builtin_templates() -> Result<Vec<BuiltinTemplate>> {
+    serde_json::from_str(include_str!("../doc/builtin_templates.json"))
+        .map_err(|e| StoreError::Internal(format!("built-in templates: {e}")))
 }
 
 /// A daily note's title, the same on both backends: "Thursday, Nov 26, 2026" (en-US).

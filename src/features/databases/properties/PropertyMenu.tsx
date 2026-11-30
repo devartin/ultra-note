@@ -14,6 +14,7 @@ import { api, runJob } from '@/backend';
 import type { DbSchema, Id, Property, PropType, View } from '@/backend/types';
 import { cn } from '@/lib/cn';
 import { notify } from '@/stores/toasts';
+import { useUndo } from '@/stores/undo';
 import { AlertDialog } from '@/ui/AlertDialog';
 import { Button } from '@/ui/Button';
 import { transitions } from '@/ui/motion/presets';
@@ -145,6 +146,9 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
     try {
       await runJob(api.db.propertyConvert(to === 'select' || to === 'multi_select' || to === 'status' ? { id: prop.id, to } : { id: prop.id, to, config: defaultConfig(to) }));
       await reloadSchema(dbId);
+      // Earlier cell edits can't be undone across a type change (their values were converted): Ctrl+Z must not
+      // silently revert one of them. The previous schema is kept as a version.
+      useUndo.getState().clear();
       notify.success(`Changed “${prop.name}” to ${TYPE_META[to].label}`);
       setPage('edit');
     } catch (e) {
@@ -166,7 +170,8 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
 
   return (
     <>
-      <RP.Root open={open} onOpenChange={onOpenChange}>
+      {/* While a confirmation is open the menu steps aside; its focus-outside dismissal must not unmount the dialog. */}
+      <RP.Root open={open && !confirm} onOpenChange={(o) => (o || !confirm) && onOpenChange(o)}>
         {anchorRef ? <RP.Anchor virtualRef={anchorRef as never} /> : null}
         <RP.Portal>
           <RP.Content side="bottom" align="start" sideOffset={4} collisionPadding={8} className="emp-popover emp-pop edb-prop-menu" style={{ zIndex: 70 }} onOpenAutoFocus={(e) => e.preventDefault()}>
@@ -325,7 +330,11 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
       </RP.Root>
       <AlertDialog
         open={confirm === 'delete'}
-        onOpenChange={(o) => !o && setConfirm(null)}
+        onOpenChange={(o) => {
+          if (o) return;
+          setConfirm(null);
+          if (!busy) onOpenChange(false);
+        }}
         title={`Delete “${prop.name}”?`}
         description="The property and its values are removed from every view. You can restore it from Trash."
         tone="danger"
@@ -334,7 +343,11 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
       />
       <AlertDialog
         open={!!confirm && confirm !== 'delete'}
-        onOpenChange={(o) => !o && setConfirm(null)}
+        onOpenChange={(o) => {
+          if (o) return;
+          setConfirm(null);
+          if (!busy) onOpenChange(false);
+        }}
         title={confirm && confirm !== 'delete' ? `Change to ${TYPE_META[confirm.to].label}?` : ''}
         description="This may lose data. A schema version is saved first, so you can restore it from history."
         tone="warning"

@@ -384,6 +384,9 @@ pub fn run() {
             commands::backup::snapshot_set_backup_password,
             commands::backup::snapshot_choose_folder,
             commands::backup::snapshot_reveal,
+            commands::backup::snapshot_grant,
+            commands::backup::backup_vaults,
+            commands::backup::backup_vault_open,
             // ── Workspaces
             commands::workspaces::workspace_list,
             commands::workspaces::workspace_create,
@@ -410,6 +413,7 @@ pub fn run() {
             commands::pages::template_apply,
             commands::pages::page_set_template,
             commands::pages::daily_note_open,
+            commands::pages::page_print,
             // ── Versions
             commands::versions::version_list,
             commands::versions::version_get,
@@ -453,6 +457,7 @@ pub fn run() {
             commands::db::db_query_range,
             commands::db::db_chart_data,
             commands::db::db_row_get,
+            commands::db::db_rows_preview,
             commands::db::db_row_create,
             commands::db::db_rows_update,
             commands::db::db_rows_delete,
@@ -519,6 +524,7 @@ pub fn run() {
             commands::sheet::sheet_undo,
             commands::sheet::sheet_redo,
             commands::sheet::sheet_eval,
+            commands::sheet::sheet_selection_stats,
             commands::sheet::sheet_functions,
             commands::sheet::sheet_lint,
             commands::sheet::sheet_import_file,
@@ -571,6 +577,7 @@ pub fn run() {
             commands::finance::finance_goal_upsert,
             commands::finance::finance_budget_assign_many,
             commands::finance::finance_account_create,
+            commands::finance::finance_txns_delete,
             // ── Tax
             commands::tax::tax_packs,
             commands::tax::tax_estimate,
@@ -588,6 +595,8 @@ pub fn run() {
             commands::portfolio::portfolio_realized,
             commands::portfolio::portfolio_book,
             commands::portfolio::portfolio_trade,
+            commands::portfolio::portfolio_trade_delete,
+            commands::portfolio::portfolio_account_create,
             // ── Export
             commands::export::export_pages,
             commands::export::export_everything,

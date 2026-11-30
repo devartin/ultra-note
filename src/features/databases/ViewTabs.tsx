@@ -261,7 +261,8 @@ function TabButton({ v, active, renaming, readOnly, compact, onSelect, onRename,
     <ContextMenu>
       <ContextMenuTrigger asChild>{btn}</ContextMenuTrigger>
       <ContextMenuContent width={200}>
-        <ContextMenuItem icon={Pencil} onSelect={onStartRename}>
+        {/* The menu hands focus back to the tab as it closes; start renaming after that, or the field blurs at once. */}
+        <ContextMenuItem icon={Pencil} onSelect={() => setTimeout(onStartRename, 30)}>
           Rename
         </ContextMenuItem>
         <ContextMenuItem icon={Copy} onSelect={onDuplicate}>

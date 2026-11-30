@@ -432,9 +432,8 @@ export const MONEY_HQ_STEPS: Step[] = [
   "title": "Privacy",
   "quick": false,
   "skippable": true,
-  "help": "Financial data is sensitive. Encryption protects it if someone gets your files.",
+  "help": "For when other people can see your screen. It applies to the whole app.",
   "default": {
-   "encrypt": false,
    "hideAmounts": false
   }
  },

@@ -8,6 +8,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use emp_sheets::dialect::RowValue;
 use emp_sheets::dialect::row::{RowContext, RowFormula, compile, eval};
@@ -54,8 +55,8 @@ pub struct DbData {
     pub info: DatabasePayload,
     /// Live properties in column order.
     pub props: Vec<Property>,
-    /// Live rows in manual order.
-    pub rows: Vec<RowRec>,
+    /// Live rows in manual order (shared, so a cached database is patched without copying every row).
+    pub rows: Vec<Arc<RowRec>>,
     /// Data revision.
     pub data_rev: i64,
     /// Schema revision.
@@ -72,6 +73,28 @@ impl DbData {
         info: DatabasePayload,
         props: Vec<Property>,
         rows: Vec<RowRec>,
+        data_rev: i64,
+        schema_rev: i64,
+    ) -> Self {
+        Self::with_shared_rows(
+            id,
+            title,
+            info,
+            props,
+            rows.into_iter().map(Arc::new).collect(),
+            data_rev,
+            schema_rev,
+        )
+    }
+
+    /// [`Self::new`] over rows that are already shared.
+    #[must_use]
+    pub fn with_shared_rows(
+        id: Id,
+        title: String,
+        info: DatabasePayload,
+        props: Vec<Property>,
+        rows: Vec<Arc<RowRec>>,
         data_rev: i64,
         schema_rev: i64,
     ) -> Self {
@@ -141,7 +164,7 @@ impl DbData {
 /// The databases visible to one evaluation.
 #[derive(Clone, Debug, Default)]
 pub struct World {
-    dbs: Vec<DbData>,
+    dbs: Vec<Arc<DbData>>,
     by_id: HashMap<Id, usize>,
     row_owner: HashMap<Id, (usize, usize)>,
 }
@@ -150,6 +173,12 @@ impl World {
     /// Indexes the databases.
     #[must_use]
     pub fn new(dbs: Vec<DbData>) -> Self {
+        Self::from_shared(dbs.into_iter().map(Arc::new).collect())
+    }
+
+    /// Indexes shared (cached) databases.
+    #[must_use]
+    pub fn from_shared(dbs: Vec<Arc<DbData>>) -> Self {
         let mut by_id = HashMap::new();
         let mut row_owner = HashMap::new();
         for (i, d) in dbs.iter().enumerate() {
@@ -168,7 +197,7 @@ impl World {
     /// Database by id.
     #[must_use]
     pub fn db(&self, id: &str) -> Option<&DbData> {
-        self.by_id.get(id).map(|&i| &self.dbs[i])
+        self.by_id.get(id).map(|&i| &*self.dbs[i])
     }
 
     /// Ordinal of a database.
@@ -191,8 +220,14 @@ impl World {
 
     /// All databases.
     #[must_use]
-    pub fn dbs(&self) -> &[DbData] {
+    pub fn dbs(&self) -> &[Arc<DbData>] {
         &self.dbs
+    }
+
+    /// Total live rows across the databases.
+    #[must_use]
+    pub fn row_count(&self) -> usize {
+        self.dbs.iter().map(|d| d.rows.len()).sum()
     }
 }
 

@@ -110,6 +110,20 @@ export default function RowPage({ rowId }: RowPageProps) {
     return () => window.removeEventListener('keydown', onKey);
   });
 
+  // A new (untitled) row opens with its title focused, so what the user types names it.
+  const focusedFor = useRef<Id | null>(null);
+  const primaryId = schema?.database.primaryPropId;
+  const untitled = !!data && !!primaryId && (() => {
+    const c = data.row.values[primaryId];
+    return !(c?.t === 'text' && plainText(c.v));
+  })();
+  useEffect(() => {
+    if (!data || !schema || data.row.id !== rowId || focusedFor.current === rowId) return;
+    focusedFor.current = rowId;
+    if (!untitled) return;
+    const t = setTimeout(() => titleRef.current?.focus({ preventScroll: true }), 60);
+    return () => clearTimeout(t);
+  }, [data, schema, rowId, untitled]);
 
   if (missing) {
     return (
@@ -178,6 +192,16 @@ function TitleArea({ value, onSave, ref }: { value: string; onSave: (t: string) 
   const [v, setV] = useState(value);
   const inner = useRef<HTMLTextAreaElement | null>(null);
   useEffect(() => setV(value), [value]);
+  // A title typed just before the peek closes (Esc, click outside) is saved too: the field unmounts without a blur.
+  const latest = useRef({ v, value, onSave });
+  latest.current = { v, value, onSave };
+  useEffect(
+    () => () => {
+      const { v: typed, value: saved, onSave: save } = latest.current;
+      if (typed.trim() !== saved) save(typed.trim());
+    },
+    [],
+  );
   useEffect(() => {
     const el = inner.current;
     if (!el) return;

@@ -12,7 +12,7 @@
     {
       "id": "intent",
       "kind": "choice_cards",
-      "title": "What do you want to build?",
+      "title": "What do you want to build first?",
       "quick": true,
       "skippable": false,
       "default": "blank",
@@ -55,18 +55,11 @@
         },
         {
           "value": "import",
-          "label": "Import a file"
+          "label": "Import a file",
+          "description": "Pick an Excel, CSV or other file once the app is set up."
         }
-      ]
-    },
-    {
-      "id": "excel_compat",
-      "kind": "toggle",
-      "title": "Will you share this with Excel users?",
-      "quick": false,
-      "skippable": true,
-      "default": false,
-      "help": "When on, Ultranote warns about functions only Ultranote has, such as STOCK and FX."
+      ],
+      "help": "It opens as an ordinary spreadsheet under Spreadsheets. The other templates stay one click away in the app."
     },
     {
       "id": "structure",
@@ -102,36 +95,6 @@
         {
           "value": "changelog",
           "label": "Changelog"
-        }
-      ]
-    },
-    {
-      "id": "chart",
-      "kind": "choice_cards",
-      "title": "Add a chart?",
-      "quick": false,
-      "skippable": true,
-      "default": "none",
-      "options": [
-        {
-          "value": "none",
-          "label": "None"
-        },
-        {
-          "value": "line",
-          "label": "Line"
-        },
-        {
-          "value": "bar",
-          "label": "Bar"
-        },
-        {
-          "value": "area",
-          "label": "Area"
-        },
-        {
-          "value": "donut",
-          "label": "Donut"
         }
       ]
     },
@@ -525,7 +488,7 @@
           }
         ]
       },
-      "when": "answers.intent == \"loan\""
+      "when": "answers.add_workbook == \"loan\""
     },
     {
       "key": "wb_budget",
@@ -852,7 +815,7 @@
           }
         ]
       },
-      "when": "answers.intent == \"budget\""
+      "when": "answers.add_workbook == \"budget\""
     },
     {
       "key": "wb_decision",
@@ -1157,7 +1120,7 @@
           }
         ]
       },
-      "when": "answers.intent == \"decision\""
+      "when": "answers.add_workbook == \"decision\""
     },
     {
       "key": "wb_project",
@@ -1423,7 +1386,7 @@
           }
         ]
       },
-      "when": "answers.intent == \"project\""
+      "when": "answers.add_workbook == \"project\""
     },
     {
       "key": "wb_timesheet",
@@ -1789,7 +1752,7 @@
           }
         ]
       },
-      "when": "answers.intent == \"timesheet\""
+      "when": "answers.add_workbook == \"timesheet\""
     },
     {
       "key": "wb_inventory",
@@ -2032,7 +1995,7 @@
           }
         ]
       },
-      "when": "answers.intent == \"inventory\""
+      "when": "answers.add_workbook == \"inventory\""
     },
     {
       "key": "wb_split",
@@ -2372,7 +2335,7 @@
           }
         ]
       },
-      "when": "answers.intent == \"split\""
+      "when": "answers.add_workbook == \"split\""
     },
     {
       "key": "wb_compound",
@@ -2645,7 +2608,7 @@
           }
         ]
       },
-      "when": "answers.intent == \"compound\""
+      "when": "answers.add_workbook == \"compound\""
     },
     {
       "key": "wb_blank",
@@ -2861,223 +2824,7 @@
           }
         ]
       },
-      "when": "answers.intent == \"blank\""
-    },
-    {
-      "key": "wb_import",
-      "kind": "workbook",
-      "optional": false,
-      "spec": {
-        "title": "Imported spreadsheet",
-        "names": {
-          "ExampleRate": "Inputs!$B$5"
-        },
-        "sheets": [
-          {
-            "name": "Inputs",
-            "grid": [
-              {
-                "at": "A1",
-                "rows": [
-                  [
-                    "Inputs"
-                  ],
-                  [
-                    "Legend: blue cells are inputs · bold cells are outputs · the Checks tab turns green when everything adds up"
-                  ],
-                  [],
-                  [
-                    "Put assumptions and constants here, one per row, and name them (Formulas → Define name)."
-                  ],
-                  [
-                    "Example rate",
-                    "5%"
-                  ]
-                ]
-              }
-            ],
-            "styles": [
-              {
-                "range": "A1",
-                "bold": true
-              },
-              {
-                "range": "A2",
-                "italic": true
-              },
-              {
-                "range": "B5",
-                "role": "input",
-                "fill": "#E8F0FE",
-                "color": "#1A56DB"
-              }
-            ],
-            "colWidths": {
-              "A": 320
-            }
-          },
-          {
-            "name": "Calculations",
-            "grid": [
-              {
-                "at": "A1",
-                "rows": [
-                  [
-                    "Calculations"
-                  ],
-                  [
-                    "Reference inputs by name. Never type a constant into a formula."
-                  ],
-                  [
-                    "Example",
-                    "=ExampleRate*100"
-                  ]
-                ]
-              }
-            ],
-            "styles": [
-              {
-                "range": "A1",
-                "bold": true
-              },
-              {
-                "range": "B3",
-                "role": "output",
-                "bold": true
-              }
-            ],
-            "freeze": [
-              1,
-              0
-            ]
-          },
-          {
-            "name": "Output",
-            "grid": [
-              {
-                "at": "A1",
-                "rows": [
-                  [
-                    "Output"
-                  ],
-                  [
-                    "Summaries and charts for readers."
-                  ]
-                ]
-              }
-            ],
-            "styles": [
-              {
-                "range": "A1",
-                "bold": true
-              }
-            ],
-            "when": "answers.structure_output or not answers.structure_count"
-          },
-          {
-            "name": "Checks",
-            "grid": [
-              {
-                "at": "A1",
-                "rows": [
-                  [
-                    "Check",
-                    "Result"
-                  ],
-                  [
-                    "Example input is a percentage",
-                    "=AND(ExampleRate>=0, ExampleRate<=1)"
-                  ],
-                  [
-                    "All checks pass",
-                    "=AND(B2:B2)"
-                  ]
-                ]
-              }
-            ],
-            "styles": [
-              {
-                "range": "A1:B1",
-                "bold": true,
-                "fill": "#F3F4F6"
-              },
-              {
-                "range": "B2:B3",
-                "role": "check",
-                "bold": true
-              }
-            ],
-            "freeze": [
-              1,
-              0
-            ],
-            "colWidths": {
-              "A": 260
-            },
-            "condFormats": [
-              {
-                "range": "B2:B3",
-                "kind": "cell",
-                "op": "eq",
-                "values": [
-                  "FALSE"
-                ],
-                "fill": "#FDE2E1",
-                "color": "#B91C1C"
-              },
-              {
-                "range": "B2:B3",
-                "kind": "cell",
-                "op": "eq",
-                "values": [
-                  "TRUE"
-                ],
-                "fill": "#DCFCE7",
-                "color": "#166534"
-              }
-            ],
-            "color": "#16A34A",
-            "when": "answers.structure_checks or not answers.structure_count"
-          },
-          {
-            "name": "Changelog",
-            "grid": [
-              {
-                "at": "A1",
-                "rows": [
-                  [
-                    "Date",
-                    "Change",
-                    "By"
-                  ],
-                  [
-                    "{{today}}",
-                    "Created by Spreadsheet Studio",
-                    "Ultranote"
-                  ]
-                ]
-              }
-            ],
-            "styles": [
-              {
-                "range": "A1:C1",
-                "bold": true,
-                "fill": "#F3F4F6"
-              }
-            ],
-            "freeze": [
-              1,
-              0
-            ],
-            "colWidths": {
-              "A": 110,
-              "B": 320
-            },
-            "when": "answers.structure_changelog or not answers.structure_count"
-          }
-        ]
-      },
-      "when": "answers.intent == \"import\""
+      "when": "answers.add_workbook == \"blank\""
     }
   ],
   "metrics": [
@@ -3085,6 +2832,12 @@
       "name": "workbook_count",
       "kind": "rust",
       "fn": "sheets.workbook_count",
+      "deps": []
+    },
+    {
+      "name": "inputs_filled_count",
+      "kind": "rust",
+      "fn": "sheets.inputs_filled_count",
       "deps": []
     },
     {
@@ -3253,24 +3006,19 @@
   "checklist": [
     {
       "id": "inputs",
-      "label": "Fill the inputs",
+      "label": "Fill in a spreadsheet’s inputs",
       "autoTick": {
-        "event": "sheet.inputs_filled"
+        "event": "metrics",
+        "where": "metrics.inputs_filled_count > 0"
       }
     },
     {
       "id": "checks",
-      "label": "Review the checks sheet",
-      "autoTick": {
-        "event": "sheet.checks_reviewed"
-      }
+      "label": "Review the checks sheet"
     },
     {
       "id": "export",
-      "label": "Export to Excel",
-      "autoTick": {
-        "event": "sheet.exported"
-      }
+      "label": "Export to Excel"
     }
   ],
   "migrations": [],

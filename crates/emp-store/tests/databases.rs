@@ -697,15 +697,17 @@ fn conversions_templates_options_and_secrets() {
         "1234-5678"
     );
     assert!(e.store.secret_list().unwrap().is_empty());
-    assert!(
-        e.store
-            .db_rows_update(vec![RowUpdate::one(
-                &row.id,
-                &pin,
-                Some(CellValue::Secret { v: None })
-            )])
-            .is_err()
-    );
+    // 1.0: secret cells are written through db_rows_update too; an empty value clears the stored secret.
+    let cleared = e
+        .store
+        .db_rows_update(vec![RowUpdate::one(
+            &row.id,
+            &pin,
+            Some(CellValue::Secret { v: None }),
+        )])
+        .unwrap();
+    assert!(!cleared[0].values.contains_key(&pin));
+    assert!(e.store.row_secret_reveal(&row.id, &pin).is_err());
 }
 
 #[test]

@@ -6,7 +6,7 @@
 import { FileText } from 'lucide-react';
 import { memo, useEffect, useState, type CSSProperties, type ReactNode, type Ref } from 'react';
 import { api } from '@/backend';
-import type { CardSettings, Id, Property, RowDTO, TipTapNode } from '@/backend/types';
+import type { CardSettings, Id, Property, RowDTO } from '@/backend/types';
 import { cn } from '@/lib/cn';
 import { cellFor } from '../engine/filter';
 import { isEmptyCell, plainText } from '../engine/values';
@@ -14,16 +14,36 @@ import { AssetThumb, CellView, RowIcon } from '../properties/CellView';
 
 const contentCache = new Map<Id, { rev: number; lines: { kind: string; text: string }[]; image?: Id }>();
 
-function walkDoc(nodes: TipTapNode[] | undefined, out: { kind: string; text: string }[], img: { id?: Id }) {
-  for (const n of nodes ?? []) {
-    if (out.length >= 6 && img.id) return;
-    if (n.type === 'image' && !img.id && typeof n.attrs?.assetId === 'string') img.id = n.attrs.assetId as Id;
-    if (['paragraph', 'heading', 'bulletItem', 'numberedItem', 'todoItem', 'quote', 'callout'].includes(n.type)) {
-      const text = (n.content ?? []).map((c) => c.text ?? '').join('');
-      if (text && out.length < 6) out.push({ kind: n.type === 'heading' ? 'h' : n.type === 'todoItem' ? (n.attrs?.checked ? 'done' : 'todo') : n.type === 'bulletItem' ? 'li' : 'p', text });
-    }
-    walkDoc(n.content, out, img);
+// Card previews for every card on screen are fetched together (`db_rows_preview`), not one `db_row_get` per card.
+type Preview = { lines: { kind: string; text: string }[]; imageId?: Id } | null;
+let queued = new Map<Id, ((p: Preview) => void)[]>();
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+function flushPreviews() {
+  flushTimer = null;
+  const batch = queued;
+  queued = new Map();
+  const ids = [...batch.keys()];
+  for (let i = 0; i < ids.length; i += 500) {
+    const chunk = ids.slice(i, i + 500);
+    api.db
+      .rowsPreview({ ids: chunk })
+      .then((res) => {
+        for (const id of chunk) for (const done of batch.get(id) ?? []) done(res[id] ?? null);
+      })
+      .catch(() => {
+        for (const id of chunk) for (const done of batch.get(id) ?? []) done(null);
+      });
   }
+}
+
+function loadPreview(id: Id): Promise<Preview> {
+  return new Promise((resolve) => {
+    const list = queued.get(id) ?? [];
+    list.push(resolve);
+    queued.set(id, list);
+    if (!flushTimer) flushTimer = setTimeout(flushPreviews, 16);
+  });
 }
 
 function useContent(row: RowDTO, enabled: boolean) {
@@ -33,17 +53,11 @@ function useContent(row: RowDTO, enabled: boolean) {
     const hit = contentCache.get(row.id);
     if (hit && hit.rev === row.updatedAt) return setV(hit);
     let live = true;
-    api.db
-      .rowGet({ id: row.id })
-      .then((r) => {
-        const lines: { kind: string; text: string }[] = [];
-        const img: { id?: Id } = {};
-        walkDoc(r.doc?.content, lines, img);
-        const entry = { rev: row.updatedAt, lines, image: img.id };
-        contentCache.set(row.id, entry);
-        if (live) setV(entry);
-      })
-      .catch(() => undefined);
+    void loadPreview(row.id).then((p) => {
+      const entry = { rev: row.updatedAt, lines: p?.lines ?? [], image: p?.imageId };
+      contentCache.set(row.id, entry);
+      if (live) setV(entry);
+    });
     return () => {
       live = false;
     };

@@ -232,7 +232,16 @@ export function GridView({ ctrl, ui, barRef }: GridViewProps) {
     autoRaf.current = requestAnimationFrame(tick);
   }, [applyDrag, ctrl]);
 
+  // WebKitGTK can stop sending pointerdown after a right-click menu (the button-2 press never gets its pointerup):
+  // a left mousedown with no pointerdown just before it is handled as one.
+  const lastPointerDown = useRef(0);
+  const onMouseDownFallback = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || performance.now() - lastPointerDown.current < 80) return;
+    onPointerDown(Object.assign(e, { pointerId: -1 }) as unknown as React.PointerEvent<HTMLDivElement>);
+  };
+
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    lastPointerDown.current = performance.now();
     const { x, y } = local(e);
     const el = scrollRef.current!;
     // Ignore clicks on the native scrollbars.
@@ -285,7 +294,15 @@ export function GridView({ ctrl, ui, barRef }: GridViewProps) {
       ctrl.focusGrid?.();
     }
     pointer.current = { x, y };
-    el.setPointerCapture(e.pointerId);
+    if (e.pointerId >= 0) el.setPointerCapture(e.pointerId);
+    else {
+      // Mouse fallback: finish the drag on the next mouseup anywhere.
+      const up = (ev: MouseEvent) => {
+        window.removeEventListener('mouseup', up, true);
+        onPointerUp(Object.assign(ev, { pointerId: -1 }) as unknown as React.PointerEvent<HTMLDivElement>);
+      };
+      window.addEventListener('mouseup', up, true);
+    }
   };
 
   const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -308,7 +325,7 @@ export function GridView({ ctrl, ui, barRef }: GridViewProps) {
     const d = dragRef.current;
     dragRef.current = null;
     const el = scrollRef.current!;
-    if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId);
+    if (e.pointerId >= 0 && el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId);
     if (!d) return;
     if (d.kind === 'resize-col' || d.kind === 'resize-row') {
       const axis = d.kind === 'resize-col' ? 'cols' : 'rows';
@@ -364,6 +381,7 @@ export function GridView({ ctrl, ui, barRef }: GridViewProps) {
             className="emp-sheet-scroll"
             onScroll={onScroll}
             onPointerDown={onPointerDown}
+            onMouseDown={onMouseDownFallback}
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
             onPointerCancel={onPointerUp}
