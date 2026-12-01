@@ -471,7 +471,13 @@ mod tests {
         let x = extract(&doc);
         // Search text has no markers; the snippet names both pages.
         assert_eq!(x.full_text(), "See  and also ");
-        let s = resolve_snippet(&x.links[0].snippet, |id| if id == "p-plan" { "Plan".into() } else { "Notes".into() });
+        let s = resolve_snippet(&x.links[0].snippet, |id| {
+            if id == "p-plan" {
+                "Plan".into()
+            } else {
+                "Notes".into()
+            }
+        });
         assert_eq!(s, "See @Plan and also @Notes");
         // A window that cut a mention in half drops the fragment.
         let cut = format!("{}{} tail", "an-id", MENTION_CLOSE);

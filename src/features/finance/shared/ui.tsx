@@ -33,6 +33,38 @@ const GLYPHS: Record<string, IconComponent> = {
   calculator: Calculator, "hand-coins": HandCoins, "circle-dollar-sign": CircleDollarSign,
 };
 
+/** Category glyphs by name, for categories stored without their own icon (they all read the default dollar sign). */
+const CATEGORY_GLYPH: [RegExp, string][] = [
+  [/rent|mortgage|housing|home/i, "home"],
+  [/utilit|electric|power|gas bill|water/i, "zap"],
+  [/internet|wifi|phone|mobile/i, "wifi"],
+  [/insurance/i, "shield"],
+  [/grocer|food at home/i, "shopping-basket"],
+  [/dining|restaurant|eat|coffee/i, "utensils"],
+  [/fuel|gas$|petrol/i, "fuel"],
+  [/transport|car|auto|transit/i, "car"],
+  [/medical|health|doctor|pharma/i, "heart-pulse"],
+  [/entertain|movie|stream|fun/i, "clapperboard"],
+  [/shopping|clothes|household/i, "shopping-bag"],
+  [/subscription/i, "repeat"],
+  [/travel|holiday|vacation/i, "plane"],
+  [/gift|holidays|donat|charit/i, "gift"],
+  [/emergency/i, "life-buoy"],
+  [/debt|loan|credit/i, "credit-card"],
+  [/invest|retire/i, "trending-up"],
+  [/saving/i, "piggy-bank"],
+  [/education|school|tuition/i, "graduation-cap"],
+  [/tax/i, "landmark"],
+  [/paycheck|salary|wage|income|bonus/i, "wallet"],
+  [/personal|care|hobb/i, "palette"],
+];
+
+/** The glyph of a category: its own icon, else one that fits its name. */
+export function categoryGlyph(name: string, icon: string | undefined): string {
+  if (icon && icon !== "circle-dollar-sign") return icon;
+  return CATEGORY_GLYPH.find(([re]) => re.test(name))?.[1] ?? "circle-dollar-sign";
+}
+
 export function glyphFor(name: string | undefined): IconComponent {
   return (name && GLYPHS[name]) || CircleDollarSign;
 }
@@ -213,7 +245,7 @@ const SEV: Record<Insight["severity"], { icon: IconComponent; tone: "info" | "ac
  * An insight: its title is the fact, and the title itself discloses the "why" (inputs and the reasoning) in a kit
  * Popover — no separate "Show math" button (N-MO3).
  */
-export function InsightCard({ insight, onMute, compact }: { insight: Insight; onMute?: (i: Insight) => void; compact?: boolean }) {
+export function InsightCard({ insight, onMute, compact, onAction }: { insight: Insight; onMute?: (i: Insight) => void; compact?: boolean; onAction?: (a: Insight["actions"][number]) => void }) {
   const s = SEV[insight.severity];
   const I = s.icon;
   const hasWhy = !!(insight.math?.length || insight.body);
@@ -259,7 +291,7 @@ export function InsightCard({ insight, onMute, compact }: { insight: Insight; on
         {insight.actions.length ? (
           <div className="flex flex-wrap items-center gap-1.5 mt-2">
             {insight.actions.slice(0, 2).map((a) => (
-              <Button key={a.label} size="xs" variant="ghost" iconRight={ChevronRight} onClick={() => navigate(a.route)}>
+              <Button key={a.label} size="xs" variant="ghost" iconRight={ChevronRight} onClick={() => (onAction ? onAction(a) : navigate(a.route))}>
                 {a.label}
               </Button>
             ))}

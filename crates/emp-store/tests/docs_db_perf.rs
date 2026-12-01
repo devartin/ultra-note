@@ -22,14 +22,17 @@ fn run(encrypted: bool, n: usize) {
     let ws = e.workspace();
     let c = e
         .store
-        .db_create(DbCreate::new(&ws, None, "Transactions").with_properties(vec![
-            PropertySpec::new("Date", PropType::Date),
-            PropertySpec::new("Amount", PropType::Money).with_config(json!({ "currency": "USD" })),
-            PropertySpec::new("Account", PropType::Text),
-            PropertySpec::new("Category", PropType::Text),
-            PropertySpec::new("Cleared", PropType::Checkbox),
-            PropertySpec::new("Notes", PropType::Text),
-        ]))
+        .db_create(
+            DbCreate::new(&ws, None, "Transactions").with_properties(vec![
+                PropertySpec::new("Date", PropType::Date),
+                PropertySpec::new("Amount", PropType::Money)
+                    .with_config(json!({ "currency": "USD" })),
+                PropertySpec::new("Account", PropType::Text),
+                PropertySpec::new("Category", PropType::Text),
+                PropertySpec::new("Cleared", PropType::Checkbox),
+                PropertySpec::new("Notes", PropType::Text),
+            ]),
+        )
         .unwrap();
     let s = &c.schema;
     let db = c.page.id.clone();
@@ -47,7 +50,10 @@ fn run(encrypted: bool, n: usize) {
             .map(|i| {
                 let k = chunk * 1_000 + i;
                 BTreeMap::from([
-                    (title.clone(), CellValue::text(&format!("Payee {}", k % 300))),
+                    (
+                        title.clone(),
+                        CellValue::text(&format!("Payee {}", k % 300)),
+                    ),
                     (
                         date.clone(),
                         CellValue::Date {

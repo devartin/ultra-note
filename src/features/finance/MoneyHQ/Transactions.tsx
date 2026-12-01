@@ -29,9 +29,10 @@ import { Skeleton } from "@/ui/Skeleton";
 import { Tooltip } from "@/ui/Tooltip";
 import { dayLabel, fmtMoney, num, toMoney, todayIso, weekdayLabel } from "../shared/format";
 import { useDbChanged, useFlip } from "../shared/hooks";
-import { disclose, Glyph, Quiet } from "../shared/ui";
+import { disclose, Glyph, Quiet, categoryGlyph } from "../shared/ui";
 import { toTxn, useLedgerCtx, type Category, type Txn, type TxnPatch } from "./ledger";
 import { useMoney } from "./MoneyHQ";
+import { checklistEvent } from "../shared/checklist";
 
 type Filter = FinanceTxnFilter;
 
@@ -354,7 +355,11 @@ export default function Transactions() {
                 variant="secondary"
                 icon={Check}
                 onClick={() => {
-                  void edit([...selected].map((id) => ({ id, reviewed: true })));
+                  const all = selected.size >= reviewCount;
+                  void edit([...selected].map((id) => ({ id, reviewed: true }))).then(() => {
+                    // Clearing the To review list is the weekly check-in.
+                    if (all) checklistEvent("ritual.weekly_done");
+                  });
                   setSelected(new Set());
                 }}
               >
@@ -403,9 +408,12 @@ function TxnRow({ t, newDay, selected, onToggle, onDisclose, onCategorize, onSpl
         <span className="fh-txn-date tabular">{newDay ? <><span className="text-primary">{dayLabel(t.date)}</span> <span className="text-tertiary">{weekdayLabel(t.date)}</span></> : null}</span>
         <span className="flex-1 min-w-0">
           <span className="block truncate text-body-sm font-medium text-primary">{t.payee || "Unknown payee"}</span>
-          <span className="block truncate text-caption text-tertiary" style={{ fontWeight: 400 }}>
-            {t.memo || t.raw}
-          </span>
+          {/* The memo, else the bank's original text when it differs from the payee shown (never the same words twice). */}
+          {t.memo || (t.raw && t.raw.trim().toLowerCase() !== (t.payee || "").trim().toLowerCase()) ? (
+            <span className="block truncate text-caption text-tertiary" style={{ fontWeight: 400 }}>
+              {t.memo || t.raw}
+            </span>
+          ) : null}
         </span>
         <span className="fh-txn-cat">
           {t.transferId ? (
@@ -467,7 +475,7 @@ function TxnRow({ t, newDay, selected, onToggle, onDisclose, onCategorize, onSpl
               return (
                 <div key={s.id} className="fh-txn-split">
                   <CornerDownRight size={13} className="text-tertiary" />
-                  <Glyph name={sc?.icon} color={sc?.color} size={20} />
+                  <Glyph name={sc ? categoryGlyph(sc.name, sc.icon) : undefined} color={sc?.color} size={20} />
                   <span className="flex-1 text-caption text-secondary">{sc?.name ?? "Uncategorised"}</span>
                   <Amount value={toMoney(s.amount)} className="text-caption font-medium" align="end" />
                 </div>
@@ -540,7 +548,7 @@ export function CategoryPicker({ categories, value, onChange, trigger }: { categ
                 const i = list.indexOf(c);
                 return (
                   <button key={c.id} type="button" role="option" aria-selected={c.id === value} className="fh-catpick-item" data-hi={i === hi ? "" : undefined} onMouseEnter={() => setHi(i)} onClick={() => pick(c.id)}>
-                    <Glyph name={c.icon} color={c.color} size={20} />
+                    <Glyph name={categoryGlyph(c.name, c.icon)} color={c.color} size={20} />
                     <span className="flex-1 truncate">{c.name}</span>
                     {c.id === value ? <Check size={14} className="text-accent-text" /> : null}
                   </button>
@@ -575,7 +583,7 @@ function SplitDialog({ txn, onClose }: { txn: Txn; onClose: () => void }) {
   const used = parts.reduce((a, p) => a + num(p.amount), 0);
   const remaining = Math.round((total - used) * 100) / 100;
   const valid = Math.abs(remaining) < 0.005 && parts.every((p) => p.categoryId && num(p.amount) > 0);
-  const options = l.categories.map((c) => ({ value: c.id, label: c.name, group: c.group, icon: <Glyph name={c.icon} color={c.color} size={18} /> }));
+  const options = l.categories.map((c) => ({ value: c.id, label: c.name, group: c.group, icon: <Glyph name={categoryGlyph(c.name, c.icon)} color={c.color} size={18} /> }));
   return (
     <Dialog
       open

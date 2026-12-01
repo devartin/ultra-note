@@ -30,6 +30,8 @@ export interface MdOut {
   /** Relative link for a page mention, from the current file. */
   pageHref?: (pageId: Id) => string | null;
   pageTitle?: (pageId: Id) => string;
+  /** Whether a page exists (an embedded database or spreadsheet outside the export then links to it by name). */
+  pageKnown?: (pageId: Id) => boolean;
   /** Relative path for an asset (and records it for packaging). */
   assetHref?: (assetId: Id) => string | null;
 }
@@ -60,7 +62,8 @@ function inlineMd(nodes: TipTapNode[] | undefined, out: MdOut): string {
       if (a.kind === 'page' && a.pageId) {
         const title = a.label || out.pageTitle?.(a.pageId) || 'Untitled';
         const href = out.pageHref?.(a.pageId);
-        s += href ? `[${escapeMd(title)}](${encodeURI(href)})` : `[[${title}]]`;
+        // A page outside the export keeps its name and an emp:// link a re-import resolves (as Rust writes it).
+        s += href ? `[${escapeMd(title)}](${encodeURI(href)})` : `[${escapeMd(title)}](emp://page/${a.pageId})`;
       } else if (a.kind === 'date' && a.date?.start) s += a.date.end ? `${a.date.start} → ${a.date.end}` : a.date.start;
       else s += inlineText(n);
     } else s += inlineText(n);
@@ -141,7 +144,18 @@ function groupMd(group: TipTapNode | undefined, out: MdOut, indent = ''): string
         const id = String(attrs.pageId ?? '');
         const href = out.pageHref?.(id);
         const title = out.pageTitle?.(id) ?? 'Untitled';
-        para(href ? `[${escapeMd(title)}](${encodeURI(href)})` : `[[${title}]]`);
+        para(href ? `[${escapeMd(title)}](${encodeURI(href)})` : `[${escapeMd(title)}](emp://page/${id})`);
+        break;
+      }
+      case 'databaseView':
+      case 'sheetEmbed': {
+        // A database or spreadsheet: a link to its file when exported with the page, else to the page by name.
+        const id = String(attrs.databaseId ?? attrs.workbookId ?? '');
+        const href = id ? out.pageHref?.(id) : null;
+        if (id && (href || out.pageKnown?.(id))) {
+          const title = out.pageTitle?.(id) || (content.type === 'databaseView' ? 'Database' : 'Spreadsheet');
+          para(href ? `[${escapeMd(title)}](${encodeURI(href)})` : `[${escapeMd(title)}](emp://page/${id})`);
+        } else para(fence(c));
         break;
       }
       case 'table': {
@@ -255,6 +269,7 @@ async function writePages(ctx: MockCallCtx, pack: Pack, order: PageRecord[], w: 
     opts.step?.(`Writing “${p.title || 'Untitled'}”`);
     const out: MdOut = {
       pageTitle: (id) => ctx.pages.get(id)?.title || 'Untitled',
+      pageKnown: (id) => !!ctx.pages.get(id) && !ctx.pages.get(id)?.deletedAt,
       pageHref: (id) => {
         const target = w.pathOf.get(id);
         return target ? relative(path, target) : null;
@@ -369,7 +384,7 @@ export const handlers: MockHandlers = {
         // Not a zip destination: one Markdown document, sub-pages appended as sections.
         const parts = order
           .filter((p) => p.kind !== 'database' && p.kind !== 'sheet')
-          .map((p, k) => (k === 0 ? frontMatter(p) : `\n---\n\n# ${p.title || 'Untitled'}\n\n`) + docToMarkdown(ctx.docs.get(p.id)?.doc, { pageTitle: (id) => ctx.pages.get(id)?.title || 'Untitled' }));
+          .map((p, k) => (k === 0 ? frontMatter(p) : `\n---\n\n# ${p.title || 'Untitled'}\n\n`) + docToMarkdown(ctx.docs.get(p.id)?.doc, { pageTitle: (id) => ctx.pages.get(id)?.title || 'Untitled', pageKnown: (id) => !!ctx.pages.get(id) && !ctx.pages.get(id)?.deletedAt }));
         ctx.grants.write(req.grantId, parts.join(''), 'text/markdown');
         ctx.progress(order.length + 1, order.length + 1, 'Done');
         if (ctx.vault.isEncrypted()) ctx.vault.securityLog('export_plain');
@@ -381,7 +396,7 @@ export const handlers: MockHandlers = {
     }
     const p = order[0];
     step(`Writing “${p.title || 'Untitled'}”`);
-    ctx.grants.write(req.grantId, frontMatter(p) + docToMarkdown(ctx.docs.get(p.id)?.doc, { pageTitle: (id) => ctx.pages.get(id)?.title || 'Untitled' }), 'text/markdown');
+    ctx.grants.write(req.grantId, frontMatter(p) + docToMarkdown(ctx.docs.get(p.id)?.doc, { pageTitle: (id) => ctx.pages.get(id)?.title || 'Untitled', pageKnown: (id) => !!ctx.pages.get(id) && !ctx.pages.get(id)?.deletedAt }), 'text/markdown');
     ctx.progress(order.length + 1, order.length + 1, 'Done');
     if (ctx.vault.isEncrypted()) ctx.vault.securityLog('export_plain');
     return { files: 1 };

@@ -350,8 +350,12 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
           if (!busy) onOpenChange(false);
         }}
         title={confirm && confirm !== 'delete' ? `Change to ${TYPE_META[confirm.to].label}?` : ''}
-        description="This may lose data. A schema version is saved first, so you can restore it from history."
-        tone="warning"
+        description={
+          confirm && confirm !== 'delete' && lossless.includes(confirm.to)
+            ? 'Every value is kept. A version of the database is saved first, so you can go back from its history.'
+            : 'Values that don’t fit the new type are cleared. A version of the database is saved first, so you can go back from its history.'
+        }
+        tone={confirm && confirm !== 'delete' && lossless.includes(confirm.to) ? undefined : 'warning'}
         confirmLabel={busy ? 'Converting…' : 'Change type'}
         onConfirm={() => confirm && confirm !== 'delete' && convert(confirm.to)}
       />

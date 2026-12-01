@@ -41,14 +41,14 @@ const THUMBS: Record<string, { in: number[]; out: number[] }> = {
 
 /** Presentation of each template (`intent` value): icon and one line. */
 const ABOUT: Record<string, { icon: string; description: string }> = {
-  loan: { icon: "landmark", description: "Payment, amortization schedule and extra payments." },
+  loan: { icon: "landmark", description: "The payment, what you still owe each month, and the effect of paying extra." },
   budget: { icon: "wallet", description: "Income and spending, budget against actual." },
   decision: { icon: "scale", description: "Weighted scores and a clear winner." },
   project: { icon: "hammer", description: "Line items, estimates against actuals, contingency." },
   timesheet: { icon: "clock", description: "Hours with breaks, weekly totals and overtime." },
   inventory: { icon: "package", description: "Stock value and reorder alerts." },
   split: { icon: "split", description: "Who paid, and what each person owes or gets back." },
-  compound: { icon: "sprout", description: "Growth over time with an inflation-adjusted column." },
+  compound: { icon: "sprout", description: "How savings grow over time, also in today’s money." },
   blank: { icon: "table-2", description: "Inputs, Calculations, Output and Checks sheets." },
 };
 
@@ -59,6 +59,16 @@ export default function Studio({ instance }: { instance: LifeAppInstance }) {
   const [url, setUrl] = useState("");
   const [asDb, setAsDb] = useState(false);
   const [importing, setImporting] = useState(false);
+  // Whether a Google account is connected: without one the dialog says so up front (a one-time setup) instead of
+  // looking like a one-click import.
+  const [google, setGoogle] = useState<"unknown" | "connected" | "none">("unknown");
+  const openGoogle = () => {
+    setGsOpen(true);
+    api.google
+      .status()
+      .then((st) => setGoogle(st.accounts.length ? "connected" : "none"))
+      .catch(() => setGoogle("none"));
+  };
   const ws = useWorkspace((s) => s.workspace);
   const color = identity("spreadsheet-studio").color;
   const manifest = useManifest(instance.appId);
@@ -138,7 +148,7 @@ export default function Studio({ instance }: { instance: LifeAppInstance }) {
             <Button size="sm" variant="ghost" icon={FileUp} onClick={() => useUi.getState().setImportOpen(true)}>
               Import file
             </Button>
-            <Button size="sm" variant="ghost" icon={FileSpreadsheet} onClick={() => setGsOpen(true)}>
+            <Button size="sm" variant="ghost" icon={FileSpreadsheet} onClick={openGoogle}>
               Google Sheets
             </Button>
           </>
@@ -217,15 +227,31 @@ export default function Studio({ instance }: { instance: LifeAppInstance }) {
         open={gsOpen}
         onOpenChange={setGsOpen}
         title="Import from Google Sheets"
-        description="Paste a link to a spreadsheet you can open. Unsupported functions keep their last value and get an amber corner flag."
+        description={
+          google === "none"
+            ? "This needs your Google account connected first: a one-time setup of about ten minutes, with a guide that walks you through it."
+            : "Paste a link to a spreadsheet you can open. Unsupported functions keep their last value and get an amber corner flag."
+        }
         footer={
           <>
             <Button variant="ghost" onClick={() => setGsOpen(false)}>
               Cancel
             </Button>
-            <Button variant="primary" loading={importing} disabled={!/\/spreadsheets\/d\//.test(url)} onClick={importSheet}>
-              Import
-            </Button>
+            {google === "none" ? (
+              <Button
+                variant="primary"
+                onClick={() => {
+                  setGsOpen(false);
+                  setSetupOpen(true);
+                }}
+              >
+                Connect Google
+              </Button>
+            ) : (
+              <Button variant="primary" loading={importing} disabled={!/\/spreadsheets\/d\//.test(url)} onClick={importSheet}>
+                Import
+              </Button>
+            )}
           </>
         }
       >

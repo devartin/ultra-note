@@ -7,7 +7,7 @@ import { Sensitive } from "@/ui/Sensitive";
 import { Tooltip } from "@/ui/Tooltip";
 import { dayLabel, toMoney, fmtWhole } from "../shared/format";
 import { baseCurrency } from "../shared/currency";
-import { Glyph } from "../shared/ui";
+import { Glyph, categoryGlyph } from "../shared/ui";
 import type { Category, Txn } from "./ledger";
 
 /** Budget colour by ratio (§5.10): accent < 75%, warning 75–100%, loss over. */
@@ -30,7 +30,7 @@ export function Envelope({ e, onClick }: { e: EnvelopeData; onClick?: () => void
   const over = e.available < -0.005;
   return (
     <button type="button" className="fh-envelope" onClick={onClick} data-over={over ? "" : undefined} aria-label={`${e.category.name}: ${Math.round(ratio * 100)}% used`}>
-      <Glyph name={e.category.icon} size={20} />
+      <Glyph name={categoryGlyph(e.category.name, e.category.icon)} size={20} />
       <span className="min-w-0 flex-1 text-left">
         <span className="flex items-baseline gap-2">
           <span className="truncate text-body-sm text-primary flex-1">{e.category.name}</span>
@@ -91,7 +91,7 @@ export function TxnLine({ t, category, accountName, onClick }: { t: Txn; categor
           <Split size={16} strokeWidth={1.25} absoluteStrokeWidth />
         </span>
       ) : category ? (
-        <Glyph name={category.icon} size={24} />
+        <Glyph name={categoryGlyph(category.name, category.icon)} size={24} />
       ) : (
         /* Uncategorised: a neutral tag glyph in tertiary ink (never a "?" placeholder). */
         <Glyph name="tag" size={24} className="fh-glyph-unknown" />

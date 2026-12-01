@@ -1300,6 +1300,8 @@ export interface PortfolioSummary {
   feesPerYear: Money;
   /** Cash in the accounts (sale proceeds, income, deposits not yet invested); included in `totalValue`. */
   cash?: Money;
+  /** Money put in, net of money taken out (deposits, and buys paid from outside the accounts), as of today. */
+  contributed?: Money;
   holdings: Holding[];
   allocation: AllocationRow[];
   asOf: Ts;

@@ -202,6 +202,23 @@ fn render_block(
             );
             out.push('\n');
         }
+        "databaseView" | "sheetEmbed"
+            if {
+                let id = content
+                    .attr_str("databaseId")
+                    .or_else(|| content.attr_str("workbookId"))
+                    .unwrap_or("");
+                !id.is_empty() && r.title(id).is_some()
+            } =>
+        {
+            // A database or spreadsheet that is not part of the export: a readable link to it (ED-14), not JSON.
+            let id = content
+                .attr_str("databaseId")
+                .or_else(|| content.attr_str("workbookId"))
+                .unwrap_or("");
+            push_lines(out, indent, "", &page_link(id, r));
+            out.push('\n');
+        }
         _ => {
             // EMP-only blocks: lossless fenced JSON.
             let node = json!({ "type": content.kind, "attrs": content.attrs });
@@ -262,6 +279,15 @@ fn escape_pipes(s: &str) -> String {
 fn page_link(id: &str, r: &dyn PageResolver) -> String {
     match (r.title(id), r.href(id)) {
         (Some(title), Some(h)) => format!("[{}]({})", escape(&title), url(&h)),
+        // A page outside the export whose title is known: its name, linked the way Ultranote resolves on import.
+        (Some(title), None) if !id.is_empty() => format!(
+            "[{}](emp://page/{id})",
+            escape(if title.trim().is_empty() {
+                "Untitled"
+            } else {
+                &title
+            })
+        ),
         (Some(title), None) => escape(&title),
         // A page outside the export: keep a link Ultranote can resolve when the file is imported again.
         (None, _) if !id.is_empty() => format!("[Linked page](emp://page/{id})"),

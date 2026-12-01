@@ -5,7 +5,7 @@
  * account opens a taxable "Brokerage". Sale proceeds and dividends stay in the account as cash; a buy spends that cash
  * first and anything beyond it counts as new money added. Lots, holdings and the summary are rebuilt by the backend.
  */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/backend";
 import type { Id, PortfolioTradeType } from "@/backend/types";
 import { notify } from "@/stores/toasts";
@@ -17,7 +17,7 @@ import { Segmented } from "@/ui/Segmented";
 import { Select } from "@/ui/Select";
 import { fmtMoney, num, todayIso } from "../finance/shared/format";
 import { ticker } from "../markets/data";
-import { ASSET_CLASS_OPTIONS, type BookTxn, type PortfolioBook } from "./data";
+import { ASSET_CLASS_OPTIONS, guessAssetClass, type BookTxn, type PortfolioBook } from "./data";
 
 type Kind = Extract<PortfolioTradeType, "buy" | "sell" | "dividend" | "deposit" | "withdraw">;
 
@@ -48,7 +48,13 @@ export default function TradeDialog({ instanceId, book, onClose, onDone, initial
   const [kind, setKind] = useState<Kind>(edit ? kindOf(edit) : "buy");
   const [symbol, setSymbol] = useState(edit?.symbol ? ticker(edit.symbol) : initialSymbol ? ticker(initialSymbol) : "");
   const [name, setName] = useState("");
-  const [assetClass, setAssetClass] = useState("us_equity");
+  const [assetClass, setAssetClassRaw] = useState("us_equity");
+  // The class follows the ticker (BND → Bonds) until it is picked by hand.
+  const pickedClass = useRef(false);
+  const setAssetClass = (v: string) => {
+    pickedClass.current = true;
+    setAssetClassRaw(v);
+  };
   const [accountId, setAccountId] = useState<Id | null>(edit?.accountId ?? book.accountList[0]?.id ?? (book.accountList.length ? null : NEW_ACCOUNT));
   // Without any account the trade opens a taxable "Brokerage" (renamable here).
   const [newName, setNewName] = useState(book.accountList.length ? "" : "Brokerage");
@@ -62,6 +68,9 @@ export default function TradeDialog({ instanceId, book, onClose, onDone, initial
   const [error, setError] = useState<string | null>(null);
   const sym = symbol.trim().toUpperCase();
   const known = useMemo(() => [...book.secByKey.entries()].find(([k]) => ticker(k).toUpperCase() === sym || k.toUpperCase() === sym), [book.secByKey, sym]);
+  useEffect(() => {
+    if (!pickedClass.current) setAssetClassRaw(guessAssetClass(sym) ?? "us_equity");
+  }, [sym]);
   const isTrade = kind === "buy" || kind === "sell";
   const isCash = kind === "deposit" || kind === "withdraw";
   const creating = accountId === NEW_ACCOUNT;

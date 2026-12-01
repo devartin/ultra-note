@@ -2,7 +2,7 @@
  * Budget (§15.3): per-month envelopes grouped by category group. Assigned is edited inline (MoneyField with `=`
  * expressions); Available = rollover + assigned + activity; To be assigned updates live from `finance_budget_assign`.
  */
-import { ArrowRightLeft, Check, ChevronRight, RotateCcw, Target } from "lucide-react";
+import { ArrowRightLeft, Check, ChevronRight, RotateCcw, Target, Undo2 } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useMemo, useState } from "react";
 import { api } from "@/backend";
@@ -19,13 +19,14 @@ import { Skeleton } from "@/ui/Skeleton";
 import { Tooltip } from "@/ui/Tooltip";
 import { fmtMoney, monthLabel, num, toMoney, todayIso, fmtWhole } from "../shared/format";
 import { useAsync, useDbChanged, useFlip } from "../shared/hooks";
-import { disclose, Glyph } from "../shared/ui";
+import { disclose, Glyph, categoryGlyph } from "../shared/ui";
 import { Figure } from "../shared/Figure";
 import { budgetActivity, type FigureId } from "../shared/definitions";
 import { isIncomeGroup, isSavingGroup } from "../shared/figures";
 import { useLedgerCtx } from "./ledger";
 import { useMoney } from "./MoneyHQ";
 import { HeroMoney } from "./widgets";
+import { checklistEvent } from "../shared/checklist";
 
 export default function Budget() {
   const { instanceId, month, reloadOverview, overview } = useMoney();
@@ -63,6 +64,7 @@ export default function Budget() {
       const res = await api.finance.budgetAssign({ instanceId, month, categoryId, amount });
       bm.set((prev) => (prev ? { ...prev, toBeAssigned: res.toBeAssigned, categories: prev.categories.map((c) => (c.categoryId === categoryId ? { ...c, available: res.available } : c)) } : prev));
       reloadOverview();
+      if (Number(amount) > 0) checklistEvent("budget.assigned");
     } catch (e) {
       notify.fromError(e, "Couldn't assign");
       bm.reload();
@@ -78,6 +80,7 @@ export default function Budget() {
     try {
       await api.finance.budgetAssignMany({ instanceId, month, items: todo.map((c) => ({ categoryId: c.id, amount: c.target.toFixed(2) })) });
       notify.success(`Assigned ${todo.length} ${todo.length === 1 ? "category" : "categories"} to target`);
+      checklistEvent("budget.assigned");
     } catch (e) {
       notify.fromError(e, "Couldn't assign");
     }
@@ -217,12 +220,18 @@ export default function Budget() {
                         {cs.map((c) => (
                           <div key={c.id} className="fh-bud-row">
                             <span className="flex-1 min-w-0 flex items-center gap-2.5">
-                              <Glyph name={c.icon} color={c.color} size={24} />
+                              <Glyph name={categoryGlyph(c.name, c.icon)} color={c.color} size={24} />
                               <span className="truncate text-body-sm font-medium">{c.name}</span>
                               {c.rollover ? (
                                 <Tooltip content={c.carry ? `${fmtMoney(c.carry)} rolled over from last month` : "Leftover money rolls into next month"}>
                                   <span className="fh-roll" tabIndex={0}>
                                     <RotateCcw size={11} />
+                                  </span>
+                                </Tooltip>
+                              ) : c.carry < -0.004 ? (
+                                <Tooltip content={`${fmtMoney(-c.carry)} overspent in earlier months is carried into this one until you cover it`}>
+                                  <span className="fh-carry-over" tabIndex={0} aria-label={`${fmtMoney(-c.carry)} overspent earlier`}>
+                                    <Undo2 size={11} />
                                   </span>
                                 </Tooltip>
                               ) : null}
@@ -254,6 +263,13 @@ export default function Budget() {
                 </div>
               );
             })}
+        {bm.data ? (
+          <p className="fh-bud-note">
+            {usesTba
+              ? "Money left in a category goes back to To be assigned next month, unless the category rolls over. Overspending is carried into the next month until you cover it."
+              : "Leftover money in a category doesn’t carry over unless the category rolls over. Overspending is carried into the next month until it is covered."}
+          </p>
+        ) : null}
       </section>
     </div>
   );

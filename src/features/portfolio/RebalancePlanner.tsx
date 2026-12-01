@@ -25,6 +25,7 @@ import { assignColors, fmtPp, fmtQty, num, fmtWhole, plural } from "../finance/s
 import { Quiet, Section } from "../finance/shared/ui";
 import { ticker } from "../markets/data";
 import { CLASS_ORDER, usePortfolioBook } from "./data";
+import { checklistEvent } from "../finance/shared/checklist";
 
 export default function RebalancePlanner({ instanceId, summary: s }: { instanceId: Id; summary?: PortfolioSummary }) {
   const t = useChartTheme();
@@ -44,7 +45,12 @@ export default function RebalancePlanner({ instanceId, summary: s }: { instanceI
     const h = setTimeout(() => {
       api.portfolio
         .rebalancePlan({ instanceId, newCash: cash ?? "0", allowTaxableSells: taxable, minTrade: minTrade ?? "0", fractional, ...(cashTo ? { cashAccountId: cashTo } : {}) })
-        .then((p) => live && (setPlan(p), setDone(new Set())))
+        .then((p) => {
+          if (!live) return;
+          setPlan(p);
+          setDone(new Set());
+          checklistEvent("rebalance.checked");
+        })
         .catch((e) => notify.fromError(e, "Couldn't plan the rebalance"));
     }, 160);
     return () => {
@@ -62,8 +68,9 @@ export default function RebalancePlanner({ instanceId, summary: s }: { instanceI
   }, [s, plan, t]);
   const outside = plan?.stillOutside ?? [];
   const planNotes = plan?.notes ?? [];
-  // New cash the plan could not place (nothing held to buy in an underweight class, the minimum trade, whole shares).
-  const cashLeft = plan && num(cash ?? "0") > 0 ? Math.max(0, num(plan.cashLeft ?? "0")) : 0;
+  // Cash the plan could not place — new cash plus what already sits in the receiving account (nothing held to buy in
+  // an underweight class, the minimum trade, whole shares).
+  const cashLeft = plan ? Math.max(0, num(plan.cashLeft ?? "0")) : 0;
   const buys = plan?.trades.filter((x) => x.side === "buy").reduce((a, x) => a + num(x.amount), 0) ?? 0;
   const sells = plan?.trades.filter((x) => x.side === "sell").reduce((a, x) => a + num(x.amount), 0) ?? 0;
   const copy = async () => {
@@ -205,12 +212,13 @@ export default function RebalancePlanner({ instanceId, summary: s }: { instanceI
             </tbody>
           </table>
         )}
+        {plan?.trades.length && planNotes.length ? <p className="px-4 pb-3 pt-2 text-caption text-tertiary">{planNotes.join(". ")}.</p> : null}
       </Section>
       {cashLeft >= 1 ? (
         <div className="fh-alert" data-tone="warning">
           <Info size={16} />
           <span className="text-body-sm">
-            <Sensitive>{fmtWhole(cashLeft)}</Sensitive> of the new cash stays uninvested. {planNotes.length ? `${planNotes.join(". ")}.` : "Lower the smallest trade or allow fractional shares to place more of it."}
+            <Sensitive>{fmtWhole(cashLeft)}</Sensitive> stays as cash. {planNotes.length ? `${planNotes.join(". ")}.` : "Lower the smallest trade or allow fractional shares to place more of it."}
           </span>
         </div>
       ) : null}

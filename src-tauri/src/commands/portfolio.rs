@@ -630,6 +630,8 @@ pub struct SummaryDto {
     fees_per_year: MoneyDto,
     /// Cash in the accounts (sale proceeds, income and deposits not yet invested); part of `totalValue`.
     cash: MoneyDto,
+    /// Money put in, net of money taken out (deposits, and buys paid from outside the accounts), as of today.
+    contributed: MoneyDto,
     holdings: Vec<HoldingDto>,
     allocation: Vec<Value>,
     as_of: i64,
@@ -667,6 +669,7 @@ pub fn summarize(
     let held = PortfolioData::held(book);
     let div = emp_finance::portfolio::dividends::summary(&book.income, &held, today);
     let contribs = cash_book.daily_flows();
+    let contributed: Decimal = cash_book.flows.iter().map(|(_, _, a)| *a).sum();
     let total = to_f64(v.total_value);
     let xirr_all = emp_finance::portfolio::perf::portfolio_xirr(&contribs, None, total, today);
     let ytd_start = NaiveDate::from_ymd_opt(today.year(), 1, 1);
@@ -700,6 +703,7 @@ pub fn summarize(
         max_drift: emp_finance::portfolio::alloc::max_drift(&alloc),
         fees_per_year: MoneyDto::of(v.fees_per_year, cur),
         cash: MoneyDto::of(cash, cur),
+        contributed: MoneyDto::of(contributed, cur),
         holdings: v
             .holdings
             .iter()
@@ -1019,9 +1023,18 @@ pub async fn portfolio_rebalance_plan(app: AppHandle, req: RebalanceReq) -> ApiR
             })
         })
         .collect();
+    // Cash already in the receiving account (sale proceeds, dividends) is invested with the new cash: the summary
+    // counts it as a Cash class, so a plan that ignored it could never bring the allocation back to target.
+    let cash_book = emp_finance::portfolio::cash::replay(&data.txns);
+    let idle = cash_account
+        .as_ref()
+        .and_then(|a| cash_book.balances.get(a))
+        .copied()
+        .unwrap_or_default()
+        .max(Decimal::ZERO);
     let opts = emp_finance::portfolio::rebalance::RebalanceOptions {
-        new_cash,
-        cash_account,
+        new_cash: new_cash + idle,
+        cash_account: cash_account.clone(),
         allow_taxable_sells: req.allow_taxable_sells,
         min_trade,
         fractional: req.fractional,
@@ -1032,24 +1045,80 @@ pub async fn portfolio_rebalance_plan(app: AppHandle, req: RebalanceReq) -> ApiR
         emp_finance::portfolio::rebalance::plan(&positions, &data.treatment, &data.targets, &opts)
             .map_err(fin_err)?;
     let mut seen = std::collections::HashSet::new();
-    let notes: Vec<String> = plan
+    let mut notes: Vec<String> = plan
         .notes
         .iter()
         .filter(|n| seen.insert(n.as_str()))
         .cloned()
         .collect();
+    if idle > Decimal::ZERO {
+        let name = cash_account
+            .as_ref()
+            .and_then(|a| data.accounts.iter().find(|x| &x.id == a))
+            .map_or("the account", |a| a.name.as_str());
+        notes.insert(0, format!("Includes the cash already in {name}"));
+    }
+    let after = after_with_cash(&positions, &plan.trades, cash_book.total() + new_cash);
     Ok(json!({
         "trades": plan.trades.iter().map(|t| json!({
             "accountId": t.account_id, "symbol": t.symbol, "side": t.side, "qty": t.qty.normalize().to_string(),
             "amount": t.amount.round_dp(2).to_string(),
             "estRealizedGain": t.est_realized_gain.map(|g| g.round_dp(2).to_string()),
         })).collect::<Vec<_>>(),
-        "after": plan.after,
+        "after": after,
         "estRealizedGain": plan.est_realized_gain.round_dp(2).to_string(),
         "stillOutside": plan.still_outside,
         "cashLeft": plan.cash_left.round_dp(2).to_string(),
         "notes": notes,
     }))
+}
+
+/// The allocation after a plan, over the whole portfolio as `portfolio_summary` counts it: every class's positions
+/// after the trades, plus a Cash class for the cash left in the accounts (`cash` = cash held now plus new cash).
+pub fn after_with_cash(
+    positions: &[emp_finance::portfolio::rebalance::RebalancePosition],
+    trades: &[emp_finance::portfolio::rebalance::Trade],
+    cash: Decimal,
+) -> Vec<Value> {
+    use emp_finance::portfolio::rebalance::Side;
+    let mut by: Vec<(String, Decimal)> = Vec::new();
+    let mut add = |class: &str, v: Decimal| match by.iter_mut().find(|(c, _)| c == class) {
+        Some((_, x)) => *x += v,
+        None => by.push((class.to_owned(), v)),
+    };
+    for p in positions {
+        add(&p.asset_class, p.qty * p.price);
+    }
+    let class_of = |sym: &str| {
+        positions
+            .iter()
+            .find(|p| p.symbol == sym)
+            .map_or("Other", |p| p.asset_class.as_str())
+    };
+    let mut spent = Decimal::ZERO;
+    for t in trades {
+        let v = match t.side {
+            Side::Buy => t.amount,
+            Side::Sell => -t.amount,
+        };
+        spent += v;
+        add(class_of(&t.symbol), v);
+    }
+    let left = (cash - spent).max(Decimal::ZERO);
+    if left > Decimal::ZERO {
+        add("Cash", left);
+    }
+    let total: Decimal = by.iter().map(|(_, v)| *v).sum();
+    by.into_iter()
+        .map(|(c, v)| {
+            let pct = if total.is_zero() {
+                0.0
+            } else {
+                (to_f64(v / total) * 10_000.0).round() / 100.0
+            };
+            json!({ "assetClass": c, "pct": pct })
+        })
+        .collect()
 }
 
 // ───────────────────────────────────────────────────────────────────────────── dividends, realised

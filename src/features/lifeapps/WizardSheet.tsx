@@ -296,7 +296,7 @@ export function WizardSheet() {
           notify.success(`${title} is ready`, {
             description: project ? `Find it in “${project}” in the sidebar.` : "Find it under Apps in the sidebar.",
             duration: 10_000,
-            action: { label: `Undo ${title} setup`, onClick: () => void useUndo.getState().undoCommand(cmd) },
+            action: { label: "Undo", onClick: () => void useUndo.getState().undoCommand(cmd) },
           });
       }
       await useWorkspace.getState().refreshLifeapps();

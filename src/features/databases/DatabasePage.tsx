@@ -24,6 +24,13 @@ function TitleInput({ id, title }: { id: Id; title: string }) {
   const [v, setV] = useState(title);
   const ref = useRef<HTMLTextAreaElement>(null);
   useEffect(() => setV(title), [title]);
+  // A database made a moment ago opens with its title ready for a name (DB-20), however it was made (palette, New,
+  // slash): the caller can't focus it while the previous page is still on screen.
+  useEffect(() => {
+    const meta = useTree.getState().byId.get(id);
+    if (!title && meta && Date.now() - meta.createdAt < 15_000) requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id]);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;

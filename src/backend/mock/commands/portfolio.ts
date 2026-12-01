@@ -443,6 +443,7 @@ function summary(ctx: MockCtx, l: PfLedger) {
     maxDrift: round2(Math.max(0, ...allocation.map((a) => Math.abs(a.drift)))),
     feesPerYear: m$(Math.round(fees)),
     cash: m$(cashTotal),
+    contributed: m$(book.contributions.reduce((a, c) => a + c.amount, 0)),
     holdings: rows
       .sort((a, b) => b.value - a.value)
       .map((r) => ({
@@ -518,13 +519,16 @@ function rebalance(ctx: MockCtx, l: PfLedger, req: { newCash: string; allowTaxab
     const d = Math.abs(cur - tg);
     return d > (t?.bandAbs ?? 5) + 1e-9 || d > (t?.bandRel ?? 0.25) * tg + 1e-9;
   };
-  // 1. New cash → most underweight classes, in proportion to their deficit.
-  if (newCash > 0) {
+  // 1. New cash (plus the cash already in the receiving account, as Rust) → most underweight classes, in proportion
+  //    to their deficit.
+  const idle = Math.max(0, book.cash.get(taxable.id) ?? 0);
+  const investable = newCash + idle;
+  if (investable > 0) {
     const under = [...target.keys()].filter((c) => deficit(c) > 0 && rep.has(c) && c !== 'Cash');
     const sum = under.reduce((acc, c) => acc + deficit(c), 0);
-    let left = newCash;
+    let left = investable;
     for (const c of under.sort((a, b) => deficit(b) - deficit(a))) {
-      const share = sum > 0 ? Math.min(left, Math.round((newCash * deficit(c)) / sum)) : 0;
+      const share = sum > 0 ? Math.min(left, Math.round((investable * deficit(c)) / sum)) : 0;
       left -= pushTrade(taxable.id, rep.get(c)!, 'buy', share);
     }
   }
@@ -574,7 +578,11 @@ function rebalance(ctx: MockCtx, l: PfLedger, req: { newCash: string; allowTaxab
       }
     }
   }
-  const finalTotal = [...classValue.values()].reduce((a, v) => a + v, 0) + (newCash - trades.filter((t) => t.side === 'buy').reduce((a, t) => a + strToCents(t.amount), 0) + trades.filter((t) => t.side === 'sell').reduce((a, t) => a + strToCents(t.amount), 0) - 0);
+  // After: the whole portfolio as the summary counts it, with a Cash class for what stays uninvested.
+  const spentNet = trades.filter((t) => t.side === 'buy').reduce((a, t) => a + strToCents(t.amount), 0) - trades.filter((t) => t.side === 'sell').reduce((a, t) => a + strToCents(t.amount), 0);
+  const cashAfter = Math.max(0, (classValue.get('Cash') ?? 0) + newCash - spentNet);
+  if (cashAfter > 0 || classValue.has('Cash')) classValue.set('Cash', cashAfter);
+  const finalTotal = [...classValue.values()].reduce((a, v) => a + v, 0);
   const denom = finalTotal > 0 ? finalTotal : total;
   // One line per account × symbol × side.
   const merged = new Map<string, (typeof trades)[number]>();
@@ -590,12 +598,13 @@ function rebalance(ctx: MockCtx, l: PfLedger, req: { newCash: string; allowTaxab
   }
   const spent = trades.filter((t) => t.side === 'buy').reduce((a, t) => a + strToCents(t.amount), 0) - trades.filter((t) => t.side === 'sell').reduce((a, t) => a + strToCents(t.amount), 0);
   const notes = [...target.keys()].filter((c) => c !== 'Cash' && deficit(c) > 0 && !rep.has(c) && outOfBand(c)).map((c) => `Nothing held in ${c} to buy more of: add a ${c} holding with Add trade`);
+  if (idle > 0) notes.unshift(`Includes the cash already in ${taxable.name}`);
   return {
     trades: [...merged.values()].sort((a, b) => (a.side === b.side ? strToCents(b.amount) - strToCents(a.amount) : a.side === 'sell' ? -1 : 1)),
     after: [...classValue.entries()].map(([assetClass, v]) => ({ assetClass, pct: round2((v / denom) * 100) })),
     estRealizedGain: centsToStr(Math.round(estGain)),
     stillOutside: [...target.keys()].filter((c) => c !== 'Cash' && outOfBand(c)),
-    cashLeft: centsToStr(Math.max(0, newCash - spent)),
+    cashLeft: centsToStr(Math.max(0, investable - spent)),
     notes,
   };
 }

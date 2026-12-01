@@ -110,7 +110,6 @@ const SheetHeader = memo(function SheetHeader({ ctrl, pageId, onFind }: { ctrl: 
   const sheetName = useGridSelector(ctrl, (c) => c.sheet?.name ?? 'Sheet');
   const meta = useTree((s) => s.byId.get(pageId));
   const [title, setTitle] = useState<string | null>(null);
-  const fileRef = useRef<HTMLInputElement | null>(null);
   const shown = title ?? meta?.title ?? '';
 
   const commitTitle = () => {
@@ -135,6 +134,8 @@ const SheetHeader = memo(function SheetHeader({ ctrl, pageId, onFind }: { ctrl: 
         await job.result;
         notify.dismiss(id);
         notify.success('Export complete', { description: `Saved to ${grant.displayName}.` });
+        // Ticks Spreadsheet Studio's "Export to Excel" step; nothing depends on the answer.
+        if (format === 'xlsx') void api.lifeapp.event({ event: 'sheet.exported', data: { format } }).catch(() => undefined);
       } catch (e) {
         notify.dismiss(id);
         throw e;
@@ -173,15 +174,17 @@ const SheetHeader = memo(function SheetHeader({ ctrl, pageId, onFind }: { ctrl: 
     }
   };
 
-  const insertCsv = async (file: File) => {
-    if (file.size > 20 * 1024 * 1024) {
-      notify.warning('That file is too large to insert', { description: 'Import it as a new spreadsheet instead.' });
-      return;
+  // The file is read by the backend (a native file chooser on desktop), so this works the same in both apps.
+  const insertCsv = async () => {
+    try {
+      const grants = await api.file.pick({ purpose: 'import', filters: [{ name: 'CSV or TSV', extensions: ['csv', 'tsv', 'txt'] }], multiple: false });
+      const g = grants[0];
+      if (!g) return;
+      const anchor = ctrl.selectionLabel.split(':')[0];
+      if (await ctrl.insertFile(g.grantId)) notify.success(`Inserted ${g.displayName}`, { description: `At ${anchor} on “${ctrl.sheet?.name ?? 'this sheet'}”.` });
+    } catch (e) {
+      notify.fromError(e, 'Couldn’t insert that file');
     }
-    const text = await file.text();
-    const tsv = text.includes('\t') ? text : csvToTsv(text);
-    await ctrl.pasteText(tsv, undefined);
-    notify.success(`Inserted ${file.name}`, { description: `At ${ctrl.selectionLabel.split(':')[0]} on “${ctrl.sheet?.name ?? 'this sheet'}”.` });
   };
 
   return (
@@ -219,7 +222,7 @@ const SheetHeader = memo(function SheetHeader({ ctrl, pageId, onFind }: { ctrl: 
           <MenuItem icon={FileSpreadsheet} onSelect={() => void importAsSpreadsheet()}>
             Excel, OpenDocument or CSV as a new spreadsheet…
           </MenuItem>
-          <MenuItem icon={TableProperties} onSelect={() => fileRef.current?.click()}>
+          <MenuItem icon={TableProperties} onSelect={() => void insertCsv()}>
             CSV into this sheet at <SelectionAnchor ctrl={ctrl} />…
           </MenuItem>
         </MenuContent>
@@ -241,51 +244,6 @@ const SheetHeader = memo(function SheetHeader({ ctrl, pageId, onFind }: { ctrl: 
           </MenuItem>
         </MenuContent>
       </Menu>
-      <input
-        ref={fileRef}
-        type="file"
-        accept=".csv,.tsv,.txt,text/csv"
-        hidden
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          e.target.value = '';
-          if (f) void insertCsv(f);
-        }}
-      />
     </header>
   );
 });
-
-/** CSV → TSV for pasting (quoted fields keep commas, quotes and newlines). */
-function csvToTsv(text: string): string {
-  const out: string[][] = [];
-  let row: string[] = [];
-  let cur = '';
-  let q = false;
-  const delim = (text.split('\n')[0].match(/;/g)?.length ?? 0) > (text.split('\n')[0].match(/,/g)?.length ?? 0) ? ';' : ',';
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (q) {
-      if (ch === '"' && text[i + 1] === '"') {
-        cur += '"';
-        i++;
-      } else if (ch === '"') q = false;
-      else cur += ch;
-    } else if (ch === '"' && cur === '') q = true;
-    else if (ch === delim) {
-      row.push(cur);
-      cur = '';
-    } else if (ch === '\n' || ch === '\r') {
-      if (ch === '\r' && text[i + 1] === '\n') i++;
-      row.push(cur);
-      out.push(row);
-      row = [];
-      cur = '';
-    } else cur += ch;
-  }
-  if (cur || row.length) {
-    row.push(cur);
-    out.push(row);
-  }
-  return out.map((r) => r.map((v) => (/[\t\n"]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v)).join('\t')).join('\n');
-}

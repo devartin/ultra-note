@@ -23,7 +23,8 @@ export interface FormulaEditorProps {
   expression: string;
   propertyId?: Id;
   title?: string;
-  onSave: (displayExpression: string) => void;
+  /** `resultType`: what the last check said the formula returns (number, money, text …), when it knew. */
+  onSave: (displayExpression: string, resultType?: string) => void;
 }
 
 const KIND_LABEL: Record<string, string> = { number: 'Number', money: 'Money', text: 'Text', bool: 'Checkbox', date: 'Date', list: 'List' };
@@ -138,7 +139,7 @@ export function FormulaEditor({ open, onOpenChange, databaseId, properties, expr
           <Button variant="ghost" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button variant="primary" disabled={!!err || !text.trim()} onClick={() => onSave(text)} kbd="mod+enter">
+          <Button variant="primary" disabled={!!err || !text.trim()} onClick={() => onSave(text, res?.ok ? res.type : undefined)} kbd="mod+enter">
             Save formula
           </Button>
         </>
@@ -163,7 +164,7 @@ export function FormulaEditor({ open, onOpenChange, databaseId, properties, expr
               onKeyDown={(e) => {
                 if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                   e.preventDefault();
-                  if (!err && text.trim()) onSave(text);
+                  if (!err && text.trim()) onSave(text, res?.ok ? res.type : undefined);
                 } else if ((e.key === ')' || e.key === '"') && ta.current && ta.current.selectionStart === ta.current.selectionEnd && text[ta.current.selectionStart] === e.key) {
                   // Typing the closer that was auto-inserted steps over it.
                   e.preventDefault();

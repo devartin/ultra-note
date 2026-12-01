@@ -30,6 +30,7 @@ import { spring } from '@/ui/motion/tokens';
 import '@/styles/editor.css';
 import { Editor } from './Editor';
 import { existingSaver } from './useDocSave';
+import { registerFlush } from '@/app/boot';
 import { REMOTE_META, type ConflictInfo, type DocSaver, type SaverSnapshot } from './useDocSave';
 import { findBlockById, makeContainer, revealPos, toggleAll } from './lib/blocks';
 import { insertBlocksSlice, insertImageFiles } from './extensions/clipboard';
@@ -75,6 +76,22 @@ function textOf(editor: TEditor, blockId: string): string {
   return b ? b.content.textContent.trim().slice(0, 200) : '';
 }
 
+/** At most one block, no text and nothing but paragraphs: what a new page holds before anything is written. */
+function isBlankDoc(doc: TipTapDoc | null | undefined): boolean {
+  if (!doc) return true;
+  let blocks = 0;
+  let blank = true;
+  const walk = (n: { type?: string; text?: string; content?: unknown[] }) => {
+    if (!blank) return;
+    if (n.type === 'blockContainer') blocks++;
+    if (n.type === 'text' && (n.text ?? '').trim()) blank = false;
+    if (n.type && !['doc', 'blockGroup', 'blockContainer', 'paragraph', 'text', 'hardBreak'].includes(n.type)) blank = false;
+    for (const c of (n.content ?? []) as (typeof n)[]) walk(c);
+  };
+  walk(doc as unknown as { type?: string; content?: unknown[] });
+  return blank && blocks <= 1;
+}
+
 export default function PageView({ pageId, blockId }: PageViewProps) {
   const { data, error, loading, reload } = usePage(pageId);
   const treeMeta = useTree((s) => s.byId.get(pageId));
@@ -117,17 +134,32 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
     },
     [pageId],
   );
-  const titleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The title saves 300 ms after the last key; leaving the page, the window closing or a lock saves it at once.
+  const titlePending = useRef<{ timer: ReturnType<typeof setTimeout>; run: () => void } | null>(null);
   const onTitle = useCallback(
     (title: string) => {
-      if (titleTimer.current) clearTimeout(titleTimer.current);
-      titleTimer.current = setTimeout(() => patchMeta({ title }), 300);
+      if (titlePending.current) clearTimeout(titlePending.current.timer);
+      const run = () => {
+        titlePending.current = null;
+        patchMeta({ title });
+      };
+      titlePending.current = { timer: setTimeout(run, 300), run };
     },
     [patchMeta],
   );
-  useEffect(() => () => {
-    if (titleTimer.current) clearTimeout(titleTimer.current);
+  const flushTitle = useCallback(() => {
+    const p = titlePending.current;
+    if (!p) return;
+    clearTimeout(p.timer);
+    p.run();
   }, []);
+  useEffect(() => {
+    const off = registerFlush(flushTitle);
+    return () => {
+      off();
+      flushTitle();
+    };
+  }, [pageId, flushTitle]);
 
   // ── a page left blank goes away (ED-29): a document made moments ago (Ctrl+N, New) and left with no title, text,
   // icon, cover or sub-pages is removed when you go elsewhere, so the sidebar doesn't fill up with "Untitled".
@@ -137,11 +169,11 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
     const id = pageId;
     return () => {
       const { meta: m, editor: ed, readOnly: ro } = latest.current;
-      const pendingTitle = titleTimer.current !== null;
+      const pendingTitle = titlePending.current !== null;
       setTimeout(() => {
-        if (!m || m.id !== id || ro || pendingTitle || !ed || ed.isDestroyed) return;
+        if (!m || m.id !== id || ro || pendingTitle) return;
         const fresh = useTree.getState().byId.get(id) ?? m;
-        const blank =
+        const blankMeta =
           fresh.kind === 'doc' &&
           !fresh.title &&
           !fresh.icon &&
@@ -151,17 +183,18 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
           !fresh.deletedAt &&
           !fresh.flags.project &&
           !fresh.flags.template &&
-          Date.now() - fresh.createdAt < 30 * 60_000 &&
-          ed.state.doc.childCount <= 1 &&
-          ed.state.doc.textContent.trim() === '' &&
-          !/"type":"(image|file|databaseView|sheetEmbed|chart|kpi|watchlist|divider|mathBlock|toc|pageRef|pageLink|table|columnList)"/.test(JSON.stringify(ed.getJSON()));
-        if (!blank) return;
+          Date.now() - fresh.createdAt < 30 * 60_000;
+        if (!blankMeta) return;
         // Still on screen (the same page reopened, or in the side peek): keep it.
         const shown = (r: { t: string; id?: string } | null) => !!r && r.t === 'page' && r.id === id;
         if (shown(useNav.getState().route) || shown(useUi.getState().peek)) return;
-        void api.page
-          .delete({ ids: [id] })
-          .then(() => api.page.purge({ ids: [id] }))
+        // The editor's own document when it is still alive; the saved one when the page was left before it loaded.
+        const docNow = ed && !ed.isDestroyed ? Promise.resolve(ed.getJSON() as TipTapDoc) : api.page.get({ id }).then((r) => r.doc);
+        void docNow
+          .then((doc) => {
+            if (!isBlankDoc(doc)) return;
+            return api.page.delete({ ids: [id] }).then(() => api.page.purge({ ids: [id] }));
+          })
           .catch(() => undefined);
       }, 0);
     };

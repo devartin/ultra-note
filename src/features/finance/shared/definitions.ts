@@ -106,6 +106,38 @@ export function budgetActivity(categories: BudgetMonth["categories"] | undefined
   return total;
 }
 
+/** The balancing source Rust adds when a month spent more than came in. */
+export const SANKEY_FROM_SAVINGS = "From savings";
+
+/**
+ * The cash-flow Sankey with an "Income" node in the middle. Rust's `finance_cashflow_sankey` links each income source
+ * straight to the spending groups and "Saved" (income → groups → categories); the browser preview already puts an
+ * "Income" node between them. Both come out as sources → Income → groups (and "Saved & paid down") → categories,
+ * the shape the chart and the Kept figure read.
+ */
+export function sankeyWithHub(d: SankeyData): SankeyData {
+  const hasHub = d.nodes.some((n, i) => n.name === "Income" && d.links.some((l) => l.target === i) && d.links.some((l) => l.source === i));
+  if (hasHub || !d.links.length) return d;
+  const incoming = new Set(d.links.map((l) => l.target));
+  const sources = new Set(d.links.filter((l) => !incoming.has(l.source)).map((l) => l.source));
+  if (!sources.size) return d;
+  const nodes = d.nodes.map((n, i) => ({ ...n, name: n.name === "Saved" ? "Saved & paid down" : sources.has(i) && n.name === "Income" ? "Other income" : n.name }));
+  const hub = nodes.length;
+  nodes.push({ name: "Income" });
+  const out = new Map<number, number>();
+  const into = new Map<number, number>();
+  const links: SankeyData["links"] = [];
+  for (const l of d.links) {
+    if (sources.has(l.source)) {
+      out.set(l.source, (out.get(l.source) ?? 0) + l.value);
+      into.set(l.target, (into.get(l.target) ?? 0) + l.value);
+    } else links.push(l);
+  }
+  for (const [src, v] of out) links.push({ source: src, target: hub, value: v });
+  for (const [dst, v] of into) links.push({ source: hub, target: dst, value: v });
+  return { nodes, links };
+}
+
 export interface KeptFigure {
   income: number;
   spending: number;
@@ -121,13 +153,15 @@ export interface KeptFigure {
  * into the "Income" hub; spending is every flow out of it except "Saved & paid down" and a Savings & Debt group
  * (savings and debt payments are not spending). What is neither spent nor moved to savings still counts as kept.
  */
-export function keptFromSankey(d: SankeyData | undefined): KeptFigure {
-  if (!d) return { income: 0, spending: 0, kept: 0, ratio: 0 };
+export function keptFromSankey(raw: SankeyData | undefined): KeptFigure {
+  if (!raw) return { income: 0, spending: 0, kept: 0, ratio: 0 };
+  const d = sankeyWithHub(raw);
   const hub = d.nodes.findIndex((n) => n.name === "Income");
   let income = 0;
   let spending = 0;
   for (const l of d.links) {
-    if (l.target === hub) income += l.value;
+    // "From savings" balances a month that spent more than came in: it is not income.
+    if (l.target === hub) income += d.nodes[l.source]?.name === SANKEY_FROM_SAVINGS ? 0 : l.value;
     else if (l.source === hub) {
       const name = d.nodes[l.target]?.name ?? "";
       if (name !== "Saved & paid down" && !isSavingGroup(name)) spending += l.value;

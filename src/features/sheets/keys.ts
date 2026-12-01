@@ -8,6 +8,8 @@ import type { GridController } from './GridController';
 export interface GridKeyUi {
   openFind(replace?: boolean): void;
   openFormatMenu?(): void;
+  /** Opens the cell menu at the active cell (Shift+F10, the Menu key). */
+  openContextMenu?(): void;
 }
 
 const mod = (e: KeyboardEvent | React.KeyboardEvent) => (isMac ? e.metaKey : e.ctrlKey);
@@ -42,7 +44,7 @@ export function handleGridKey(e: React.KeyboardEvent, ctrl: GridController, ui: 
       ctrl.advance(shift ? 'up' : 'down');
       return true;
     case 'Tab':
-      ctrl.advance(shift ? 'left' : 'right');
+      ctrl.advance(shift ? 'left' : 'right', { tab: true });
       return true;
     case 'Home':
       if (m) ctrl.select({ r: 0, c: 0 });
@@ -68,6 +70,14 @@ export function handleGridKey(e: React.KeyboardEvent, ctrl: GridController, ui: 
     }
     case 'F2':
       ctrl.beginEdit({ mode: 'edit' });
+      return true;
+    case 'F10':
+      if (!shift || m || !ui.openContextMenu) return false;
+      ui.openContextMenu();
+      return true;
+    case 'ContextMenu':
+      if (!ui.openContextMenu) return false;
+      ui.openContextMenu();
       return true;
     case 'Delete':
       void ctrl.clear('contents');

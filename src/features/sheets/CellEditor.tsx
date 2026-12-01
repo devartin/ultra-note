@@ -66,7 +66,7 @@ export function handleEditKey(
       return true;
     }
     case 'Tab':
-      void ctrl.commitEdit(e.shiftKey ? 'left' : 'right');
+      void ctrl.commitEdit(e.shiftKey ? 'left' : 'right', { tab: true });
       return true;
     case 'Escape':
       ctrl.cancelEdit();

@@ -183,6 +183,27 @@
                     "2027-01-01"
                   ]
                 ]
+              },
+              {
+                "at": "D4",
+                "rows": [
+                  [
+                    "Your answers",
+                    ""
+                  ],
+                  [
+                    "Payment per period",
+                    "=Calculations!B2"
+                  ],
+                  [
+                    "Total interest",
+                    "=Calculations!B3"
+                  ],
+                  [
+                    "Paid off by",
+                    "=Calculations!B5"
+                  ]
+                ]
               }
             ],
             "styles": [
@@ -211,11 +232,30 @@
               {
                 "range": "B9",
                 "numFmt": "yyyy-mm-dd"
+              },
+              {
+                "range": "D4",
+                "bold": true
+              },
+              {
+                "range": "E5:E7",
+                "role": "output",
+                "bold": true
+              },
+              {
+                "range": "E5:E6",
+                "numFmt": "#,##0.00"
+              },
+              {
+                "range": "E7",
+                "numFmt": "yyyy-mm-dd"
               }
             ],
             "colWidths": {
               "A": 220,
-              "B": 140
+              "B": 140,
+              "D": 180,
+              "E": 130
             }
           },
           {
@@ -447,7 +487,7 @@
                 "color": "#166534"
               }
             ],
-            "color": "#16A34A",
+            "color": "green",
             "when": "answers.structure_checks or not answers.structure_count"
           },
           {
@@ -774,7 +814,7 @@
                 "color": "#166534"
               }
             ],
-            "color": "#16A34A",
+            "color": "green",
             "when": "answers.structure_checks or not answers.structure_count"
           },
           {
@@ -876,7 +916,7 @@
                     "Option C",
                     "6",
                     "9",
-                    "8",
+                    "7",
                     "7"
                   ]
                 ]
@@ -933,21 +973,21 @@
                   ],
                   [
                     "=Inputs!A7",
-                    "=SUMPRODUCT(Weights, Inputs!B7:E7)",
+                    "=ROUND(SUMPRODUCT(Weights, Inputs!B7:E7), 6)",
                     "=RANK.EQ(B2, $B$2:$B$4)",
                     "=(SUMPRODUCT(Weights, Inputs!B7:E7)+0.1*Inputs!$B$4*Inputs!B7)/(1+0.1*Inputs!$B$4)",
                     "=(SUMPRODUCT(Weights, Inputs!B7:E7)-0.1*Inputs!$B$4*Inputs!B7)/(1-0.1*Inputs!$B$4)"
                   ],
                   [
                     "=Inputs!A8",
-                    "=SUMPRODUCT(Weights, Inputs!B8:E8)",
+                    "=ROUND(SUMPRODUCT(Weights, Inputs!B8:E8), 6)",
                     "=RANK.EQ(B3, $B$2:$B$4)",
                     "=(SUMPRODUCT(Weights, Inputs!B8:E8)+0.1*Inputs!$B$4*Inputs!B8)/(1+0.1*Inputs!$B$4)",
                     "=(SUMPRODUCT(Weights, Inputs!B8:E8)-0.1*Inputs!$B$4*Inputs!B8)/(1-0.1*Inputs!$B$4)"
                   ],
                   [
                     "=Inputs!A9",
-                    "=SUMPRODUCT(Weights, Inputs!B9:E9)",
+                    "=ROUND(SUMPRODUCT(Weights, Inputs!B9:E9), 6)",
                     "=RANK.EQ(B4, $B$2:$B$4)",
                     "=(SUMPRODUCT(Weights, Inputs!B9:E9)+0.1*Inputs!$B$4*Inputs!B9)/(1+0.1*Inputs!$B$4)",
                     "=(SUMPRODUCT(Weights, Inputs!B9:E9)-0.1*Inputs!$B$4*Inputs!B9)/(1-0.1*Inputs!$B$4)"
@@ -995,7 +1035,7 @@
                     "Best option"
                   ],
                   [
-                    "=INDEX(Calculations!A2:A4, MATCH(1, Calculations!C2:C4, 0))"
+                    "=IF(COUNTIF(Calculations!C2:C4, 1)>1, \"Tie: \"&TEXTJOIN(\" and \", TRUE, FILTER(Calculations!A2:A4, Calculations!C2:C4=1)), INDEX(Calculations!A2:A4, MATCH(1, Calculations!C2:C4, 0)))"
                   ]
                 ]
               }
@@ -1079,7 +1119,7 @@
                 "color": "#166534"
               }
             ],
-            "color": "#16A34A",
+            "color": "green",
             "when": "answers.structure_checks or not answers.structure_count"
           },
           {
@@ -1345,7 +1385,7 @@
                 "color": "#166534"
               }
             ],
-            "color": "#16A34A",
+            "color": "green",
             "when": "answers.structure_checks or not answers.structure_count"
           },
           {
@@ -1711,7 +1751,7 @@
                 "color": "#166534"
               }
             ],
-            "color": "#16A34A",
+            "color": "green",
             "when": "answers.structure_checks or not answers.structure_count"
           },
           {
@@ -1780,28 +1820,198 @@
                     "4",
                     "32",
                     "5",
-                    "=B2*C2"
+                    "=IF(A2=\"\", \"\", B2*C2)"
                   ],
                   [
                     "Ink cartridges",
                     "12",
                     "18",
                     "4",
-                    "=B3*C3"
+                    "=IF(A3=\"\", \"\", B3*C3)"
                   ],
                   [
                     "Shipping boxes",
                     "40",
                     "1.2",
                     "25",
-                    "=B4*C4"
+                    "=IF(A4=\"\", \"\", B4*C4)"
                   ],
                   [
                     "Labels (roll)",
                     "2",
                     "9",
                     "3",
-                    "=B5*C5"
+                    "=IF(A5=\"\", \"\", B5*C5)"
+                  ]
+                ]
+              },
+              {
+                "at": "E6",
+                "rows": [
+                  [
+                    "=IF(A6=\"\", \"\", B6*C6)"
+                  ],
+                  [
+                    "=IF(A7=\"\", \"\", B7*C7)"
+                  ],
+                  [
+                    "=IF(A8=\"\", \"\", B8*C8)"
+                  ],
+                  [
+                    "=IF(A9=\"\", \"\", B9*C9)"
+                  ],
+                  [
+                    "=IF(A10=\"\", \"\", B10*C10)"
+                  ],
+                  [
+                    "=IF(A11=\"\", \"\", B11*C11)"
+                  ],
+                  [
+                    "=IF(A12=\"\", \"\", B12*C12)"
+                  ],
+                  [
+                    "=IF(A13=\"\", \"\", B13*C13)"
+                  ],
+                  [
+                    "=IF(A14=\"\", \"\", B14*C14)"
+                  ],
+                  [
+                    "=IF(A15=\"\", \"\", B15*C15)"
+                  ],
+                  [
+                    "=IF(A16=\"\", \"\", B16*C16)"
+                  ],
+                  [
+                    "=IF(A17=\"\", \"\", B17*C17)"
+                  ],
+                  [
+                    "=IF(A18=\"\", \"\", B18*C18)"
+                  ],
+                  [
+                    "=IF(A19=\"\", \"\", B19*C19)"
+                  ],
+                  [
+                    "=IF(A20=\"\", \"\", B20*C20)"
+                  ],
+                  [
+                    "=IF(A21=\"\", \"\", B21*C21)"
+                  ],
+                  [
+                    "=IF(A22=\"\", \"\", B22*C22)"
+                  ],
+                  [
+                    "=IF(A23=\"\", \"\", B23*C23)"
+                  ],
+                  [
+                    "=IF(A24=\"\", \"\", B24*C24)"
+                  ],
+                  [
+                    "=IF(A25=\"\", \"\", B25*C25)"
+                  ],
+                  [
+                    "=IF(A26=\"\", \"\", B26*C26)"
+                  ],
+                  [
+                    "=IF(A27=\"\", \"\", B27*C27)"
+                  ],
+                  [
+                    "=IF(A28=\"\", \"\", B28*C28)"
+                  ],
+                  [
+                    "=IF(A29=\"\", \"\", B29*C29)"
+                  ],
+                  [
+                    "=IF(A30=\"\", \"\", B30*C30)"
+                  ],
+                  [
+                    "=IF(A31=\"\", \"\", B31*C31)"
+                  ],
+                  [
+                    "=IF(A32=\"\", \"\", B32*C32)"
+                  ],
+                  [
+                    "=IF(A33=\"\", \"\", B33*C33)"
+                  ],
+                  [
+                    "=IF(A34=\"\", \"\", B34*C34)"
+                  ],
+                  [
+                    "=IF(A35=\"\", \"\", B35*C35)"
+                  ],
+                  [
+                    "=IF(A36=\"\", \"\", B36*C36)"
+                  ],
+                  [
+                    "=IF(A37=\"\", \"\", B37*C37)"
+                  ],
+                  [
+                    "=IF(A38=\"\", \"\", B38*C38)"
+                  ],
+                  [
+                    "=IF(A39=\"\", \"\", B39*C39)"
+                  ],
+                  [
+                    "=IF(A40=\"\", \"\", B40*C40)"
+                  ],
+                  [
+                    "=IF(A41=\"\", \"\", B41*C41)"
+                  ],
+                  [
+                    "=IF(A42=\"\", \"\", B42*C42)"
+                  ],
+                  [
+                    "=IF(A43=\"\", \"\", B43*C43)"
+                  ],
+                  [
+                    "=IF(A44=\"\", \"\", B44*C44)"
+                  ],
+                  [
+                    "=IF(A45=\"\", \"\", B45*C45)"
+                  ],
+                  [
+                    "=IF(A46=\"\", \"\", B46*C46)"
+                  ],
+                  [
+                    "=IF(A47=\"\", \"\", B47*C47)"
+                  ],
+                  [
+                    "=IF(A48=\"\", \"\", B48*C48)"
+                  ],
+                  [
+                    "=IF(A49=\"\", \"\", B49*C49)"
+                  ],
+                  [
+                    "=IF(A50=\"\", \"\", B50*C50)"
+                  ],
+                  [
+                    "=IF(A51=\"\", \"\", B51*C51)"
+                  ],
+                  [
+                    "=IF(A52=\"\", \"\", B52*C52)"
+                  ],
+                  [
+                    "=IF(A53=\"\", \"\", B53*C53)"
+                  ],
+                  [
+                    "=IF(A54=\"\", \"\", B54*C54)"
+                  ],
+                  [
+                    "=IF(A55=\"\", \"\", B55*C55)"
+                  ],
+                  [
+                    "=IF(A56=\"\", \"\", B56*C56)"
+                  ],
+                  [
+                    "=IF(A57=\"\", \"\", B57*C57)"
+                  ],
+                  [
+                    "=IF(A58=\"\", \"\", B58*C58)"
+                  ],
+                  [
+                    "=IF(A59=\"\", \"\", B59*C59)"
+                  ],
+                  [
+                    "=IF(A60=\"\", \"\", B60*C60)"
                   ]
                 ]
               }
@@ -1954,7 +2164,7 @@
                 "color": "#166534"
               }
             ],
-            "color": "#16A34A",
+            "color": "green",
             "when": "answers.structure_checks or not answers.structure_count"
           },
           {
@@ -2294,7 +2504,7 @@
                 "color": "#166534"
               }
             ],
-            "color": "#16A34A",
+            "color": "green",
             "when": "answers.structure_checks or not answers.structure_count"
           },
           {
@@ -2567,7 +2777,7 @@
                 "color": "#166534"
               }
             ],
-            "color": "#16A34A",
+            "color": "green",
             "when": "answers.structure_checks or not answers.structure_count"
           },
           {
@@ -2634,7 +2844,7 @@
                   ],
                   [],
                   [
-                    "Put assumptions and constants here, one per row, and name them (Formulas → Define name)."
+                    "Put assumptions and constants here, one per row. To name one, select it and type the name in the box left of the formula bar."
                   ],
                   [
                     "Example rate",
@@ -2783,7 +2993,7 @@
                 "color": "#166534"
               }
             ],
-            "color": "#16A34A",
+            "color": "green",
             "when": "answers.structure_checks or not answers.structure_count"
           },
           {
@@ -3018,7 +3228,10 @@
     },
     {
       "id": "export",
-      "label": "Export to Excel"
+      "label": "Export to Excel",
+      "autoTick": {
+        "event": "sheet.exported"
+      }
     }
   ],
   "migrations": [],

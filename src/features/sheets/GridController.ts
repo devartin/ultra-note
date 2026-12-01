@@ -11,6 +11,7 @@ import { notify } from '@/stores/toasts';
 import { Axis } from './axis';
 import { cellKey, cellName, colName, keyCol, MAX_COLS, MAX_ROWS, normRect, parseCell, rectContains, rectName, rectsIntersect } from './engine/addr';
 import { tokenize } from './engine/lexer';
+import { friendlyFormulaError } from './formula';
 import { adjustDecimals } from './engine/numfmt';
 import { toTSV } from './engine/ops';
 import { shiftFormula } from './engine/refs';
@@ -690,7 +691,6 @@ export class GridController {
     this.select({ r: clamp(r, 0, MAX_ROWS - 1), c: clamp(c, 0, MAX_COLS - 1) });
   }
 
-  /** ⌘ + arrow: jump to the edge of the data region (Excel semantics, using loaded tiles). */
   /** Loads the tiles a Ctrl+Arrow scan from `from` will cross (up to the used area), so the jump isn't cut short at
    *  the edge of what happens to be on screen. */
   private async loadPath(from: Pos, dr: number, dc: number, maxR: number, maxC: number): Promise<void> {
@@ -712,17 +712,25 @@ export class GridController {
     if (waits.length) await Promise.all(waits);
   }
 
+  /** ⌘ + arrow: jump to the edge of the data region (Excel semantics). */
   async jump(dr: number, dc: number, extend = false): Promise<void> {
     const p = this.primary;
     const a = this.sel.anchor;
     const from = extend ? { r: a.r === p.r0 ? p.r1 : p.r0, c: a.c === p.c0 ? p.c1 : p.c0 } : this.sel.active;
-    const filled = (r: number, c: number) => {
+    const maxR = Math.max(this.sheet?.maxRow ?? 0, this.extentByUse.r);
+    const maxC = Math.max(this.sheet?.maxCol ?? 0, this.extentByUse.c);
+    // The scan loads tiles ahead of itself in batches, so a jump crosses any amount of data, not only what is loaded.
+    const tried = new Set<string>();
+    const filled = async (r: number, c: number): Promise<boolean> => {
+      if (r < 0 || c < 0 || r > maxR + 1 || c > maxC + 1) return false;
+      const k = tileKey(Math.floor(r / TILE_ROWS), Math.floor(c / TILE_COLS));
+      if (!this.isLoaded(r, c) && !tried.has(k)) {
+        tried.add(k);
+        await this.loadPath({ r, c }, dr, dc, maxR, maxC);
+      }
       const cd = this.cell(r, c);
       return !!cd && cd.k !== 0;
     };
-    const maxR = Math.max(this.sheet?.maxRow ?? 0, this.extentByUse.r);
-    const maxC = Math.max(this.sheet?.maxCol ?? 0, this.extentByUse.c);
-    await this.loadPath(from, dr, dc, maxR, maxC);
     let r = from.r;
     let c = from.c;
     const step = () => {
@@ -730,15 +738,15 @@ export class GridController {
       c += dc;
     };
     const inBounds = () => r >= 0 && c >= 0 && r <= Math.max(maxR, from.r) + 1 && c <= Math.max(maxC, from.c) + 1;
-    const startFilled = filled(r, c);
+    const startFilled = await filled(r, c);
     step();
     if (!inBounds()) {
       r = dr < 0 ? 0 : dr > 0 ? Math.max(maxR, from.r) : from.r;
       c = dc < 0 ? 0 : dc > 0 ? Math.max(maxC, from.c) : from.c;
-    } else if (startFilled && filled(r, c)) {
-      while (inBounds() && filled(r + dr, c + dc)) step();
+    } else if (startFilled && (await filled(r, c))) {
+      while (inBounds() && (await filled(r + dr, c + dc))) step();
     } else {
-      while (inBounds() && !filled(r, c)) step();
+      while (inBounds() && !(await filled(r, c))) step();
       if (!inBounds()) {
         r = clamp(r - dr, 0, MAX_ROWS - 1);
         c = clamp(c - dc, 0, MAX_COLS - 1);
@@ -749,12 +757,25 @@ export class GridController {
     else this.select(target);
   }
 
+  /** A run of Tab presses along a row: Enter at its end goes to the next row of the column it started in (Excel). */
+  private tabRun: { r: number; start: number; at: number } | null = null;
+
   /** Enter / Tab inside a multi-cell selection cycle through it; otherwise move one cell. */
-  advance(dir: 'down' | 'up' | 'right' | 'left'): void {
+  advance(dir: 'down' | 'up' | 'right' | 'left', opts: { tab?: boolean } = {}): void {
     const p = this.primary;
     const multi = p.r1 > p.r0 || p.c1 > p.c0;
     const isFull = p.r1 >= MAX_ROWS - 1 || p.c1 >= MAX_COLS - 1;
     if (!multi || isFull || this.sel.ranges.length > 1) {
+      const { r, c } = this.sel.active;
+      const run = this.tabRun && this.tabRun.r === r && this.tabRun.at === c ? this.tabRun : null;
+      this.tabRun = null;
+      if (opts.tab && (dir === 'right' || dir === 'left')) {
+        const at = clamp(c + (dir === 'right' ? 1 : -1), 0, MAX_COLS - 1);
+        this.tabRun = { r, start: run ? run.start : c, at };
+      } else if (dir === 'down' && run && run.start !== c) {
+        this.select({ r: clamp(r + 1, 0, MAX_ROWS - 1), c: run.start });
+        return;
+      }
       const d = { down: [1, 0], up: [-1, 0], right: [0, 1], left: [0, -1] }[dir];
       this.move(d[0], d[1]);
       return;
@@ -918,7 +939,7 @@ export class GridController {
   }
 
   /** Commits the edit; `fillSelection` writes the same input into every selected cell (⌘↵). */
-  async commitEdit(move: 'down' | 'up' | 'right' | 'left' | null, opts: { fillSelection?: boolean } = {}): Promise<boolean> {
+  async commitEdit(move: 'down' | 'up' | 'right' | 'left' | null, opts: { fillSelection?: boolean; tab?: boolean } = {}): Promise<boolean> {
     const e = this.edit;
     if (!e) return true;
     let text = e.text;
@@ -959,7 +980,7 @@ export class GridController {
     }
     this.edit = null;
     if (sheetId !== this.sheetId) await this.setSheet(sheetId);
-    if (move) this.advance(move);
+    if (move) this.advance(move, { tab: opts.tab });
     else this.paint();
     this.emit();
     this.focusGrid?.();
@@ -992,7 +1013,7 @@ export class GridController {
       this.afterMutation();
       if (res.errors?.length) {
         const first = res.errors[0];
-        return { ok: false, error: first.message };
+        return { ok: false, error: friendlyFormulaError(first.message) };
       }
       return { ok: true };
     } catch (e) {
@@ -1341,7 +1362,8 @@ export class GridController {
 
   /** `paste` DOM event (or a menu action with explicit text). */
   async pasteText(text: string, html: string | undefined, mode: 'all' | 'values' | 'formats' = 'all'): Promise<void> {
-    const at = { row: this.primary.r0, col: this.primary.c0 };
+    const target = this.primary;
+    const at = { row: target.r0, col: target.c0 };
     const norm = (s: string) => s.replace(/\r\n/g, '\n').replace(/\n+$/, '');
     const internal = this.clip && this.clip.token && (norm(text) === norm(this.clip.tsv) || !text) ? this.clip : null;
     const sheetId = this.sheetId;
@@ -1352,6 +1374,14 @@ export class GridController {
         : await api.sheet.paste({ sheetId, at, tsv: text, html, mode: mode === 'formats' ? 'all' : mode, visible: this.visibleRect() });
       this.applyChanged(res.changed);
       for (const d of res.dirtyRects) if (d.sheetId === this.sheetId) this.invalidate(d.rect);
+      // Text formatting of an HTML table from another app (bold, italic, underline, strike-through) comes along.
+      if (!internal && html && mode !== 'values') {
+        for (const [key, rects] of htmlFontRects(html, at)) {
+          const st = await api.sheet.setStyle({ sheetId, rects, patch: { font: { [key]: true } } as Partial<CellStyle> });
+          this.styles = st.styles;
+          this.applyChanged(st.changed);
+        }
+      }
       // Select the pasted block.
       const h = internal ? internal.rect.r1 - internal.rect.r0 : Math.max(0, text.replace(/\r?\n$/, '').split(/\r?\n/).length - 1);
       const w = internal ? internal.rect.c1 - internal.rect.c0 : Math.max(0, (text.split(/\r?\n/)[0] ?? '').split('\t').length - 1);
@@ -1367,10 +1397,42 @@ export class GridController {
       }
       this.marquee = null;
       this.invalidate({ r0: at.row, c0: at.col, r1: at.row + h, c1: at.col + w });
-      this.selectRect({ r0: at.row, c0: at.col, r1: Math.min(MAX_ROWS - 1, at.row + h), c1: Math.min(MAX_COLS - 1, at.col + w) });
+      // One copied cell pasted over a larger selection fills all of it (Excel / Sheets); references shift per cell.
+      const area = (target.r1 - target.r0 + 1) * (target.c1 - target.c0 + 1);
+      if (h === 0 && w === 0 && area > 1 && area <= 100_000 && mode === 'all' && !internal?.cut && sheetId === this.sheetId) {
+        const filled = await api.sheet.fill({ sheetId, source: { r0: at.row, c0: at.col, r1: at.row, c1: at.col }, target, mode: 'copy' });
+        this.applyChanged(filled.changed);
+        this.invalidate(target);
+        this.selectRect(target, { r: at.row, c: at.col });
+      } else {
+        this.selectRect({ r0: at.row, c0: at.col, r1: Math.min(MAX_ROWS - 1, at.row + h), c1: Math.min(MAX_COLS - 1, at.col + w) });
+      }
       this.afterMutation();
     } catch (e) {
       notify.fromError(e, 'Couldn’t paste');
+    }
+  }
+
+  /** Inserts a CSV / TSV file (an import grant) at the top-left of the selection and selects what came in. */
+  async insertFile(grantId: string): Promise<boolean> {
+    const at = { row: this.primary.r0, col: this.primary.c0 };
+    const sheetId = this.sheetId;
+    this.lastMutation = performance.now();
+    try {
+      const res = await api.sheet.paste({ sheetId, at, grantId, mode: 'all', visible: this.visibleRect() });
+      this.applyChanged(res.changed);
+      let block: Rect | null = null;
+      for (const d of res.dirtyRects) {
+        if (d.sheetId !== this.sheetId) continue;
+        this.invalidate(d.rect);
+        if (d.rect.r0 === at.row && d.rect.c0 === at.col) block = d.rect;
+      }
+      this.selectRect(block ?? { r0: at.row, c0: at.col, r1: at.row, c1: at.col }, { r: at.row, c: at.col });
+      this.afterMutation();
+      return true;
+    } catch (e) {
+      notify.fromError(e, 'Couldn’t insert that file');
+      return false;
     }
   }
 
@@ -1430,7 +1492,9 @@ export class GridController {
 
   async setCondFormats(rules: CondFormatRule[]): Promise<void> {
     this.cf = rules;
-    await this.run('apply conditional formatting', () => api.sheet.condFormatSet({ sheetId: this.sheetId, rules }));
+    // A colour scale's `values` are the step styles the backend interned for it; it rebuilds them from `colors`.
+    const send = rules.map((r) => (r.kind === 'color_scale' && r.values ? { ...r, values: undefined } : r));
+    await this.run('apply conditional formatting', () => api.sheet.condFormatSet({ sheetId: this.sheetId, rules: send }));
   }
 
   // ───────────────────────────────────────────────────────────── sheets
@@ -1614,4 +1678,44 @@ function escapeHtml(s: string): string {
 
 function quoteName(name: string): string {
   return /^[A-Za-z_][A-Za-z0-9_.]*$/.test(name) && !/^[A-Za-z]{1,3}\d+$/.test(name) ? name : `'${name.replace(/'/g, "''")}'`;
+}
+
+/**
+ * The cells of the first table in pasted HTML that are bold, italic, underlined or struck through (whole-cell
+ * markup or inline style), as 1×1 rects from `at`. Column spans advance the column like the TSV conversion does.
+ */
+export function htmlFontRects(html: string, at: { row: number; col: number }): [('b' | 'i' | 'u' | 's'), Rect[]][] {
+  if (typeof DOMParser === 'undefined' || !/<t[dh][\s>]/i.test(html)) return [];
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const table = doc.querySelector('table');
+  if (!table) return [];
+  const out: Record<'b' | 'i' | 'u' | 's', Rect[]> = { b: [], i: [], u: [], s: [] };
+  const weight = (el: Element) => {
+    const st = (el.getAttribute('style') ?? '').toLowerCase();
+    const m = /font-weight\s*:\s*([a-z0-9]+)/.exec(st);
+    return !!m && (m[1] === 'bold' || m[1] === 'bolder' || Number(m[1]) >= 600);
+  };
+  const has = (td: Element, tags: string, test: (el: Element) => boolean) => {
+    const text = (td.textContent ?? '').trim();
+    if (!text) return false;
+    if (test(td)) return true;
+    // Whole-cell markup: one element of the kind wraps all of the cell's text.
+    return [...td.querySelectorAll(tags)].some((el) => (el.textContent ?? '').trim() === text) || [...td.querySelectorAll('[style]')].some((el) => test(el) && (el.textContent ?? '').trim() === text);
+  };
+  const styleHas = (re: RegExp) => (el: Element) => re.test((el.getAttribute('style') ?? '').toLowerCase());
+  let r = 0;
+  for (const tr of table.querySelectorAll('tr')) {
+    if (r > 5000) break;
+    let c = 0;
+    for (const td of tr.querySelectorAll('td,th')) {
+      const cell = { r0: at.row + r, c0: at.col + c, r1: at.row + r, c1: at.col + c };
+      if (has(td, 'b,strong', weight) || (td.tagName === 'TH' && (td.textContent ?? '').trim())) out.b.push(cell);
+      if (has(td, 'i,em', styleHas(/font-style\s*:\s*italic/))) out.i.push(cell);
+      if (has(td, 'u', styleHas(/text-decoration[^;]*underline/))) out.u.push(cell);
+      if (has(td, 's,strike,del', styleHas(/text-decoration[^;]*line-through/))) out.s.push(cell);
+      c += Math.max(1, Number(td.getAttribute('colspan')) || 1);
+    }
+    r++;
+  }
+  return (Object.entries(out) as [('b' | 'i' | 'u' | 's'), Rect[]][]).filter(([, rects]) => rects.length > 0).map(([k, rects]) => [k, rects.slice(0, 10_000)]);
 }

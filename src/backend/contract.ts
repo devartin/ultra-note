@@ -281,6 +281,8 @@ export interface Commands {
       clip?: string;
       tsv?: string;
       html?: string;
+      /** A CSV / TSV file (import grant) inserted at `at`, instead of clipboard content. */
+      grantId?: Id;
       mode: 'all' | 'values' | 'formats' | 'formulas';
       visible: T.Rect;
     },

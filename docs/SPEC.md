@@ -2731,6 +2731,7 @@ sheet_merge({ sheetId:Id; rect:Rect; merge:boolean }) → void
 sheet_freeze({ sheetId:Id; rows:number; cols:number }) → SheetMeta
 sheet_copy({ sheetId:Id; rect:Rect }) → { tsv:string; html:string; clip:string }
 sheet_paste({ sheetId:Id; at:{ row:number; col:number }; clip?:string; tsv?:string; html?:string; mode:'all'|'values'|'formats'|'formulas'; visible:Rect }) → { changed:PackedCells; dirtyRects:{ sheetId:Id; rect:Rect }[] }
+  // 1.0: or grantId?:Id (an import grant of a CSV/TSV file, ≤ 20 MB) instead of clipboard content: "CSV into this sheet at …"
 sheet_fill({ sheetId:Id; source:Rect; target:Rect; mode:'series'|'copy' }) → { changed:PackedCells }
 sheet_sort({ sheetId:Id; rect:Rect; keys:{ col:number; dir:'asc'|'desc' }[]; hasHeader:boolean }) → { changed:PackedCells }
 sheet_find({ workbookId:Id; query:string; matchCase:boolean; wholeCell:boolean; inFormulas:boolean }) → { sheetId:Id; row:number; col:number }[]
@@ -2873,11 +2874,13 @@ portfolio_summary({ instanceId:Id }) → { totalValue:Money; dayChange:Money; da
   xirrYtd?:number; xirrAll?:number; divTtm:Money; divFwd12m:Money; maxDrift:number; feesPerYear:Money;
   holdings:{ symbol:SymbolKey; name:string; qty:string; price:number|null; value:Money; costBasis:Money; gain:Money; gainPct:number; weight:number; dayPct?:number; stale:boolean; assetClass:string }[];
   allocation:{ assetClass:string; current:number; target:number; drift:number; status:'ok'|'outside_band' }[]; asOf:Ts;
-  cash?:Money }   // 1.0: uninvested cash held in investment accounts (counted in totalValue)
+  cash?:Money;    // 1.0: uninvested cash held in investment accounts (counted in totalValue)
+  contributed?:Money }   // 1.0: money put in net of money taken out (deposits and buys paid from outside), shown offline too
 portfolio_performance({ instanceId:Id; range:'1m'|'3m'|'ytd'|'1y'|'5y'|'all'; benchmark?:SymbolKey }) → { t:number[]; value:number[]; contributions:number[]; twr:number[]; benchmark?:number[]; xirr?:number }
 portfolio_rebalance_plan({ instanceId:Id; newCash:string; allowTaxableSells:boolean; minTrade:string; fractional:boolean; cashAccountId?:Id })
   → { trades:{ accountId:Id; symbol:SymbolKey; side:'buy'|'sell'; qty:string; amount:string; estRealizedGain?:string }[]; after:{ assetClass:string; pct:number }[]; estRealizedGain:string;
      stillOutside?:string[]; cashLeft?:string; notes?:string[] }   // 1.0: classes still outside band, new cash left uninvested, plain-language notes
+     // 1.0: cash already in the receiving account is invested with newCash; `after` covers the whole portfolio, with a Cash class for what stays uninvested
 portfolio_dividends({ instanceId:Id; year:number }) → { month:string; paid:string; projected:string }[]
 portfolio_realized({ instanceId:Id; year:number }) → { lots:{ symbol:SymbolKey; acquired:string; sold:string; qty:string; proceeds:string; basis:string; gain:string; term:'short'|'long' }[]; totals:{ short:string; long:string } }
 portfolio_book({ instanceId:Id }) → PortfolioBook      // accounts, securities, open lots, income, latest transactions

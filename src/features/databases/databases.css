@@ -57,7 +57,7 @@
   container: edb-bar / inline-size;
 }
 /* Toolbar buttons show their names when there is room; a narrow database (inline, side by side) keeps icons only. */
-@container edb-bar (max-width: 760px) {
+@container edb-bar (max-width: 640px) {
   .edb-tool:not(.is-active) .edb-tool-label { display: none; }
 }
 .edb-tabs { display: flex; align-items: stretch; min-width: 0; flex: 1 1 0; gap: 2px; height: 40px; }
@@ -310,6 +310,9 @@ textarea.edb-input { height: auto; padding: 6px 8px; resize: none; line-height: 
 .edb-tnew:hover { background: var(--state-hover); color: var(--text-primary); }
 .edb-list .edb-tnew, .edb-list-group .edb-tnew { padding-left: 12px; }
 .edb-table-empty { padding: 28px 52px; color: var(--text-tertiary); font-size: calc(13rem / 14); }
+/* "+ New" and the empty-table line stay in view while the table scrolls sideways (DB-30). */
+.edb-tnew-label { position: sticky; left: 52px; display: inline-flex; align-items: center; gap: 6px; }
+.edb-table-scroll .edb-table-empty { position: sticky; left: 0; width: fit-content; }
 
 .edb-tfoot {
   position: sticky; bottom: 0; z-index: 11; display: flex; height: var(--row-table); box-sizing: border-box; background: var(--bg-canvas);
@@ -321,7 +324,9 @@ textarea.edb-input { height: auto; padding: 6px 8px; resize: none; line-height: 
 }
 .edb-tf:hover { background: var(--state-hover); }
 .edb-tf.is-sticky { position: sticky; z-index: 2; }
-.edb-tf.is-num { justify-content: flex-end; }
+/* Right-aligned by an auto margin rather than flex-end: a footer wider than its column then cuts the label's end
+   ("Su…"), not its first letter (DB-30). */
+.edb-tf.is-num > :first-child { margin-left: auto; }
 .edb-tf-value { flex: none; }
 .edb-tf.is-empty { color: transparent; }
 .edb-tfoot:hover .edb-tf.is-empty { color: var(--text-disabled); }
@@ -749,3 +754,6 @@ body.edb-dragging * { cursor: grabbing !important; }
 .edb-mini-ring { flex: none; }
 .edb-mini-ring-track { stroke: var(--bg-surface-3); }
 .edb-mini-ring-fill { stroke: var(--text-primary); }
+
+/* While the formula editor is open, the "New formula" property popover it came from steps aside (DB-30). */
+body:has(.edb-fx) .edb-prop-menu { visibility: hidden; }

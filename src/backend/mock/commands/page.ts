@@ -4,9 +4,9 @@
  * Also wires the Getting Started checklist auto-ticks.
  */
 import { BackendError } from '../../errors';
-import type { Backlink, Id, PageMeta, TipTapDoc } from '../../types';
+import type { Backlink, Id, PageMeta, TipTapDoc, TipTapNode } from '../../types';
 import type { MockCtx, MockHandlers, PageRecord, WorkspaceRecord } from '../ctx';
-import { b, docText, extractBlocks, findBlock, makeDoc, outgoingLinks, outline, regenerateIds, setTodoChecked } from '../lib/doc';
+import { b, docText, extractBlocks, findBlock, inlineText, makeDoc, outgoingLinks, outline, regenerateIds, setTodoChecked } from '../lib/doc';
 import { TITLE_MAX } from '../lib/pages';
 import { byNewest, type VersionRecord } from '../lib/versions';
 import { kvRead, kvWrite } from './kv';
@@ -101,6 +101,33 @@ function rewritePageRefs(doc: TipTapDoc, map: Record<string, string>): TipTapDoc
   };
   doc.content.forEach(visit);
   return doc;
+}
+
+/** A block's text for backlink snippets: page mentions become "@Title"; `at` is where the first link to `target` starts. */
+function snippetText(container: TipTapNode | null, target: Id, ctx: MockCtx): { text: string; at: number | null } {
+  let text = '';
+  let at: number | null = null;
+  const walk = (n: TipTapNode) => {
+    if (n.type === 'mention') {
+      const a = n.attrs as { kind?: string; pageId?: string; label?: string } | undefined;
+      if ((a?.kind === 'page' || a?.pageId) && a?.pageId && !a.label) {
+        if (a.pageId === target && at === null) at = text.length;
+        const p = ctx.pages.get(a.pageId);
+        text += '@' + (p && !p.deletedAt ? p.title || 'Untitled' : 'Deleted page');
+        return;
+      }
+      text += inlineText(n);
+      return;
+    }
+    if (n.type === 'text' || n.type === 'hardBreak' || n.type === 'emoji' || n.type === 'mathInline') {
+      text += inlineText(n);
+      return;
+    }
+    n.content?.forEach(walk);
+  };
+  const content = container?.content?.[0];
+  content?.content?.forEach(walk);
+  return { text, at };
 }
 
 export const handlers: MockHandlers = {
@@ -278,9 +305,12 @@ export const handlers: MockHandlers = {
       for (const link of outgoingLinks(d.doc)) {
         if (link.targetPageId !== target.id || seenBlocks.has(link.blockId)) continue;
         seenBlocks.add(link.blockId);
-        const text = link.blockText.replace(/\s+/g, ' ').trim();
-        const start = Math.max(0, link.offset - 60);
-        const end = Math.min(text.length, link.offset + 60);
+        // Page mentions read as "@<current title>", as Rust's page_backlinks writes them (ED-29).
+        const { text: raw, at } = snippetText(findBlock(d.doc, link.blockId), target.id, ctx);
+        const text = raw.replace(/\s+/g, ' ').trim();
+        const offset = at ?? link.offset;
+        const start = Math.max(0, offset - 60);
+        const end = Math.min(text.length, offset + 60);
         const snippet = `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}` || p.title;
         const bl: Backlink = { sourceId: p.id, sourceTitle: p.title || 'Untitled', blockId: link.blockId, snippet };
         if (p.icon) bl.sourceIcon = p.icon;

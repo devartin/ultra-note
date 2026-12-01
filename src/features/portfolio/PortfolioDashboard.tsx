@@ -310,7 +310,7 @@ function HeroLegend({ scrub, data, summary: s, xirr, years, rangeLabel }: { scru
       </span>
       <span className="inline-flex items-center gap-1.5 text-tertiary">
         <i className="fh-key" style={{ background: "var(--text-tertiary)" }} />
-        Contributed <b className="text-primary tabular font-medium ml-1"><Sensitive>{cur ? fmtWhole(cur.contributions) : data.length ? fmtWhole(data[data.length - 1].contributions) : "—"}</Sensitive></b>
+        Contributed <b className="text-primary tabular font-medium ml-1"><Sensitive>{cur ? fmtWhole(cur.contributions) : data.length ? fmtWhole(data[data.length - 1].contributions) : s?.contributed ? fmtWhole(num(s.contributed.amount)) : "—"}</Sensitive></b>
       </span>
       {mwr ? (
         <span className="ml-auto text-tertiary">

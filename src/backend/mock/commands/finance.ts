@@ -835,6 +835,8 @@ interface ImportSession {
   ledger?: OfxLedger[];
   /** QIF `C` (cleared status) text per row, aligned with `rows`. */
   qifCleared?: string[];
+  /** QIF `L` (category) text per row, aligned with `rows`. */
+  qifCategory?: string[];
   createdAt: number;
 }
 
@@ -953,14 +955,16 @@ function qifCleared(flag: string | undefined): boolean {
   return ['*', 'c', 'C', 'x', 'X', 'R', 'r'].includes((flag ?? '').trim());
 }
 
-function parseQif(textS: string): { columns: string[]; rows: string[][]; cleared: string[] } {
+function parseQif(textS: string): { columns: string[]; rows: string[][]; cleared: string[]; categories: string[] } {
   const rows: string[][] = [];
   const cleared: string[] = [];
+  const categories: string[] = [];
   let cur: Record<string, string> = {};
   const push = () => {
     if (!(cur.D || cur.T)) return;
     rows.push([cur.D ?? '', cur.T ?? cur.U ?? '', cur.P ?? '', cur.M ?? '', cur.N ?? '']);
     cleared.push(cur.C ?? '');
+    categories.push(cur.L ?? '');
   };
   for (const line of textS.split(/\r?\n/)) {
     if (!line || line.startsWith('!')) continue;
@@ -972,7 +976,27 @@ function parseQif(textS: string): { columns: string[]; rows: string[][]; cleared
     cur[line[0]] = line.slice(1).trim();
   }
   push();
-  return { columns: ['Date', 'Amount', 'Payee', 'Memo', 'Number'], rows, cleared };
+  return { columns: ['Date', 'Amount', 'Payee', 'Memo', 'Number'], rows, cleared, categories };
+}
+
+/**
+ * The category a statement's own category text names (QIF `L`: "Housing:Rent"), as Rust
+ * `category_for_file_text`: the most specific part first, word for word; an "Income" part picks an income category.
+ */
+function categoryForFileText(l: Ledger, text: string, amount: number): Id | undefined {
+  const words = (x: string) => x.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const parts = text.split(':').map((p) => p.trim()).filter(Boolean).reverse();
+  for (const part of parts) {
+    const want = words(part);
+    if (!want.length) continue;
+    const hit = l.categories.find((c) => {
+      const have = words(c.name);
+      return have.join(' ') === want.join(' ') || have[0] === want[0] || (want.length === 1 && have.includes(want[0]));
+    });
+    if (hit) return hit.id;
+  }
+  if (amount > 0 && parts.some((p) => p.toLowerCase() === 'income')) return l.categories.find((c) => c.income)?.id;
+  return undefined;
 }
 
 function fingerprintOf(cols: string[]): string {
@@ -1090,6 +1114,13 @@ export function normalizePayee(raw: string): string {
     .map((w) => (w.length <= 2 && /\d/.test(w) ? w : w.charAt(0).toUpperCase() + w.slice(1)))
     .join(' ')
     .replace(/\b(Llc|Inc|Co)\b/g, (x) => (x === 'Llc' ? 'LLC' : x));
+}
+
+/** Whether two payees share a word stem (Rust `dedupe::shares_stem`): a 4+ letter word starting the other's, or the same first 5 letters. */
+function sharesStem(a: string, b: string): boolean {
+  const words = (s: string) => s.toLowerCase().split(/[^\p{L}]+/u).filter((w) => [...w].length >= 4);
+  const wb = words(b);
+  return words(a).some((x) => wb.some((y) => x.startsWith(y) || y.startsWith(x) || (x.length >= 5 && y.length >= 5 && x.slice(0, 5) === y.slice(0, 5))));
 }
 
 function jaroWinkler(a: string, b: string): number {
@@ -1984,11 +2015,12 @@ export const handlers: MockHandlers = {
     let fitid: number | undefined;
     let ledger: OfxLedger[] | undefined;
     let qifC: string[] | undefined;
+    let qifCat: string[] | undefined;
     if (format === 'ofx' || format === 'qfx') {
       ({ columns, rows } = parseOfx(buf));
       fitid = 4;
       ledger = parseOfxLedgers(buf);
-    } else if (format === 'qif') ({ columns, rows, cleared: qifC } = parseQif(buf));
+    } else if (format === 'qif') ({ columns, rows, cleared: qifC, categories: qifCat } = parseQif(buf));
     else {
       const all = parseCsv(buf);
       if (!all.length) ctx.fail('INVALID', 'That file has no rows');
@@ -2008,7 +2040,7 @@ export const handlers: MockHandlers = {
       l.accounts.find((a) => lower.includes(a.name.toLowerCase().split(' ')[0]) || lower.includes(a.type.replace('_', '')) || (a.type === 'credit_card' && /card|visa|amex|master/.test(lower)))?.id ??
       l.accounts.find((a) => a.type === 'checking')?.id;
     const id = ctx.id();
-    sessionsOf(ctx).set(id, { id, setId: set.id, format, columns, rows, fingerprint, fileName: file.name, fitid, ledger, qifCleared: qifC, createdAt: ctx.clock.now() });
+    sessionsOf(ctx).set(id, { id, setId: set.id, format, columns, rows, fingerprint, fileName: file.name, fitid, ledger, qifCleared: qifC, qifCategory: qifCat, createdAt: ctx.clock.now() });
     return {
       importId: id,
       format,
@@ -2336,7 +2368,16 @@ function previewRows(ctx: MockCtx, l: Ledger, s: ImportSession, mapping: ImportM
     let duplicateOf = existingIds.get(exactKey);
     if (!duplicateOf) duplicateOf = inAccount.find((t) => t.importId.startsWith('sample:') && t.date === r.date && t.amount === r.amount && (t.payee.toLowerCase() === r.payee.toLowerCase() || t.raw === r.rawPayee))?.id;
     let possibleDuplicate: Id | undefined;
-    if (!duplicateOf) possibleDuplicate = inAccount.find((t) => t.amount === r.amount && Math.abs(dayDiff(t.date, r.date as string)) <= 3 && jaroWinkler(t.payee, r.payee) >= 0.9)?.id;
+    if (!duplicateOf) {
+      // As Rust `dedupe::classify`: a similar payee within 3 days, a shared word stem within a day, or the same day
+      // and an amount of at least 100 (amounts are cents here).
+      possibleDuplicate = inAccount.find((t) => {
+        if (t.amount !== r.amount) return false;
+        const days = Math.abs(dayDiff(t.date, r.date as string));
+        if (days > 3) return false;
+        return jaroWinkler(t.payee, r.payee) >= 0.9 || (days <= 1 && (sharesStem(t.payee, r.payee) || sharesStem(t.raw ?? '', r.payee))) || (days === 0 && Math.abs(r.amount as number) >= 10_000);
+      })?.id;
+    }
     let transferPair: Id | undefined;
     if (!duplicateOf) {
       const twin = others.find((t) => t.amount === -(r.amount as number) && !usedPairs.has(t.id) && Math.abs(dayDiff(t.date, r.date as string)) <= 3);
@@ -2352,6 +2393,7 @@ function previewRows(ctx: MockCtx, l: Ledger, s: ImportSession, mapping: ImportM
     const payee = then.renamePayee ?? (twinAcct ? twinAcct.name : r.payee);
     if (!categoryId && !transferPair) {
       categoryId = learnedCategory(l, payee) ?? alias.get(r.payee.toLowerCase())?.categoryId ?? undefined;
+      if (!categoryId && !duplicateOf && s.qifCategory?.[r.idx]) categoryId = categoryForFileText(l, s.qifCategory[r.idx], r.amount as number);
       if (categoryId) confidence = 'learned';
     }
     if (duplicateOf) duplicates++;
@@ -2526,10 +2568,8 @@ function forecast(ctx: MockCtx, l: Ledger, horizon: number, band: boolean) {
     if ([...recurringPayees].some((p) => p && t.payee.toLowerCase().includes(p))) continue;
     daily[dayDiff(from, t.date)] += -t.amount;
   }
-  const sorted = daily.slice().sort((a, b) => a - b);
-  const median = sorted[Math.floor(sorted.length / 2)] ?? 0;
-  const mean = daily.reduce((s, v) => s + v, 0) / Math.max(1, daily.length);
-  const disc = Math.round(median * 0.5 + mean * 0.5);
+  // The average day (as Rust): it is what the p10–p90 resamples centre on, so the projection sits inside its band.
+  const disc = Math.round(daily.reduce((s, v) => s + v, 0) / Math.max(1, daily.length));
   const balance: number[] = [];
   let b = start;
   for (const d of days) {
