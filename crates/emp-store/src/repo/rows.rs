@@ -313,7 +313,6 @@ fn count_rows(tx: &Connection, db_id: &str) -> Result<usize> {
     Ok(usize::try_from(n).unwrap_or(0))
 }
 
-#[allow(clippy::too_many_arguments)]
 /// Updates the paired property of related rows after `row_id`'s relation `prop` changed from `old` to `new`.
 #[allow(clippy::too_many_arguments)]
 fn sync_dual(
@@ -384,7 +383,10 @@ fn sync_dual_tracked(
                         pids.retain(|x| x != tid);
                         set_relation(&mut pp, &prop.id, pids);
                         save_row_payload(tx, codec, &pr.id, pr.rev, &pp, now)?;
-                        rewritten.entry(pdb.clone()).or_default().push(pr.id.clone());
+                        rewritten
+                            .entry(pdb.clone())
+                            .or_default()
+                            .push(pr.id.clone());
                         touched.insert(pdb);
                     }
                 }
@@ -840,6 +842,33 @@ fn store_query(s: &Arc<Session>, key: u64, world: &Arc<World>, result: &Arc<Quer
     });
 }
 
+/// The decoded rows of one database at one revision (see [`Store::db_rows_snapshot`]). Opaque; cheap to clone.
+#[derive(Clone, Debug)]
+pub struct RowsMark(Arc<crate::query::compute::DbData>);
+
+impl RowsMark {
+    /// Data revision of the rows.
+    #[must_use]
+    pub fn data_rev(&self) -> i64 {
+        self.0.data_rev
+    }
+
+    /// Schema revision of the rows.
+    #[must_use]
+    pub fn schema_rev(&self) -> i64 {
+        self.0.schema_rev
+    }
+}
+
+/// Rows that changed between two [`RowsMark`]s ([`Store::db_rows_delta`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RowsDelta {
+    /// New and changed rows, with their values, in manual order.
+    pub upserted: Vec<RowDto>,
+    /// Ids of rows that are gone (deleted).
+    pub removed: Vec<String>,
+}
+
 impl Store {
     /// Updates cached decoded databases after a committed row write (see [`patch_cached_rows`]). The cache is an
     /// optimisation: a failure here only means the next query decodes the database again.
@@ -901,6 +930,24 @@ impl Store {
                 None => idx.remove(id),
             }
         }
+    }
+
+    /// (Re-)indexes some rows of one database (rows that are gone are dropped from the index).
+    pub(crate) fn db_index_rows_of(&self, db_id: &str, ids: &[String]) -> Result<()> {
+        let s = self.session()?;
+        let world = match self.read(|c| load_world_cached(c, &s, db_id)) {
+            Ok(w) => w,
+            Err(StoreError::NotFound(_)) => {
+                let mut idx = s.search.write();
+                for id in ids {
+                    idx.remove(id);
+                }
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
+        self.index_rows(&s, &world, db_id, ids);
+        Ok(())
     }
 
     /// Adds every live row of every database to the search index (call after `search:ready`; the page index
@@ -1687,6 +1734,9 @@ impl Store {
             }
             Ok((by, touched))
         })?;
+        // The copies join the cached databases row by row (a database copied into is bumped once); databases
+        // whose rows a two-way relation rewrote reload on demand.
+        self.patch_cache(&s, &by_db);
         self.notify_dbs(touched);
         let mut out = Vec::new();
         for (db, ids) in by_db {
@@ -1829,6 +1879,89 @@ impl Store {
             QueryResponse::Rows(r) => Ok(r.rows),
             QueryResponse::NotModified { .. } => Ok(Vec::new()),
         }
+    }
+
+    /// Every row of a database in manual order (what [`Self::db_query_all`] returns without a view) and the mark
+    /// of the decoded rows they came from, for callers that keep their own copy and later ask
+    /// [`Self::db_rows_delta`] what changed (finance ledgers: 3c perf P1-6).
+    pub fn db_rows_snapshot(&self, database_id: &str) -> Result<(Vec<RowDto>, RowsMark)> {
+        let s = self.session()?;
+        let ctx = self.date_ctx()?;
+        let world = self.read(|c| load_world_cached(c, &s, database_id))?;
+        let ord = world
+            .ord(database_id)
+            .ok_or(StoreError::NotFound("database"))?;
+        let data = Arc::clone(&world.dbs()[ord]);
+        let ev = Evaluator::new(&world, ctx);
+        let rows = (0..data.rows.len())
+            .filter_map(|i| ev.row_dto(ord, i, None))
+            .collect();
+        Ok((rows, RowsMark(data)))
+    }
+
+    /// The rows of a database that changed since `prev` (a mark from [`Self::db_rows_snapshot`] or an earlier
+    /// delta): new and changed rows with their values, and the ids of rows that are gone. Cached databases are
+    /// patched row by row after writes, so unchanged rows keep their identity and finding the changed ones costs
+    /// one pointer comparison per row. `None` when the caller should take a fresh snapshot instead: properties
+    /// changed, the database has formulas or rollups (derived values can move without their row changing), or
+    /// most rows changed.
+    pub fn db_rows_delta(
+        &self,
+        database_id: &str,
+        prev: &RowsMark,
+    ) -> Result<Option<(RowsDelta, RowsMark)>> {
+        let s = self.session()?;
+        let ctx = self.date_ctx()?;
+        let world = self.read(|c| load_world_cached(c, &s, database_id))?;
+        let ord = world
+            .ord(database_id)
+            .ok_or(StoreError::NotFound("database"))?;
+        let data = Arc::clone(&world.dbs()[ord]);
+        let old = &prev.0;
+        if Arc::ptr_eq(&data, old) {
+            return Ok(Some((RowsDelta::default(), RowsMark(data))));
+        }
+        if data.id != old.id
+            || data.schema_rev != old.schema_rev
+            || data.props != old.props
+            || data
+                .props
+                .iter()
+                .any(|p| matches!(p.kind, PropType::Formula | PropType::Rollup))
+        {
+            return Ok(None);
+        }
+        let before: HashSet<*const crate::query::compute::RowRec> =
+            old.rows.iter().map(Arc::as_ptr).collect();
+        let changed: Vec<usize> = data
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| !before.contains(&Arc::as_ptr(r)))
+            .map(|(i, _)| i)
+            .collect();
+        if changed.len() * 4 > data.rows.len().max(64) {
+            return Ok(None);
+        }
+        let added = changed
+            .iter()
+            .filter(|&&i| old.row_index(&data.rows[i].id).is_none())
+            .count();
+        let removed = if old.rows.len() + added == data.rows.len() {
+            Vec::new()
+        } else {
+            old.rows
+                .iter()
+                .filter(|r| data.row_index(&r.id).is_none())
+                .map(|r| r.id.clone())
+                .collect()
+        };
+        let ev = Evaluator::new(&world, ctx);
+        let upserted = changed
+            .into_iter()
+            .filter_map(|i| ev.row_dto(ord, i, None))
+            .collect();
+        Ok(Some((RowsDelta { upserted, removed }, RowsMark(data))))
     }
 
     fn query_inner(&self, req: QueryRequest, all: bool) -> Result<QueryResponse> {
@@ -2046,6 +2179,8 @@ impl Store {
             }
             Ok((ids, touched, is_txn))
         })?;
+        // New rows join the cached copy of the database instead of every row being decoded again.
+        self.patch_cache(&s, &BTreeMap::from([(database_id.to_owned(), ids.clone())]));
         self.notify_dbs(touched);
         if is_txn && user_rows {
             self.tour_tick_quiet("add_transaction");

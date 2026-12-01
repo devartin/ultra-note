@@ -85,6 +85,8 @@ pub struct DbData {
     pub rows: Vec<Arc<RowData>>,
     /// `data_rev` the cache signature read for this database (the rows are at least this recent).
     pub data_rev: i64,
+    /// The Settings time zone: a timed date counts on its day in it ([`DbData::date`]).
+    pub tz: chrono_tz::Tz,
 }
 
 /// Everything metric functions can read.
@@ -127,6 +129,14 @@ pub trait MetricProvider: Send + Sync {
     /// `money.net_worth`). Called once per pass with the store `data` was read from; an empty map keeps every
     /// built-in. A value with a `null` `value` deliberately reports "no value" (it still wins over the built-in).
     fn overrides(&self, store: &crate::Store, data: &MetricData) -> BTreeMap<String, MetricValue>;
+
+    /// A cheap key of everything [`MetricProvider::overrides`] reads beyond `data`'s own databases (those are in the
+    /// cache signature already): e.g. a ledger revision, the linked Portfolio's revisions and the market prices'
+    /// revision. `Some` lets a warm pass serve cached values without calling `overrides` at all (it is called again
+    /// only when the key or `data` changes); `None`, the default, calls `overrides` on every pass.
+    fn cache_key(&self, _store: &crate::Store, _data: &MetricData) -> Option<String> {
+        None
+    }
 }
 
 // ───────────────────────────────────────────────────────────────────────────── cell access
@@ -190,13 +200,12 @@ impl DbData {
         }
     }
 
-    /// Date (start).
+    /// Date (start): the day of a timed value in the Settings time zone (`2026-12-01T07:00:00Z` is Nov 30 in Los
+    /// Angeles), an all-day value's own date.
     #[must_use]
     pub fn date(&self, r: &RowData, name: &str) -> Option<NaiveDate> {
         match self.val(r, name)? {
-            CellValue::Date { v: Some(d) } => {
-                NaiveDate::parse_from_str(d.start.get(..10)?, "%Y-%m-%d").ok()
-            }
+            CellValue::Date { v: Some(d) } => crate::lifeapps::views::day_in(d, self.tz),
             CellValue::Computed { v } => v
                 .value
                 .as_str()

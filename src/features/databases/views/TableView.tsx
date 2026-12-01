@@ -7,7 +7,7 @@
  */
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { AnimatePresence, m } from 'motion/react';
-import { ChevronRight, Copy, GripVertical, PanelRight, Plus, Trash2, X } from 'lucide-react';
+import { Copy, GripVertical, PanelRight, Plus, Trash2, X } from 'lucide-react';
 import {
   memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent as ReactFocusEvent, type KeyboardEvent as RKeyboardEvent,
   type PointerEvent as RPointerEvent,
@@ -15,7 +15,7 @@ import {
 import { api } from '@/backend';
 import type { AggFn, CellValue, Id, Property, RowDTO } from '@/backend/types';
 import { cn } from '@/lib/cn';
-import { isMac, shortcutLabel } from '@/lib/platform';
+import { isMac } from '@/lib/platform';
 import { formatNumber } from '@/lib/format';
 import { formatDateCell, formatMoneyValue, formatNumberValue, moneyCurrency, numberConfig } from '../engine/format';
 import { notify } from '@/stores/toasts';
@@ -25,6 +25,7 @@ import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } fr
 import { Tag } from '@/ui/Tag';
 import { Tooltip } from '@/ui/Tooltip';
 import { spring } from '@/ui/motion/tokens';
+import { Caret, Collapse } from '@/ui/Disclosure';
 import { transitions } from '@/ui/motion/presets';
 import { useDbView } from '../context';
 import { aggsFor, AGG_LABEL, AGG_SHORT } from '../engine/schema';
@@ -36,9 +37,10 @@ import { CellView, isRightAligned, MiniCheck, RowIcon } from '../properties/Cell
 import { TypeIcon } from '../properties/meta';
 import { AddPropertyMenu, PropertyMenu } from '../properties/PropertyMenu';
 import { useController, type ControllerSnapshot } from '../ViewController';
+import { EmptyRows } from './EmptyRows';
 import { RollText } from './RollText';
 import { revealScrollLeft } from './tableScroll';
-import { RollingNumber } from '@/ui/motion/RollingNumber';
+import { markUserEdit, RollingNumber } from '@/ui/motion/RollingNumber';
 
 const GUTTER = 44;
 const MIN_W = 64;
@@ -173,13 +175,13 @@ const Row = memo(function Row({ row, index, cols, title, range, padLeft, padRigh
         <div className="edb-td is-sticky" style={{ width: title.width, left: GUTTER }}>
           <span className="edb-ph" style={{ width: Math.min(title.width - 40, 120 + ((index * 37) % 80)) }} />
         </div>
-        <div style={{ width: padLeft, flex: 'none' }} />
+        <div className="edb-pad" style={{ width: padLeft }} />
         {cols.slice(range[0], range[1]).map((c, i) => (
           <div key={c.prop.id} className="edb-td" style={{ width: c.width }}>
             {(index + i) % 3 ? <span className="edb-ph" style={{ width: Math.min(c.width - 24, 48 + (((index + i) * 13) % 60)) }} /> : null}
           </div>
         ))}
-        <div style={{ width: padRight, flex: 'none' }} />
+        <div className="edb-pad" style={{ width: padRight }} />
       </div>
     );
   }
@@ -232,9 +234,9 @@ const Row = memo(function Row({ row, index, cols, title, range, padLeft, padRigh
         </span>
       </div>
       {cell(title, 0, true)}
-      <div style={{ width: padLeft, flex: 'none' }} />
+      <div className="edb-pad" style={{ width: padLeft }} />
       {cols.slice(range[0], range[1]).map((c, i) => cell(c, range[0] + i + 1))}
-      <div style={{ width: padRight, flex: 'none' }} />
+      <div className="edb-pad" style={{ width: padRight }} />
       <div className="edb-td-fill" />
     </div>
   );
@@ -457,10 +459,14 @@ export function TableView() {
     const row = rowAtIndex(r);
     const p = propAt(c);
     if (!row || !p) return;
+    markUserEdit(); // the person's own edit: group counts and footer totals roll (brief §4)
     void controller.updateCells(row.id, { [p.id]: v }, { label: `Edit ${p.name}` });
   };
 
-  const onToggle = useCallback((row: RowDTO, p: Property, v: CellValue | null) => void controller.updateCells(row.id, { [p.id]: v }, { label: `Edit ${p.name}` }), [controller]);
+  const onToggle = useCallback((row: RowDTO, p: Property, v: CellValue | null) => {
+    markUserEdit();
+    void controller.updateCells(row.id, { [p.id]: v }, { label: `Edit ${p.name}` });
+  }, [controller]);
   const onSelect = useCallback((id: Id, on: boolean) => {
     setSelected((s) => {
       const n = new Set(s);
@@ -705,7 +711,7 @@ export function TableView() {
         </span>
       </div>
       <HeaderCell col={title} sticky onOpen={(el) => setMenu({ prop: title.prop, el })} onResize={(w) => setWidths((x) => ({ ...x, [title.prop.id]: w }))} onResizeEnd={(w) => patchView({ propWidths: { ...view.propWidths, [title.prop.id]: w } })} sort={view.sorts.find((s) => s.prop === title.prop.id)?.dir} />
-      <div style={{ width: padLeft, flex: 'none' }} />
+      <div className="edb-pad" style={{ width: padLeft }} />
       {cols.slice(range[0], range[1]).map((c) => (
         <HeaderCell
           key={c.prop.id}
@@ -718,7 +724,7 @@ export function TableView() {
           sort={view.sorts.find((s) => s.prop === c.prop.id)?.dir}
         />
       ))}
-      <div style={{ width: padRight, flex: 'none' }} />
+      <div className="edb-pad" style={{ width: padRight }} />
       {!readOnly ? (
         <button type="button" className="edb-th edb-th-add" onClick={(e) => setAdding(e.currentTarget)} aria-label="Add a property">
           <Plus size={14} aria-hidden />
@@ -735,15 +741,16 @@ export function TableView() {
     <div className="edb-tfoot" style={{ width: totalW + 120 }}>
       <div className="edb-gutter" />
       {footerFor(title, true)}
-      <div style={{ width: padLeft, flex: 'none' }} />
+      <div className="edb-pad" style={{ width: padLeft }} />
       {cols.slice(range[0], range[1]).map((c) => footerFor(c))}
-      <div style={{ width: padRight, flex: 'none' }} />
+      <div className="edb-pad" style={{ width: padRight }} />
       <div className="edb-th-fill" />
     </div>
   );
 
+  const empty = !grouped && snap.ready && snap.total === 0;
   return (
-    <div className={cn('edb-table-wrap', inline && 'is-inline')}>
+    <div className={cn('edb-table-wrap', inline && 'is-inline', empty && 'is-empty')}>
       <div
         ref={scrollRef}
         className={cn('edb-table-scroll', scrolled.left && 'is-scrolled-x')}
@@ -772,16 +779,16 @@ export function TableView() {
             </div>
           )}
           {!grouped && !readOnly ? (
-            <button type="button" className="edb-tnew" onClick={() => void newRow()} style={{ width: totalW }}>
+            <button type="button" className="edb-tnew" onClick={() => void newRow()} style={{ width: totalW - GUTTER }}>
               <span className="edb-tnew-label">
                 <Plus size={14} aria-hidden /> New
               </span>
             </button>
           ) : null}
-          {!grouped && snap.ready && snap.total === 0 ? <div className="edb-table-empty">{view.filter || controller.hasSearch() ? 'No rows match.' : `No rows yet. Press New or ${shortcutLabel('alt+shift+n')} to add one.`}</div> : null}
           {footer}
         </div>
       </div>
+      {empty ? <EmptyRows filtered={!!view.filter || controller.hasSearch()} /> : null}
       {colDrag ? (
         <div className="edb-col-ghost" style={{ left: colDrag.x, top: colDrag.offset, width: cols.find((c) => c.prop.id === colDrag.id)?.width }} aria-hidden>
           <TypeIcon type={propsById.get(colDrag.id)?.type ?? 'text'} size={14} /> {propsById.get(colDrag.id)?.name}
@@ -880,6 +887,7 @@ export function TableView() {
             row={null}
             cell={undefined}
             onCommit={(v) => {
+              markUserEdit();
               const ids = [...selected];
               void api.db
                 .rowsUpdate({ updates: ids.map((id) => ({ id, values: { [bulkEdit.prop.id]: v } })) })
@@ -917,9 +925,7 @@ function GroupedBody({ snap, rowProps, onNew, totalW }: { snap: ControllerSnapsh
                 aria-expanded={!isCollapsed}
                 onClick={() => patchView({ collapsedGroups: isCollapsed ? view.collapsedGroups.filter((k) => k !== g.key) : [...view.collapsedGroups, g.key] })}
               >
-                <m.span animate={{ rotate: isCollapsed ? 0 : 90 }} transition={spring.release} className="flex">
-                  <ChevronRight size={14} aria-hidden />
-                </m.span>
+                <Caret open={!isCollapsed} />
                 {g.color ? <Tag color={g.color}>{g.label}</Tag> : <span className="font-medium">{g.key === NO_VALUE ? <span className="text-tertiary">{g.label}</span> : g.label}</span>}
                 <span className="edb-group-count tabular-nums">
                   <RollingNumber value={g.count} countUp={false} />
@@ -936,20 +942,23 @@ function GroupedBody({ snap, rowProps, onNew, totalW }: { snap: ControllerSnapsh
                 <IconButton size="xs" icon={Plus} label={`New in ${g.label}`} onClick={() => onNew(g.key, groupValue && gp ? { [gp.id]: groupValue } : undefined)} />
               ) : null}
             </div>
-            {!isCollapsed ? (
-              <div className="edb-group-rows">
-                {g.ids.map((id) => {
-                  index += 1;
-                  const row = snap.rows.get(id);
-                  return <Row key={id + ':' + g.key} {...rowProps(row, index, null)} />;
-                })}
-                {g.ids.length < g.count ? (
-                  <button type="button" className="edb-tnew" onClick={() => void controller.loadGroup(g.key)}>
-                    Load {Math.min(50, g.count - g.ids.length)} more
-                  </button>
-                ) : null}
-              </div>
-            ) : null}
+            {/* brief §4: the group folds in 160ms (height + opacity); the caret turns in 120ms */}
+            <Collapse open={!isCollapsed}>
+              {!isCollapsed ? (
+                <div className="edb-group-rows">
+                  {g.ids.map((id) => {
+                    index += 1;
+                    const row = snap.rows.get(id);
+                    return <Row key={id + ':' + g.key} {...rowProps(row, index, null)} />;
+                  })}
+                  {g.ids.length < g.count ? (
+                    <button type="button" className="edb-tnew" onClick={() => void controller.loadGroup(g.key)}>
+                      Load {Math.min(50, g.count - g.ids.length)} more
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+            </Collapse>
           </m.section>
         );
       })}

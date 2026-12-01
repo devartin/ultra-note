@@ -13,10 +13,10 @@ export default function StatsTab({ view }: { view: HabitsView }) {
     <div className="flex flex-col gap-5">
       <div className="grid grid-cols-2 gap-5 max-[1080px]:grid-cols-1">
         <Card title="Consistency" subtitle="Weekly completion, last 12 weeks">
-          <LineChart data={view.weekly} x="week" series={[{ key: "pct", label: "Completion" }]} height={220} format={(n) => `${n}%`} xFormat={(v) => new Date(`${String(v)}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" })} curve="monotoneX" area colorBySign={false} startReference={false} yAxis="right" summaryLabel="Weekly habit completion over the last 12 weeks" />
+          <LineChart data={view.weekly} x="week" series={[{ key: "pct", label: "Completion" }]} height={220} format={(n) => `${n}%`} xFormat={(v) => new Date(`${String(v)}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" })} curve="monotoneX" area colorBySign={false} startReference={false} yAxis="right" summaryLabel="Weekly habit completion over the last 12 weeks" empty={view.weekly.length < 2 ? "Your trend shows after your first week" : false} />
         </Card>
-        <Card title="30-day rate by habit" subtitle={`${view.monthCheckins} check-ins this month`}>
-          <BarChart data={rates} x="habit" series={[{ key: "rate", label: "30-day rate" }]} height={220} format={(n) => `${n}%`} horizontal summaryLabel="Thirty-day completion rate per habit" />
+        <Card title="30-day rate by habit" subtitle={view.monthCheckins === 1 ? "1 check-in this month" : `${view.monthCheckins.toLocaleString()} check-ins this month`}>
+          <BarChart data={rates} x="habit" series={[{ key: "rate", label: "30-day rate" }]} height={220} format={(n) => `${n}%`} horizontal summaryLabel="Thirty-day completion rate per habit" empty={rates.length ? false : "Add a habit to see its 30-day rate"} />
         </Card>
       </div>
       <Card title="Streaks">

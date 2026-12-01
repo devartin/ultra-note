@@ -5,7 +5,7 @@
  */
 import { addDays, addMonths, differenceInCalendarDays, format as dfmt, isSameMonth, isToday, startOfDay, startOfMonth, startOfWeek } from 'date-fns';
 import { AnimatePresence, m } from 'motion/react';
-import { ChevronLeft, ChevronRight, Plus } from 'lucide-react';
+import { CalendarDays, ChevronLeft, ChevronRight, Plus } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, listen } from '@/backend';
 import type { CellValue, DateValue, Id, Property, RowDTO } from '@/backend/types';
@@ -13,6 +13,7 @@ import { cn } from '@/lib/cn';
 import { getWeekStart } from '@/lib/dates';
 import { notify } from '@/stores/toasts';
 import { Button } from '@/ui/Button';
+import { EmptyState } from '@/ui/EmptyState';
 import { IconButton } from '@/ui/IconButton';
 import { Popover, PopoverAnchor, PopoverContent } from '@/ui/Popover';
 import { useDbView } from '../context';
@@ -184,15 +185,17 @@ export function CalendarView() {
   if (!dateProp) {
     const dateProps = schema.properties.filter((p) => isDateLike(p));
     return (
-      <div className="edb-empty-view">
-        <span>Show rows on a calendar by one of their dates.</span>
-        <div className="flex gap-2 flex-wrap justify-center">
-          {dateProps.map((p) => (
+      <div className="edb-empty-rows">
+        <EmptyState
+          icon={CalendarDays}
+          title="Show rows on a calendar"
+          body={dateProps.length ? "Choose which date places each row." : "Add a date property first, then choose it here."}
+          actions={dateProps.map((p) => (
             <Button key={p.id} size="sm" variant="secondary" onClick={() => patchView({ calendar: { dateProp: p.id, showWeekends: true } })}>
               Use {p.name}
             </Button>
           ))}
-        </div>
+        />
       </div>
     );
   }

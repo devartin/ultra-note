@@ -31,9 +31,11 @@ function useRowInfo(rowId: Id | null): { databaseId: Id; title: string } | null 
   useEffect(() => {
     if (!rowId) return;
     let live = true;
+    let dbId: Id | null = null;
     const load = async () => {
       try {
         const r = await api.db.rowGet({ id: rowId });
+        dbId = r.databaseId;
         const schema = await api.db.getSchema({ id: r.databaseId });
         const cell = r.row.values[schema.database.primaryPropId];
         const title = cell?.t === "text" && Array.isArray(cell.v) ? cell.v.map((x) => x?.text ?? "").join("") : "";
@@ -43,10 +45,18 @@ function useRowInfo(rowId: Id | null): { databaseId: Id; title: string } | null 
       }
     };
     void load();
-    const off = listen("db:changed", () => void load());
+    // Only this row's database can rename the row (its title is the row's own value), and only a change that names
+    // the row or does not say which rows changed; a burst of events (a write and the fan-out after it) loads once.
+    let t: ReturnType<typeof setTimeout> | null = null;
+    const off = listen("db:changed", (e) => {
+      if (e.dependent || (dbId && e.databaseId !== dbId) || (e.rowIds && !e.rowIds.includes(rowId))) return;
+      if (t) clearTimeout(t);
+      t = setTimeout(() => void load(), 120);
+    });
     return () => {
       live = false;
       off();
+      if (t) clearTimeout(t);
     };
   }, [rowId]);
   return info && info.id === rowId ? info : null;

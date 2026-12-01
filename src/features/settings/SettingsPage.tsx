@@ -53,11 +53,13 @@ const FOOT = SECTIONS.filter((s) => s.foot);
 function flash(anchor: string): boolean {
   const el = document.querySelector<HTMLElement>(`.st-pane [data-setting="${CSS.escape(anchor)}"]`);
   if (!el) return false;
-  el.scrollIntoView({ block: "center", behavior: document.documentElement.getAttribute("data-motion") === "reduced" ? "auto" : "smooth" });
+  // A programmatic jump scrolls at once (brief §4: scrolling is instant), then the row holds its highlight for 900ms and
+  // fades it out over 240ms (settings.css .is-flash).
+  el.scrollIntoView({ block: "center", behavior: "auto" });
   el.classList.remove("is-flash");
   void el.offsetWidth;
   el.classList.add("is-flash");
-  window.setTimeout(() => el.classList.remove("is-flash"), 1600);
+  window.setTimeout(() => el.classList.remove("is-flash"), 1200);
   return true;
 }
 
@@ -89,6 +91,13 @@ export default function SettingsPage({ section }: SettingsPageProps) {
   const toastPress = useToastPress();
   // Only the main outlet's instance answers the route (a side peek of a settings link renders nothing).
   const mine = route.t === "settings";
+  // The dialog's first frame comes first (MOT-13): the section, the expensive part of the first open (its option
+  // lists, cold code), renders one frame later, while the dialog is already opening. One frame, once per opening.
+  const [painted, setPainted] = useState(false);
+  useEffect(() => {
+    const id = requestAnimationFrame(() => setPainted(true));
+    return () => cancelAnimationFrame(id);
+  }, []);
 
   useEffect(() => {
     if (!useSettings.getState().vault) void useSettings.getState().load().catch(() => undefined);
@@ -192,7 +201,7 @@ export default function SettingsPage({ section }: SettingsPageProps) {
           )}
         </nav>
         <div ref={pane} className="st-pane" data-region="settings">
-          <div className="st-body">{loaded ? <View key={active} /> : <SectionSkeleton />}</div>
+          <div className="st-body">{loaded && painted ? <View key={active} /> : <SectionSkeleton />}</div>
         </div>
       </div>
       <ReauthHost />

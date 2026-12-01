@@ -1460,7 +1460,36 @@ function ledgerView(ctx: MockCtx, set: FinSet, l: Ledger): import('../../types')
     goals: l.goals.map((g) => ({ id: g.id, name: g.name, kind: g.kind, target: centsToStr(g.target), date: g.date, saved: centsToStr(g.saved), accountId: g.accountId, priority: g.priority, icon: g.icon })),
     recent: top.slice(0, RECENT_TXNS).map((t) => txnView(l, t)),
     counts: { txns: top.length, toReview: hasReviewed ? top.filter((t) => t.reviewed === false).length : null, uncategorized: top.filter(needsCategory).length },
+    totals: ledgerTotals(l, today),
   };
+}
+
+/** Rust `ledger_totals` (cents, so exact; per-month factors as Rust `per_month`). */
+function ledgerTotals(l: Ledger, today: string): NonNullable<import('../../types').FinanceLedger['totals']> {
+  const perMonth = (rrule: string): number => {
+    const freq = /FREQ=([A-Z]+)/.exec(rrule)?.[1] ?? 'MONTHLY';
+    const n = Number(/INTERVAL=(\d+)/.exec(rrule)?.[1] ?? 1) || 1;
+    return (freq === 'DAILY' ? 30.44 : freq === 'WEEKLY' ? 4.345 : freq === 'YEARLY' ? 1 / 12 : 1) / n;
+  };
+  let out = 0;
+  let inc = 0;
+  let subs = 0;
+  for (const r of l.recurring) {
+    const monthly = Math.abs(r.amount) * perMonth(r.rrule);
+    if (r.kind === 'bill') out += monthly;
+    else if (r.kind === 'subscription') {
+      out += monthly;
+      subs += monthly * 12;
+    } else if (r.kind === 'income') inc += monthly;
+  }
+  let target = 0;
+  let saved = 0;
+  for (const g of l.goals) {
+    const have = g.accountId && l.accounts.some((a) => a.id === g.accountId) ? balanceAt(l, g.accountId, today) : g.saved;
+    target += g.target;
+    saved += Math.min(g.target, have);
+  }
+  return { monthlyOut: centsToStr(Math.round(out)), monthlyIn: centsToStr(Math.round(inc)), subscriptionsYear: centsToStr(Math.round(subs)), goalsTarget: centsToStr(target), goalsSaved: centsToStr(saved) };
 }
 
 function txnsQuery(ctx: MockCtx, l: Ledger, req: { filter?: string; accountId?: Id; search?: string; offset: number; limit: number }): import('../../types').FinanceTxnPage {
@@ -1990,6 +2019,26 @@ export const handlers: MockHandlers = {
       ...(() => {
         const left = leftToSpendOf(l, b, month, set.method);
         return left ? { leftToSpend: centsToStr(left.left), leftBudget: centsToStr(left.budget), leftSpent: centsToStr(left.spent), ...(set.method === 'pay_yourself_first' ? { savingsShare: 0.2 } : {}) } : {};
+      })(),
+      // Rust `budget_totals`: non-income categories, grouped in category order (cents, so exact).
+      ...(() => {
+        const groups = new Map<string, { assigned: number; activity: number; available: number }>();
+        const t = { assigned: 0, spent: 0, available: 0 };
+        for (const c of l.categories.filter((x) => !x.income)) {
+          const v = cm.get(c.id) ?? { assigned: 0, activity: 0, available: 0, rollover: 0 };
+          const g = groups.get(c.group) ?? { assigned: 0, activity: 0, available: 0 };
+          g.assigned += v.assigned;
+          g.activity += v.activity;
+          g.available += v.available;
+          groups.set(c.group, g);
+          t.assigned += v.assigned;
+          t.spent -= v.activity;
+          t.available += v.available;
+        }
+        return {
+          totals: { assigned: centsToStr(t.assigned), spent: centsToStr(t.spent), available: centsToStr(t.available) },
+          groups: [...groups].map(([group, g]) => ({ group, assigned: centsToStr(g.assigned), activity: centsToStr(g.activity), available: centsToStr(g.available) })),
+        };
       })(),
     };
   },

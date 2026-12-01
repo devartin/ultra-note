@@ -2,15 +2,16 @@
 
 .fh-page {
   width: 100%;
-  max-width: 1180px;
+  /* the wide column and the gutter every page shares (tokens.css page anatomy, VIS-04) */
+  max-width: calc(var(--page-wide) + 2 * var(--page-gutter));
   margin: 0 auto;
-  padding: 28px 40px 56px;
+  padding: 28px var(--page-gutter) 56px;
   display: flex;
   flex-direction: column;
   min-width: 0;
 }
 .fh-page-wide { max-width: 1320px; }
-@media (max-width: 900px) { .fh-page { padding: 20px 20px 48px; } }
+@media (max-width: 900px) { .fh-page { padding: 20px var(--page-gutter) 48px; } }
 
 .fh-head { display: flex; align-items: center; gap: 16px; margin-bottom: 20px; }
 .fh-title { margin: 0; font-size: calc(30rem / 14); line-height: calc(39 / 30); font-weight: 600; letter-spacing: -0.01em; color: var(--text-primary); }
@@ -140,7 +141,7 @@
 
 /* Hover lift rows (lists of cards) */
 .fh-row { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-radius: 6px; transition: background-color 120ms var(--ease-out); min-width: 0; }
-.fh-row:hover { background: var(--ghost-hover); transition-duration: 0ms; }
+.fh-row:hover { background: var(--ghost-hover); transition-duration: var(--dur-hover); }
 button.fh-row:active { background: var(--ghost-press); transition-duration: 0ms; }
 button.fh-row:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 :root[data-motion="reduced"] button.fh-row:active { transform: none; }
@@ -158,7 +159,7 @@ button.fh-row:focus-visible { outline: 2px solid var(--ring); outline-offset: 1p
   display: flex; align-items: center; gap: 12px; padding: 8px; border-radius: 6px; min-width: 0; text-align: left;
   transition: background-color 120ms var(--ease-out);
 }
-.fh-envelope:hover { background: var(--ghost-hover); transition-duration: 0ms; }
+.fh-envelope:hover { background: var(--ghost-hover); transition-duration: var(--dur-hover); }
 .fh-envelope:active { background: var(--ghost-press); }
 .fh-env-bar { display: block; height: 4px; margin-top: 6px; border-radius: 4px; background: var(--bg-surface-3); overflow: hidden; }
 .fh-env-bar > i { display: block; height: 100%; border-radius: inherit; background: var(--text-primary); transform-origin: left; }
@@ -420,7 +421,7 @@ button.fh-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2
 /* Share bars: the sorted list that replaces the donut (DESIGN v3 §6.3). */
 .fh-share { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .fh-share-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 12px; row-gap: 6px; width: 100%; padding: 7px 8px; margin: 0 -8px; border-radius: 6px; text-align: left; font-size: calc(13rem / 14); color: var(--text-secondary); box-sizing: content-box; transition: background-color 120ms var(--ease-out); }
-.fh-share-row:hover { background: var(--ghost-hover); color: var(--text-primary); transition-duration: 0ms; }
+.fh-share-row:hover { background: var(--ghost-hover); color: var(--text-primary); transition-duration: var(--dur-hover); }
 .fh-share-row:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 .fh-share-label { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
 .fh-share-val { color: var(--text-primary); font-variant-numeric: tabular-nums; text-align: right; }
@@ -471,7 +472,7 @@ button.fh-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2
 .fh-fan[data-reveal] .recharts-area { animation-delay: 300ms; }
 .fh-fan[data-reveal] .recharts-area + .recharts-area { animation-delay: 160ms; }
 .fh-fan[data-reveal] .recharts-line { animation: fh-fade 200ms var(--ease-out) both; }
-:root[data-motion="reduced"] .fh-fan[data-reveal] :is(.recharts-area, .recharts-line) { animation: fh-fade 140ms linear both; transform: none; }
+:root[data-motion="reduced"] .fh-fan[data-reveal] :is(.recharts-area, .recharts-line) { animation: none; transform: none; }
 
 /* Import: the done mark is a quiet gain disc. */
 .fh-done-badge {

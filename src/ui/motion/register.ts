@@ -88,7 +88,6 @@ export const REGISTER = {
   rowRemove: { cls: "C1", in: 0, out: 160, where: "shell.css .emp-sb-row[data-leaving]; stores/tree.ts trash(); Tasks rows after completion (fade + 4px)" },
   showSidebarButton: { cls: "C1", in: 160, out: 0, where: "shell.css .emp-sb-show (emp-sub-in)" },
   favoritesDropZone: { cls: "C1", in: 120, out: 0, where: "shell.css .emp-sb-favdrop (fades in while a row is dragged and there are no favourites)" },
-
   // Tasks (lifeapps lane, 1.0 MOT-06): completing a task ticks and strikes (in), then the row fades and lifts 4px (out).
   taskComplete: { cls: "C1", in: 160, out: 160, where: "lifeapps.css .lo-check tick + .lo-task-text::after strike (in); .lo-task[data-leaving] fade + 4px, rows below glide (out)" },
   // ── C2 small
@@ -105,7 +104,7 @@ export const REGISTER = {
   reorder: { cls: "C2", in: 220, out: 0, where: "spring.morph (FLIP)" },
   chartMorph: { cls: "C2", in: 200, out: 0, where: "charts: range change" },
   chartFirstDraw: { cls: "C2", in: 220, out: 0, where: "charts: first data load only" },
-  numberRoll: { cls: "C2", in: 200, out: 0, where: "RollingNumber, only after markUserEdit() from an edit handler" },
+  numberRoll: { cls: "C2", in: 200, out: 0, where: "RollingNumber, only after markUserEdit() from an edit handler (NumberField / MoneyField, Checkbox, database cell commits, GridController.commitEdit, Budget, Goals, Tasks, Habits); sheets/GridCanvas.ts cell roll (every changed digit together, ease-out, no stagger)" },
   confirmation: { cls: "C2", in: 180, out: 180, where: "motion/Celebrate.tsx celebrate(); settings/JobProgress.tsx done check" },
   shake: { cls: "C2", in: 240, out: 0, where: "presets.shake (wrong password: x only, no rotation), components.css .emp-shake" },
   blockFlash: { cls: "C2", in: 0, out: 240, where: "editor.css .emp-block.emp-flash, components.css .emp-flash (the highlight after a jump fades out)" },

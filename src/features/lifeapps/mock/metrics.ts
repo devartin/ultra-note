@@ -11,6 +11,7 @@ import { manifestById } from '../engine/manifests';
 import { streakStats, addDays } from '../engine/habitMath';
 import { readHabits } from './habits';
 import { cellBool, cellDate, cellNum, cellOpt, cellRel, cellText, DAY, isoDay, type InstanceRecord } from './env';
+import { dayOf } from '../cells';
 
 type MaybePromise<T> = T | Promise<T>;
 
@@ -61,22 +62,23 @@ function lifeOsMetrics(ctx: MockCtx, db: DbApi, inst: InstanceRecord): Raw {
   const status = (r: RowDTO) => cellOpt(r, t.role('task.status'));
   const open = t.rows.filter((r) => status(r) !== 'Done');
   const inbox = open.filter((r) => status(r) === 'Inbox').length;
+  // Timed dates count on their day in the Settings time zone, as in Rust.
   const overdue = open.filter((r) => {
-    const d = cellDate(r, t.role('task.due'))?.start;
-    return !!d && d.slice(0, 10) < today;
+    const d = dayOf(cellDate(r, t.role('task.due')));
+    return !!d && d < today;
   }).length;
-  const dueToday = open.filter((r) => cellDate(r, t.role('task.due'))?.start?.slice(0, 10) === today).length;
+  const dueToday = open.filter((r) => dayOf(cellDate(r, t.role('task.due'))) === today).length;
   let schedMin = 0;
   for (const r of open) {
     const s = cellDate(r, t.role('task.scheduled'));
-    if (!s?.start || s.start.slice(0, 10) !== today) continue;
+    if (!s?.start || dayOf(s) !== today) continue;
     const est = cellNum(r, t.role('task.estimate'));
     if (est) schedMin += est;
     else if (s.end) schedMin += Math.max(0, (Date.parse(s.end) - Date.parse(s.start)) / 60_000);
   }
   const done7 = t.rows.filter((r) => {
-    const d = cellDate(r, t.role('task.completed'))?.start;
-    return status(r) === 'Done' && !!d && d.slice(0, 10) >= addDays(today, -6);
+    const d = dayOf(cellDate(r, t.role('task.completed')));
+    return status(r) === 'Done' && !!d && d >= addDays(today, -6);
   }).length;
   const p = table(ctx, db, inst, 'projects');
   let noNext = 0;

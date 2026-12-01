@@ -43,6 +43,7 @@ import { QuickField } from "../QuickField";
 import { dayOf, keyOf, localDay, optIs, optionFor, read, write } from "../cells";
 import { useAppDatabases, type AppDb } from "../data";
 import { appVars, identity } from "../identity";
+import { fileInList, listCompletion, readFrom } from "../quickAdd";
 import { useTaskWindow, type TaskWindow } from "../taskWindow";
 import { setTaskStatus, useLifeOsLists, useLifeOsToday, useToday } from "../views";
 
@@ -229,7 +230,7 @@ function TaskList({ win, db, today, listNames, leaving, fresh, glide, reveal, on
 
 // ───────────────────────────────────────────────────────────────────────────── quick add
 
-function QuickAdd({ db, lists, autoFocus, inputRef, onAdded }: { db: AppDb | undefined; lists: LifeOsList[] | null; autoFocus?: boolean; inputRef: RefObject<HTMLInputElement | null>; onAdded: (list: ListKey, id: Id) => void }) {
+function QuickAdd({ db, lists, today, autoFocus, inputRef, onAdded }: { db: AppDb | undefined; lists: LifeOsList[] | null; today: string; autoFocus?: boolean; inputRef: RefObject<HTMLInputElement | null>; onAdded: (list: ListKey, id: Id) => void }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   // Tasks lands with focus here once the tasks database is ready.
@@ -237,17 +238,19 @@ function QuickAdd({ db, lists, autoFocus, inputRef, onAdded }: { db: AppDb | und
   useEffect(() => {
     if (autoFocus && ready) inputRef.current?.focus({ preventScroll: true });
   }, [autoFocus, ready, inputRef]);
-  const parsed = useMemo(() => (text.trim() ? parseNatural(text) : null), [text]);
-  // "#Plan the move" (or a one-word tag) puts the task in the list with that name.
-  const list = useMemo(() => {
-    if (!parsed?.tags.length || !lists?.length) return null;
-    const norm = (s: string) => s.toLowerCase().replace(/[\s_-]+/g, "");
-    for (const t of parsed.tags) {
-      const hit = lists.find((l) => norm(l.name) === norm(t));
-      if (hit) return { tag: t, list: hit };
-    }
-    return null;
-  }, [parsed, lists]);
+  // "#Plan the move" puts the task in the list with that name; the rest is read for its title, day and priority.
+  const named = useMemo(() => (lists?.length && text.includes("#") ? fileInList(text, lists) : null), [text, lists]);
+  // A "#name" still being typed that starts a list's name ("#plan th") files the task in that list too (the preview
+  // shows it); Tab writes the name out so more can be typed after it.
+  const completion = useMemo(() => (lists?.length && !named && text.includes("#") ? listCompletion(text, lists) : null), [text, lists, named]);
+  const list = named?.list ?? completion?.list ?? null;
+  const body = named ? named.rest : completion ? text.slice(0, completion.from) : text;
+  const parsed = useMemo(() => (body.trim() ? parseNatural(body, readFrom(body, today)) : null), [body, today]);
+  const complete = () => {
+    if (!completion) return false;
+    setText(`${text.slice(0, completion.from)}#${completion.list.name.trim()} `);
+    return true;
+  };
   const submit = async () => {
     if (!db || !parsed || !parsed.title.trim() || busy) return;
     setBusy(true);
@@ -266,7 +269,7 @@ function QuickAdd({ db, lists, autoFocus, inputRef, onAdded }: { db: AppDb | und
       const pid = pKey ? optionFor(prio, pKey) : null;
       if (prio && pid) values[prio.id] = write.select(pid);
       const project = db.p("task.project");
-      if (project && list) values[project.id] = write.rel([list.list.id]);
+      if (project && list) values[project.id] = write.rel([list.id]);
       // Source is a text column on desktop and a select in older browser-preview data.
       const src = db.p("task.source");
       if (src?.type === "text") values[src.id] = write.text("Quick add");
@@ -291,8 +294,13 @@ function QuickAdd({ db, lists, autoFocus, inputRef, onAdded }: { db: AppDb | und
   const meta: string[] = [];
   if (parsed?.start) meta.push(`${parsed.start.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}${parsed.hasTime ? ` ${formatTime(parsed.start)}` : ""}`);
   if (parsed?.priority) meta.push(parsed.priority === "high" ? "High priority" : parsed.priority === "med" ? "Medium priority" : "Low priority");
-  if (list) meta.push(list.list.name);
+  if (list) meta.push(list.name);
   if (parsed?.durationMinutes) meta.push(`${parsed.durationMinutes} min`);
+  const tab = completion ? (
+    <span className="lo-field-hint">
+      <Kbd keys="tab" size="xs" /> #{completion.list.name.trim()}
+    </span>
+  ) : null;
   const help: ReactNode = parsed?.title.trim() ? (
     <>
       <span className="lo-field-what">{parsed.title.trim()}</span>
@@ -302,13 +310,16 @@ function QuickAdd({ db, lists, autoFocus, inputRef, onAdded }: { db: AppDb | und
         </span>
       ))}
       <span className="lo-field-chip">{parsed.start ? "Next" : "Inbox"}</span>
+      {tab}
     </>
+  ) : tab ? (
+    tab
   ) : (
     <span className="lo-field-hint">
-      Press <Kbd keys="enter" size="xs" /> to add it to your Inbox. Add a day (“tomorrow 3pm”) to schedule it{lists?.length ? ", or #list to file it" : ""}.
+      Press <Kbd keys="enter" size="xs" /> to add it to your Inbox. Add a day (“tomorrow 3pm”) to schedule it{lists?.length ? `, or #${lists[0].name.trim() || "list"} to file it` : ""}.
     </span>
   );
-  return <QuickField id="lo-quickadd" inputRef={inputRef} value={text} onChange={setText} onSubmit={() => void submit()} busy={busy || !db} placeholder="Add a task, e.g. call the bank tomorrow 3pm" label="Add a task" help={help} ready={!!parsed?.title.trim()} />;
+  return <QuickField id="lo-quickadd" inputRef={inputRef} value={text} onChange={setText} onSubmit={() => void submit()} onTab={complete} busy={busy || !db} placeholder="Add a task, e.g. call the bank tomorrow 3pm" label="Add a task" help={help} ready={!!parsed?.title.trim()} />;
 }
 
 // ───────────────────────────────────────────────────────────────────────────── page
@@ -417,6 +428,8 @@ interface Completion {
   row: RowDTO;
   beforeId: Id | null;
   list: string | null;
+  /** Taken back (a second click or Undo): no "Task completed" toast any more. */
+  undone?: boolean;
 }
 
 /** A completion whose row is still on screen: its exit timers, its Undo toast and its write. */
@@ -425,6 +438,8 @@ interface Pending {
   timers: number[];
   toast: string | null;
   write: Promise<unknown>;
+  /** When its exit ends (performance.now() time); 0 under reduced motion (no exit). */
+  until: number;
 }
 
 const LIST_KEYS = LISTS.map((l) => l.key);
@@ -499,12 +514,26 @@ function TasksTab({
       return n;
     });
 
+  /** Completions being taken back: refreshes wait for both of their writes. */
+  const reopening = useRef(0);
+  /**
+   * Refreshes of the list and of the counts wait while any completed row is still playing its exit, or a completion
+   * is being taken back, so several quick ticks each keep their full tick, strike and exit.
+   */
+  const rehold = () => {
+    let until = reopening.current > 0 ? performance.now() + 5_000 : 0;
+    for (const p of pending.current.values()) until = Math.max(until, p.until);
+    holdUntil.current = until;
+  };
+  const exiting = () => [...pending.current.values()].some((p) => p.until > 0);
+
   /**
    * Takes a completion back (a second click on the struck row, or Undo): its exit stops, its toast goes, and the task
    * returns to the list it came from. A row still on screen un-ticks in place; one that already left fades back in.
    */
   const reopen = async (c: Completion) => {
     if (!db || !status) return;
+    c.undone = true;
     const id = c.row.id;
     const p = pending.current.get(id);
     pending.current.delete(id);
@@ -512,22 +541,27 @@ function TasksTab({
       p.timers.forEach((t) => window.clearTimeout(t));
       if (p.toast) notify.dismiss(p.toast);
       // Nothing refreshes until both writes are in (the completion alone would drop the row for a moment).
-      holdUntil.current = performance.now() + 5_000;
+      reopening.current += 1;
     }
+    rehold();
     unleave(id);
     onTick(c.row, false, db, c.list);
     if (win.indexOf(id) >= 0) win.patch(id, (r) => ({ ...r, values: { ...r.values, [status.id]: statusCell(status, c.beforeId) } }));
     else markFresh(id);
+    let failed = false;
     try {
       // The completion is written first, so the two writes land in order.
       if (p) await p.write.catch(() => undefined);
       await setTaskStatus(db, id, c.beforeId ?? optionFor(status, "next"), false, today);
     } catch (e) {
+      failed = true;
       notify.fromError(e, "Couldn’t update the task");
     } finally {
-      if (p) {
-        holdUntil.current = 0;
-        void win.refresh();
+      if (p) reopening.current -= 1;
+      rehold();
+      // After the writes (or a failed one: the list and the counts come back as they are saved).
+      if (p || failed) {
+        if (!exiting()) void win.refresh();
         onSettled();
       }
     }
@@ -551,20 +585,24 @@ function TasksTab({
     const write = setTaskStatus(db, row.id, nextId, !done, today);
     const completion: Completion = { row, beforeId, list };
     if (!done) {
-      const entry: Pending = { done: completion, timers: [], toast: null, write };
+      const entry: Pending = { done: completion, timers: [], toast: null, write, until: reduced ? 0 : performance.now() + TICK_MS + 20 + EXIT_MS };
       pending.current.set(row.id, entry);
       const forget = () => {
         if (pending.current.get(row.id) === entry) pending.current.delete(row.id);
       };
       if (!reduced) {
-        // Tick and strike (160 ms), then the row fades and lifts 4 px (160 ms); the list refreshes after that.
-        holdUntil.current = performance.now() + TICK_MS + 20 + EXIT_MS;
+        // Tick and strike (160 ms), then the row fades and lifts 4 px (160 ms) and leaves the list here, without a
+        // refetch (the rows below glide up); the list refreshes once the last exit on screen has played.
+        rehold();
         entry.timers.push(later(TICK_MS + 20, () => setLeaving((s) => new Set(s).add(row.id))));
         entry.timers.push(
           later(TICK_MS + 20 + EXIT_MS, () => {
             forget();
+            rehold();
             glideNow();
-            void win.refresh().then(() => unleave(row.id));
+            unleave(row.id);
+            win.drop(row.id);
+            if (!exiting()) void win.refresh();
           }),
         );
       } else {
@@ -575,12 +613,18 @@ function TasksTab({
     try {
       await write;
     } catch (e) {
+      // Nothing was saved: the row stops leaving, and the list and the counts come back as they are saved.
+      const p = pending.current.get(row.id);
+      if (p) p.timers.forEach((t) => window.clearTimeout(t));
       pending.current.delete(row.id);
+      rehold();
+      unleave(row.id);
       notify.fromError(e, "Couldn’t update the task");
       void win.refresh();
+      onSettled();
       return;
     }
-    if (!done) {
+    if (!done && !completion.undone) {
       const toast = notify.undo(repeats ? "Next one is scheduled" : "Task completed", () => reopen(completion), { description: repeats ? "This task repeats." : title });
       const p = pending.current.get(row.id);
       if (p) p.toast = toast;
@@ -603,6 +647,7 @@ function TasksTab({
       <QuickAdd
         db={db}
         lists={lists}
+        today={today}
         autoFocus
         inputRef={inputRef}
         onAdded={(l, id) => {

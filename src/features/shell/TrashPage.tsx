@@ -127,7 +127,7 @@ export default function TrashPage() {
   const count = items?.length ?? 0;
 
   return (
-    <div className="mx-auto w-full max-w-[720px] px-6 pb-24 pt-14">
+    <div className="mx-auto w-full max-w-[calc(var(--page-reading)+2*var(--page-gutter))] px-[var(--page-gutter)] pb-24 pt-12">
       <div className="flex items-start gap-4">
         <div className="flex-1">
           <h1 className="text-h1 text-primary">Trash</h1>

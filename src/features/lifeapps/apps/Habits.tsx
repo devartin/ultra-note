@@ -10,7 +10,7 @@
  * backends.
  */
 import { BarChart3, Grid3x3, ListChecks } from "lucide-react";
-import { lazy, Suspense, useEffect, useRef, useState, type PointerEvent } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type FocusEvent, type PointerEvent } from "react";
 import { api } from "@/backend";
 import type { CellValue, HabitLogStatus, HabitView, HabitsView, Id, LifeAppInstance } from "@/backend/types";
 import { navigate } from "@/app/router";
@@ -44,7 +44,6 @@ type Tab = "checkin" | "habits" | "stats";
 const HEAT_DAYS = 144;
 const TIMES = ["morning", "afternoon", "evening", "anytime"] as const;
 const TIME_LABEL: Record<(typeof TIMES)[number], string> = { morning: "Morning", afternoon: "Afternoon", evening: "Evening", anytime: "Anytime" };
-const TYPE_LABEL: Record<HabitView["type"], string> = { yes_no: "Yes or no", count: "Count", duration: "Duration", quantity: "Quantity", avoid: "Avoid" };
 /** Heat codes (habits_view) → tooltip word and fill level. */
 const HEAT: Record<number, { word: string; level?: number }> = { 0: { word: "Not scheduled" }, 1: { word: "Missed" }, 2: { word: "Skipped", level: 1 }, 3: { word: "Frozen", level: 1 }, 4: { word: "Partly done", level: 3 }, 5: { word: "Done", level: 4 } };
 
@@ -131,14 +130,29 @@ function Heatmap({ h, today }: { h: HabitView; today: string }) {
   );
 }
 
+/** Selects a focused field's text once it has settled (the field rewrites its text on focus), so typing replaces it. */
+const selectOnFocus = (e: FocusEvent<HTMLInputElement>) => {
+  const el = e.currentTarget;
+  window.requestAnimationFrame(() => {
+    if (document.activeElement === el) el.select();
+  });
+};
+
 function CheckRow({ h, onToggle, onValue }: { h: HabitView; onToggle: (h: HabitView) => void; onValue: (h: HabitView, v: number) => void }) {
   const done = isDone(h);
   const [valueOpen, setValueOpen] = useState(false);
-  const [val, setVal] = useState<number | null>(h.target);
+  // The field starts with today's amount (selected, so typing replaces it), or empty with the target as its
+  // placeholder: what you type is the amount, never appended to a pre-filled number. Save on an empty field logs
+  // the target.
+  const [val, setVal] = useState<number | null>(null);
+  const openValue = () => {
+    setVal(h.today?.value ?? null);
+    setValueOpen(true);
+  };
   const amount = wantsValue(h);
   const sub = done && h.today?.value ? `${h.today.value.toLocaleString()} ${h.unit}`.trim() : h.target && amount ? `${h.target.toLocaleString()} ${h.unit}`.trim() : h.cue;
   return (
-    <Popover open={valueOpen} onOpenChange={setValueOpen}>
+    <Popover open={valueOpen} onOpenChange={(o) => (o ? openValue() : setValueOpen(false))}>
       <PopoverAnchor asChild>
         <div
           className="hb-check"
@@ -146,7 +160,7 @@ function CheckRow({ h, onToggle, onValue }: { h: HabitView; onToggle: (h: HabitV
           onContextMenu={(e) => {
             if (!amount) return;
             e.preventDefault();
-            setValueOpen(true);
+            openValue();
           }}
         >
           <HabitCheck h={h} onToggle={onToggle} />
@@ -156,7 +170,7 @@ function CheckRow({ h, onToggle, onValue }: { h: HabitView; onToggle: (h: HabitV
           </span>
           {/* An amount is the point of a quantity habit; count and duration habits log one with a right-click. */}
           {h.type === "quantity" ? (
-            <Button size="xs" variant="ghost" onClick={() => setValueOpen(true)} aria-label={`Log an amount for ${h.name}`}>
+            <Button size="xs" variant="ghost" onClick={openValue} aria-label={`Log an amount for ${h.name}`}>
               Amount
             </Button>
           ) : null}
@@ -167,11 +181,12 @@ function CheckRow({ h, onToggle, onValue }: { h: HabitView; onToggle: (h: HabitV
           className="flex flex-col gap-3"
           onSubmit={(e) => {
             e.preventDefault();
-            if (val !== null) onValue(h, val);
+            const v = val ?? h.target;
+            if (v !== null) onValue(h, v);
             setValueOpen(false);
           }}
         >
-          <NumberField label="How much today?" value={val} onChange={setVal} suffix={h.unit || undefined} min={0} steppers autoFocus />
+          <NumberField label="How much today?" value={val} onChange={setVal} placeholder={h.target !== null ? h.target.toLocaleString() : undefined} suffix={h.unit || undefined} min={0} steppers autoFocus onFocus={selectOnFocus} />
           <div className="flex justify-end gap-2">
             <Button size="sm" variant="ghost" onClick={() => setValueOpen(false)}>
               Cancel
@@ -207,7 +222,7 @@ export default function Habits({ instance, tab: tabProp }: { instance: LifeAppIn
   const habitsDb = byRole("habit.name");
   const logDb = byRole("log.date");
   const today = useToday();
-  const { view, setView } = useHabitsView(instance.id, today, HEAT_DAYS);
+  const { view, setView, refresh } = useHabitsView(instance.id, today, HEAT_DAYS);
   const loading = !view;
   const habits = view?.habits ?? [];
   const due = habits.filter((h) => h.due);
@@ -226,6 +241,8 @@ export default function Habits({ instance, tab: tabProp }: { instance: LifeAppIn
     if (existing && !existing.rowId) return;
     saving.current.add(h.id);
     const statusProp = logDb.p("log.status");
+    // What today looked like before this click: a failed write puts it back (never a check with no row behind it).
+    const before = existing ?? null;
     markUserEdit();
     try {
       // A done check-in toggles off; a skipped / missed / frozen one is upgraded to done.
@@ -258,7 +275,11 @@ export default function Habits({ instance, tab: tabProp }: { instance: LifeAppIn
         setView((x) => patchHabit(x, h.id, (y) => (y.today && !y.today.rowId ? { ...y, today: { ...y.today, rowId: row.id } } : y)));
       }
     } catch (e) {
+      setView((x) => patchHabit(x, h.id, (y) => ({ ...y, today: before })));
+      if (before?.rowId) created.current.set(h.id, before.rowId);
+      else created.current.delete(h.id);
       notify.fromError(e, "Couldn’t save the check-in");
+      refresh();
     } finally {
       saving.current.delete(h.id);
     }
@@ -375,10 +396,12 @@ export default function Habits({ instance, tab: tabProp }: { instance: LifeAppIn
                           <b>{h.best}</b>
                           <span>best streak</span>
                         </div>
-                        <div className="hb-stat">
-                          <b>{h.target ? `${h.target.toLocaleString()} ${h.unit}`.trim() : TYPE_LABEL[h.type]}</b>
-                          <span>{h.cue || "target"}</span>
-                        </div>
+                        {h.target && wantsValue(h) ? (
+                          <div className="hb-stat">
+                            <b>{`${h.target.toLocaleString()} ${h.unit}`.trim()}</b>
+                            <span>target</span>
+                          </div>
+                        ) : null}
                       </div>
                     </div>
                   </div>

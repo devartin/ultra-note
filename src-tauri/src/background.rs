@@ -2,18 +2,34 @@
 //! network log (§9.18), daily snapshots and the snapshot on quit (§9.21), the scheduled Google Calendar sync
 //! (§17.1) and the automatic monthly net-worth snapshot (§15.5).
 
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;
 
-use crate::autolock::TICK;
 use crate::events::{self, ReminderDue};
 use crate::state::AppState;
 
-/// How often due reminders are checked.
-pub const REMINDER_EVERY: Duration = Duration::from_secs(10);
+/// The longest the ticker sleeps while a vault is unlocked (the reminder scheduler's own cap: it catches clock changes
+/// and reminders written by paths that do not wake the ticker).
+pub const MAX_SLEEP_UNLOCKED: Duration =
+    Duration::from_millis(emp_store::life::scheduler::MAX_SLEEP_MS as u64);
+/// The longest it sleeps while locked or before a vault exists (an unlock wakes it at once).
+pub const MAX_SLEEP_LOCKED: Duration = Duration::from_secs(15 * 60);
+/// How often `PRAGMA optimize` runs while the app stays open (it also runs after unlock and before close).
+pub const OPTIMIZE_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// Wakes the ticker before its deadline: an unlock, a focus change, a written reminder or auto-lock setting.
+static WAKE: LazyLock<tokio::sync::Notify> = LazyLock::new(tokio::sync::Notify::new);
+
+/// Makes the ticker recompute its next deadline now (3c perf P2-10: it sleeps until the next real deadline instead
+/// of waking every 2 s).
+pub fn wake() {
+    WAKE.notify_one();
+}
+
 /// How often the network log is persisted (when it changed).
 pub const NET_LOG_EVERY: Duration = Duration::from_secs(60);
 /// How often the daily-snapshot condition is checked.
@@ -22,8 +38,6 @@ pub const SNAPSHOT_CHECK_EVERY: Duration = Duration::from_secs(15 * 60);
 pub const SNAPSHOT_INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
 /// The snapshot on quit is taken only when the newest snapshot is at least this old (§9.21 "at most every 6 h").
 pub const QUIT_SNAPSHOT_MIN_AGE_MS: i64 = 6 * 60 * 60 * 1000;
-/// How often the Google Calendar schedule is checked (each account syncs every `intervalMin`).
-pub const GCAL_CHECK_EVERY: Duration = Duration::from_secs(30);
 /// How often the automatic net-worth snapshot condition is checked (it writes at most once per month).
 pub const NETWORTH_CHECK_EVERY: Duration = Duration::from_secs(60 * 60);
 /// Delay between an unlock and its follow-up work (net-worth snapshot, calendar sync), so unlocking stays fast.
@@ -43,25 +57,28 @@ pub fn quit_snapshot_due(newest_at: Option<i64>, now_ms: i64) -> bool {
     newest_at.is_none_or(|t| now_ms - t >= QUIT_SNAPSHOT_MIN_AGE_MS)
 }
 
-/// Starts the ticker on the async runtime.
+/// Starts the ticker on the async runtime. It sleeps until the next deadline (the auto-lock decision, the next
+/// reminder, the next calendar sync, the periodic checks below) or until [`wake`], so an idle app wakes at most once
+/// a minute while unlocked and every 15 minutes while locked, instead of every 2 s.
 pub fn start(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        let mut last_reminders = Instant::now();
         let mut last_net = Instant::now();
         let mut last_snapshot = Instant::now();
-        let mut last_gcal = Instant::now();
         let mut last_networth = Instant::now();
+        let mut last_optimize = Instant::now();
         let mut net_generation = 0u64;
+        let mut next = Instant::now() + MAX_SLEEP_UNLOCKED;
         loop {
-            tokio::time::sleep(TICK).await;
+            app.state::<AppState>().activity.plan_tick(next);
+            tokio::select! {
+                () = tokio::time::sleep_until(tokio::time::Instant::from_std(next)) => {}
+                () = WAKE.notified() => {}
+            }
             let handle = app.clone();
-            let do_reminders = last_reminders.elapsed() >= REMINDER_EVERY;
             let do_net = last_net.elapsed() >= NET_LOG_EVERY;
             let do_snapshot = last_snapshot.elapsed() >= SNAPSHOT_CHECK_EVERY;
             let do_networth = last_networth.elapsed() >= NETWORTH_CHECK_EVERY;
-            if do_reminders {
-                last_reminders = Instant::now();
-            }
+            let do_optimize = last_optimize.elapsed() >= OPTIMIZE_EVERY;
             if do_net {
                 last_net = Instant::now();
             }
@@ -71,17 +88,15 @@ pub fn start(app: AppHandle) {
             if do_networth {
                 last_networth = Instant::now();
             }
-            if last_gcal.elapsed() >= GCAL_CHECK_EVERY {
-                last_gcal = Instant::now();
-                crate::commands::google::scheduled_sync(&app, false);
+            if do_optimize {
+                last_optimize = Instant::now();
             }
+            crate::commands::google::scheduled_sync(&app, false);
             let generation = net_generation;
             let res = tauri::async_runtime::spawn_blocking(move || {
                 let state = handle.state::<AppState>();
                 state.check_auto_lock(true);
-                if do_reminders {
-                    fire_reminders(&handle, &state);
-                }
+                fire_reminders(&handle, &state);
                 let mut g = generation;
                 if do_net {
                     g = persist_net_log(&state, generation);
@@ -92,15 +107,64 @@ pub fn start(app: AppHandle) {
                 if do_networth {
                     networth_snapshots(&state);
                 }
-                g
+                if do_optimize && let Ok(store) = state.session_quiet() {
+                    let _ = store.optimize_db();
+                }
+                (g, next_deadline(&state))
             })
             .await;
+            let now = Instant::now();
+            let periodic = [
+                last_net + NET_LOG_EVERY,
+                last_snapshot + SNAPSHOT_CHECK_EVERY,
+                last_networth + NETWORTH_CHECK_EVERY,
+                last_optimize + OPTIMIZE_EVERY,
+            ];
             match res {
-                Ok(g) => net_generation = g,
-                Err(_) => crate::state::PANICKED.store(true, Ordering::SeqCst),
+                Ok((g, deadline)) => {
+                    net_generation = g;
+                    // The net log only needs a wake while it has unsaved entries.
+                    let net_pending = app.state::<AppState>().net.log().generation() != g;
+                    next = periodic
+                        .into_iter()
+                        .skip(usize::from(!net_pending))
+                        .chain(deadline)
+                        .min()
+                        .unwrap_or(now + MAX_SLEEP_LOCKED)
+                        .max(now + Duration::from_millis(50));
+                }
+                Err(_) => {
+                    crate::state::PANICKED.store(true, Ordering::SeqCst);
+                    next = now + Duration::from_secs(2);
+                }
             }
         }
     });
+}
+
+/// The next time something is due: the auto-lock decision (encrypted vaults), the next reminder, the next calendar
+/// sync, capped at [`MAX_SLEEP_UNLOCKED`] while unlocked and [`MAX_SLEEP_LOCKED`] otherwise.
+fn next_deadline(state: &AppState) -> Option<Instant> {
+    let now = Instant::now();
+    let Ok(store) = state.session_quiet() else {
+        return Some(now + MAX_SLEEP_LOCKED);
+    };
+    let mut next = now + MAX_SLEEP_UNLOCKED;
+    if store.is_encrypted().unwrap_or(false)
+        && let Some(t) = state.activity.next_deadline(&state.auto_lock(), now)
+    {
+        next = next.min(t);
+    }
+    let wall = store.now();
+    let in_ms =
+        |at: i64| now + Duration::from_millis(u64::try_from(at.saturating_sub(wall)).unwrap_or(0));
+    if let Ok(at) = emp_store::Scheduler::new(store.clone()).next_wake() {
+        next = next.min(in_ms(at));
+    }
+    if let Some(at) = crate::commands::google::next_sync_at(&store, state) {
+        next = next.min(in_ms(at));
+    }
+    Some(next)
 }
 
 fn fire_reminders(app: &AppHandle, state: &AppState) {
@@ -223,6 +287,7 @@ fn networth_snapshots(state: &AppState) {
 /// Follow-up work after an unlock, run shortly afterwards in the background: the first-unlock-of-the-month
 /// net-worth snapshot and a calendar sync nudge ("after waking from sleep", §17.1).
 pub fn on_unlock(app: &AppHandle) {
+    wake();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(AFTER_UNLOCK_DELAY).await;

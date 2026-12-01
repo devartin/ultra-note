@@ -3,12 +3,11 @@
  * their placeholder file in place. A `page` route dispatches by `PageMeta.kind` (doc → PageView, database →
  * DatabasePage, sheet → SheetPage, app/dashboard → AppPage); an `app` route dispatches by the instance's life app.
  *
- *   <RouteOutlet />                 — the main pane: current route + page transitions (§4.2 "Page navigate")
+ *   <RouteOutlet />                 — the main pane: current route, a 120ms content fade on change (brief §4)
  *   <RouteView route={…} />         — any route in isolation (side peek)
  *   preloadRoute(route)             — warm a chunk on hover / intent
  */
-import { AnimatePresence, m } from "motion/react";
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type LazyExoticComponent, type ReactNode, type RefObject } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode, type RefObject } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { FileQuestion, Trash2 } from "lucide-react";
 import { api, hasCode } from "@/backend";
@@ -31,15 +30,40 @@ import { watchRouteReady } from "./routeReady";
 type Loader<P> = () => Promise<{ default: ComponentType<P> }>;
 interface Entry<P> {
   load: Loader<P>;
-  C: LazyExoticComponent<ComponentType<P>>;
+  /**
+   * The route's component. Once its chunk has loaded (preloaded on idle or on hover) it renders the loaded component
+   * directly instead of through `lazy()`: a lazy component suspends on its first render even when its chunk is already
+   * there, which shows the fallback and then holds the reveal for React's ~300ms Suspense throttle (MOT-13: the first
+   * pointer-opened Settings took ~420ms to appear on desktop). The choice is made once per mount, so a component never
+   * switches type (and loses its state) when its chunk arrives.
+   */
+  C: ComponentType<P>;
+  /** The loaded component, once the chunk is in. */
+  ready: ComponentType<P> | null;
 }
-function entry<P>(load: Loader<P>): Entry<P> {
+function entry<P extends object>(load: Loader<P>): Entry<P> {
   let promise: Promise<{ default: ComponentType<P> }> | null = null;
-  const once: Loader<P> = () => (promise ??= load().catch((e) => {
-    promise = null; // allow a retry after a failed chunk download
-    throw e;
-  }));
-  return { load: once, C: lazy(once) };
+  const e: Entry<P> = {
+    load: () =>
+      (promise ??= load().then(
+        (m) => {
+          e.ready = m.default;
+          return m;
+        },
+        (err) => {
+          promise = null; // allow a retry after a failed chunk download
+          throw err;
+        },
+      )),
+    C: () => null,
+    ready: null,
+  };
+  const Lazy = lazy(() => e.load()) as unknown as ComponentType<P>;
+  e.C = function Route(props: P) {
+    const [Comp] = useState<ComponentType<P>>(() => e.ready ?? Lazy);
+    return <Comp {...props} />;
+  };
+  return e;
 }
 
 /* Shell chunk (§12): shell + editor. Shell.tsx itself is loaded by App.tsx through `shellEntry`. */
@@ -70,6 +94,9 @@ registerShellPreload(shellEntry.load);
 registerShellPreload(PageView.load);
 registerShellPreload(HomePage.load);
 registerShellPreload(CommandPaletteEntry.load);
+// Settings opens as a dialog over the page (brief §2.4); with its chunk warm, a pointer-opened Settings shows its first
+// frame without waiting for a download (MOT-13). Loaded with the rest of the shell, once Home is ready and idle.
+registerShellPreload(SettingsPage.load);
 
 /** Life apps with a dedicated hub (§16); everything else uses the generic AppPage. */
 const APP_HUBS: Record<string, Entry<{ instanceId: Id; tab?: string }>> = {
@@ -303,16 +330,6 @@ interface DirInfo {
   instant: boolean;
 }
 
-/**
- * Route changes are C0 (PROGRAMME-v3 K3 motion register): the new route is present at its first frame and the old
- * one leaves at once. The direction is still inferred and mirrored to `:root[data-nav-dir]` for CSS.
- */
-const routeVariants = {
-  initial: { opacity: 1, x: 0 },
-  enter: { opacity: 1, x: 0, transition: { duration: 0 } },
-  exit: { opacity: 0, transition: { duration: 0 } },
-};
-
 /** Infer the navigation direction from the nav store and a short local history of route keys. */
 function useNavDirection(key: string): DirInfo {
   const reduced = useReducedMotionPref();
@@ -336,8 +353,16 @@ function useNavDirection(key: string): DirInfo {
 }
 
 /**
- * The main pane: the current route, swapped instantly (C0). `:root[data-nav-dir]` mirrors the navigation direction
- * for CSS. Sub-target changes (block anchors, tabs) keep the same key and don't remount.
+ * The main pane: the current route. A route change is a 120ms fade-in of the content only (1.0 brief §4, register
+ * routeChange): the new route is mounted at once (no exit wait) and its host fades in through CSS (shell.css
+ * `.emp-route`); the sidebar and top bar never move. Instant under reduced motion (global clamp) and while a View
+ * Transition captures (`data-instant`).
+ *
+ * The host is a plain element, not a motion component with string variants: descendants of a variants parent each
+ * run motion's child-stagger bookkeeping when they mount (calcChildStagger → compareDocumentPosition per entering
+ * sibling), which is quadratic in a long list (P0-2: Tasks with 2,000 rows froze the WebView). `:root[data-nav-dir]`
+ * mirrors the navigation direction for CSS. Sub-target changes (block anchors, tabs) keep the same key and don't
+ * remount.
  */
 export function RouteOutlet({ onRouteChange }: { onRouteChange?: (route: AppRoute) => void }) {
   const current = useRoute();
@@ -356,21 +381,9 @@ export function RouteOutlet({ onRouteChange }: { onRouteChange?: (route: AppRout
   }, [dir]);
   return (
     <>
-      <AnimatePresence mode="wait" initial={false} custom={dir}>
-        <m.div
-          key={key}
-          ref={host}
-          className="emp-route"
-          data-route={route.t}
-          custom={dir}
-          variants={routeVariants}
-          initial="initial"
-          animate="enter"
-          exit="exit"
-        >
-          <RouteView route={route} readyHost={host} />
-        </m.div>
-      </AnimatePresence>
+      <div key={key} ref={host} className="emp-route" data-route={route.t} data-instant={dir.instant ? "" : undefined}>
+        <RouteView route={route} readyHost={host} />
+      </div>
       {current.t === "settings" ? <SettingsOverlay section={current.section} /> : null}
     </>
   );
@@ -378,6 +391,7 @@ export function RouteOutlet({ onRouteChange }: { onRouteChange?: (route: AppRout
 
 /** The Settings dialog, mounted by the main outlet while the route is `#/settings/<section>`. */
 function SettingsOverlay({ section }: { section: string }) {
+  // Preloaded (idle, hover), SettingsPage.C renders without suspending, so the dialog's first frame is not held back.
   return (
     <RouteErrorBoundary resetKey="settings">
       <Suspense fallback={null}>

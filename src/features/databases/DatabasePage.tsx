@@ -65,7 +65,7 @@ function TitleInput({ id, title }: { id: Id; title: string }) {
       className="edb-page-title"
       value={v}
       rows={1}
-      placeholder="Untitled database"
+      placeholder="Untitled"
       onChange={(e) => setV(e.target.value.replace(/\n/g, ''))}
       onBlur={save}
       onKeyDown={(e) => {

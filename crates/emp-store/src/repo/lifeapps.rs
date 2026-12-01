@@ -1862,6 +1862,7 @@ impl Store {
                         roles: d.info.roles.clone(),
                         rows: d.rows.clone(),
                         data_rev: *data_rev,
+                        tz: cx.tz,
                     },
                 );
             }
@@ -1925,25 +1926,37 @@ impl Store {
     ) -> Result<(BTreeMap<String, MetricValue>, Arc<MetricData>)> {
         let m = manifest_of(&inst.app_id)?;
         let (data, mut sig) = self.metric_data(s, inst, m)?;
-        // The provider's values are computed on every pass (they read data outside this instance's databases, e.g.
-        // Portfolio and market prices) and are part of the cache signature, so a cached pass never serves stale ones.
+        let weak = Arc::downgrade(s);
+        let cached = |sig: &str| {
+            METRIC_CACHE
+                .lock()
+                .iter()
+                .find(|e| {
+                    e.instance == inst.id && e.signature == sig && Weak::ptr_eq(&e.session, &weak)
+                })
+                .map(|e| e.values.clone())
+        };
+        // The provider's values read data outside this instance's databases (e.g. Portfolio and market prices). A
+        // provider that names what they read (`cache_key`) is asked only on a miss; one that does not is asked on
+        // every pass, and its values are part of the signature, so a cached pass never serves stale ones.
         let provider = PROVIDER.read().clone();
+        let key = provider.as_deref().and_then(|p| p.cache_key(self, &data));
+        if let Some(k) = &key {
+            sig.push_str(&format!("|pk:{k}"));
+            if let Some(values) = cached(&sig) {
+                return Ok((values, data));
+            }
+        }
         let overrides = provider
             .as_deref()
             .map(|p| p.overrides(self, &data))
             .unwrap_or_default();
-        if !overrides.is_empty() {
+        if key.is_none() {
             for (k, v) in &overrides {
                 sig.push_str(&format!("|ov:{k}={}", v.value));
             }
-        }
-        let weak = Arc::downgrade(s);
-        {
-            let cache = METRIC_CACHE.lock();
-            if let Some(e) = cache.iter().find(|e| {
-                e.instance == inst.id && e.signature == sig && Weak::ptr_eq(&e.session, &weak)
-            }) {
-                return Ok((e.values.clone(), data));
+            if let Some(values) = cached(&sig) {
+                return Ok((values, data));
             }
         }
         let values = metrics::compute_all(m, &data, &overrides);

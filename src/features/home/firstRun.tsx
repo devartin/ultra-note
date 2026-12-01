@@ -1,14 +1,17 @@
 /**
  * Home for a new workspace (1.0 brief §2.5–§2.6):
  *
- *   RecoveryReminder  an encrypted workspace whose recovery key was never recorded as saved
- *   StartHere         New document · New spreadsheet · New project · Add an app · Import. Hide it, or it retires by
- *                     itself once the workspace has a few pages of its own
- *   SetupProgress     the apps picked in first run, building in the background with real progress
- *   GettingStarted    a short checklist of things this workspace can do; each item ticks itself when done, and the
- *                     list can be hidden. Its state lives in the workspace (kv ui.home, ui.gettingStarted). It is the
- *                     same list as the Getting Started page (crates/emp-store/src/repo/tour.rs ITEMS): a to-do ticked
- *                     by hand on that page counts here too
+ *   RecoveryReminder     an encrypted workspace whose recovery key was never recorded as saved
+ *   GettingStartedBlock  one compact block after the day (VIS-08), "Getting started", with up to three parts:
+ *     Start here         New document · New spreadsheet · New project · Add an app · Import, on one line. It retires by
+ *                        itself once the workspace has a few pages of its own
+ *     SetupProgress      the apps picked in first run, building in the background with real progress; once they are
+ *                        all built, one line ("Your apps are ready") with a link to each
+ *     the checklist      a short list of things this workspace can do; each item ticks itself when done. Its state
+ *                        lives in the workspace (kv ui.home, ui.gettingStarted). It is the same list as the Getting
+ *                        Started page (crates/emp-store/src/repo/tour.rs ITEMS): a to-do ticked by hand on that page
+ *                        counts here too
+ *   "Hide" puts the whole block away.
  */
 import { AlertTriangle, Check, FilePlus2, FolderPlus, KeyRound, LayoutGrid, RefreshCw, Sheet, Upload, X, type LucideIcon } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
@@ -74,10 +77,17 @@ export function useFirstRun(): [FirstRunState | null, (patch: { startHere?: Firs
     if (!paletteOpen && !importOpen) load();
   }, [load, paletteOpen, importOpen]);
   useEffect(() => {
-    const offs = [listen("db:changed", () => load()), listen("page:changed", () => load())];
+    // A write and the events after it (relation fan-out, app upkeep) reload the checklist once (3c perf M3).
+    let t: ReturnType<typeof setTimeout> | null = null;
+    const soon = () => {
+      if (t) clearTimeout(t);
+      t = setTimeout(load, 300);
+    };
+    const offs = [listen("db:changed", (e) => !e.dependent && soon()), listen("page:changed", soon)];
     window.addEventListener("emp:captured", load);
     return () => {
       offs.forEach((off) => off());
+      if (t) clearTimeout(t);
       window.removeEventListener("emp:captured", load);
     };
   }, [load]);
@@ -123,15 +133,6 @@ export function useOwnPageCount(): number {
 }
 
 // ───────────────────────────────────────────────────────────────────────────── pieces
-
-function Head({ title, children }: { title: string; children?: ReactNode }) {
-  return (
-    <div className="hm-section-head">
-      <h2 className="hm-section-title">{title}</h2>
-      {children}
-    </div>
-  );
-}
 
 /** A section that enters with a short fade and leaves the same way (160 ms; instant under reduced motion). */
 function Fade({ id, children }: { id: string; children: ReactNode }) {
@@ -191,39 +192,41 @@ const START_ACTIONS: StartAction[] = [
   { key: "import", label: "Import", icon: Upload, run: () => useUi.getState().setImportOpen(true) },
 ];
 
-export function StartHere({ state, set }: { state: FirstRunState; set: ReturnType<typeof useFirstRun>[1] }) {
+/** Start here retires once the workspace has a few pages of its own; returns whether the shortcuts still show. */
+function useStartHere(state: FirstRunState, set: ReturnType<typeof useFirstRun>[1]): boolean {
   const own = useOwnPageCount();
   const retire = state.isNew && state.startHere === "show" && own >= START_HERE_RETIRE_AT;
   useEffect(() => {
     if (retire) set({ startHere: "retired" });
   }, [retire, set]);
-  const show = state.isNew && state.startHere === "show" && !retire;
+  return state.isNew && state.startHere === "show" && !retire;
+}
+
+/** The five shortcuts on one line: a quiet "Start here" and a small key each. */
+function StartRow() {
   return (
-    <AnimatePresence initial={false}>
-      {show ? (
-        <Fade id="start">
-          <section className="hm-section hm-start" aria-label="Start here">
-            <Head title="Start here">
-              <IconButton size="xs" label="Hide these shortcuts" icon={<X size={14} aria-hidden />} onClick={() => set({ startHere: "hidden" })} />
-            </Head>
-            <div className="hm-start-grid">
-              {START_ACTIONS.map((a) => (
-                <button key={a.key} type="button" data-home-item="" className="hm-start-tile" onClick={() => void a.run()}>
-                  <a.icon size={18} strokeWidth={1.5} aria-hidden />
-                  <span>{a.label}</span>
-                </button>
-              ))}
-            </div>
-          </section>
-        </Fade>
-      ) : null}
-    </AnimatePresence>
+    <div className="hm-start" role="group" aria-label="Start here">
+      <span className="hm-start-label">Start here</span>
+      {START_ACTIONS.map((a) => (
+        <button key={a.key} type="button" data-home-item="" className="hm-start-tile" onClick={() => void a.run()}>
+          <a.icon size={14} strokeWidth={1.75} aria-hidden />
+          <span>{a.label}</span>
+        </button>
+      ))}
+    </div>
   );
 }
 
 // ───────────────────────────────────────────────────────────────────────────── setup progress
 
-export function SetupProgress() {
+/** Whether the apps picked in first run are still on Home (building, failed, or built and not yet put away). */
+const useSetupShown = () => useSetup((s) => s.active && s.rows.length > 0);
+
+/**
+ * The apps picked in first run. While they build: a row each with real progress (and Open once built). Once every one
+ * is built: one line, "Your apps are ready", with a link to each app (VIS-08: no list of five Open rows).
+ */
+function SetupProgress() {
   const { rows, active, running, dismiss } = useSetup(useShallow((s) => ({ rows: s.rows, active: s.active, running: s.running, dismiss: s.dismiss })));
   const apps = useWorkspace((s) => s.lifeapps);
   const reduced = useReducedMotionPref();
@@ -231,14 +234,44 @@ export function SetupProgress() {
   const finished = rows.filter((r) => r.state === "done").length;
   const failed = rows.some((r) => r.state === "error");
   const allDone = finished === rows.length;
+  const inst = (appId: string, id?: string) => id ?? apps.find((a) => a.appId === appId && !a.detached)?.id;
+  if (allDone) {
+    return (
+      <div className="hm-setup hm-setup-done" aria-label="Your apps are ready">
+        <span className="hm-setup-mark" aria-hidden>
+          <Check size={14} strokeWidth={2} />
+        </span>
+        <p className="hm-setup-line">
+          <span className="hm-setup-title">Your apps are ready</span>
+          {rows.map((r, i) => {
+            const id = inst(r.appId, r.instanceId);
+            return (
+              <span key={r.appId}>
+                <span className="hm-dot">{i === 0 ? " · " : ", "}</span>
+                {id ? (
+                  <button type="button" data-home-item="" data-app-open={r.appId} className="hm-quiet-link is-underlined" onClick={() => navigate({ t: "app", instanceId: id })}>
+                    {appName(r.appId)}
+                  </button>
+                ) : (
+                  appName(r.appId)
+                )}
+              </span>
+            );
+          })}
+        </p>
+        <IconButton size="xs" label="Hide" icon={<X size={14} aria-hidden />} onClick={dismiss} />
+      </div>
+    );
+  }
   return (
-    <section className="hm-section hm-setup" aria-label="Setting up your apps" aria-busy={running || undefined}>
-      <Head title={allDone ? "Your apps are ready" : "Setting up your apps"}>
-        {allDone || (failed && !running) ? <IconButton size="xs" label="Hide" icon={<X size={14} aria-hidden />} onClick={dismiss} /> : <span className="hm-row-meta tabular">{finished} of {rows.length}</span>}
-      </Head>
+    <div className="hm-setup" aria-label="Setting up your apps" aria-busy={running || undefined}>
+      <div className="hm-setup-head">
+        <span className="hm-setup-title">Setting up your apps</span>
+        {failed && !running ? <IconButton size="xs" label="Hide" icon={<X size={14} aria-hidden />} onClick={dismiss} /> : <span className="hm-row-meta tabular">{finished} of {rows.length}</span>}
+      </div>
       <ul className="hm-list">
         {rows.map((r) => {
-          const inst = r.instanceId ?? apps.find((a) => a.appId === r.appId && !a.detached)?.id;
+          const id = inst(r.appId, r.instanceId);
           return (
             <li key={r.appId} className="hm-setup-row" data-state={r.state}>
               <span className="hm-setup-mark" aria-hidden>
@@ -250,8 +283,8 @@ export function SetupProgress() {
                   <m.i initial={false} animate={{ scaleX: r.state === "pending" ? 0 : r.progress }} transition={{ duration: reduced ? 0 : 0.2, ease: [0.2, 0, 0, 1] }} />
                 </span>
               ) : null}
-              {r.state === "done" && inst ? (
-                <button type="button" data-home-item="" className="hm-quiet-link" onClick={() => navigate({ t: "app", instanceId: inst })}>
+              {r.state === "done" && id ? (
+                <button type="button" data-home-item="" data-app-open={r.appId} className="hm-quiet-link" onClick={() => navigate({ t: "app", instanceId: id })}>
                   Open
                 </button>
               ) : null}
@@ -267,7 +300,7 @@ export function SetupProgress() {
           </Button>
         </div>
       ) : null}
-    </section>
+    </div>
   );
 }
 
@@ -294,8 +327,12 @@ function useChecklistItems(): CheckItem[] {
   }, [encrypted]);
 }
 
-export function GettingStarted({ state, set }: { state: FirstRunState; set: ReturnType<typeof useFirstRun>[1] }) {
+/** Getting started: one compact block after the day (VIS-08). Returns nothing once all of its parts are gone. */
+export function GettingStartedBlock({ state, set }: { state: FirstRunState; set: ReturnType<typeof useFirstRun>[1] }) {
   const items = useChecklistItems();
+  const start = useStartHere(state, set);
+  const setupShown = useSetupShown();
+  const dismissSetup = useSetup((s) => s.dismiss);
   const count = items.filter((i) => state.done[i.key]).length;
   const complete = count === items.length;
   // Finishing the list retires it (from the next visit); this visit shows the last tick.
@@ -303,35 +340,47 @@ export function GettingStarted({ state, set }: { state: FirstRunState; set: Retu
   useEffect(() => {
     if (complete && state.isNew && state.checklist === "show") set({ checklist: "done" });
   }, [complete, state.isNew, state.checklist, set]);
-  const show = state.isNew && (state.checklist === "show" || (state.checklist === "done" && !shownComplete));
+  const list = state.isNew && (state.checklist === "show" || (state.checklist === "done" && !shownComplete));
+  const show = start || setupShown || list;
+  const hide = () => {
+    set({ ...(state.startHere === "show" ? { startHere: "hidden" as const } : {}), ...(state.checklist === "show" ? { checklist: "hidden" as const } : {}) });
+    if (!useSetup.getState().running) dismissSetup();
+  };
   return (
     <AnimatePresence initial={false}>
       {show ? (
-        <Fade id="checklist">
+        <Fade id="getting-started">
           <section className="hm-section hm-checklist" aria-label="Getting started">
-            <Head title="Getting started">
-              <span className="hm-row-meta tabular" aria-label={`${count} of ${items.length} done`}>
-                {complete ? "All done" : `${count} of ${items.length}`}
-              </span>
-              <button type="button" className="hm-quiet-link" onClick={() => set({ checklist: "hidden" })}>
+            <div className="hm-section-head">
+              <h2 className="hm-section-title">Getting started</h2>
+              {list ? (
+                <span className="hm-row-meta tabular" aria-label={`${count} of ${items.length} done`}>
+                  {complete ? "All done" : `${count} of ${items.length}`}
+                </span>
+              ) : null}
+              <button type="button" className="hm-quiet-link" onClick={hide}>
                 Hide
               </button>
-            </Head>
-            <ul className="hm-list">
-              {items.map((i) => {
-                const done = !!state.done[i.key];
-                return (
-                  <li key={i.key} className={cn("hm-row hm-check", done && "is-done")}>
-                    <span className="hm-check-mark" data-done={done ? "" : undefined} aria-hidden>
-                      {done ? <Check size={12} strokeWidth={2.5} /> : null}
-                    </span>
-                    <button type="button" data-home-item="" className="hm-row-title hm-todo-title" onClick={i.run} aria-label={`${i.label}${done ? ", done" : ""}`}>
-                      {i.label}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+            </div>
+            {start ? <StartRow /> : null}
+            <SetupProgress />
+            {list ? (
+              <ul className="hm-list">
+                {items.map((i) => {
+                  const done = !!state.done[i.key];
+                  return (
+                    <li key={i.key} className={cn("hm-row hm-check", done && "is-done")}>
+                      <span className="hm-check-mark" data-done={done ? "" : undefined} aria-hidden>
+                        {done ? <Check size={11} strokeWidth={2.5} /> : null}
+                      </span>
+                      <button type="button" data-home-item="" className="hm-row-title hm-todo-title" onClick={i.run} aria-label={`${i.label}${done ? ", done" : ""}`}>
+                        {i.label}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : null}
           </section>
         </Fade>
       ) : null}

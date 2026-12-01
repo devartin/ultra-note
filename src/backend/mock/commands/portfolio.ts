@@ -444,6 +444,7 @@ function summary(ctx: MockCtx, l: PfLedger) {
     feesPerYear: m$(Math.round(fees)),
     cash: m$(cashTotal),
     contributed: m$(book.contributions.reduce((a, c) => a + c.amount, 0)),
+    totalCost: m$(rows.reduce((a, r) => a + Math.round(r.h.cost), 0)),
     holdings: rows
       .sort((a, b) => b.value - a.value)
       .map((r) => ({

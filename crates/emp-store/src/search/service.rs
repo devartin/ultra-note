@@ -1,9 +1,21 @@
 //! Store-level search and indexing: builds the search and backlink indexes after unlock, keeps them current on
 //! every save, and answers `search_query` / `search_status`.
+//!
+//! Between sessions the indexes are kept as a snapshot sealed like every other record (kv namespace
+//! `search.snapshot`, written at lock and close). Unlocking loads it and re-indexes only the pages and rows whose
+//! `updated_at` moved since (and every row of a database whose properties changed), instead of decoding every page
+//! again (3c perf P1-5: ~1.1 s of CPU at 5,000 pages, right while Home loads). A missing, damaged or foreign
+//! snapshot falls back to the full build. This departs from SPEC §0.1 ("never persisted"): the snapshot holds the
+//! same text as the pages it was made from and gets the same protection (encrypted vaults seal it).
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
+
+use std::collections::{HashMap, HashSet};
+
+use base64::Engine as _;
+use serde::{Deserialize, Serialize};
 
 use crate::doc::index::extract;
 use crate::model::{
@@ -68,7 +80,231 @@ fn apply(
     }
 }
 
+/// kv namespace of the index snapshot.
+const SNAPSHOT_NS: &str = "search.snapshot";
+/// Snapshot format version (a different one is ignored and rebuilt).
+const SNAPSHOT_VERSION: u32 = 1;
+/// Base64 characters per kv entry (kv values are at most 1 MiB).
+const SNAPSHOT_CHUNK: usize = 700_000;
+
+/// What the snapshot holds.
+#[derive(Serialize, Deserialize)]
+struct Snapshot {
+    search: SearchIndex,
+    links: LinkIndexAlias,
+    /// `schema_rev` of every database when saved: rows of a database whose properties changed are re-indexed (their
+    /// titles come from the primary property).
+    schemas: HashMap<String, i64>,
+}
+
+/// The snapshot's directory entry (`meta`): format, chunk count and a checksum of the joined chunks.
+#[derive(Serialize, Deserialize)]
+struct SnapshotMeta {
+    v: u32,
+    chunks: usize,
+    sum: String,
+}
+
+fn fnv_hex(bytes: &[u8]) -> String {
+    format!("{:016x}", crate::query::engine::fnv64(&[bytes]))
+}
+
 impl Store {
+    /// Saves the indexes as a sealed snapshot when they changed since they were loaded or last saved (called at
+    /// lock and close, while the session still holds the keys). Best effort: a failure only means the next unlock
+    /// builds the index from scratch.
+    pub(crate) fn search_save_snapshot(&self, session: &Arc<Session>) {
+        let generation = session.search.read().generation();
+        {
+            let st = session.index_state.lock();
+            if !st.ready || st.building || st.saved_generation == Some(generation) {
+                return;
+            }
+        }
+        let schemas = self.read(|c| {
+            let mut st = c.prepare_cached("SELECT id, schema_rev FROM databases")?;
+            let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<HashMap<_, _>>>()?)
+        });
+        let Ok(schemas) = schemas else { return };
+        let mut cbor = Vec::new();
+        {
+            let search = session.search.read();
+            let links = session.links.read();
+            // Serialised from borrowed indexes (no copy): the same layout as `Snapshot`.
+            #[derive(Serialize)]
+            struct SnapshotRef<'a> {
+                search: &'a SearchIndex,
+                links: &'a LinkIndexAlias,
+                schemas: &'a HashMap<String, i64>,
+            }
+            let r = SnapshotRef {
+                search: &search,
+                links: &links,
+                schemas: &schemas,
+            };
+            if ciborium::into_writer(&r, &mut cbor).is_err() {
+                return;
+            }
+        }
+        let Ok(packed) = zstd::encode_all(cbor.as_slice(), 3) else {
+            return;
+        };
+        drop(cbor);
+        let text = base64::engine::general_purpose::STANDARD.encode(&packed);
+        let chunks: Vec<&str> = text
+            .as_bytes()
+            .chunks(SNAPSHOT_CHUNK)
+            .filter_map(|c| std::str::from_utf8(c).ok())
+            .collect();
+        let meta = SnapshotMeta {
+            v: SNAPSHOT_VERSION,
+            chunks: chunks.len(),
+            sum: fnv_hex(text.as_bytes()),
+        };
+        for (i, c) in chunks.iter().enumerate() {
+            if crate::repo::kv::put_internal(self, session, SNAPSHOT_NS, &format!("c{i}"), c)
+                .is_err()
+            {
+                return;
+            }
+        }
+        if crate::repo::kv::put_internal(self, session, SNAPSHOT_NS, "meta", &meta).is_ok() {
+            session.index_state.lock().saved_generation = Some(generation);
+        }
+    }
+
+    /// Reads and checks the snapshot (`None`: none, another format, or damaged).
+    fn search_read_snapshot(&self, session: &Arc<Session>) -> Option<Snapshot> {
+        let meta: SnapshotMeta =
+            crate::repo::kv::get_internal(self, session, SNAPSHOT_NS, "meta").ok()??;
+        if meta.v != SNAPSHOT_VERSION {
+            return None;
+        }
+        let mut text = String::new();
+        for i in 0..meta.chunks {
+            let c: String =
+                crate::repo::kv::get_internal(self, session, SNAPSHOT_NS, &format!("c{i}"))
+                    .ok()??;
+            text.push_str(&c);
+        }
+        if fnv_hex(text.as_bytes()) != meta.sum {
+            return None;
+        }
+        let packed = base64::engine::general_purpose::STANDARD
+            .decode(text)
+            .ok()?;
+        let cbor = zstd::decode_all(packed.as_slice()).ok()?;
+        ciborium::from_reader(cbor.as_slice()).ok()
+    }
+
+    /// Installs the snapshot and brings it up to date with the vault: pages whose `updated_at` or trash state
+    /// moved are re-read, rows likewise (and every row of a database whose properties changed), documents that are
+    /// gone are dropped. Returns the number of documents, or `None` when there is no usable snapshot.
+    fn search_resume_snapshot(&self, session: &Arc<Session>) -> Result<Option<usize>> {
+        let Some(mut snap) = self.search_read_snapshot(session) else {
+            return Ok(None);
+        };
+        // What the vault holds now: pages (with trash state) and live rows.
+        let (pages, rows, schemas) = self.read(|c| {
+            let mut st = c.prepare_cached("SELECT id, updated_at, deleted_at FROM pages")?;
+            let pages = st
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        (r.get::<_, i64>(1)?, r.get::<_, Option<i64>>(2)?.is_some()),
+                    ))
+                })?
+                .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+            let mut st = c.prepare_cached(
+                "SELECT id, database_id, updated_at FROM db_rows WHERE deleted_at IS NULL",
+            )?;
+            let rows = st
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        (r.get::<_, String>(1)?, r.get::<_, i64>(2)?),
+                    ))
+                })?
+                .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+            let mut st = c.prepare_cached("SELECT id, schema_rev FROM databases")?;
+            let schemas = st
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+                .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+            Ok((pages, rows, schemas))
+        })?;
+        let reshaped: HashSet<&str> = schemas
+            .iter()
+            .filter(|(id, rev)| snap.schemas.get(*id) != Some(rev))
+            .map(|(id, _)| id.as_str())
+            .collect();
+        let mut stale_pages: Vec<String> = Vec::new();
+        let mut stale_rows: HashMap<String, Vec<String>> = HashMap::new();
+        let mut gone: Vec<String> = Vec::new();
+        let mut seen_rows: HashSet<&str> = HashSet::new();
+        for d in snap.search.docs() {
+            match d.kind {
+                SearchHitKind::Row => match rows.get(&d.id) {
+                    Some((db, at))
+                        if *at == d.updated_at
+                            && d.db_id.as_deref() == Some(db.as_str())
+                            && !reshaped.contains(db.as_str()) =>
+                    {
+                        seen_rows.insert(d.id.as_str());
+                    }
+                    Some((db, _)) => {
+                        seen_rows.insert(d.id.as_str());
+                        stale_rows.entry(db.clone()).or_default().push(d.id.clone());
+                    }
+                    None => gone.push(d.id.clone()),
+                },
+                SearchHitKind::Event => {}
+                _ => match pages.get(&d.id) {
+                    Some((at, trashed)) if *at == d.updated_at && *trashed == d.hidden => {}
+                    Some(_) => stale_pages.push(d.id.clone()),
+                    None => gone.push(d.id.clone()),
+                },
+            }
+        }
+        for id in pages.keys() {
+            if snap.search.get(id).is_none() {
+                stale_pages.push(id.clone());
+            }
+        }
+        for (id, (db, _)) in &rows {
+            if !seen_rows.contains(id.as_str()) {
+                stale_rows.entry(db.clone()).or_default().push(id.clone());
+            }
+        }
+        for id in &gone {
+            snap.search.remove(id);
+            snap.links.remove(id);
+        }
+        snap.search.forget_events_supplied();
+        let loaded_generation = snap.search.generation();
+        *session.search.write() = snap.search;
+        *session.links.write() = snap.links;
+        let dirty: Vec<String> = {
+            let mut st = session.index_state.lock();
+            st.ready = true;
+            st.resumed = true;
+            st.dirty.drain().collect()
+        };
+        for id in stale_pages.into_iter().chain(dirty) {
+            self.reindex_from_db(session, &id)?;
+        }
+        for (db, ids) in stale_rows {
+            for chunk in ids.chunks(1_000) {
+                self.db_index_rows_of(&db, chunk)?;
+            }
+        }
+        let fixed = session.search.read().generation() != loaded_generation;
+        if !fixed {
+            session.index_state.lock().saved_generation = Some(loaded_generation);
+        }
+        Ok(Some(session.search.read().len()))
+    }
+
     /// Updates the indexes for one page (or marks it dirty while the initial build runs).
     pub(crate) fn index_page(
         &self,
@@ -109,20 +345,31 @@ impl Store {
         Ok(())
     }
 
-    /// Builds both indexes from the database (after unlock and for `search_reindex`).
+    /// Builds both indexes after unlock: from the previous session's snapshot when there is a usable one, else from
+    /// the database.
     pub(crate) fn build_indexes(&self, session: &Arc<Session>) -> Result<usize> {
+        self.build_indexes_with(session, true)
+    }
+
+    /// Builds both indexes; `resume` allows starting from the snapshot (`search_reindex` rebuilds from scratch).
+    fn build_indexes_with(&self, session: &Arc<Session>, resume: bool) -> Result<usize> {
         {
             let mut st = session.index_state.lock();
             st.building = true;
             st.progress = 0.0;
         }
-        let result = self.build_indexes_inner(session);
+        let result = self.build_indexes_inner(session, resume);
         let mut st = session.index_state.lock();
         st.building = false;
         result
     }
 
-    fn build_indexes_inner(&self, session: &Arc<Session>) -> Result<usize> {
+    fn build_indexes_inner(&self, session: &Arc<Session>, resume: bool) -> Result<usize> {
+        // After unlock: resume from the previous session's snapshot when there is a usable one.
+        if resume && let Some(docs) = self.search_resume_snapshot(session)? {
+            self.emit(StoreEvent::SearchReady { docs });
+            return Ok(docs);
+        }
         let ids: Vec<String> = self.read(|c| {
             let mut st = c.prepare_cached("SELECT id FROM pages ORDER BY id")?;
             let rows = st.query_map([], |r| r.get(0))?;
@@ -203,6 +450,11 @@ impl Store {
         })
     }
 
+    /// Whether this session's search index was resumed from the previous session's snapshot (diagnostics, tests).
+    pub fn search_index_resumed(&self) -> Result<bool> {
+        Ok(self.session()?.index_state.lock().resumed)
+    }
+
     /// `search_status`.
     pub fn search_status(&self) -> Result<SearchStatus> {
         let s = self.session()?;
@@ -220,7 +472,7 @@ impl Store {
         let s = self.session()?;
         progress.progress(0, 1, "index");
         s.index_state.lock().ready = false;
-        let n = self.build_indexes(&s)?;
+        let n = self.build_indexes_with(&s, false)?;
         progress.progress(1, 1, "index");
         Ok(n)
     }

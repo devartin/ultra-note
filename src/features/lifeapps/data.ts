@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { api, listen } from "@/backend";
 import type { DbSchema, Id, Insight, LifeAppInstance, LifeAppManifest, LifeAppMetric, Property, RowDTO } from "@/backend/types";
+import { zonedDay } from "@/lib/dates";
 import { useTree } from "@/stores/tree";
 import { useWorkspace } from "@/stores/workspace";
 
@@ -275,15 +276,50 @@ export function useAppPages(rootPageId: Id | null | undefined) {
   }));
 }
 
+/** The first instant after `now` whose day (in the Settings time zone) differs from `today` ('YYYY-MM-DD'). */
+export function nextDayStart(today: string, now = Date.now()): number {
+  let lo = now;
+  let hi = now + 26 * 3_600_000;
+  if (zonedDay(hi) === today) return hi;
+  while (hi - lo > 1_000) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (zonedDay(mid) === today) lo = mid;
+    else hi = mid;
+  }
+  return hi;
+}
+
 /**
- * A clock that re-renders every `intervalMs` (Home's agenda "now" line needs the minute). Screens that need only the
- * day use `useToday()` (views.ts): one timeout to the next midnight, nothing in between.
+ * "Now" for a screen that shows the day and, loosely, the time of day (Home's agenda line). It never runs on an
+ * interval: one timeout moves it at the next midnight (the Settings time zone), and it catches up, when it is more
+ * than `intervalMs` old, as the window gets focus or becomes visible and on the next click or key press. A screen
+ * left alone does no work at all. Screens that need only the day use `useToday()` (views.ts).
  */
 export function useStableNow(intervalMs = 60_000): Date {
   const [now, setNow] = useState(() => new Date());
+  const today = zonedDay(now);
   useEffect(() => {
-    const h = setInterval(() => setNow(new Date()), intervalMs);
-    return () => clearInterval(h);
-  }, [intervalMs]);
-  return useMemo(() => now, [now]);
+    const at = now.getTime();
+    const bump = () => setNow(new Date());
+    const stale = () => {
+      if (Date.now() - at >= intervalMs || zonedDay() !== today) bump();
+    };
+    const shown = () => {
+      if (document.visibilityState === "visible") stale();
+    };
+    const t = window.setTimeout(bump, Math.max(1_000, nextDayStart(today, at) - Date.now() + 50));
+    const opts = { capture: true, passive: true } as const;
+    window.addEventListener("focus", stale);
+    document.addEventListener("visibilitychange", shown);
+    window.addEventListener("pointerdown", stale, opts);
+    window.addEventListener("keydown", stale, opts);
+    return () => {
+      window.clearTimeout(t);
+      window.removeEventListener("focus", stale);
+      document.removeEventListener("visibilitychange", shown);
+      window.removeEventListener("pointerdown", stale, opts);
+      window.removeEventListener("keydown", stale, opts);
+    };
+  }, [now, today, intervalMs]);
+  return now;
 }

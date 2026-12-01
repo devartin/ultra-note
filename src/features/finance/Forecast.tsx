@@ -85,7 +85,9 @@ export default function Forecast({ instanceId }: { instanceId: Id }) {
           subtitle="Scheduled bills and income, plus your typical everyday spending. The band covers 80% of 1,000 simulated paths."
           actions={<Segmented size="sm" value={horizon} onValueChange={setHorizon} options={[{ value: "30", label: "30d" }, { value: "60", label: "60d" }, { value: "90", label: "90d" }]} aria-label="Horizon" />}
         >
-          <div className="fh-fan" key={`${horizon}:${fc.data ? 1 : 0}`} data-reveal="">
+          {/* The fan reveals once, when the forecast first arrives; a horizon switch redraws in place (brief §4: no
+              replayed arrival choreography). */}
+          <div className="fh-fan" key={fc.data ? 1 : 0} data-reveal="">
           <FanChart data={data} height={300} xFormat={(v) => dayLabel(String(v))} target={fc.data?.threshold !== undefined && p10min !== null && p10min < fc.data.threshold * 4 + 1500 ? { value: fc.data.threshold, label: "Low-balance threshold" } : undefined} loading={fc.loading && !fc.data} summaryLabel={`Projected balance, ${checking?.name ?? "cash on hand"}`} />
           </div>
           <div className="flex items-center gap-5 mt-3 text-caption text-tertiary">

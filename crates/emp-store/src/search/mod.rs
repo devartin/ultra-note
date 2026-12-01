@@ -1,4 +1,5 @@
-//! In-memory search index (SPEC §0.1: built after unlock, never persisted).
+//! In-memory search index (SPEC §0.1: built after unlock; between sessions kept as a sealed snapshot, see
+//! `service.rs`).
 //!
 //! * [`tokenize`]: UAX #29 words, case and diacritic folding.
 //! * [`inverted`]: term → postings with prefix expansion.
@@ -32,7 +33,7 @@ pub const MAX_PREFIX_EXPANSIONS: usize = 64;
 pub const MAX_PATH_DEPTH: usize = 32;
 
 /// A document in the index.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SearchDoc {
     /// Page / row / asset id.
     pub id: String,
@@ -54,15 +55,15 @@ pub struct SearchDoc {
     pub hidden: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Entry {
     doc: SearchDoc,
     terms: Vec<String>,
     field_lens: Vec<u32>,
 }
 
-/// The index.
-#[derive(Debug, Default, Clone)]
+/// The index. Serializable for the sealed snapshot kept in the vault between sessions (3c perf P1-5).
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SearchIndex {
     entries: Vec<Option<Entry>>,
     by_id: HashMap<String, u32>,
@@ -74,6 +75,10 @@ pub struct SearchIndex {
     starts: HashMap<String, String>,
     /// Calendar events were added since this index was built (see [`SearchIndex::replace_events`]).
     events_indexed: bool,
+    /// Bumped by every change (the vault saves a snapshot at lock only when this moved since it was loaded or
+    /// saved).
+    #[serde(skip)]
+    generation: u64,
 }
 
 /// A calendar event for the index: the document (kind [`SearchHitKind::Event`]) and when it starts.
@@ -209,8 +214,25 @@ impl SearchIndex {
         self.entries.get(n as usize)?.as_ref().map(|e| &e.doc)
     }
 
+    /// Changes since the index was created (see `generation`).
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Every document (pages, rows, events), for checking a loaded snapshot against the vault.
+    pub fn docs(&self) -> impl Iterator<Item = &SearchDoc> {
+        self.entries.iter().flatten().map(|e| &e.doc)
+    }
+
+    /// Marks calendar events as not supplied yet (a snapshot from an earlier session: the app sends them again).
+    pub fn forget_events_supplied(&mut self) {
+        self.events_indexed = false;
+    }
+
     /// Adds or replaces a document.
     pub fn upsert(&mut self, doc: SearchDoc) {
+        self.generation += 1;
         self.remove(&doc.id);
         let n = match self.free.pop() {
             Some(n) => n,
@@ -261,6 +283,7 @@ impl SearchIndex {
         let Some(n) = self.by_id.remove(id) else {
             return;
         };
+        self.generation += 1;
         self.starts.remove(id);
         if let Some(e) = self.entries.get_mut(n as usize).and_then(Option::take) {
             self.inv.remove_doc(n, &e.terms);
@@ -283,6 +306,7 @@ impl SearchIndex {
         let Some(doc) = self.get(id).cloned() else {
             return;
         };
+        self.generation += 1;
         if doc.title != title {
             self.upsert(SearchDoc {
                 title: title.to_owned(),
@@ -307,6 +331,7 @@ impl SearchIndex {
 
     /// Hides / shows a document (trash / restore).
     pub fn set_hidden(&mut self, id: &str, hidden: bool) {
+        self.generation += 1;
         if let Some(Some(e)) = self
             .by_id
             .get(id)

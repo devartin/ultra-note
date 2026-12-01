@@ -80,11 +80,30 @@ export function useMarketAvailability(symbols: SymbolKey[], offlineMode: boolean
       live = false;
     };
   }, [key, offlineMode, tick]);
+  // No polling while offline mode is on (turning it off re-probes: `offlineMode` is a dependency above). When no
+  // provider answered, retry once a minute only while the window is visible, and at once when the network comes
+  // back or the window is shown again (3c perf M4).
   useEffect(() => {
-    if (status !== "offline" && status !== "unavailable") return;
-    const h = setInterval(() => setTick((n) => n + 1), 60_000);
-    return () => clearInterval(h);
-  }, [status]);
+    if (status !== "unavailable" || offlineMode) return;
+    const bump = () => setTick((n) => n + 1);
+    let h: ReturnType<typeof setInterval> | null = null;
+    const arm = () => {
+      if (h) clearInterval(h);
+      h = document.visibilityState === "hidden" ? null : setInterval(bump, 60_000);
+    };
+    const onVisible = () => {
+      if (document.visibilityState !== "hidden") bump();
+      arm();
+    };
+    arm();
+    window.addEventListener("online", bump);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      if (h) clearInterval(h);
+      window.removeEventListener("online", bump);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [status, offlineMode]);
   return { status, retry: () => setTick((n) => n + 1) };
 }
 

@@ -8,11 +8,17 @@
 //   - Completing a task: the tick and strike show first (the row stays ~340 ms), then the row leaves; "Task
 //     completed · Undo" brings it back to the Inbox (the row fades in) and Rust agrees (status inbox). Clicking the
 //     struck row again ("oops") keeps it in its list, takes the toast away and leaves Rust's status as it was.
+//   - "#Plan the move" files a task in a list whose name has spaces (title "Pack books"); "#plan th" offers the
+//     name and Tab completes it. Three tasks ticked 120 ms apart each keep their tick, strike and ~340 ms exit.
+//   - With the Settings time zone on another day than the computer's (Pacific/Kiritimati or Pacific/Pago_Pago),
+//     "… today" is due today there.
 //   - Reduced motion, set in Settings › Appearance: the row goes at once and an added row does not fade in.
 //   - Review: the 7-day "done by area" figures (each with its number) and today's daily note come from lifeos_today.
 //   - Habits: checking in updates "1 of N done today", habits_view's today and streak, and the habit row's streak
 //     column (upkeep) agrees with the screen; a double click never errors; the Habits tab starts each card with the
-//     round check, has no per-day tooltip roots, shows one tooltip on hover and opens quickly.
+//     round check, has no per-day tooltip roots, shows one tooltip on hover and opens quickly. Right-click logs an
+//     amount: the field starts empty (target as placeholder), "3000" saves 3,000. No "Yes or no / target" on the
+//     cards; Stats has no Money copy and counts "1 check-in".
 //   - 2,000 tasks: the Tasks app is route-ready in < 1 s, renders a virtualised list (a screenful of rows in the DOM)
 //     and scrolling to the end never blocks the main thread > 100 ms; lifeos_today answers in < 20 ms warm. With a
 //     10,000-row habit log, habits_view answers in < 20 ms warm and its payload is the size it had with one old row.
@@ -197,6 +203,39 @@ export default async function run({ shots }) {
       return l && l.total === 1 ? l : null;
     }, 5000, 'lifeos_lists: Garden has 1 task');
     check(lists.done === 0, `Garden done ${lists.done}`);
+
+    // A list whose name has spaces: "#Plan the move" files the task in it (title "Pack books"), and a "#" being
+    // typed offers the list name, Tab completing it.
+    await u.route(`#/app/${lo}/lists`);
+    await waitFor(() => s.exec(`return !!document.querySelector('input[aria-label="New list"]')`), 8000, 'the New list field');
+    await typeInto(s, 'input[aria-label="New list"]', 'Plan the move');
+    await waitFor(() => u.has('Plan the move'), 5000, 'the "Plan the move" card');
+    await u.route(`#/app/${lo}`);
+    await waitFor(() => s.exec(`return !!document.querySelector('input[aria-label="Add a task"]')`), 8000, 'the quick add field');
+    await s.exec(`[...document.querySelectorAll('.emp-seg button, .emp-seg [role=radio]')].find(e=>e.textContent.trim()==='Inbox')?.click()`);
+    const multi = await s.find('input[aria-label="Add a task"]');
+    await s.click(multi);
+    await s.type(multi, 'Pack books #Plan the move');
+    const multiHelp = await waitFor(() => s.exec(`const t=document.getElementById('lo-quickadd-help')?.textContent||'';return /Pack books/.test(t)&&/Plan the move/.test(t)?t:null`), 5000, 'the "Plan the move" chip under the field').catch(async () => s.exec(`return 'MISSING: '+(document.getElementById('lo-quickadd-help')?.textContent||'')`));
+    check(!/MISSING/.test(multiHelp) && !/the move ·/.test(multiHelp), `"#Plan the move" should preview "Pack books · Plan the move": ${multiHelp}`);
+    await s.keys(KEY.enter);
+    await waitFor(async () => (await rowTitles(s)).includes('Pack books'), 5000, '"Pack books" in the Inbox');
+    check(!(await rowTitles(s)).some((t) => /the move/.test(t)), `the title kept part of the list name: ${JSON.stringify(await rowTitles(s))}`);
+    await waitFor(async () => {
+      const l = (await call(s, 'lifeos_lists', { instanceId: lo })).find((x) => x.name === 'Plan the move');
+      return l && l.total === 1 ? l : null;
+    }, 5000, 'lifeos_lists: "Plan the move" has 1 task');
+    await s.click(multi);
+    await s.type(multi, 'Book van #plan th');
+    const offer = await waitFor(() => s.exec(`const t=document.getElementById('lo-quickadd-help')?.textContent||'';return /#Plan the move/.test(t)?t:null`), 5000, 'the "#Plan the move" completion').catch(() => null);
+    check(!!offer, 'typing "#plan th" does not offer "#Plan the move"');
+    await s.keys(KEY.tab);
+    const completed = await s.exec(`return document.querySelector('input[aria-label="Add a task"]').value`);
+    check(completed === 'Book van #Plan the move ', `Tab should complete the list name: "${completed}"`);
+    check(await s.exec(`return document.activeElement?.getAttribute('aria-label')==='Add a task'`), 'Tab moved focus out of the quick add instead of completing');
+    await s.keys(KEY.enter);
+    await waitFor(async () => (await rowTitles(s)).includes('Book van'), 5000, '"Book van" in the Inbox');
+    await waitFor(async () => (await call(s, 'lifeos_lists', { instanceId: lo })).find((x) => x.name === 'Plan the move')?.total === 2, 5000, 'lifeos_lists: "Plan the move" has 2 tasks');
     await u.shot('tasks-added');
 
     // ── Completing a task: tick + strike first, the row leaves after ~340 ms, Undo brings it back.
@@ -245,6 +284,68 @@ export default async function run({ shots }) {
     check(oopsAfter.inbox === oopsBase.inbox && oopsAfter.open === oopsBase.open && oopsAfter.byStatus.done === oopsBase.byStatus.done, `Rust should see the task back in the Inbox: ${JSON.stringify(oopsBase.byStatus)} → ${JSON.stringify(oopsAfter.byStatus)}`);
     check((await rowInfo(s, 'Accidental tick')) !== null, 'the re-clicked task left the Inbox');
 
+    // Several quick ticks (120 ms apart): each row keeps its tick, strike and exit (~340 ms), none is cut short by
+    // another's refresh; Rust ends with all three done.
+    const rapidNames = ['Rapid one', 'Rapid two', 'Rapid three'];
+    for (const n of rapidNames) await quickAdd(s, n, n);
+    const rapidBase = await waitFor(async () => {
+      const v = await call(s, 'lifeos_today', { instanceId: lo, today: day });
+      return v.open === oopsAfter.open + 3 ? v : null;
+    }, 5000, 'lifeos_today with the three rapid tasks');
+    await sleep(600);
+    const rapid = await s.execAsync(
+      `const [names,done]=arguments;const find=n=>[...document.querySelectorAll('.lo-task')].find(r=>r.querySelector('.lo-task-text')?.textContent===n);const t0=performance.now();const seen={};
+       names.forEach((n,i)=>setTimeout(()=>{const r=find(n);if(r){r.querySelector('.lo-check').click();(seen[n]||(seen[n]={})).click=Math.round(performance.now()-t0)}},i*120));
+       const poll=()=>{const t=Math.round(performance.now()-t0);for(const n of names){const r=find(n);const x=seen[n]||(seen[n]={});if(r&&r.hasAttribute('data-done')&&x.done==null)x.done=t;if(r&&r.hasAttribute('data-leaving')&&x.leaving==null)x.leaving=t;if(!r&&x.gone==null&&x.done!=null)x.gone=t}
+         if(t>2500)return done(seen);setTimeout(poll,5)};poll()`,
+      [rapidNames],
+    );
+    for (const n of rapidNames) {
+      const x = rapid[n] ?? {};
+      check(x.done != null && x.leaving != null && x.gone != null && x.leaving - x.click >= 120 && x.gone - x.click >= 300, `"${n}" should tick, strike and leave (~340 ms) even when ticked right after another: ${JSON.stringify(x)}`);
+    }
+    console.log(`  rapid ticks: ${JSON.stringify(rapid)}`);
+    const rapidAfter = await waitFor(async () => {
+      const v = await call(s, 'lifeos_today', { instanceId: lo, today: day });
+      return v.open === rapidBase.open - 3 ? v : null;
+    }, 5000, 'lifeos_today open − 3 after the rapid ticks');
+    await waitFor(async () => (await subtitle(s)).includes(`${rapidAfter.open} open`), 5000, `header "${rapidAfter.open} open" after the rapid ticks`);
+    check(!(await rowTitles(s)).some((t) => rapidNames.includes(t)), `a rapidly ticked task is still listed: ${JSON.stringify(await rowTitles(s))}`);
+
+    // "today" in quick add is today in the Settings time zone, not this computer's: with a zone on another day
+    // (Pacific/Kiritimati or Pacific/Pago_Pago), "Water the plants today" is due today there (row "Today", Rust's due
+    // today + 1).
+    // Whichever of a zone 22 hours ahead and one 3 hours behind has another day than the computer right now.
+    const zoneDay = (z) => s.exec(`return new Intl.DateTimeFormat('en-CA',{timeZone:arguments[0],year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date())`, [z]);
+    let zoneAhead = 'Pacific/Kiritimati';
+    if ((await zoneDay(zoneAhead)) === day) zoneAhead = 'Pacific/Pago_Pago';
+    // The zone is set over IPC, then the page reloads to read Settings again (as after a restart).
+    const reloadTasks = async () => {
+      await s.exec(`setTimeout(()=>location.reload(),0)`);
+      await sleep(1500);
+      await waitBoot(s, u);
+      await u.route(`#/app/${lo}`);
+      await waitFor(() => s.exec(`return !!document.querySelector('input[aria-label="Add a task"]')`), 15000, 'the quick add field');
+    };
+    await call(s, 'settings_set_vault', { patch: { timezone: zoneAhead } });
+    const zday = await zoneDay(zoneAhead);
+    await reloadTasks();
+    if (zday === day) console.log(`  zone check skipped: ${zoneAhead} has the same day as ${zone} right now`);
+    else {
+      const zBase = await call(s, 'lifeos_today', { instanceId: lo, today: zday });
+      await typeInto(s, 'input[aria-label="Add a task"]', 'Water the plants today');
+      await waitFor(async () => (await rowTitles(s)).includes('Water the plants'), 5000, '"Water the plants" in Next');
+      const water = await rowInfo(s, 'Water the plants');
+      check(/Today/.test(water?.text ?? ''), `"today" with the Settings zone ahead should read "Today": ${water?.text}`);
+      const zAfter = await waitFor(async () => {
+        const v = await call(s, 'lifeos_today', { instanceId: lo, today: zday });
+        return v.open === zBase.open + 1 ? v : null;
+      }, 5000, 'lifeos_today after "Water the plants today"');
+      check(zAfter.dueToday === zBase.dueToday + 1, `"today" should be due today in the Settings zone: ${zBase.dueToday} → ${zAfter.dueToday}`);
+    }
+    await call(s, 'settings_set_vault', { patch: { timezone: zone } });
+    await reloadTasks();
+
     // Reduced motion (Settings › Appearance › Reduce motion: On): the completed row goes at once (no exit travel).
     await setMotion(s, u, 'On');
     await u.route(`#/app/${lo}`);
@@ -274,8 +375,26 @@ export default async function run({ shots }) {
     check(!!note, 'lifeos_today has no daily note after Log review');
 
     // ── Habits: a check-in moves "done today", the streak and the habit's streak column.
+    // A quantity habit with a target (for the amount check): "Pedometer steps", 8,000 steps a day, from today.
+    {
+      const hv = await call(s, 'habits_view', { instanceId: hb, today: day, heatDays: 0 });
+      const H = await call(s, 'db_get_schema', { id: hv.habitsDatabaseId });
+      const P = (role) => H.properties.find((p) => p.role === role) || H.properties.find((p) => p.id === (H.database.roles || {})[role]);
+      const opt = (p, key) => (p?.config?.options || []).find((o) => o.id === key || o.name.toLowerCase().replace(/[\s-]+/g, '_') === key)?.id;
+      const v = { [P('habit.name').id]: { t: 'text', v: [{ text: 'Pedometer steps' }] } };
+      for (const [role, key] of [['habit.type', 'quantity'], ['habit.schedule', 'daily'], ['habit.time', 'anytime']]) {
+        const p = P(role);
+        if (p && opt(p, key)) v[p.id] = { t: p.type, v: opt(p, key) };
+      }
+      if (P('habit.target')) v[P('habit.target').id] = { t: 'number', v: 8000 };
+      if (P('habit.unit')) v[P('habit.unit').id] = { t: 'text', v: [{ text: 'steps' }] };
+      if (P('habit.active')) v[P('habit.active').id] = { t: 'check', v: true };
+      if (P('habit.started')) v[P('habit.started').id] = { t: 'date', v: { start: day, time: false } };
+      await call(s, 'db_row_create', { databaseId: hv.habitsDatabaseId, values: v });
+      await waitFor(async () => (await call(s, 'habits_view', { instanceId: hb, today: day, heatDays: 0 })).habits.some((h) => h.name === 'Pedometer steps' && h.type === 'quantity' && h.target === 8000), 5000, 'the "Pedometer steps" habit');
+    }
     const h0 = await call(s, 'habits_view', { instanceId: hb, today: day, heatDays: 144 });
-    const target = h0.habits.find((h) => h.due && !h.today);
+    const target = h0.habits.find((h) => h.due && !h.today && h.type === 'yes_no') ?? h0.habits.find((h) => h.due && !h.today && h.type !== 'quantity');
     if (!target) problems.push('habits_view: no habit due today to check in');
     else {
       await openRoute(s, `#/app/${hb}`);
@@ -315,6 +434,30 @@ export default async function run({ shots }) {
       check(shownDone === (dbl?.today?.status === 'done'), `after a double click the screen (${shownDone ? 'done' : 'not done'}) and Rust (${JSON.stringify(dbl?.today)}) disagree`);
       check(!dbl?.today || !!dbl.today.rowId, `a check-in without a row id: ${JSON.stringify(dbl?.today)}`);
 
+      // Logging an amount (right-click): the field starts empty with the target as its placeholder, so what you
+      // type is the amount ("3000" saves 3,000, never appended to the target); Enter saves it.
+      const amountHabit = h0.habits.find((h) => h.name === 'Pedometer steps' && h.due && !h.today);
+      if (!amountHabit) problems.push('habits_view: "Pedometer steps" is not due today');
+      else {
+        await s.exec(`const r=[...document.querySelectorAll('.hb-check')].find(r=>r.textContent.includes(arguments[0]));r.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:400,clientY:320}))`, [amountHabit.name]);
+        const field = await waitFor(() => s.exec(`const a=document.activeElement;return a&&a.tagName==='INPUT'&&a.closest('[data-radix-popper-content-wrapper],[role=dialog],.emp-popover')?{value:a.value,placeholder:a.placeholder,sel:[a.selectionStart,a.selectionEnd]}:null`), 4000, 'the amount field with focus');
+        check(field.value === '' || field.sel[0] === 0, `the amount field should start empty or selected: ${JSON.stringify(field)}`);
+        if (amountHabit.target) check(field.placeholder.replace(/\D/g, '') === String(amountHabit.target), `the amount field should show the target as its placeholder: ${JSON.stringify(field)}`);
+        await s.keys('3000');
+        const typedAmount = await s.exec(`return document.activeElement?.value`);
+        check(typedAmount.replace(/\D/g, '') === '3000', `typing 3000 should read 3000, not "${typedAmount}"`);
+        await s.keys(KEY.enter);
+        const logged = await waitFor(async () => {
+          const v = await call(s, 'habits_view', { instanceId: hb, today: day, heatDays: 0 });
+          return v.habits.find((x) => x.id === amountHabit.id)?.today ?? null;
+        }, 5000, 'habits_view: the amount logged');
+        check(logged.value === 3000 && logged.status === (amountHabit.target && 3000 < amountHabit.target ? 'partial' : 'done'), `the logged amount should be 3,000: ${JSON.stringify(logged)}`);
+        await waitFor(() => s.exec(`return !![...document.querySelectorAll('.hb-check')].find(r=>r.textContent.includes(arguments[0])&&/3,000/.test(r.textContent))`, [amountHabit.name]), 4000, 'the row showing 3,000');
+        // Click the check to take it back.
+        await s.exec(`const r=[...document.querySelectorAll('.hb-check')].find(r=>r.textContent.includes(arguments[0]));r.querySelector('.lo-check').click()`, [amountHabit.name]);
+        await waitFor(async () => !(await call(s, 'habits_view', { instanceId: hb, today: day, heatDays: 0 })).habits.find((x) => x.id === amountHabit.id)?.today, 5000, 'the amount taken back');
+      }
+
       // Habits tab: the round check starts each card, one tooltip serves the heatmaps, quick to open.
       const habTab = await s.execAsync(
         `const [hb,done]=arguments;const t0=performance.now();let worst=0,last=t0,run=true;const f=()=>{const n=performance.now();worst=Math.max(worst,n-last);last=n;if(run)requestAnimationFrame(f)};requestAnimationFrame(f);
@@ -331,7 +474,18 @@ export default async function run({ shots }) {
       await s.execAsync(`const done=arguments[0];const c=document.querySelectorAll('.hb-heat .hb-cell')[100];c.dispatchEvent(new PointerEvent('pointerover',{bubbles:true}));setTimeout(()=>done(),800)`);
       const tip = await s.exec(`return document.querySelector('.hb-heat .hb-tip')?.textContent||''`);
       check(/·/.test(tip), `hovering a heatmap day shows no tooltip: "${tip}"`);
+      check(!(await s.exec(`return /Yes or no/.test(document.querySelector('.hb-grid')?.innerText||'')`)), 'a Habits card reads "Yes or no / target"');
       await u.shot('habits-grid');
+
+      // Stats: Habits' own words (no Money copy in an empty chart), "check-in" counted right.
+      await u.route(`#/app/${hb}/stats`);
+      await waitFor(() => u.has('30-day rate by habit'), 8000, 'the Stats tab');
+      await sleep(500);
+      const statsText = await s.exec(`return document.querySelector('.la-hub-body')?.innerText||''`);
+      check(!/transactions/i.test(statsText), `Habits › Stats shows Money's words: ${statsText.slice(0, 200)}`);
+      const mc = (await call(s, 'habits_view', { instanceId: hb, today: day, heatDays: 0 })).monthCheckins;
+      check(statsText.includes(mc === 1 ? '1 check-in this month' : `${mc.toLocaleString('en-US')} check-ins this month`), `Stats should say ${mc} check-in(s) this month: ${statsText.slice(0, 200)}`);
+      await u.shot('habits-stats');
     }
 
     // ── 2,000 tasks: route-ready, virtualised DOM, smooth scroll, fast compact views.

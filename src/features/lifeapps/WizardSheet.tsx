@@ -474,7 +474,7 @@ export function WizardSheet() {
                   key={step.id}
                   custom={dir}
                   initial={reduced ? { opacity: 0 } : { opacity: 0, x: 28 * dir }}
-                  animate={{ opacity: 1, x: 0, transition: reduced ? { duration: 0.12 } : { ...spring.settle, opacity: { duration: 0.18, ease: [0.2, 0, 0, 1] } } }}
+                  animate={{ opacity: 1, x: 0, transition: reduced ? { duration: 0.08 } : { ...spring.settle, opacity: { duration: 0.18, ease: [0.2, 0, 0, 1] } } }}
                   exit={reduced ? { opacity: 0, transition: { duration: 0.08 } } : { opacity: 0, x: -20 * dir, transition: { duration: 0.12, ease: [0.4, 0, 1, 1] } }}
                   className="flex flex-col gap-5"
                 >
@@ -598,6 +598,7 @@ function BuildView({ rows, done, appTitle, appId, tuneup, refEl }: { rows: Build
         <p className="text-body-sm text-secondary">{done ? "Everything is on this device. Nothing was sent anywhere." : "Updating pages, databases and dashboards for you."}</p>
       </div>
       <div className="la-groove la-build-groove" aria-hidden>
+        {/* motion: lifeAppBuild */}
         <i style={{ transform: `scaleX(${done ? 1 : Math.max(0.06, (doneCount + 0.5) / Math.max(rows.length + 1, 2))})`, transition: "transform 320ms var(--ease-out)" }} />
       </div>
       <ul className="la-build-list" aria-label="Progress">

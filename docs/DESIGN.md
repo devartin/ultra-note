@@ -271,44 +271,59 @@ APIs are unchanged unless noted; retired props are accepted and ignored (`@depre
 
 ## 7. Motion register (`src/ui/motion/register.ts`)
 
-Every animation belongs to exactly one class. `register.test.ts` fails when an entry leaves its budget, when anything
-but the three signature moments claims C3, when a JS curve overshoots, or when kit CSS runs a finite animation or
-transition longer than 600ms.
+The 1.0 brief (`docs/design/ULTRANOTE-1.0.md` §4) sets these numbers; this section mirrors it. Every animation
+belongs to exactly one tier and is named in `REGISTER`. `register.test.ts` fails when an entry leaves its tier, when
+anything but the three signatures claims C3, when an entry disagrees with the brief, when reduced motion is longer than
+80ms anywhere, when the CSS and TS tokens drift apart, and — scanning every stylesheet and every TS/TSX file in `src/`
+— when a duration over 240ms, a spring, a stagger, an inline CSS timing or a `setTimeout`-sequenced animation is not
+registered with a `motion: <name>` comment.
 
-| Class | What | Budget |
+| Tier | What | Budget |
 |---|---|---|
-| **C0 instant** | typing, hover-in, row focus / select, tab / segmented / sidebar selection, route change, keyboard-opened ⌘K and menus, Home | 0ms in; out ≤ 120ms; content present at frame 1 |
-| **C1 feedback** | key press (60ms), Kbd chip (120ms), checkbox tick (120ms) + strike-through (150ms), switch (140ms), mouse-opened menus and popovers (.97 → 1, 120ms), tooltip (80ms), toast (150ms in, 100ms out) | ≤ 160ms; ease-out; no overshoot |
-| **C2 continuity** | dialog (160ms), sheet and side peek (200ms), drag and drop, reorder (220ms), chart morph (200ms) and first draw (220ms), a number rolling **after your own edit** (200ms), the quiet confirmation check | ≤ 220ms; critically damped; interruptible |
-| **C3 moment** | exactly three: **vault unlock**, **life-app build** (its length is the real work), **reconcile success** | ≤ 600ms; skippable; a crossfade under reduced motion |
+| **C0 instant** | typing, caret, selection, scrolling (programmatic jumps too), keyboard navigation in lists, tab panels, theme and accent changes, the ⌘K palette, editor menus opened by typing | 0ms; content present at frame 1 |
+| **C1 micro** | hover fade-in (100ms), press .98 on keys and cards (60ms in, 100ms back), caret rotation (120ms), expand / collapse (160ms grid rows + opacity), checkbox tick and strike-through (160ms), row insert / remove (160ms fade + 4px), menus, popovers and tooltips (.98 → 1 + fade, 120ms, pointer or keyboard), tab underline slide (140ms) | 100–160ms; ease-out; opacity / transform only |
+| **C2 small** | sidebar hide / show (200ms), dialogs (180ms, .98 → 1 + fade, pointer or keyboard), the pointer-opened palette (180ms), toasts (200ms slide-up), route change (120ms fade of the content only), skeleton → content (120ms), the page icon and title morph from the sidebar to the page header (200ms), sheets and the side peek (200ms), reorder and chart morphs, a number rolling after your own edit (200ms), the confirmation check (180ms in / out), the highlight after a jump (held, then 240ms out) | ≤ 240ms; no overshoot; interruptible |
+| **C3 signature** | exactly three: **vault unlock** (the card leaves in 360ms, the stage by 440ms, no blur), **app build** (its length is the real work), **reconcile success** | ≤ 600ms including delays |
 
 **Rules**
-- **Route transitions are 0ms. Stagger is 0.** `presets.rise / riseBlur / cardEnter / page`, `<Reveal>`,
-  `<Stagger>` and `staggerItem` are kept for API compatibility and no longer move anything.
-- **Keyboard-invoked overlays open with no animation** (`html[data-input="keyboard"]`, set by `MotionProvider`):
-  ⌘K, menu keys and dialogs opened from a shortcut appear at once; mouse-opened menus grow from their origin.
+- **One token per number.** `--press-scale`, `--dur-hover`, `--dur-menu`, `--dur-tab`, `--dur-caret`,
+  `--dur-expand`, `--dur-tick`, `--dur-strike`, `--dur-row`, `--dur-route`, `--dur-skeleton`, `--dur-dialog`,
+  `--dur-toast`, `--dur-sidebar` (tokens.css) mirror `REGISTER`; `--dur-release/thumb/pop/glide/settle/morph/roll`
+  (material.css) mirror `spring.*` in `motion/tokens.ts`.
+- **Hover fades in only on `:hover`.** Selection, the current page, `[data-highlighted]` and keyboard focus change at
+  once, so moving through a list from the keyboard never fades.
+- **Route change** is a 120ms fade of `.emp-route` (CSS); the old route leaves at once and the sidebar and top bar
+  never move. The route host is a plain element: it hands no motion variants to its descendants (a variants parent
+  made every row of a long list pay for motion's child-stagger bookkeeping).
+- **Tab underline** is one bar per tab row (`<TabSlider>`), moved with translate + scaleX.
+- **The page morph** (`motion/pageMorph.ts`) is a FLIP with ghosts in a fixed layer, because WebKitGTK — the Linux
+  desktop — has no View Transitions. Pointer only; skipped for keyboard navigation and when the row is not visible.
+- **Only the palette and typing stay instant from the keyboard.** Dialogs and menus animate whichever way they were
+  opened.
 - **Input never waits on motion.** Nothing delays focus, typing or a click target.
 - **Numbers never count up on arrival.** `RollingNumber` puts the final value in the DOM from the first frame (the
-  copied text and the accessibility text are the plain value). Rolling is opt-in per edit: with
-  `roll="edit"` (default) a change rolls only when the owning component called `markUserEdit()` in its edit handler
-  just before committing the value (a typed amount, a ticked box); `roll="always"` is for explicit edit surfaces only.
-  There is no global input listener, so navigation clicks, tab / range / month switches and data refreshes never roll.
-  The roll is an `aria-hidden`, `user-select: none` overlay that moves the changed digits for 200ms over transparent
-  real text. Scrubbing, Hide numbers and reduced motion never roll. `countUp`, `countUpKey`, `from` are accepted and ignored.
-- **No overshoot** outside C3: `spring.*` in `motion/tokens.ts` are ease-out tweens; `--spring-*` in CSS are
-  `var(--ease-out)`.
-- **No idle animation** 1s after settle: no live halos, no breathing dots, no shimmer. Spinners and indeterminate
-  progress are the only loops, and only while something is actually loading.
-- **Retired:** arrival choreography, count-up on view, the word-blur greeting, the 8-ray burst (`burst()` is a no-op),
-  confetti (`confetti()` is a no-op), the page-open morph, velocity squash, tilt, magnet, sheen, pointer edge light,
-  halo pulses, the chart pen.
-- `celebrate(el)` is now the C2 confirmation: an ink check fades in and out over 900ms in total (180ms in).
-- **Reduced motion** (`data-motion="reduced"` or the OS setting): state changes stay, travel goes; C3 moments become
-  a 150ms crossfade.
+  copied text and the accessibility text are the plain value). A change rolls only within 1.2s of `markUserEdit()`,
+  which the edit points call: `NumberField` / `MoneyField` commits, `Checkbox`, database cell commits, the spreadsheet's
+  `commitEdit`, Budget and Goals amounts, and the Tasks / Habits toggles. Navigation, tab switches and data refreshes
+  never roll. Scrubbing, Hide numbers and reduced motion never roll.
+- **No overshoot** outside C3: `spring.*` are ease-out tweens; `--spring-*` in CSS are `var(--ease-out)`.
+- **No idle loops.** Nothing animates when nothing changes: no requestAnimationFrame polling, no ticking intervals,
+  no live halos or breathing dots. Spinners and indeterminate progress are the only loops, and only while something
+  is loading. `scripts/gates/idle-probe.mjs` counts frames, timers and CPU on the desktop app
+  (`scripts/e2e/specs/motion-idle.mjs`).
+- **Reduced motion** (`data-motion="reduced"` or the OS setting): everything is instant, or an opacity fade of at most
+  80ms in the signatures. One CSS clamp (theme.css) zeroes every animation and transition duration except loading
+  spinners; `MotionGlobalConfig.instantAnimations` (MotionProvider) makes motion's animations instant; WAAPI call sites
+  read `motionSeconds(name, true)`.
+- **Retired:** arrival choreography and staggers, count-up on view, the word-blur greeting, the 8-ray burst
+  (`burst()` is a no-op), confetti (`confetti()` is a no-op), velocity squash, tilt, magnet, sheen, pointer edge light,
+  halo pulses, the chart pen, blur in exits, the 480ms clip-path theme reveal and the 240ms accent crossfade.
+- `celebrate(el)` is the C2 confirmation: an ink check fades in and out over 900ms in total (180ms in, 180ms out).
 
-**Gates:** `scripts/gates/settle.js` (settle ≤ 300ms after `emp:route-ready`, target ≤ 150ms; 0 rolling numbers, 0
-idle animations) and `scripts/gates/census.js` (≤ 12 shadows, ≤ 1 gradient, ≤ 5 radii, ≤ 4 weights on Home and
-Money HQ). See `docs/design/gates-baseline.md`.
+**Gates:** `src/ui/motion/register.test.ts` (every duration in `src/`), `scripts/e2e/specs/motion.mjs` (frame-sampled
+timings on the desktop app, full and reduced motion), `scripts/e2e/specs/motion-idle.mjs` (0 animation frames and no
+sub-second timers on idle screens), `scripts/gates/settle.js` and `scripts/gates/census.js` (see
+`docs/design/gates-baseline.md`).
 
 ---
 

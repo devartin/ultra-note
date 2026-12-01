@@ -33,6 +33,21 @@ let subId: string | null = null;
 let resubTimer: ReturnType<typeof setTimeout> | null = null;
 let generation = 0;
 
+/**
+ * Live quotes pause while the window is hidden or minimised (3c perf M4: the subscription fetched every minute for
+ * as long as Investments or Markets stayed open behind other windows). Subscriptions keep their reference counts;
+ * coming back resubscribes, and the backend pushes fresh quotes at once.
+ */
+let paused = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    const hidden = document.visibilityState === 'hidden';
+    if (hidden === paused) return;
+    paused = hidden;
+    if (refs.size) scheduleResubscribe();
+  });
+}
+
 function scheduleResubscribe() {
   if (resubTimer) return;
   resubTimer = setTimeout(() => {
@@ -47,7 +62,7 @@ async function resubscribe() {
   const old = subId;
   subId = null;
   if (old) api.market.unsubscribe({ subId: old }).catch(() => undefined);
-  if (!symbols.length) return;
+  if (!symbols.length || paused) return;
   try {
     const res = await api.market.subscribe({
       symbols,

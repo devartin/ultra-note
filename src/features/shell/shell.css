@@ -277,17 +277,18 @@
   width: 100%;
   text-align: left;
 }
-.emp-sb-row {
-  transition:
-    background-color var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out);
-}
+/* Hover fades in over 100ms (brief §4); everything else — leaving hover, selection, the current page, keyboard
+   focus moving down the list — changes at once (keyboard navigation in lists is instant). */
 .emp-sb-row:hover {
   background: var(--state-hover);
   color: var(--text-primary);
+  transition:
+    background-color var(--dur-hover) var(--ease-out),
+    color var(--dur-hover) var(--ease-out);
 }
 .emp-sb-row:active {
   background: var(--state-active);
+  transition: none;
 }
 /* A row that just appeared (a new page, an expanded parent's children): 160ms fade + 4px (register: rowInsert). */
 .emp-sb-row[data-fresh] {
@@ -321,6 +322,7 @@
 .emp-sb-row[aria-selected="true"] {
   background: var(--state-selected);
   color: var(--text-primary);
+  transition: none;
 }
 .emp-sb-row[aria-current="page"]:hover,
 .emp-sb-row[aria-selected="true"]:hover {
@@ -738,6 +740,15 @@
   min-height: 100%;
   display: flex;
   flex-direction: column;
+  /* Route change (brief §4, register routeChange): the new content fades in over 120ms; nothing slides, the old route
+     is already gone. Instant under reduced motion (theme.css clamp) and while a View Transition captures. */
+  animation: emp-route-in var(--dur-route) var(--ease-out);
+}
+.emp-route[data-instant] { animation: none; }
+@keyframes emp-route-in {
+  from {
+    opacity: 0;
+  }
 }
 .emp-route > * {
   flex: 1 0 auto;
@@ -959,9 +970,10 @@
   height: 16px;
   color: var(--text-secondary);
 }
-/* Route skeletons fade in only if loading outlasts 120ms, so fast routes never flash a skeleton. */
+/* Route skeletons fade in (120ms, register skeletonSwap) only if loading outlasts 120ms, so fast routes never flash a
+   skeleton. */
 .emp-route-skeleton {
-  animation: emp-skel-in 220ms var(--ease-out) 120ms both;
+  animation: emp-skel-in var(--dur-skeleton) var(--ease-out) 120ms both;
 }
 @keyframes emp-skel-in {
   from {

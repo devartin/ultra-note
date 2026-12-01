@@ -63,6 +63,14 @@ export function markUserEdit(): void {
 }
 const editArmed = () => typeof performance !== "undefined" && performance.now() - armedAt < EDIT_WINDOW_MS;
 
+/**
+ * Whether a value change rolls now: `roll="always"`, or `roll="edit"` (the default) within 1.2s of markUserEdit().
+ * Scrubbing, Hide numbers and reduced motion never roll (checked by the caller).
+ */
+export function wantsRoll(roll: "edit" | "always" | "never" | undefined): boolean {
+  return roll === "always" || ((roll ?? "edit") === "edit" && editArmed());
+}
+
 function Column({ from, to, dir }: { from: number; to: number; dir: number }) {
   const ref = useRef<HTMLSpanElement>(null);
   let a = from;
@@ -130,7 +138,7 @@ export function RollingNumber({ value, format = defaultFormat, scrubbing, roll =
     prev.current = { text, value };
     if (was.text === text) return;
     changed.current = true;
-    const wants = roll === "always" || (roll === "edit" && editArmed());
+    const wants = wantsRoll(roll);
     if (!wants || scrubbing || masked || isReducedMotion()) {
       setAnim(null);
       return;

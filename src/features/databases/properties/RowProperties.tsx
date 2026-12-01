@@ -17,6 +17,7 @@ import { CellEditor, CellEditorPopover, editorKind } from './CellEditor';
 import { CellView } from './CellView';
 import { TypeIcon } from './meta';
 import { AddPropertyMenu, PropertyMenu } from './PropertyMenu';
+import { markUserEdit } from '@/ui/motion/RollingNumber';
 
 export interface RowPropertiesProps {
   schema: DbSchema;
@@ -99,7 +100,7 @@ export function RowProperties({ schema, row, values, onChange, readOnly, templat
       <div className="edb-rowprops-foot">
         {hideEmpty && hiddenCount > 0 ? (
           <button type="button" className="edb-f-add" onClick={() => setShowHidden((s) => !s)}>
-            <ChevronDown size={14} className={cn('transition-transform', showHidden && 'rotate-180')} aria-hidden />
+            <ChevronDown size={14} className="emp-caret" data-flip="" data-open={showHidden ? '' : undefined} aria-hidden />
             {showHidden ? 'Hide empty properties' : `${hiddenCount} empty ${hiddenCount === 1 ? 'property' : 'properties'}`}
           </button>
         ) : null}
@@ -121,7 +122,10 @@ export function RowProperties({ schema, row, values, onChange, readOnly, templat
             prop={editing.prop}
             row={row}
             cell={cellOf(editing.prop)}
-            onCommit={(v) => onChange(editing.prop.id, v)}
+            onCommit={(v) => {
+              markUserEdit(); // the person's own edit: totals that follow from it roll (brief §4)
+              onChange(editing.prop.id, v);
+            }}
             onClose={() => setEditing(null)}
           />
         </CellEditorPopover>

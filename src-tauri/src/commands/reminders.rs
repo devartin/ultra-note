@@ -63,11 +63,14 @@ pub async fn reminder_upsert(app: AppHandle, req: ReminderUpsert) -> ApiResult<I
         validate::block_id("blockId", b)?;
     }
     validate::bounded("text", &req.text, validate::MAX_TITLE)?;
-    blocking(move || {
+    let out = blocking(move || {
         let id = app.state::<AppState>().session()?.reminder_upsert(req)?;
         Ok(IdDto { id })
     })
-    .await
+    .await;
+    // The ticker sleeps until the next reminder: a new or moved one may be sooner.
+    crate::background::wake();
+    out
 }
 
 /// An `{ id }` request.
@@ -108,13 +111,15 @@ pub async fn reminder_snooze(app: AppHandle, req: SnoozeReq) -> ApiResult<()> {
     if !SNOOZE_MINUTES.contains(&req.minutes) {
         return Err(ApiError::invalid("minutes", "must be 5, 15, 60 or 1440"));
     }
-    blocking(move || {
+    let out = blocking(move || {
         Ok(app
             .state::<AppState>()
             .session()?
             .reminder_snooze(&req.id, req.minutes)?)
     })
-    .await
+    .await;
+    crate::background::wake();
+    out
 }
 
 /// `job_list({}) → { jobId, kind, done, total, startedAt, cancellable }[]`.

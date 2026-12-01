@@ -41,9 +41,10 @@ export default function Recurring() {
   const subs = items.filter((x) => x.r.kind === "subscription");
   const bills = items.filter((x) => x.r.kind === "bill");
   const income = items.filter((x) => x.r.kind === "income");
-  const monthlyOut = [...bills, ...subs].reduce((s, x) => s + Math.abs(x.r.amount) * perMonth(x.r.rrule), 0);
-  const monthlyIn = income.reduce((s, x) => s + Math.abs(x.r.amount) * perMonth(x.r.rrule), 0);
-  const subsYear = subs.reduce((s, x) => s + Math.abs(x.r.amount) * perMonth(x.r.rrule) * 12, 0);
+  // Summed in Rust in decimals (3c perf P2-13).
+  const monthlyOut = num(l.totals?.monthlyOut);
+  const monthlyIn = num(l.totals?.monthlyIn);
+  const subsYear = num(l.totals?.subscriptionsYear);
   return (
     <div className="flex flex-col gap-4">
       <div className="fh-kpis">

@@ -9,7 +9,10 @@
  */
 
 /* ─── Neutrals · light (default): warm paper ─────────────────────────────────── */
-:root {
+/* [data-theme-preview] scopes a theme's neutrals to one element: Settings › Appearance draws each theme card from the
+   real tokens (VIS-11) whatever theme the app is in. */
+:root,
+[data-theme-preview="light"] {
   color-scheme: light;
   --bg-window: #f7f6f4;
   --bg-canvas: #fdfdfc;
@@ -209,7 +212,9 @@
 
 /* ─── Dark: warm graphite ─── */
 :root[data-theme="dark"],
-:root[data-theme="midnight"] {
+:root[data-theme="midnight"],
+[data-theme-preview="dark"],
+[data-theme-preview="midnight"] {
   color-scheme: dark;
   --bg-window: #1f1f1e;
   --bg-canvas: #1a1a19;
@@ -306,7 +311,8 @@
 }
 
 /* ─── Midnight: true black for OLED, same rules ─── */
-:root[data-theme="midnight"] {
+:root[data-theme="midnight"],
+[data-theme-preview="midnight"] {
   --bg-window: #000000;
   --bg-canvas: #000000;
   --bg-surface-1: #000000;
@@ -487,3 +493,21 @@
 
 /* ─── Readable font option ─── */
 :root[data-readable="on"] { --font-ui: var(--font-readable); }
+
+/* ─── Page anatomy (VIS-04): every screen shares one gutter, one title and three widths ─── */
+/* Reading: Home, documents, projects, Trash, the app gallery (a centred column of this text width).
+   Wide: the apps (Tasks, Habits, Money, Investments, Taxes, Markets) and Calendar, at most this wide.
+   Full: databases and spreadsheets use the whole width. Every page keeps --page-gutter at its sides, so wide and full
+   pages start at the same left edge. The page title is the same size and weight everywhere. */
+:root {
+  --page-reading: 720px;
+  --page-wide: 1120px;
+  --page-gutter: 48px;
+  --page-title-size: calc(30rem / 14);
+  --page-title-leading: calc(39 / 30);
+  --page-title-weight: 600;
+  --page-title-tracking: -0.01em;
+}
+@media (max-width: 899px) {
+  :root { --page-gutter: 24px; }
+}

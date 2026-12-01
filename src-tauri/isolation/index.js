@@ -281,6 +281,7 @@
     'reminder_snooze',
     'job_list',
     'job_cancel',
+    'finance_glance',
   ];
   /* END ALL_COMMANDS */
 

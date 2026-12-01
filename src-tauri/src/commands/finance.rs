@@ -529,41 +529,147 @@ pub fn load_instance(
     Ok((lay.workspace_id, load_rows(store, lay.dbs)?))
 }
 
-/// Rows of a database at a `(data_rev, schema_rev)`.
-type RowsEntry = ((i64, i64), SharedRows);
+/// Rows of a database at a `(data_rev, schema_rev)`, with the store's mark of the decoded rows they came from (for
+/// [`Store::db_rows_delta`]).
+type RowsEntry = (
+    (i64, i64),
+    SharedRows,
+    Option<emp_store::repo::rows::RowsMark>,
+);
 
 /// The rows [`load_rows`] read last, by database id: a write to one database of an instance (a budget assignment,
-/// a goal) then re-reads only that database, not the instance's 20k transactions. Dropped on lock.
+/// a goal) then re-reads only that database, not the instance's 20k transactions, and a write to some rows of a
+/// database patches just those rows (3c perf P1-6). Dropped on lock.
 static ROWS: LazyLock<Mutex<HashMap<String, RowsEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 /// Databases whose rows [`ROWS`] keeps at once.
 const MAX_CACHED_ROW_SETS: usize = 64;
 
-fn load_rows(
+/// Applies a row delta to rows in manual order (`(sort_key, id)`). Changed rows are replaced in place when they
+/// keep their place; new and moved rows are inserted where they belong; removed rows go. Returns whether any row
+/// was added, removed or moved.
+fn apply_rows_delta(rows: &mut Vec<RowDto>, delta: &emp_store::repo::rows::RowsDelta) -> bool {
+    let reordered = !delta.removed.is_empty();
+    if !delta.removed.is_empty() {
+        let gone: HashSet<&str> = delta.removed.iter().map(String::as_str).collect();
+        rows.retain(|r| !gone.contains(r.id.as_str()));
+    }
+    let mut place: Vec<RowDto> = Vec::new();
+    {
+        let at: HashMap<&str, usize> = if delta.upserted.len() > 8 {
+            rows.iter()
+                .enumerate()
+                .map(|(i, r)| (r.id.as_str(), i))
+                .collect()
+        } else {
+            HashMap::new()
+        };
+        let find = |rows: &[RowDto], id: &str| -> Option<usize> {
+            if at.is_empty() {
+                rows.iter().position(|r| r.id == id)
+            } else {
+                at.get(id).copied()
+            }
+        };
+        let mut moved: Vec<usize> = Vec::new();
+        let mut replace: Vec<(usize, &RowDto)> = Vec::new();
+        for r in &delta.upserted {
+            match find(rows, &r.id) {
+                Some(i) if rows[i].sort_key == r.sort_key => replace.push((i, r)),
+                Some(i) => {
+                    moved.push(i);
+                    place.push(r.clone());
+                }
+                None => place.push(r.clone()),
+            }
+        }
+        for (i, r) in replace {
+            rows[i] = r.clone();
+        }
+        if !moved.is_empty() {
+            let moved: HashSet<usize> = moved.into_iter().collect();
+            let mut i = 0;
+            rows.retain(|_| {
+                let keep = !moved.contains(&i);
+                i += 1;
+                keep
+            });
+        }
+    }
+    let reordered = reordered || !place.is_empty();
+    for r in place {
+        let at = rows.partition_point(|x| {
+            (x.sort_key.as_str(), x.id.as_str()) < (r.sort_key.as_str(), r.id.as_str())
+        });
+        rows.insert(at, r);
+    }
+    reordered
+}
+
+/// Ledger updates that patched transactions in place (tests check the fast path is taken).
+#[cfg(test)]
+static PATCHED_IN_PLACE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// What changed in one database's rows since the cached copy: the cached copy's data revision, the delta and
+/// whether rows were added, removed or moved (`None`: read in full).
+type RowsChange = Option<(i64, emp_store::repo::rows::RowsDelta, bool)>;
+
+/// Loads (or reuses, or patches) the rows of each database. Also returns, for every database whose rows are not
+/// the cached ones, what changed: `Some(delta)` when known, `None` when it was read in full.
+fn load_rows_tracked(
     store: &Store,
     dbs: Vec<(String, DbSchema, BTreeMap<String, String>)>,
-) -> ApiResult<BTreeMap<String, InstanceDb>> {
+) -> ApiResult<(BTreeMap<String, InstanceDb>, BTreeMap<String, RowsChange>)> {
     let mut out = BTreeMap::new();
+    let mut changed = BTreeMap::new();
     for (key, schema, prop_keys) in dbs {
         let id = schema.database.id.clone();
         let rev = (schema.database.data_rev, schema.database.schema_rev);
-        let cached = ROWS
-            .lock()
-            .get(&id)
-            .filter(|(r, _)| *r == rev)
-            .map(|(_, rows)| rows.clone());
-        let rows = match cached {
-            Some(rows) => rows,
-            None => {
-                let rows = SharedRows::from(super::db::all_rows(store, &id, None)?);
-                let mut cache = ROWS.lock();
-                if cache.len() >= MAX_CACHED_ROW_SETS && !cache.contains_key(&id) {
-                    cache.clear();
-                }
-                cache.insert(id, (rev, rows.clone()));
-                rows
+        // Taken out of the cache: when nothing else holds the rows, they are patched in place, not copied.
+        let entry = {
+            let mut cache = ROWS.lock();
+            match cache.get(&id) {
+                Some((r, rows, _)) if *r == rev => Some(Ok(rows.clone())),
+                Some(_) => cache.remove(&id).map(Err),
+                None => None,
             }
         };
+        let (rows, mark, delta) = match entry {
+            Some(Ok(rows)) => {
+                out.insert(
+                    key,
+                    InstanceDb {
+                        schema,
+                        rows,
+                        prop_keys,
+                    },
+                );
+                continue;
+            }
+            Some(Err((was, mut rows, Some(mark)))) => match store.db_rows_delta(&id, &mark)? {
+                Some((delta, mark)) => {
+                    let moved = apply_rows_delta(Arc::make_mut(&mut rows.0), &delta);
+                    (rows, mark, Some((was.0, delta, moved)))
+                }
+                None => {
+                    let (rows, mark) = store.db_rows_snapshot(&id)?;
+                    (SharedRows::from(rows), mark, None)
+                }
+            },
+            _ => {
+                let (rows, mark) = store.db_rows_snapshot(&id)?;
+                (SharedRows::from(rows), mark, None)
+            }
+        };
+        let at = (mark.data_rev(), mark.schema_rev());
+        {
+            let mut cache = ROWS.lock();
+            if cache.len() >= MAX_CACHED_ROW_SETS && !cache.contains_key(&id) {
+                cache.clear();
+            }
+            cache.insert(id, (at, rows.clone(), Some(mark)));
+        }
+        changed.insert(key.clone(), delta);
         out.insert(
             key,
             InstanceDb {
@@ -573,7 +679,14 @@ fn load_rows(
             },
         );
     }
-    Ok(out)
+    Ok((out, changed))
+}
+
+fn load_rows(
+    store: &Store,
+    dbs: Vec<(String, DbSchema, BTreeMap<String, String>)>,
+) -> ApiResult<BTreeMap<String, InstanceDb>> {
+    Ok(load_rows_tracked(store, dbs)?.0)
 }
 
 // ───────────────────────────────────────────────────────────────────────────── ledger
@@ -608,7 +721,7 @@ pub struct Ledger {
 }
 
 /// Transaction fields kept beside [`Txn`].
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct TxnMeta {
     /// `txn.cleared` option key: `uncleared`, `cleared` or `reconciled`.
     pub cleared: String,
@@ -623,7 +736,7 @@ pub struct TxnMeta {
 }
 
 /// Account fields kept beside [`Account`].
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct AcctMeta {
     /// `acct.type` option key.
     pub kind: String,
@@ -636,7 +749,7 @@ pub struct AcctMeta {
 }
 
 /// Category fields kept beside [`Category`].
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct CatMeta {
     /// Colour key.
     pub color: String,
@@ -780,6 +893,118 @@ fn base_currency(store: &Store) -> String {
         .unwrap_or_else(|| "USD".into())
 }
 
+/// The transaction columns [`Ledger::build_txns`] reads, resolved once per database.
+struct TxnCols {
+    dt: Option<String>,
+    am: Option<String>,
+    acct: Option<String>,
+    cat: Option<String>,
+    payee: Option<String>,
+    memo: Option<String>,
+    tr: Option<String>,
+    imp: Option<String>,
+    sp: Option<String>,
+    raw: String,
+    cleared: Option<Property>,
+    source: Option<Property>,
+    reviewed: Option<String>,
+    tags: Option<Property>,
+}
+
+impl TxnCols {
+    fn of(d: &InstanceDb) -> Self {
+        let c = |role: &str, n: &str| d.col_id(role, &[n]);
+        Self {
+            dt: c("txn.date", "Date"),
+            am: c("txn.amount", "Amount"),
+            acct: c("txn.account", "Account"),
+            cat: c("txn.category", "Category"),
+            payee: c("txn.payee", "Payee"),
+            memo: c("txn.memo", "Memo"),
+            tr: c("txn.transfer", "Transfer"),
+            imp: c("txn.import_id", "Import ID"),
+            sp: c("txn.split_parent", "Split parent"),
+            raw: d
+                .col_id("txn.raw", &[])
+                .unwrap_or_else(|| d.title_id().to_owned()),
+            cleared: d.col("txn.cleared", &["Cleared"]).cloned(),
+            source: d.col("txn.source", &["Source"]).cloned(),
+            reviewed: d.col_id("txn.reviewed", &["Reviewed"]),
+            tags: d
+                .col("txn.tags", &[])
+                .or_else(|| d.keyed("tags", &["Tags"]))
+                .cloned(),
+        }
+    }
+
+    fn get<'a>(&self, r: &'a RowDto, c: &Option<String>) -> Option<&'a CellValue> {
+        c.as_ref().and_then(|c| r.values.get(c))
+    }
+
+    /// The transaction of one row (`None`: no date or amount, or a part of a deleted split). `live` says whether
+    /// a row id exists, `is_parent` whether a row has split parts.
+    fn txn(
+        &self,
+        _d: &InstanceDb,
+        r: &RowDto,
+        payees: &HashMap<String, String>,
+        live: impl Fn(&str) -> bool,
+        is_parent: impl Fn(&str) -> bool,
+    ) -> Option<(Txn, TxnMeta)> {
+        let (Some(date), Some(amount)) =
+            (date(self.get(r, &self.dt)), amount(self.get(r, &self.am)))
+        else {
+            return None;
+        };
+        // The part of a deleted split goes with it: its money was the parent's (restoring the parent brings it
+        // back).
+        let split_parent = rel(self.get(r, &self.sp));
+        if split_parent.as_deref().is_some_and(|p| !live(p)) {
+            return None;
+        }
+        let raw_s = text(r.values.get(&self.raw));
+        let meta = TxnMeta {
+            cleared: option_key(r, self.cleared.as_ref(), CLEARED)
+                .unwrap_or_else(|| "uncleared".into()),
+            reviewed: self.reviewed.as_ref().map(|c| check(r.values.get(c))),
+            source: option_key(r, self.source.as_ref(), TXN_SOURCES).unwrap_or_default(),
+            tags: match (
+                &self.tags,
+                self.tags.as_ref().and_then(|p| r.values.get(&p.id)),
+            ) {
+                (Some(p), Some(CellValue::Multi { v })) => {
+                    let opts = p.select_options();
+                    v.iter()
+                        .filter_map(|id| opts.iter().find(|o| &o.id == id))
+                        .map(|o| o.name.clone())
+                        .collect()
+                }
+                _ => Vec::new(),
+            },
+            rev: r.rev,
+        };
+        let payee_s = rel(self.get(r, &self.payee))
+            .and_then(|p| payees.get(&p).cloned())
+            .unwrap_or_else(|| emp_finance::payee::normalize(&raw_s));
+        let t = Txn {
+            id: r.id.clone(),
+            account_id: rel(self.get(r, &self.acct)).unwrap_or_default(),
+            date,
+            amount,
+            payee: payee_s,
+            raw: raw_s,
+            memo: text(self.get(r, &self.memo)),
+            category_id: rel(self.get(r, &self.cat)),
+            // A transfer whose other side was deleted is an ordinary transaction again.
+            transfer_id: rel(self.get(r, &self.tr)).filter(|t| live(t)),
+            import_id: Some(text(self.get(r, &self.imp))).filter(|s| !s.is_empty()),
+            split_parent,
+            has_splits: is_parent(&r.id),
+        };
+        Some((t, meta))
+    }
+}
+
 /// The layout, base currency and revision fingerprint of an instance's ledger (schemas only, no rows).
 fn ledger_key(store: &Store, instance_id: &str) -> ApiResult<(InstanceLayout, String, LedgerKey)> {
     let lay = instance_layout(store, instance_id)?;
@@ -845,8 +1070,42 @@ impl Ledger {
         if let Some(l) = cached_ledger(instance_id, &key) {
             return Ok(l);
         }
-        let dbs = load_rows(store, lay.dbs)?;
-        let mut l = Self::build(dbs, currency)?;
+        // The previous ledger is taken out of the cache first and lets go of its rows, so that when no command
+        // still holds it, the row cache patches the changed rows in place and the ledger updates only what moved
+        // (one edited transaction: O(changed rows), 3c perf P1-6).
+        let prev = LEDGERS
+            .lock()
+            .remove(instance_id)
+            .and_then(|(_, l)| Arc::try_unwrap(l).ok())
+            .filter(|l| l.currency == currency)
+            .map(|mut l| {
+                let built_from: BTreeMap<String, (String, i64, i64)> = l
+                    .dbs
+                    .iter()
+                    .map(|(k, d)| {
+                        (
+                            k.clone(),
+                            (
+                                d.id().to_owned(),
+                                d.schema.database.schema_rev,
+                                d.schema.database.data_rev,
+                            ),
+                        )
+                    })
+                    .collect();
+                l.dbs.clear();
+                (l, built_from)
+            });
+        let (dbs, changed) = load_rows_tracked(store, lay.dbs)?;
+        let base = Currency::new(&currency).map_err(fin_err)?;
+        let mut l = match prev {
+            Some((mut p, built_from)) => match p.update_in_place(&built_from, dbs, &changed, &base)
+            {
+                Ok(()) => p,
+                Err(dbs) => Self::build(dbs, currency)?,
+            },
+            None => Self::build(dbs, currency)?,
+        };
         l.rev = ledger_rev(&key);
         let l = Arc::new(l);
         let mut cache = LEDGERS.lock();
@@ -860,18 +1119,35 @@ impl Ledger {
     /// Builds a ledger from loaded databases.
     fn build(dbs: BTreeMap<String, InstanceDb>, currency: String) -> ApiResult<Self> {
         let mut l = Ledger {
-            currency: currency.clone(),
+            currency,
             ..Ledger::default()
         };
-        let base = Currency::new(&currency).map_err(fin_err)?;
+        let base = Currency::new(&l.currency).map_err(fin_err)?;
+        l.build_payees(&dbs);
+        l.build_accounts(&dbs, &base);
+        l.build_categories(&dbs);
+        l.build_txns(&dbs);
+        l.build_budgets(&dbs);
+        l.dbs = dbs;
+        Ok(l)
+    }
+
+    fn build_payees(&mut self, dbs: &BTreeMap<String, InstanceDb>) {
+        self.payees.clear();
+        if let Some(d) = dbs.get("payees") {
+            for r in d.rows.iter() {
+                self.payees.insert(r.id.clone(), d.title(r));
+            }
+        }
+    }
+
+    fn build_accounts(&mut self, dbs: &BTreeMap<String, InstanceDb>, base: &Currency) {
         fn get<'a>(r: &'a RowDto, c: &Option<String>) -> Option<&'a CellValue> {
             c.as_ref().and_then(|c| r.values.get(c))
         }
-        if let Some(d) = dbs.get("payees") {
-            for r in d.rows.iter() {
-                l.payees.insert(r.id.clone(), d.title(r));
-            }
-        }
+        self.accounts.clear();
+        self.acct_meta.clear();
+        let l = self;
         if let Some(d) = dbs.get("accounts") {
             let ty = d.col("acct.type", &["Type"]);
             let cur = d.col_id("acct.currency", &["Currency"]);
@@ -921,6 +1197,13 @@ impl Ledger {
                 });
             }
         }
+    }
+
+    fn build_categories(&mut self, dbs: &BTreeMap<String, InstanceDb>) {
+        self.categories.clear();
+        self.cat_meta.clear();
+        self.colors.clear();
+        let l = self;
         if let Some(d) = dbs.get("categories") {
             let group = d.col("cat.group", &["Group"]);
             let ess = d.col_id("cat.essential", &["Essential"]);
@@ -938,8 +1221,9 @@ impl Ledger {
                             .option_color(r, color)
                             .or_else(|| d.option_color(r, group))
                             .unwrap_or_else(|| "gray".into()),
-                        icon: text(get(r, &icon)),
-                        target: amount(get(r, &target)).unwrap_or_default(),
+                        icon: text(icon.as_ref().and_then(|c| r.values.get(c))),
+                        target: amount(target.as_ref().and_then(|c| r.values.get(c)))
+                            .unwrap_or_default(),
                     },
                 );
                 let g = d.option_name(r, group).unwrap_or_default();
@@ -962,87 +1246,39 @@ impl Ledger {
                 });
             }
         }
-        if let Some(d) = dbs.get("transactions") {
-            let c = |role: &str, n: &str| d.col_id(role, &[n]);
-            let (dt, am, acct, cat, payee, memo, tr, imp, sp) = (
-                c("txn.date", "Date"),
-                c("txn.amount", "Amount"),
-                c("txn.account", "Account"),
-                c("txn.category", "Category"),
-                c("txn.payee", "Payee"),
-                c("txn.memo", "Memo"),
-                c("txn.transfer", "Transfer"),
-                c("txn.import_id", "Import ID"),
-                c("txn.split_parent", "Split parent"),
-            );
-            let raw = d
-                .col_id("txn.raw", &[])
-                .unwrap_or_else(|| d.title_id().to_owned());
-            let cleared = d.col("txn.cleared", &["Cleared"]);
-            let source = d.col("txn.source", &["Source"]);
-            let reviewed = d.col_id("txn.reviewed", &["Reviewed"]);
-            let tags = d
-                .col("txn.tags", &[])
-                .or_else(|| d.keyed("tags", &["Tags"]));
-            // Rows that exist (deleted rows are gone from `d.rows`; relations to them linger until restored).
-            let live: HashSet<&str> = d.rows.iter().map(|r| r.id.as_str()).collect();
-            let mut parents = HashSet::new();
-            for r in d.rows.iter() {
-                if let Some(p) = rel(get(r, &sp)) {
-                    parents.insert(p);
-                }
-            }
-            for r in d.rows.iter() {
-                let (Some(date), Some(amount)) = (date(get(r, &dt)), amount(get(r, &am))) else {
-                    continue;
-                };
-                // The part of a deleted split goes with it: its money was the parent's (restoring the parent
-                // brings it back).
-                let split_parent = rel(get(r, &sp));
-                if split_parent.as_deref().is_some_and(|p| !live.contains(p)) {
-                    continue;
-                }
-                let raw_s = text(r.values.get(&raw));
-                l.txn_meta.insert(
-                    r.id.clone(),
-                    TxnMeta {
-                        cleared: option_key(r, cleared, CLEARED)
-                            .unwrap_or_else(|| "uncleared".into()),
-                        reviewed: reviewed.as_ref().map(|c| check(r.values.get(c))),
-                        source: option_key(r, source, TXN_SOURCES).unwrap_or_default(),
-                        tags: match (tags, tags.and_then(|p| r.values.get(&p.id))) {
-                            (Some(p), Some(CellValue::Multi { v })) => {
-                                let opts = p.select_options();
-                                v.iter()
-                                    .filter_map(|id| opts.iter().find(|o| &o.id == id))
-                                    .map(|o| o.name.clone())
-                                    .collect()
-                            }
-                            _ => Vec::new(),
-                        },
-                        rev: r.rev,
-                    },
-                );
-                let payee_s = rel(get(r, &payee))
-                    .and_then(|p| l.payees.get(&p).cloned())
-                    .unwrap_or_else(|| emp_finance::payee::normalize(&raw_s));
-                l.txns.push(Txn {
-                    id: r.id.clone(),
-                    account_id: rel(get(r, &acct)).unwrap_or_default(),
-                    date,
-                    amount,
-                    payee: payee_s,
-                    raw: raw_s,
-                    memo: text(get(r, &memo)),
-                    category_id: rel(get(r, &cat)),
-                    // A transfer whose other side was deleted is an ordinary transaction again.
-                    transfer_id: rel(get(r, &tr)).filter(|t| live.contains(t.as_str())),
-                    import_id: Some(text(get(r, &imp))).filter(|s| !s.is_empty()),
-                    split_parent,
-                    has_splits: parents.contains(&r.id),
-                });
+    }
+
+    fn build_txns(&mut self, dbs: &BTreeMap<String, InstanceDb>) {
+        self.txns.clear();
+        self.txn_meta.clear();
+        let Some(d) = dbs.get("transactions") else {
+            return;
+        };
+        let cols = TxnCols::of(d);
+        // Rows that exist (deleted rows are gone from `d.rows`; relations to them linger until restored).
+        let live: HashSet<&str> = d.rows.iter().map(|r| r.id.as_str()).collect();
+        let mut parents = HashSet::new();
+        for r in d.rows.iter() {
+            if let Some(p) = rel(cols.get(r, &cols.sp)) {
+                parents.insert(p);
             }
         }
+        for r in d.rows.iter() {
+            if let Some((t, m)) = cols.txn(
+                d,
+                r,
+                &self.payees,
+                |id| live.contains(id),
+                |id| parents.contains(id),
+            ) {
+                self.txn_meta.insert(r.id.clone(), m);
+                self.txns.push(t);
+            }
+        }
+    }
+
+    fn build_budgets(&mut self, dbs: &BTreeMap<String, InstanceDb>) {
+        self.assignments.clear();
         if let Some(d) = dbs.get("budgets") {
             let m = d.keyed_id("month", &["Month"]);
             let cat = d.keyed_id("category", &["Category"]);
@@ -1054,15 +1290,122 @@ impl Ledger {
                 else {
                     continue;
                 };
-                l.assignments.push(Assignment {
+                self.assignments.push(Assignment {
                     month,
                     category_id,
                     amount: amount(get(&asg)).unwrap_or_default(),
                 });
             }
         }
-        l.dbs = dbs;
-        Ok(l)
+    }
+
+    /// Brings this ledger up to `dbs` in place, rebuilding only the parts whose databases moved since it was built.
+    /// `built_from` names the databases it was built from (key → id, schema and data revision); another set of
+    /// databases or schemas is refused (`Err(dbs)`: build afresh). `changed` holds the row deltas the row cache
+    /// applied while loading `dbs`; a delta is used only when it starts at the revision the ledger was built from.
+    /// One edited or categorised transaction costs O(changed rows) instead of a pass over every transaction (3c
+    /// perf P1-6); the result equals [`Ledger::build`] over `dbs`.
+    fn update_in_place(
+        &mut self,
+        built_from: &BTreeMap<String, (String, i64, i64)>,
+        dbs: BTreeMap<String, InstanceDb>,
+        changed: &BTreeMap<String, RowsChange>,
+        base: &Currency,
+    ) -> Result<(), BTreeMap<String, InstanceDb>> {
+        let same_set = built_from.len() == dbs.len()
+            && built_from.iter().all(|(k, (id, schema_rev, _))| {
+                dbs.get(k)
+                    .is_some_and(|n| n.id() == id && n.schema.database.schema_rev == *schema_rev)
+            });
+        if !same_set {
+            return Err(dbs);
+        }
+        let moved = |k: &str| {
+            built_from
+                .get(k)
+                .zip(dbs.get(k))
+                .is_none_or(|((_, _, data_rev), d)| *data_rev != d.schema.database.data_rev)
+        };
+        let payees = moved("payees") && dbs.contains_key("payees");
+        if payees {
+            self.build_payees(&dbs);
+        }
+        if payees || moved("transactions") {
+            let from = built_from.get("transactions").map(|x| x.2);
+            let patched = !payees
+                && match changed.get("transactions") {
+                    Some(Some((was, delta, false))) if Some(*was) == from => {
+                        self.patch_txns(&dbs, delta)
+                    }
+                    _ => false,
+                };
+            if patched {
+                #[cfg(test)]
+                PATCHED_IN_PLACE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            } else {
+                self.build_txns(&dbs);
+            }
+        }
+        if moved("accounts") {
+            self.build_accounts(&dbs, base);
+        }
+        if moved("categories") {
+            self.build_categories(&dbs);
+        }
+        if moved("budgets") {
+            self.build_budgets(&dbs);
+        }
+        self.dbs = dbs;
+        Ok(())
+    }
+
+    /// Replaces the transactions of `delta`'s rows in place (rows that kept their place). Only plain value edits
+    /// qualify: no split parts or parents and no transfers before or after, and rows that counted still count.
+    fn patch_txns(
+        &mut self,
+        dbs: &BTreeMap<String, InstanceDb>,
+        delta: &emp_store::repo::rows::RowsDelta,
+    ) -> bool {
+        if !delta.removed.is_empty() {
+            return false;
+        }
+        if delta.upserted.is_empty() {
+            return true;
+        }
+        let Some(d) = dbs.get("transactions") else {
+            return false;
+        };
+        let cols = TxnCols::of(d);
+        let pos: HashMap<&str, usize> = self
+            .txns
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.id.as_str(), i))
+            .collect();
+        let mut updates = Vec::with_capacity(delta.upserted.len());
+        for r in &delta.upserted {
+            let i = pos.get(r.id.as_str()).copied();
+            if let Some(i) = i {
+                let t = &self.txns[i];
+                if t.split_parent.is_some() || t.has_splits || t.transfer_id.is_some() {
+                    return false;
+                }
+            }
+            if rel(cols.get(r, &cols.sp)).is_some() || rel(cols.get(r, &cols.tr)).is_some() {
+                return false;
+            }
+            // A row no split part points at has no parts (checked above for the row before the edit).
+            match (i, cols.txn(d, r, &self.payees, |_| true, |_| false)) {
+                (Some(i), Some((t, m))) => updates.push((i, t, m)),
+                (None, None) => {}
+                _ => return false,
+            }
+        }
+        for (i, t, m) in updates {
+            self.txn_meta.insert(t.id.clone(), m);
+            self.txns[i] = t;
+        }
+        true
     }
 
     /// Current balance of an account (opening balance plus transactions up to `as_of`).
@@ -2179,12 +2522,16 @@ fn glance_of(snap: &GlanceSnapshot, today: NaiveDate, rev: &str) -> GlanceDto {
     let same_month = snap.month == month;
     let day = today.to_string();
     let until = (today + chrono::Duration::days(GLANCE_BILL_DAYS)).to_string();
-    let over = snap.over.as_ref().filter(|_| same_month).map(|(n, a)| GlanceAlert {
-        kind: "over",
-        name: n.clone(),
-        amount: a.clone(),
-        due: None,
-    });
+    let over = snap
+        .over
+        .as_ref()
+        .filter(|_| same_month)
+        .map(|(n, a)| GlanceAlert {
+            kind: "over",
+            name: n.clone(),
+            amount: a.clone(),
+            due: None,
+        });
     let alert = over.or_else(|| {
         snap.bills
             .iter()
@@ -2669,10 +3016,88 @@ pub struct BudgetMonthDto {
     /// The savings share of income (pay yourself first), 0–1.
     #[serde(skip_serializing_if = "Option::is_none")]
     savings_share: Option<f64>,
+    /// Totals of the budget's spending lines (every category outside the income groups), summed here in decimals
+    /// so the screen only formats them (3c perf P2-13).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    totals: Option<BudgetTotalsDto>,
+    /// The same per category group, in category order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    groups: Vec<BudgetGroupDto>,
+}
+
+/// [`BudgetMonthDto::totals`].
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BudgetTotalsDto {
+    assigned: String,
+    /// Net spent (−activity).
+    spent: String,
+    available: String,
+}
+
+/// One group of [`BudgetMonthDto::groups`].
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BudgetGroupDto {
+    group: String,
+    assigned: String,
+    activity: String,
+    available: String,
+}
+
+/// [`BudgetMonthDto::totals`] and [`BudgetMonthDto::groups`]: every non-income category of the ledger (a category
+/// without a line this month counts zero), grouped in category order.
+fn budget_totals(l: &Ledger, bm: &BudgetMonth) -> (BudgetTotalsDto, Vec<BudgetGroupDto>) {
+    let lines: HashMap<&str, &emp_finance::budget::CategoryMonth> = bm
+        .categories
+        .iter()
+        .map(|c| (c.category_id.as_str(), c))
+        .collect();
+    let mut groups: Vec<(String, [Decimal; 3])> = Vec::new();
+    let mut total = [Decimal::ZERO; 3];
+    for c in l.categories.iter().filter(|c| !c.is_income) {
+        let (a, act, av) = lines
+            .get(c.id.as_str())
+            .map_or((Decimal::ZERO, Decimal::ZERO, Decimal::ZERO), |b| {
+                (b.assigned, b.activity, b.available)
+            });
+        let i = match groups.iter().position(|(g, _)| *g == c.group) {
+            Some(i) => i,
+            None => {
+                groups.push((c.group.clone(), [Decimal::ZERO; 3]));
+                groups.len() - 1
+            }
+        };
+        let g = &mut groups[i].1;
+        g[0] += a;
+        g[1] += act;
+        g[2] += av;
+        total[0] += a;
+        total[1] -= act;
+        total[2] += av;
+    }
+    (
+        BudgetTotalsDto {
+            assigned: s(total[0]),
+            spent: s(total[1]),
+            available: s(total[2]),
+        },
+        groups
+            .into_iter()
+            .map(|(group, [a, act, av])| BudgetGroupDto {
+                group,
+                assigned: s(a),
+                activity: s(act),
+                available: s(av),
+            })
+            .collect(),
+    )
 }
 
 fn budget_dto(bm: &BudgetMonth, currency: &str) -> BudgetMonthDto {
     BudgetMonthDto {
+        totals: None,
+        groups: Vec::new(),
         method: None,
         income: Some(s(bm.income)),
         left_to_spend: bm.left_to_spend.map(s),
@@ -2707,8 +3132,12 @@ pub async fn finance_budget_month(app: AppHandle, req: MonthReq) -> ApiResult<Bu
     blocking(move || {
         let store = app.state::<AppState>().session()?;
         let l = Ledger::load(&store, &req.instance_id)?;
-        let mut dto = budget_dto(&budget_month(&store, &req.instance_id, &l, m)?, &l.currency);
+        let bm = budget_month(&store, &req.instance_id, &l, m)?;
+        let mut dto = budget_dto(&bm, &l.currency);
         dto.method = Some(budget_config(&store, &req.instance_id).method);
+        let (totals, groups) = budget_totals(&l, &bm);
+        dto.totals = Some(totals);
+        dto.groups = groups;
         Ok(dto)
     })
     .await
@@ -4502,6 +4931,94 @@ pub struct FinanceLedgerDto {
     goals: Vec<LedgerGoalDto>,
     recent: Vec<LedgerTxnDto>,
     counts: LedgerCountsDto,
+    /// Recurring and goal totals, summed here in decimals (3c perf P2-13).
+    totals: LedgerTotalsDto,
+}
+
+/// [`FinanceLedgerDto::totals`] (decimal strings).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LedgerTotalsDto {
+    /// Bills and subscriptions per month.
+    monthly_out: String,
+    /// Scheduled income per month.
+    monthly_in: String,
+    /// Subscriptions per year.
+    subscriptions_year: String,
+    /// Every goal's target.
+    goals_target: String,
+    /// Saved toward them (each goal capped at its target; a goal linked to an account counts that account's
+    /// balance).
+    goals_saved: String,
+}
+
+/// Occurrences per month of a recurrence rule (the Recurring screen's `perMonth`): daily 30.44, weekly 4.345,
+/// yearly 1/12, else monthly, each divided by `INTERVAL`.
+fn per_month(rrule: &str) -> Decimal {
+    let mut freq = "MONTHLY";
+    let mut interval = Decimal::ONE;
+    for part in rrule.trim_start_matches("RRULE:").split(';') {
+        match part.split_once('=') {
+            Some(("FREQ", f)) => freq = f,
+            Some(("INTERVAL", n)) => {
+                if let Ok(n) = n.trim().parse::<u32>()
+                    && n > 0
+                {
+                    interval = Decimal::from(n);
+                }
+            }
+            _ => {}
+        }
+    }
+    let base = match freq {
+        "DAILY" => Decimal::new(3044, 2),
+        "WEEKLY" => Decimal::new(4345, 3),
+        "YEARLY" => Decimal::ONE / Decimal::from(12),
+        _ => Decimal::ONE,
+    };
+    base / interval
+}
+
+fn ledger_totals(
+    l: &Ledger,
+    today: NaiveDate,
+    recurring: &[LedgerRecurringDto],
+    goals: &[LedgerGoalDto],
+) -> LedgerTotalsDto {
+    let (mut out, mut inc, mut subs) = (Decimal::ZERO, Decimal::ZERO, Decimal::ZERO);
+    for r in recurring {
+        let monthly = r.amount.parse::<Decimal>().unwrap_or_default().abs() * per_month(&r.rrule);
+        match r.kind.as_str() {
+            "bill" => out += monthly,
+            "subscription" => {
+                out += monthly;
+                subs += monthly * Decimal::from(12);
+            }
+            "income" => inc += monthly,
+            _ => {}
+        }
+    }
+    let (mut target, mut saved) = (Decimal::ZERO, Decimal::ZERO);
+    for g in goals {
+        let t = g.target.parse::<Decimal>().unwrap_or_default();
+        let have = g
+            .account_id
+            .as_ref()
+            .and_then(|id| l.accounts.iter().find(|a| &a.id == id))
+            .map_or_else(
+                || g.saved.parse::<Decimal>().unwrap_or_default(),
+                |a| l.balance(a, today),
+            );
+        target += t;
+        saved += have.min(t);
+    }
+    LedgerTotalsDto {
+        monthly_out: s(out),
+        monthly_in: s(inc),
+        subscriptions_year: s(subs),
+        goals_target: s(target),
+        goals_saved: s(saved),
+    }
 }
 
 impl Ledger {
@@ -4768,6 +5285,9 @@ pub fn ledger_view(l: &Ledger, today: NaiveDate) -> FinanceLedgerDto {
     let top = l.top_level();
     let (parts, by_id) = l.txn_index();
     let has_reviewed = l.has_reviewed();
+    let recurring = recurring_rows(l);
+    let goals = goal_rows(l);
+    let totals = ledger_totals(l, today, &recurring, &goals);
     FinanceLedgerDto {
         rev: l.rev.clone(),
         currency: l.currency.clone(),
@@ -4784,8 +5304,9 @@ pub fn ledger_view(l: &Ledger, today: NaiveDate) -> FinanceLedgerDto {
         has_reviewed,
         accounts,
         categories,
-        recurring: recurring_rows(l),
-        goals: goal_rows(l),
+        recurring,
+        goals,
+        totals,
         recent: top
             .iter()
             .take(RECENT_TXNS)
@@ -7032,6 +7553,168 @@ mod tests {
         s.parse().unwrap()
     }
 
+    /// The parts of a ledger the incremental update must reproduce exactly.
+    fn ledger_parts(l: &Ledger) -> impl PartialEq + std::fmt::Debug + use<> {
+        (
+            l.txns.clone(),
+            l.txn_meta.clone(),
+            l.accounts.clone(),
+            l.acct_meta.clone(),
+            l.categories.clone(),
+            l.cat_meta.clone(),
+            l.colors.clone(),
+            l.assignments.clone(),
+            l.payees.clone(),
+            l.dbs
+                .iter()
+                .map(|(k, d)| (k.clone(), d.rows.to_vec()))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    /// The ledger built from scratch over the databases as they are now.
+    fn fresh_ledger(store: &Store, inst: &str) -> Ledger {
+        let lay = instance_layout(store, inst).unwrap();
+        let dbs: BTreeMap<String, InstanceDb> = lay
+            .dbs
+            .into_iter()
+            .map(|(k, schema, prop_keys)| {
+                let rows =
+                    super::super::db::all_rows(store, schema.database.id.as_str(), None).unwrap();
+                (
+                    k,
+                    InstanceDb {
+                        schema,
+                        rows: SharedRows::from(rows),
+                        prop_keys,
+                    },
+                )
+            })
+            .collect();
+        Ledger::build(dbs, base_currency(store)).unwrap()
+    }
+
+    #[test]
+    fn the_ledger_updated_in_place_equals_a_fresh_build_after_each_kind_of_edit() {
+        let (_dir, store) = test_support::temp_store();
+        let inst = empty_money(&store);
+        let l = Ledger::load(&store, &inst).unwrap();
+        let acct = l.accounts[0].id.clone();
+        let cats: Vec<String> = l.categories.iter().map(|c| c.id.clone()).collect();
+        let mut ids = Vec::new();
+        for (i, (day, amt)) in [
+            ("2026-01-03", "-12.50"),
+            ("2026-01-04", "-40"),
+            ("2026-01-05", "2500"),
+            ("2026-01-06", "-7.25"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let req: TxnCreateReq = serde_json::from_value(json!({
+                "instanceId": inst, "date": day, "payee": format!("Shop {i}"), "amount": amt, "accountId": acct,
+            }))
+            .unwrap();
+            ids.push(txn_create(&store, &req).unwrap());
+        }
+        drop(l);
+        let check = |what: &str| {
+            let l = Ledger::load(&store, &inst).unwrap();
+            assert_eq!(
+                ledger_parts(&l),
+                ledger_parts(&fresh_ledger(&store, &inst)),
+                "after {what}"
+            );
+        };
+        check("creating transactions");
+        // Value edits of existing rows: categorise (a two-way relation), memo, amount, review flag.
+        let edits = [
+            json!([{ "id": ids[0], "categoryId": cats[1] }]),
+            json!([{ "id": ids[1], "memo": "Lunch" }]),
+            json!([{ "id": ids[3], "amount": "-9.75" }]),
+            json!([{ "id": ids[0], "categoryId": cats[2] }, { "id": ids[1], "categoryId": cats[1] }]),
+            json!([{ "id": ids[2], "date": "2026-01-02" }]),
+        ];
+        let patched_before = PATCHED_IN_PLACE.load(std::sync::atomic::Ordering::SeqCst);
+        for (i, e) in edits.into_iter().enumerate() {
+            let patch: Vec<TxnPatch> = serde_json::from_value(e).unwrap();
+            txns_update(&store, &inst, &patch).unwrap();
+            check(&format!("edit {i}"));
+        }
+        // The value edits were applied row by row (the categorised rows' two-way relation included).
+        assert!(PATCHED_IN_PLACE.load(std::sync::atomic::Ordering::SeqCst) >= patched_before + 4);
+        // A budget assignment (Budgets only), a deletion, a new account.
+        let m = YearMonth::of(NaiveDate::from_ymd_opt(2026, 1, 1).unwrap());
+        assign_many(
+            &store,
+            &inst,
+            m,
+            &[(cats[1].clone(), Decimal::new(5000, 2))],
+        )
+        .unwrap();
+        check("a budget assignment");
+        txns_delete(&store, &inst, &[ids[3].clone()]).unwrap();
+        check("a deletion");
+        let req: AccountCreateReq = serde_json::from_value(json!({
+            "instanceId": inst, "name": "Savings", "type": "savings", "opening": "100"
+        }))
+        .unwrap();
+        account_create(&store, &req).unwrap();
+        check("a new account");
+    }
+
+    /// Drops one instance's cached ledger (tests run in parallel and share the cache).
+    fn forget_ledger(inst: &str) {
+        LEDGERS.lock().remove(inst);
+    }
+
+    #[test]
+    fn the_glance_answers_from_its_snapshot_until_asked_fresh() {
+        let (_dir, store) = test_support::temp_store();
+        let inst = empty_money(&store);
+        let l = Ledger::load(&store, &inst).unwrap();
+        let acct = l.accounts[0].id.clone();
+        let cat = l
+            .categories
+            .iter()
+            .find(|c| !c.is_income && !c.is_saving)
+            .unwrap()
+            .id
+            .clone();
+        drop(l);
+        let today = local_today(&store);
+        let req: TxnCreateReq = serde_json::from_value(json!({
+            "instanceId": inst, "date": today.to_string(), "payee": "Corner Grocery", "amount": "-42.10",
+            "accountId": acct, "categoryId": cat,
+        }))
+        .unwrap();
+        let id = txn_create(&store, &req).unwrap();
+        // First ever: no snapshot, so the ledger is built and the snapshot stored. (Only this instance's cached
+        // ledger is dropped: other tests share the cache.)
+        forget_ledger(&inst);
+        let first = glance(&store, &inst, false).unwrap();
+        assert!(!first.stale);
+        assert_eq!(first.month, YearMonth::of(today).to_string());
+        // A new session (no cached ledger): answered from the snapshot, without building the ledger.
+        forget_ledger(&inst);
+        let again = glance(&store, &inst, false).unwrap();
+        assert!(!again.stale);
+        assert_eq!(again.to_review, first.to_review);
+        assert!(
+            LEDGERS.lock().get(&inst).is_none(),
+            "the snapshot path builds no ledger"
+        );
+        // Data moved since the snapshot: still answered from it, but marked stale; `fresh` rebuilds.
+        let patch: Vec<TxnPatch> =
+            serde_json::from_value(json!([{ "id": id, "memo": "Milk" }])).unwrap();
+        txns_update(&store, &inst, &patch).unwrap();
+        forget_ledger(&inst);
+        assert!(glance(&store, &inst, false).unwrap().stale);
+        let fresh = glance(&store, &inst, true).unwrap();
+        assert!(!fresh.stale);
+        assert!(!glance(&store, &inst, false).unwrap().stale);
+    }
+
     /// A Money HQ install without sample rows: the Quick-mode Checking account and the default categories.
     fn empty_money(store: &Store) -> String {
         let ws = store.workspace_list().unwrap().remove(0).id;
@@ -7465,8 +8148,12 @@ mod tests {
         let t = Instant::now();
         let _ = Ledger::load(&store, &inst).unwrap();
         let after_assign = t.elapsed();
-        // Categorising one row invalidates the transactions; the views Money refetches at once (8 here) share one build.
+        // Categorising one row invalidates the transactions; the views Money refetches at once (8 here) share one
+        // update. Nothing else holds the ledger (as in the app between commands), so it is updated in place.
         let id = l.txns[0].id.clone();
+        let id2 = l.txns[1].id.clone();
+        let tdb = l.db("transactions").unwrap().id().to_owned();
+        drop(l);
         let patch: Vec<TxnPatch> =
             serde_json::from_value(json!([{ "id": id, "categoryId": cat }])).unwrap();
         txns_update(&store, &inst, &patch).unwrap();
@@ -7482,8 +8169,15 @@ mod tests {
             loaded.iter().all(|x| Arc::ptr_eq(x, &loaded[0])),
             "one build, shared"
         );
-        // Where a rebuild's time goes: materialising every row (decoded rows cached) and building the ledger.
-        let tdb = l.db("transactions").unwrap().id().to_owned();
+        drop(loaded);
+        // One more edit (a memo), then one load: what Money's next refetch pays.
+        let patch: Vec<TxnPatch> =
+            serde_json::from_value(json!([{ "id": id2, "memo": "Lunch with Sam" }])).unwrap();
+        txns_update(&store, &inst, &patch).unwrap();
+        let t = Instant::now();
+        let _ = Ledger::load(&store, &inst).unwrap();
+        let one_edit = t.elapsed();
+        // Where a full rebuild's time goes: materialising every row (decoded rows cached) and building the ledger.
         let t = Instant::now();
         let all = super::super::db::all_rows(&store, &tdb, None).unwrap();
         let rows_dto = t.elapsed();
@@ -7494,8 +8188,9 @@ mod tests {
         let build = t.elapsed();
         println!(
             "20k txns: ledger cold {cold:?}, cached {warm:?}, ledger view {view:?}, overview (cached ledger) {ov:?}, search {q:?}, \
-             after a budget assignment {after_assign:?}, 8 concurrent loads after categorising one row {eight:?}; \
-             all_rows of {} rows (decoded rows cached) {rows_dto:?}, Ledger::build {build:?}",
+             after a budget assignment {after_assign:?}, 8 concurrent loads after categorising one row {eight:?}, \
+             one load after a memo edit {one_edit:?}; full rebuild parts: all_rows of {} rows (decoded rows cached) \
+             {rows_dto:?}, Ledger::build {build:?}",
             all.len()
         );
     }

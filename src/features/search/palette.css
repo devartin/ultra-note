@@ -19,7 +19,7 @@
   pointer-events: none;
 }
 
-/* glass-2 (DESIGN §4.7) comes from the class; this adds the shape. */
+/* layer-2 (opaque paper, elev-3) comes from the class; this adds the shape. */
 .cmdk-panel {
   pointer-events: auto;
   width: min(640px, 100%);

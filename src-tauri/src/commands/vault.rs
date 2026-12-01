@@ -483,6 +483,8 @@ pub async fn vault_set_auto_lock(app: AppHandle, req: AutoLock) -> ApiResult<Vau
         let store = state.session()?;
         let status = store.set_auto_lock(req.clone())?;
         state.set_auto_lock_cache(req);
+        // The ticker sleeps until the next auto-lock deadline: the new settings may move it sooner.
+        crate::background::wake();
         Ok(with_keychain(&state, status))
     })
     .await

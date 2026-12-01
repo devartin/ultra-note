@@ -16,17 +16,28 @@
 .ig-link:hover:not(:disabled) { color: var(--text-primary); }
 .ig-link:disabled { opacity: 0.5; cursor: default; }
 .ig-connect { display: flex; flex-direction: column; gap: 16px; }
+/* Connect Google as a step inside Settings (VIS-12: one surface at a time, never a dialog on the Settings dialog): a
+   back link, the section-style heading, the content, and the buttons at the foot, right-aligned like a dialog's. */
+.ig-step { display: flex; flex-direction: column; gap: 16px; max-width: 560px; }
+.ig-step-back { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; height: 28px; margin-left: -8px; padding: 0 8px; border-radius: var(--radius-sm); font-size: calc(13rem / 14); color: var(--text-secondary); transition: background-color var(--dur-hover-out) var(--ease-out), color var(--dur-hover-out) var(--ease-out); }
+.ig-step-back:hover:not(:disabled) { background: var(--state-hover); color: var(--text-primary); transition-duration: var(--dur-hover); }
+.ig-step-back:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+.ig-step-back:disabled { opacity: 0.5; }
+.ig-step-head { margin-top: -4px; }
+.ig-step-title { outline: none; margin: 0; font-size: calc(18rem / 14); line-height: 26px; font-weight: 600; letter-spacing: -0.01em; color: var(--text-primary); }
+.ig-step-desc { margin: 2px 0 0; font-size: calc(13rem / 14); line-height: 19px; color: var(--text-secondary); }
+.ig-step-foot { display: flex; justify-content: flex-end; gap: 8px; padding-top: 16px; border-top: 1px solid var(--border-subtle); }
 .ig-result { display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; border-radius: 10px; background: var(--bg-surface-2); }
 .ig-option { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border-subtle); cursor: pointer; }
 .ig-entries { display: flex; flex-direction: column; gap: 8px; }
 
 /* The sign-in link to copy when no browser opened: one selectable line. */
-.ig-signin-link { width: 100%; min-width: 0; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border-subtle); background: var(--bg-surface-2); color: var(--text-secondary); font-family: var(--font-mono-code); font-size: 12px; text-overflow: ellipsis; }
+.ig-signin-link { width: 100%; min-width: 0; height: 32px; padding: 0 10px; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); background: var(--bg-surface-2); color: var(--text-secondary); font-family: var(--font-mono-code); font-size: 12px; text-overflow: ellipsis; }
 .ig-signin-link:focus-visible { outline: none; box-shadow: var(--focus-ring); color: var(--text-primary); }
 
 /* "Send to Google": pick a document, spreadsheet or database. */
 .ig-pick-list { display: flex; flex-direction: column; gap: 2px; max-height: 300px; overflow-y: auto; margin: 0 -6px; padding: 2px 6px; }
-.ig-pick { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 6px 8px; border-radius: 8px; text-align: left; color: var(--text-primary); transition: background-color var(--dur-hover) var(--ease-out); }
+.ig-pick { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 6px 8px; border-radius: var(--radius-sm); text-align: left; color: var(--text-primary); transition: background-color var(--dur-hover) var(--ease-out); }
 .ig-pick:hover { background: var(--state-hover); }
 .ig-pick:focus-visible { background: var(--state-hover); outline: none; box-shadow: var(--focus-ring); }
 .ig-pick-kind { margin-left: auto; flex: none; font-size: var(--text-caption-size, calc(12rem / 14)); color: var(--text-tertiary); }
@@ -64,4 +75,4 @@
 .ig-status.is-ok { background: var(--gain-soft); color: var(--gain-text); }
 .ig-status.is-bad { background: var(--loss-soft); color: var(--loss-text); }
 :is(.ig-log-foot) :is(.emp-roll-col, .emp-roll-sym) { vertical-align: baseline; }
-:root[data-motion="reduced"] :is(.ig-link, .ig-log-row, .ig-pick) { transition: none; }
+:root[data-motion="reduced"] :is(.ig-link, .ig-log-row, .ig-pick, .ig-step-back) { transition: none; }

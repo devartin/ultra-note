@@ -1078,6 +1078,29 @@ fn due_accounts(store: &Store, now: i64, nudge: bool) -> ApiResult<Vec<String>> 
     Ok(out)
 }
 
+/// When the next scheduled calendar sync is due (unix ms), for the background ticker's sleep: the earliest
+/// `lastSync + intervalMin` of the accounts a scheduled sync would consider. `None` while offline, without a Google
+/// client or without such accounts.
+pub fn next_sync_at(store: &Store, state: &AppState) -> Option<i64> {
+    if state.net.is_offline() || !matches!(client(store), Ok(Some(_))) {
+        return None;
+    }
+    let mut next: Option<i64> = None;
+    for (id, d) in accounts(store).ok()? {
+        if d.status == "reauth_required" || !has_calendar_scope(&d.scopes) {
+            continue;
+        }
+        let Ok(cfg) = settings(store, &id) else {
+            continue;
+        };
+        let at = cfg
+            .last_sync
+            .map_or(0, |t| t + i64::from(cfg.interval_min.max(1)) * 60_000);
+        next = Some(next.map_or(at, |n| n.min(at)));
+    }
+    next
+}
+
 /// The scheduled Google Calendar sync (SPEC §17.1 "When it syncs"): every account whose `intervalMin` elapsed, or
 /// with `nudge` (window focus regained, unlock) whose last sync is older than a minute. Runs in the background,
 /// one pass at a time; skipped while locked or offline. Reports `sync:status` like `gcal_sync_now`.

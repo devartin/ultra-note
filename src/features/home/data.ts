@@ -6,27 +6,38 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { api, listen } from "@/backend";
-import type { CalendarEvent, FinanceOverview, Id, PageMeta, TipTapDoc, TipTapNode } from "@/backend/types";
+import type { CalendarEvent, FinanceGlance, Id, PageMeta, TipTapDoc, TipTapNode } from "@/backend/types";
+import { ROUTE_READY_EVENT } from "@/app/routeReady";
+import { preloadRoute } from "@/app/routes";
 import { zonedDay } from "@/lib/dates";
+import { cancelIdle, requestIdle } from "@/lib/idle";
 import { useTree } from "@/stores/tree";
 import { useWorkspace } from "@/stores/workspace";
-import { localDay, optionId } from "@/features/lifeapps/cells";
-import { useAppDatabases } from "@/features/lifeapps/data";
+import { localDay } from "@/features/lifeapps/cells";
+import { useAppDatabases, useDbEvents, useInstanceDbIds } from "@/features/lifeapps/data";
 import { dueOn, useHabitData } from "@/features/lifeapps/habitData";
-import { isIncomeGroup, isSavingGroup, spendingBudget } from "@/features/finance/shared/figures";
 
 export function useAppInstance(appId: string) {
   return useWorkspace((s) => s.lifeapps.find((i) => i.appId === appId && !i.detached));
 }
 
-/** Runs `fn` now and again (debounced) after any database change. */
+/**
+ * Runs `fn` now and again (debounced) after a database change that can move what it reads: never for `dependent`
+ * events (a relation fan-out: the database's own rows did not change) or for revisions already seen (3c perf M3:
+ * one Money edit used to send 27 events in 3 waves and Home refetched on each).
+ */
 function useRefetch(fn: () => void, deps: unknown[]) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const cb = useCallback(fn, deps);
   useEffect(() => {
     cb();
     let t: ReturnType<typeof setTimeout> | null = null;
-    const off = listen("db:changed", () => {
+    const seen = new Map<Id, string>();
+    const off = listen("db:changed", (e) => {
+      if (e.dependent) return;
+      const rev = `${e.dataRev}:${e.schemaRev}`;
+      if (seen.get(e.databaseId) === rev) return;
+      seen.set(e.databaseId, rev);
       if (t) clearTimeout(t);
       t = setTimeout(cb, 300);
     });
@@ -35,6 +46,27 @@ function useRefetch(fn: () => void, deps: unknown[]) {
       if (t) clearTimeout(t);
     };
   }, [cb]);
+}
+
+/** Resolves after Home's first `emp:route-ready` and an idle moment (or after `cap` ms), whichever comes first. */
+function afterFirstPaint(run: () => void, cap = 3000): () => void {
+  let idle = 0;
+  let done = false;
+  const go = () => {
+    if (done) return;
+    done = true;
+    window.removeEventListener(ROUTE_READY_EVENT, go);
+    window.clearTimeout(timer);
+    idle = requestIdle(run, { timeout: 1500 });
+  };
+  window.addEventListener(ROUTE_READY_EVENT, go);
+  const timer = window.setTimeout(go, cap);
+  return () => {
+    done = true;
+    window.removeEventListener(ROUTE_READY_EVENT, go);
+    window.clearTimeout(timer);
+    if (idle) cancelIdle(idle);
+  };
 }
 
 // ───────────────────────────────────────────────────────────────────────────── agenda
@@ -198,77 +230,76 @@ function daysBetween(a: string, b: string): number {
   return Math.round((Date.parse(`${b}T12:00:00`) - Date.parse(`${a}T12:00:00`)) / 86_400_000);
 }
 
-/** Money's one-line glance (r2_money §2.4). `undefined` without Money HQ, `null` while loading. */
+/** The Money ledger is warmed once per app session, after Home's first paint (see useMoneyGlance). */
+let ledgerWarmed = false;
+
+/**
+ * Money's one-line glance (r2_money §2.4), computed in Rust (`finance_glance`, 3c perf M2). The first answer comes
+ * from a snapshot stored with the vault, so Home's first render never builds the 20k-transaction ledger. After
+ * Home's first paint, at idle, it asks once more with `fresh` — that builds (or reuses) the ledger, so the Money
+ * screens open warm, and replaces a stale answer. Money's own database changes refresh it (fresh: the ledger
+ * updates in place). `undefined` without Money, `null` while loading.
+ */
 export function useMoneyGlance(today: string): MoneyGlance | null | undefined {
   const money = useAppInstance("money-hq");
-  const { byRole } = useAppDatabases(money?.id);
-  const txns = byRole("txn.amount");
-  const [overview, setOverview] = useState<FinanceOverview | null | undefined>(undefined);
-  const [extra, setExtra] = useState<{ review: number | null; lastImport: string | null } | null>(null);
+  const instanceId = money?.id ?? null;
+  const [state, setState] = useState<{ id: Id; g: FinanceGlance | null } | null>(null);
   const seq = useRef(0);
-  useRefetch(() => {
-    if (!money) return;
-    api.finance
-      .overview({ instanceId: money.id, month: today.slice(0, 7) })
-      .then(setOverview)
-      .catch(() => setOverview(null));
-  }, [money?.id, today]);
-  useRefetch(() => {
-    if (!txns) return;
-    const n = ++seq.current;
-    const reviewed = txns.p("txn.reviewed");
-    const source = txns.p("txn.source");
-    const count = reviewed
-      ? api.db.query({ databaseId: txns.id, override: { filter: { prop: reviewed.id, op: "unchecked" } }, window: { offset: 0, limit: 1 }, reqId: n }).then((r) => ("notModified" in r ? null : r.total))
-      : Promise.resolve(null);
-    // "last import" is when rows were imported: the newest imported row by creation time. A January statement
-    // imported today was imported today, whatever its transaction dates say.
-    // The option id of "Import" (desktop ids are not the manifest keys), else the key itself (the mock).
-    const imported = source ? (optionId(source, "Import") ?? "import") : null;
-    const last = source
-      ? api.db
-          .query({ databaseId: txns.id, override: { filter: { prop: source.id, op: "eq", value: imported }, sorts: [{ prop: "$created", dir: "desc" }] }, window: { offset: 0, limit: 1 }, reqId: n })
-          .then((r) => {
-            if ("notModified" in r || !r.rows[0]) return null;
-            // The day it was imported in the time zone "today" uses (Settings › General).
-            return zonedDay(new Date(r.rows[0].createdAt));
-          })
-      : Promise.resolve(null);
-    Promise.all([count, last])
-      .then(([review, lastImport]) => n === seq.current && setExtra({ review, lastImport }))
-      .catch(() => n === seq.current && setExtra({ review: null, lastImport: null }));
-  }, [txns?.id]);
+  const load = useCallback(
+    (fresh: boolean) => {
+      if (!instanceId) return;
+      const n = ++seq.current;
+      api.finance
+        .glance({ instanceId, fresh })
+        .then((g) => n === seq.current && setState((prev) => (prev?.id === instanceId && prev.g && JSON.stringify(prev.g) === JSON.stringify(g) ? prev : { id: instanceId, g })))
+        .catch(() => n === seq.current && setState((prev) => (prev?.id === instanceId && prev.g ? prev : { id: instanceId, g: null })));
+    },
+    [instanceId],
+  );
+  useEffect(() => load(false), [load, today]);
+  const stale = state?.id === instanceId && !!state.g?.stale;
+  useEffect(() => {
+    if (!instanceId || (ledgerWarmed && !stale)) return;
+    return afterFirstPaint(() => {
+      const first = !ledgerWarmed;
+      ledgerWarmed = true;
+      load(true);
+      // Money opens warm too: its code, and the insights its Overview shows (computed once per data revision).
+      if (first) {
+        preloadRoute({ t: "app", instanceId });
+        void api.lifeapp.insights({ instanceId }).catch(() => undefined);
+      }
+    });
+  }, [instanceId, stale, load]);
+  useDbEvents(
+    useInstanceDbIds(instanceId),
+    useCallback(() => load(true), [load]),
+    300,
+  );
 
   return useMemo(() => {
     if (!money) return undefined;
-    if (overview === undefined || (txns && !extra)) return null;
-    // The overview couldn't load: the section is left out rather than shown wrong.
-    if (!overview) return undefined;
-    const currency = overview.netWorth.currency;
-    const { assigned, spent } = spendingBudget(overview.budget);
-    const left = assigned > 0 ? assigned - spent : null;
+    if (!state || state.id !== money.id) return null;
+    const g = state.g;
+    // The glance couldn't load: the section is left out rather than shown wrong.
+    if (!g) return undefined;
     const month = new Date(`${today}T12:00:00`).toLocaleDateString(undefined, { month: "long" });
-    let alert: MoneyGlance["alert"] = null;
-    const over = overview.budget
-      .filter((b) => !isIncomeGroup(b.group) && !isSavingGroup(b.group) && Number(b.available.amount) < 0)
-      .sort((a, b) => Number(a.available.amount) - Number(b.available.amount))[0];
-    if (over) alert = { text: `${over.name}`, amount: -Number(over.available.amount), tab: "budget" };
-    else {
-      const bill = overview.upcoming.filter((u) => u.due >= today && daysBetween(today, u.due) <= 3).sort((a, b) => a.due.localeCompare(b.due))[0];
-      if (bill) alert = { text: bill.name, amount: Math.abs(Number(bill.amount.amount)), tab: `bill:${bill.due}` };
-    }
-    const review = extra?.review;
+    const alert: MoneyGlance["alert"] = g.alert
+      ? g.alert.kind === "over"
+        ? { text: g.alert.name, amount: Number(g.alert.amount), tab: "budget" }
+        : { text: g.alert.name, amount: Number(g.alert.amount), tab: `bill:${g.alert.due ?? today}` }
+      : null;
     return {
       instanceId: money.id,
-      currency,
+      currency: g.currency,
       month,
-      left,
-      toReview: review ?? overview.uncategorized,
-      reviewLabel: review === null || review === undefined ? "to categorise" : "to review",
-      importedDaysAgo: extra?.lastImport ? Math.max(0, daysBetween(extra.lastImport, today)) : null,
+      left: g.left !== undefined ? Number(g.left) : null,
+      toReview: g.toReview,
+      reviewLabel: g.reviewKind === "review" ? "to review" : "to categorise",
+      importedDaysAgo: g.lastImportAt !== undefined ? Math.max(0, daysBetween(zonedDay(new Date(g.lastImportAt)), today)) : null,
       alert,
     };
-  }, [money, overview, txns, extra, today]);
+  }, [money, state, today]);
 }
 
 // ───────────────────────────────────────────────────────────────────────────── recents

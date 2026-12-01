@@ -9,30 +9,13 @@
  */
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import ts from "typescript";
 import { describe, expect, test } from "vitest";
-import { scanCss } from "../../test/guards/css";
 import { cssFiles, read, tsFiles } from "../../test/guards/files";
 import { chordOf, eventChord, specChord } from "./keycaps";
-import { CLASSES, MAX_NON_SIGNATURE_MS, motionSeconds, PRESS_SCALE, REDUCED_FADE_MS, REGISTER, SIGNATURE_MOMENTS, type MotionName } from "./register";
+import { ms, scanStylesheet, scanTs } from "./__tests__/motionScan";
+import { CLASSES, motionSeconds, PRESS_SCALE, REDUCED_FADE_MS, REGISTER, SIGNATURE_MOMENTS, type MotionName } from "./register";
 import { RollingNumber } from "./RollingNumber";
 import { duration, spring } from "./tokens";
-
-const ms = (v: string) => (v.endsWith("ms") ? parseFloat(v) : parseFloat(v) * 1000);
-const TIME = /(?<![\w.-])(-?\d*\.?\d+)(ms|s)\b/g;
-const isName = (n: string): n is MotionName => n in REGISTER;
-
-/** The register entry named by a `motion: <name>` marker on `line` or up to two lines above it. */
-function markerAt(lines: string[], line: number): { name: string; known: boolean } | null {
-  for (let l = line; l >= Math.max(1, line - 2); l--) {
-    const m = /motion:\s*([A-Za-z][\w-]*)/.exec(lines[l - 1] ?? "");
-    if (m) return { name: m[1], known: isName(m[1]) };
-  }
-  return null;
-}
-
-/** Longest duration the entry allows (C3: entrance or exit, delays included). */
-const budgetOf = (name: MotionName) => Math.max(REGISTER[name].in, REGISTER[name].out);
 
 describe("motion register", () => {
   test("every entry is inside its tier", () => {
@@ -136,197 +119,6 @@ describe("motion register", () => {
   });
 });
 
-// ─────────────────────────────────────────────────────────────────────────────────────────── CSS scan
-
-/** Selectors whose infinite animation reports work in progress (spinners, shimmers, indeterminate bars). */
-const LOADING = /spin|shimmer|skeleton|indeterminate|kdf|progress|loading/i;
-const TIMING_PROPS = /^(animation|transition)(-duration|-delay)?$/;
-
-export function scanStylesheet(file: string, raw: string): string[] {
-  const bad: string[] = [];
-  const lines = raw.split("\n");
-  const { decls } = scanCss(raw);
-  for (const d of decls) {
-    if (d.atRules.some((a) => /^@keyframes/i.test(a))) continue;
-    if (/^--dur-/.test(d.prop)) {
-      for (const m of d.value.matchAll(TIME)) if (ms(m[0]) > CLASSES.C3.maxIn) bad.push(`${file}:${d.line} ${d.prop}: ${d.value} (> 600ms)`);
-      continue;
-    }
-    if (!TIMING_PROPS.test(d.prop)) continue;
-    const where = `${file}:${d.line} ${d.selector} { ${d.prop}: ${d.value} }`;
-    const reduced = /data-motion="?reduced/.test(d.selector) || d.atRules.some((a) => /prefers-reduced-motion/.test(a));
-    const infinite = /\binfinite\b/.test(d.value);
-    if (infinite) {
-      if (!LOADING.test(d.selector) && markerAt(lines, d.line)?.name !== "loading") bad.push(`${where}: an infinite animation that is not a loading indicator`);
-      continue;
-    }
-    // Split into items: durations and delays per comma-separated transition / animation.
-    const items = d.value.split(/,(?![^(]*\))/);
-    for (const item of items) {
-      if (/\bcalc\([^)]*\*/.test(item) && /delay|animation/.test(d.prop)) bad.push(`${where}: a computed (staggered) delay`);
-      const times = [...item.matchAll(TIME)].map((m) => ms(m[0]));
-      if (!times.length) continue;
-      const isDelayProp = /-delay$/.test(d.prop);
-      const dur = isDelayProp ? 0 : times[0];
-      const delay = isDelayProp ? times[0] : (times[1] ?? 0);
-      if (reduced) {
-        if (dur > REDUCED_FADE_MS) bad.push(`${where}: ${dur}ms under reduced motion (> ${REDUCED_FADE_MS}ms)`);
-        continue;
-      }
-      const mk = markerAt(lines, d.line);
-      if (mk && !mk.known && mk.name !== "loading") bad.push(`${where}: unknown register entry "${mk.name}"`);
-      const entry = mk?.known ? (mk.name as MotionName) : null;
-      const budget = entry ? budgetOf(entry) : MAX_NON_SIGNATURE_MS;
-      const total = entry && REGISTER[entry].cls === "C3" ? dur + delay : dur;
-      if (total > budget) bad.push(`${where}: ${total}ms > ${budget}ms${entry ? ` (${entry})` : " (unregistered: add a `motion: <name>` comment)"}`);
-      if (!entry && delay > 400) bad.push(`${where}: a ${delay}ms delay`);
-    }
-  }
-  return bad;
-}
-
-// ─────────────────────────────────────────────────────────────────────────────────────────── TS scan
-
-const MOTION_KEYS = new Set(["ease", "easing", "fill", "iterations", "repeat", "times"]);
-const MOTION_PROPS = new Set(["transition", "animate", "exit", "initial", "whileHover", "whileTap", "whileInView", "variants", "layoutTransition", "dragTransition"]);
-const STRING_TIMING_KEYS = new Set(["transition", "animation", "transitionDuration", "animationDuration"]);
-
-interface Finding {
-  line: number;
-  ms: number;
-  what: string;
-  reduced: boolean;
-  delay?: number;
-  stagger?: boolean;
-  spring?: boolean;
-}
-
-function lineOf(sf: ts.SourceFile, n: ts.Node) {
-  return sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
-}
-
-function propName(p: ts.ObjectLiteralElementLike): string | null {
-  if (!ts.isPropertyAssignment(p) && !ts.isShorthandPropertyAssignment(p)) return null;
-  const n = p.name;
-  return ts.isIdentifier(n) || ts.isStringLiteral(n) ? n.text : null;
-}
-
-function numberOf(e: ts.Expression | undefined): number | null {
-  if (!e) return null;
-  if (ts.isNumericLiteral(e)) return Number(e.text.replace(/_/g, ""));
-  if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.MinusToken && ts.isNumericLiteral(e.operand)) return -Number(e.operand.text);
-  return null;
-}
-
-/** True when `node` sits in the reduced-motion branch of a `reduced ? a : b` conditional. */
-function inReducedBranch(node: ts.Node): boolean {
-  for (let n: ts.Node = node; n.parent; n = n.parent) {
-    const p = n.parent;
-    if (ts.isConditionalExpression(p)) {
-      const cond = p.condition.getText().replace(/\s+/g, "");
-      const m = /^(!?)\(?[\w.]*reduc/i.exec(cond);
-      if (m && !/&&|\|\|/.test(cond)) {
-        const negated = m[1] === "!";
-        if ((p.whenTrue === n && !negated) || (p.whenFalse === n && negated)) return true;
-      }
-    }
-  }
-  return false;
-}
-
-/** Inside a motion prop (transition={…}, animate={…}) or a motion / WAAPI animate() call; returns the unit. */
-function motionContext(node: ts.Node): "s" | "ms" | null {
-  for (let n: ts.Node = node; n.parent; n = n.parent) {
-    const p = n.parent;
-    if (ts.isJsxAttribute(p) && MOTION_PROPS.has(p.name.getText())) return "s";
-    if (ts.isPropertyAssignment(p) && MOTION_PROPS.has(propName(p) ?? "")) return "s";
-    if (ts.isCallExpression(p) && p.arguments.includes(n as ts.Expression)) {
-      const c = p.expression;
-      if (ts.isPropertyAccessExpression(c) && c.name.text === "animate") return "ms";
-      if (ts.isIdentifier(c) && c.text === "animate") return "s";
-      if (ts.isIdentifier(c) && c.text === "useSortable") return "ms";
-    }
-  }
-  return null;
-}
-
-export function scanTs(file: string, src: string): string[] {
-  const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
-  const lines = src.split("\n");
-  const found: Finding[] = [];
-  const toMs = (v: number, unit: "s" | "ms" | null) => (unit === "ms" || (unit === null && v > 10) || v > 10 ? v : v * 1000);
-
-  const visit = (node: ts.Node) => {
-    if (ts.isObjectLiteralExpression(node)) {
-      const props = new Map<string, ts.Expression>();
-      for (const p of node.properties) {
-        const name = propName(p);
-        if (name && ts.isPropertyAssignment(p)) props.set(name, p.initializer);
-      }
-      const ctx = motionContext(node);
-      const isMotion = ctx !== null || [...props.keys()].some((k) => MOTION_KEYS.has(k)) || props.get("type")?.getText() === '"tween"';
-      if (isMotion) {
-        const reduced = inReducedBranch(node);
-        const dur = numberOf(props.get("duration"));
-        const delayExpr = props.get("delay");
-        const delay = numberOf(delayExpr);
-        if (dur !== null && dur > 0) found.push({ line: lineOf(sf, props.get("duration")!), ms: toMs(dur, ctx), what: "duration", reduced, delay: delay !== null ? toMs(delay, ctx) : 0 });
-        if (delayExpr && ts.isBinaryExpression(delayExpr) && delayExpr.getText().includes("*")) found.push({ line: lineOf(sf, delayExpr), ms: 0, what: "computed delay", reduced, stagger: true });
-        if (delayExpr && ts.isCallExpression(delayExpr) && /\*/.test(delayExpr.getText())) found.push({ line: lineOf(sf, delayExpr), ms: 0, what: "computed delay", reduced, stagger: true });
-        const st = numberOf(props.get("staggerChildren"));
-        if (st !== null && st > 0) found.push({ line: lineOf(sf, props.get("staggerChildren")!), ms: 0, what: "staggerChildren", reduced, stagger: true });
-        const t = props.get("type");
-        if (t && /^["']spring["']$/.test(t.getText())) found.push({ line: lineOf(sf, t), ms: 0, what: 'type: "spring"', reduced, spring: true });
-      }
-      // Inline CSS strings: style={{ transition: "transform 300ms …" }}.
-      for (const [k, v] of props) {
-        if (!STRING_TIMING_KEYS.has(k)) continue;
-        if (!(ts.isStringLiteral(v) || ts.isNoSubstitutionTemplateLiteral(v))) continue;
-        for (const item of v.text.split(/,(?![^(]*\))/)) {
-          const times = [...item.matchAll(TIME)].map((m) => ms(m[0]));
-          if (times.length && times[0] > 0) found.push({ line: lineOf(sf, v), ms: times[0], what: `${k}: "${v.text}"`, reduced: inReducedBranch(v), delay: times[1] ?? 0 });
-        }
-      }
-    }
-    // setTimeout that sequences an animation: setTimeout(() => el.classList / style / setAttribute …, n).
-    if (ts.isCallExpression(node) && /(^|\.)setTimeout$/.test(node.expression.getText()) && node.arguments.length >= 2) {
-      const n = numberOf(node.arguments[1]);
-      const body = node.arguments[0].getText();
-      if (n !== null && n > 0 && n <= 1000 && /classList|\.style\.|setAttribute\(|removeAttribute\(|\.animate\(|data-anim|setAnim/.test(body)) found.push({ line: lineOf(sf, node), ms: n, what: "setTimeout sequencing an animation", reduced: false });
-    }
-    // Helper tweens in the motion folder: t(0.12, ease.out), tw(0.2).
-    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && (node.expression.text === "t" || node.expression.text === "tw") && /src\/ui\/motion\//.test(file)) {
-      const n = numberOf(node.arguments[0]);
-      if (n !== null && n > 0) found.push({ line: lineOf(sf, node), ms: n * 1000, what: `${node.expression.text}(${n})`, reduced: false });
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(sf);
-
-  const bad: string[] = [];
-  for (const f of found) {
-    const mk = markerAt(lines, f.line);
-    const where = `${file}:${f.line} ${f.what}`;
-    if (mk && !mk.known) {
-      bad.push(`${where}: unknown register entry "${mk.name}"`);
-      continue;
-    }
-    const entry = mk?.known ? (mk.name as MotionName) : null;
-    const c3 = !!entry && REGISTER[entry].cls === "C3";
-    if (f.spring && !c3) bad.push(`${where}: springs overshoot (use a tween)`);
-    if (f.stagger && !c3) bad.push(`${where}: staggered arrival`);
-    if (f.spring || f.stagger) continue;
-    if (f.reduced) {
-      if (f.ms > REDUCED_FADE_MS) bad.push(`${where}: ${f.ms}ms under reduced motion (> ${REDUCED_FADE_MS}ms)`);
-      continue;
-    }
-    const budget = entry ? budgetOf(entry) : MAX_NON_SIGNATURE_MS;
-    const total = c3 ? f.ms + (f.delay ?? 0) : f.ms;
-    if (total > budget) bad.push(`${where}: ${Math.round(total)}ms > ${budget}ms${entry ? ` (${entry})` : " (unregistered: add a `motion: <name>` comment)"}`);
-  }
-  return bad;
-}
-
 describe("every duration in src/ is registered and inside its budget", () => {
   test("stylesheets (every src/**/*.css)", () => {
     const bad = cssFiles().flatMap((f) => scanStylesheet(f, read(f)));
@@ -335,7 +127,17 @@ describe("every duration in src/ is registered and inside its budget", () => {
 
   test("TS / TSX: motion transitions, WAAPI, springs, staggers, inline CSS, setTimeout-sequenced animation", () => {
     const bad = tsFiles().flatMap((f) => scanTs(f, read(f)));
-    expect(bad).toEqual([]);
+    // Known findings in another lane's file, tracked as a cross-lane request. A ratchet: an entry that no longer occurs
+    // must be removed from this list, and nothing new may join it. (Wave 3c CRT-02 fixed the spreadsheet canvas: no
+    // selection glide, a 200ms ease-out roll with no stagger; the list is empty.)
+    const PENDING: string[] = [];
+    const key = (b: string) => {
+      const m = /^(\S+):\d+ ([^:]+):/.exec(b);
+      return m ? `${m[1]}: ${m[2]}` : b;
+    };
+    const pendingNow = [...new Set(bad.map(key).filter((k) => PENDING.includes(k)))].sort();
+    expect(bad.filter((b) => !PENDING.includes(key(b)))).toEqual([]);
+    expect(pendingNow, "a pending entry was fixed: remove it from PENDING").toEqual([...PENDING].sort());
   });
 
   test("the scanners catch what they should (self-check)", () => {

@@ -695,7 +695,7 @@ export const handlers: MockHandlers = {
   },
   lifeapp_add_workbook: (req, ctx) => {
     const inst = requireInstance(ctx, req.instanceId);
-    if (inst.appId !== 'spreadsheet-studio') throw new BackendError('INVALID', 'not a Spreadsheet Studio app', { field: 'instanceId' });
+    if (inst.appId !== 'spreadsheet-studio') throw new BackendError('INVALID', 'Not a Spreadsheet Studio app', { field: 'instanceId' });
     if (inst.detached) throw new BackendError('INVALID', 'this app was detached');
     const intents = (requireManifest(inst.appId).steps.find((st) => st.id === 'intent')?.options ?? []).map((o) => o.value);
     if (!intents.includes(req.intent) || req.intent === 'import') throw new BackendError('INVALID', 'unknown template', { field: 'intent' });
@@ -741,7 +741,7 @@ function checkId(v: unknown): Id {
 /** The instance behind a Tasks / Habits view. A detached one has no app screens: empty results, as in Rust. */
 function viewInstance(ctx: MockCtx, id: Id, appId: string): InstanceRecord {
   const inst = requireInstance(ctx, id);
-  if (inst.appId !== appId) throw new BackendError('INVALID', `not a ${appId} instance`, { field: 'instanceId' });
+  if (inst.appId !== appId) throw new BackendError('INVALID', `Not a ${appId} instance`, { field: 'instanceId' });
   return inst.detached ? { ...inst, keyMap: {} } : inst;
 }
 

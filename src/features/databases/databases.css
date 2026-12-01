@@ -6,7 +6,8 @@
 
 /* ─── Page shell ─────────────────────────────────────────────────────────────────────────────────────── */
 .edb-page {
-  --pad: 96px;
+  /* full width with the gutter every page keeps (tokens.css page anatomy, VIS-04) */
+  --pad: var(--page-gutter);
   position: absolute;
   inset: 0;
   display: flex;
@@ -15,8 +16,6 @@
   overflow: hidden;
   background: var(--bg-canvas);
 }
-@media (max-width: 1279px) { .edb-page { --pad: 48px; } }
-@media (max-width: 899px) { .edb-page { --pad: 24px; } }
 .edb-page > .edb-root { flex: 1; min-height: 0; }
 
 .edb-root { display: flex; flex-direction: column; min-height: 0; color: var(--text-primary); }
@@ -36,7 +35,7 @@
 }
 .edb-page-icon:hover { background: var(--state-hover); }
 .edb-page-title {
-  font-size: calc(40rem / 14); line-height: calc(48 / 40); letter-spacing: -0.02em; font-weight: 700;
+  font-size: var(--page-title-size); line-height: var(--page-title-leading); letter-spacing: var(--page-title-tracking); font-weight: var(--page-title-weight);
   border: 0; outline: 0; resize: none; background: transparent; color: var(--text-primary); padding: 0; overflow: hidden; width: 100%;
 }
 .edb-page-title::placeholder { color: var(--text-disabled); }
@@ -203,10 +202,6 @@ textarea.edb-input { height: auto; padding: 6px 8px; resize: none; line-height: 
 /* ─── Body ───────────────────────────────────────────────────────────────────────────────────────────── */
 .edb-body { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
 .edb-root.is-inline .edb-body { flex: none; }
-.edb-empty-view {
-  margin: 32px var(--pad-x); padding: 40px 24px; color: var(--text-secondary);
-  display: flex; flex-direction: column; gap: 14px; align-items: center; text-align: center; font-size: 1rem;
-}
 .edb-error-state { padding: 64px 24px; display: flex; justify-content: center; }
 .edb-skel-grid { display: flex; flex-direction: column; margin: 8px var(--pad-x, 0); border-top: 1px solid var(--border-subtle); }
 .edb-skel-row { display: flex; gap: 48px; align-items: center; height: var(--row-table); border-bottom: 1px solid var(--border-subtle); padding: 0 8px; }
@@ -219,11 +214,16 @@ textarea.edb-input { height: auto; padding: 6px 8px; resize: none; line-height: 
 .edb-table { position: relative; outline: none; font-size: calc(13rem / 14); line-height: calc(18 / 13); width: max-content; min-width: 100%; }
 .edb-table:focus-visible { outline: none; }
 
+/* VIS-09: every hairline (header, rows, New, footer) and the hover band run under the columns only, from the first
+   column's left edge (the page gutter) to the last column. The row gutter (drag handle, checkbox) sits outside the
+   column with no rule under it, and the "+" column has none either. */
 .edb-thead {
   position: sticky; top: 0; z-index: 12; display: flex; height: var(--row-table); box-sizing: border-box; background: var(--bg-canvas);
-  border-bottom: 1px solid var(--border-subtle);
 }
-.edb-thead.is-scrolled { border-bottom-color: var(--border); }
+.edb-thead > :is(.edb-th:not(.edb-th-add), .edb-pad) { border-bottom: 1px solid var(--border-subtle); }
+.edb-thead.is-scrolled > :is(.edb-th:not(.edb-th-add), .edb-pad) { border-bottom-color: var(--border); }
+.edb-pad { flex: none; }
+.edb-tr > .edb-pad { border-bottom: 1px solid var(--border-subtle); }
 .edb-th {
   position: relative; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 8px; height: 100%;
   color: var(--text-secondary); font-weight: 400; white-space: nowrap; user-select: none; background: var(--bg-canvas);
@@ -271,8 +271,8 @@ textarea.edb-input { height: auto; padding: 6px 8px; resize: none; line-height: 
 .edb-group-rows .edb-tr, .edb-tr[style*="relative"] { position: relative; }
 .edb-tr > .edb-td { border-bottom: 1px solid var(--border-subtle); }
 /* opaque mixes of the ink washes: cells are sticky and must cover what scrolls under them */
-.edb-tr:hover > .edb-td, .edb-tr:hover > .edb-gutter { background-color: color-mix(in oklab, var(--text-primary) 3.5%, var(--bg-canvas)); }
-.edb-tr.is-selected > .edb-td, .edb-tr.is-selected > .edb-gutter { background-color: color-mix(in oklab, var(--text-primary) 6%, var(--bg-canvas)); }
+.edb-tr:hover > :is(.edb-td, .edb-pad) { background-color: color-mix(in oklab, var(--text-primary) 3.5%, var(--bg-canvas)); }
+.edb-tr.is-selected > :is(.edb-td, .edb-pad) { background-color: color-mix(in oklab, var(--text-primary) 6%, var(--bg-canvas)); }
 .edb-tr[data-drop="above"]::before, .edb-tr[data-drop="below"]::after {
   content: ""; position: absolute; left: 44px; right: 0; height: 2px; background: var(--text-primary); z-index: 6;
 }
@@ -307,17 +307,22 @@ textarea.edb-input { height: auto; padding: 6px 8px; resize: none; line-height: 
   display: flex; align-items: center; gap: 6px; height: var(--row-table); padding-left: 52px; border: 0; background: transparent;
   color: var(--text-tertiary); font-size: calc(13rem / 14); width: 100%; text-align: left; border-bottom: 1px solid var(--border-subtle);
 }
+/* in the table, "+ New" starts at the first column like the rows above it (its label lines up with their titles) */
+.edb-table .edb-tnew { margin-left: 44px; width: calc(100% - 44px); padding-left: 8px; }
 .edb-tnew:hover { background: var(--state-hover); color: var(--text-primary); }
 .edb-list .edb-tnew, .edb-list-group .edb-tnew { padding-left: 12px; }
-.edb-table-empty { padding: 28px 52px; color: var(--text-tertiary); font-size: calc(13rem / 14); }
-/* "+ New" and the empty-table line stay in view while the table scrolls sideways (DB-30). */
+/* "+ New" stays in view while the table scrolls sideways (DB-30). */
 .edb-tnew-label { position: sticky; left: 52px; display: inline-flex; align-items: center; gap: 6px; }
-.edb-table-scroll .edb-table-empty { position: sticky; left: 0; width: fit-content; }
+/* An empty view (VIS-07): the kit empty state, centred in the view's full width under the header and "+ New". */
+.edb-table-wrap.is-empty .edb-table-scroll { flex: none; }
+.edb-empty-rows { display: flex; justify-content: center; margin: 0 var(--pad-x); padding: 16px 0 32px; }
+.edb-empty-rows .emp-empty { padding: 32px 0; }
+.edb-list .edb-empty-rows { margin: 0; }
 
 .edb-tfoot {
   position: sticky; bottom: 0; z-index: 11; display: flex; height: var(--row-table); box-sizing: border-box; background: var(--bg-canvas);
-  border-top: 1px solid var(--border-subtle);
 }
+.edb-tfoot > :is(.edb-tf, .edb-pad) { border-top: 1px solid var(--border-subtle); }
 .edb-tf {
   flex: none; display: flex; align-items: center; justify-content: flex-start; gap: 6px; padding: 0 8px; border: 0; background: var(--bg-canvas);
   color: var(--text-secondary); font-size: calc(12rem / 14); white-space: nowrap; overflow: hidden;
@@ -518,7 +523,8 @@ textarea.edb-input { height: auto; padding: 6px 8px; resize: none; line-height: 
 .edb-board-wrap.is-inline .edb-board { max-height: 560px; padding-left: 0; }
 .edb-board-pad { flex: none; width: 1px; height: 1px; }
 /* columns are ruled, not boxed: no fill, no frame; only the drop target gets an ink wash while dragging */
-.edb-col { width: 260px; flex: none; display: flex; flex-direction: column; border-radius: var(--radius-lg); padding: 0 0 6px; background: transparent; }
+/* columns share the width (VIS-10: the last column ends at the toolbar's right edge when they fit), 260–400px each */
+.edb-col { width: 260px; flex: 1 0 260px; max-width: 400px; display: flex; flex-direction: column; border-radius: var(--radius-lg); padding: 0 0 6px; background: transparent; }
 .edb-col.is-target { background: var(--state-hover); }
 .edb-col-head { position: sticky; top: 0; z-index: 2; height: var(--row-table); display: flex; align-items: center; gap: 6px; padding: 0 2px; background: var(--bg-canvas); }
 .edb-col.is-target .edb-col-head { background: transparent; }
@@ -547,13 +553,19 @@ body.edb-dragging * { cursor: grabbing !important; }
   position: relative; display: flex; flex-direction: column; border-radius: var(--radius-lg); background: var(--bg-canvas); overflow: hidden;
   outline: none; cursor: default; user-select: none; text-align: left; border: 1px solid var(--border); width: 100%;
 }
-.edb-card:hover { background: color-mix(in oklab, var(--text-primary) 3%, var(--bg-canvas)); }
+.edb-card { transition: background-color var(--dur-hover-out) var(--ease-out), transform var(--dur-release) var(--ease-out); }
+.edb-card:hover { background: color-mix(in oklab, var(--text-primary) 3%, var(--bg-canvas)); transition-duration: var(--dur-hover), var(--dur-release); }
+/* cards press like keys (brief §4: .98) */
+.edb-card:active { transform: scale(var(--press-scale)); transition-duration: var(--dur-hover), var(--dur-press); }
 .edb-card:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 .edb-card.is-placeholder { opacity: 0; }
 .edb-card-body { display: flex; flex-direction: column; gap: 6px; padding: 10px; min-width: 0; }
 .edb-card.size-s .edb-card-body { padding: 8px; gap: 4px; }
 .edb-card.size-l .edb-card-body { padding: 12px; gap: 8px; }
 .edb-card-title { display: flex; align-items: flex-start; gap: 6px; font-weight: 500; font-size: calc(13rem / 14); line-height: 1.4; min-width: 0; }
+/* the card's own round check (VIS-05/VIS-10), before the title on its first line */
+.edb-card-check { display: inline-flex; flex: none; align-items: center; height: calc(13rem / 14 * 1.4); margin-right: 2px; }
+.edb-card.size-l .edb-card-check { height: calc(1rem * 1.4); }
 .edb-card.size-l .edb-card-title { font-size: 1rem; }
 .edb-card-title-text { overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .edb-card-title-text.is-empty { color: var(--text-disabled); font-weight: 400; }
@@ -562,6 +574,9 @@ body.edb-dragging * { cursor: grabbing !important; }
 .edb-card-prop[data-type='text'], .edb-card-prop[data-type='date'], .edb-card-prop[data-type='progress'], .edb-card-prop[data-type='formula'], .edb-card-prop[data-type='rollup'], .edb-card-prop[data-type='created_time'], .edb-card-prop[data-type='updated_time'], .edb-card-prop[data-type='relation'], .edb-card-prop[data-type='url'], .edb-card-prop[data-type='email'], .edb-card-prop[data-type='money'], .edb-card-prop[data-type='number'] { flex-basis: 100%; }
 .edb-card.size-s .edb-card-props { flex-direction: row; flex-wrap: wrap; }
 .edb-card-prop { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: 12px; color: var(--text-secondary); overflow: hidden; }
+/* the property's name before a value that does not say what it is ("Budget 1250", "Due Dec 2") */
+.edb-card-prop-name { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-tertiary); margin-right: 4px; }
+.edb-card-prop[data-type="checkbox"] { color: var(--text-secondary); }
 .edb-card-prop .edb-tags { flex-wrap: wrap; }
 .edb-card-prop .edb-progress-track { max-width: none; }
 .edb-card-prop[data-type="money"], .edb-card-prop[data-type="number"] { font-variant-numeric: tabular-nums; color: var(--text-primary); }

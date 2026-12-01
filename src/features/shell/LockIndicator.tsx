@@ -22,22 +22,24 @@ function trackInput() {
   for (const ev of ["pointerdown", "keydown", "wheel"] as const) window.addEventListener(ev, on, { passive: true, capture: true });
 }
 
-function useMinutesLeft(idleMinutes: number | null): number | null {
+/**
+ * Minutes until auto-lock, for the tooltip. No timer: the value is recomputed when the person points at or focuses the
+ * button (`refresh`), which is the only time anyone reads it (1.0 brief §5: no idle CPU, no ticking re-renders).
+ */
+function useMinutesLeft(idleMinutes: number | null): { minutes: number | null; refresh: () => void } {
   const [, setTick] = useState(0);
   useEffect(() => {
-    trackInput();
-    const t = window.setInterval(() => setTick((n) => n + 1), 15_000);
-    return () => window.clearInterval(t);
-  }, []);
-  if (idleMinutes === null) return null;
-  return Math.max(1, Math.ceil(idleMinutes - (Date.now() - lastInput) / 60_000));
+    if (idleMinutes !== null) trackInput();
+  }, [idleMinutes]);
+  const minutes = idleMinutes === null ? null : Math.max(1, Math.ceil(idleMinutes - (Date.now() - lastInput) / 60_000));
+  return { minutes, refresh: () => setTick((n) => n + 1) };
 }
 
 export function LockIndicator({ size = "sm" }: { size?: "xs" | "sm" }) {
   const encrypted = useVault((s) => !!s.status?.encrypted);
   const idle = useVault((s) => s.status?.autoLock.idleMinutes ?? null);
   const secondsLeft = useVault((s) => s.autoLockSecondsLeft);
-  const minutes = useMinutesLeft(idle);
+  const { minutes, refresh } = useMinutesLeft(encrypted ? idle : null);
 
   if (!encrypted) return null;
 
@@ -68,7 +70,7 @@ export function LockIndicator({ size = "sm" }: { size?: "xs" | "sm" }) {
                 strokeDasharray={c}
                 initial={false}
                 animate={{ strokeDashoffset: c * (1 - frac) }}
-                transition={{ duration: 0.9, ease: "linear" }}
+                transition={{ duration: 0 }}
               />
             </svg>
             <span className="tabular text-[10px] font-semibold text-warning-text">{secondsLeft}</span>
@@ -78,7 +80,7 @@ export function LockIndicator({ size = "sm" }: { size?: "xs" | "sm" }) {
     );
   }
 
-  return <IconButton icon={Lock} size={size} label={tip} onClick={() => runCommand("vault.lock")} />;
+  return <IconButton icon={Lock} size={size} label={tip} onClick={() => runCommand("vault.lock")} onPointerEnter={refresh} onFocus={refresh} />;
 }
 
 export default LockIndicator;
