@@ -7,11 +7,12 @@ import { BackendError } from '@/backend/errors';
 import type { GoogleAccount, GoogleFeature, Id } from '@/backend/types';
 import type { MockCtx } from '@/backend/mock/ctx';
 import { logNetwork } from '@/backend/mock/commands/network';
+import { checkGoogleLink, FEATURE_SCOPE, GOOGLE_OFFLINE, scopeMessage, type LinkKind } from '../links';
 
 export const SCOPES: Record<GoogleFeature | 'label', string[]> = {
   label: ['openid', 'email'],
   calendar: ['https://www.googleapis.com/auth/calendar.readonly'],
-  docs_import: ['https://www.googleapis.com/auth/documents.readonly'],
+  docs_import: ['https://www.googleapis.com/auth/documents.readonly', 'https://www.googleapis.com/auth/drive.readonly'],
   sheets_import: ['https://www.googleapis.com/auth/spreadsheets.readonly'],
   export: ['https://www.googleapis.com/auth/drive.file'],
 };
@@ -25,6 +26,8 @@ export interface ClientRecord {
 export interface AccountRecord extends GoogleAccount {
   /** Testing-mode grants expire after 7 days (§9.19 step 5). */
   testing: boolean;
+  /** Rust `AccountData.kept`: disconnected with its calendar events kept (no permissions, never synced). */
+  kept?: boolean;
 }
 export interface CalendarRecord {
   id: string;
@@ -67,15 +70,30 @@ export function toAccount(a: AccountRecord): GoogleAccount {
 }
 
 export function requireOnline(ctx: MockCtx): void {
-  if (ctx.isOffline()) throw new BackendError('OFFLINE', 'Offline mode is on. Turn it off in Settings → Network to reach Google.');
+  if (ctx.isOffline()) throw new BackendError('OFFLINE', GOOGLE_OFFLINE);
 }
 
+/** Rust `session_for` + `account`: the client is set up, the account exists and needs no reconnect. */
 export function requireAccount(ctx: MockCtx, accountId: Id | undefined, scope?: string): AccountRecord {
-  const a = accountId ? G.accounts(ctx).get(accountId) : G.accounts(ctx).all()[0];
-  if (!a) throw new BackendError('AUTH_REQUIRED', 'Connect a Google account first');
-  if (a.status === 'reauth_required') throw new BackendError('AUTH_REQUIRED', 'Reconnect Google — access expired');
-  if (scope && !a.scopes.includes(scope)) throw new BackendError('AUTH_REQUIRED', 'Google hasn’t granted this permission yet', { field: scope });
+  if (!G.client(ctx).get('client')) throw new BackendError('AUTH_REQUIRED', 'Set up Google in Settings, Connections first.');
+  const a = accountId ? G.accounts(ctx).get(accountId) : G.accounts(ctx).find((x) => !x.kept);
+  if (!a) throw new BackendError('NOT_FOUND', 'That Google account isn’t connected any more.');
+  if (a.status === 'reauth_required') throw new BackendError('REAUTH_REQUIRED', 'Google needs you to sign in again. Reconnect Google in Settings, Connections.');
+  if (scope && !a.scopes.includes(scope)) throw new BackendError('AUTH_REQUIRED', 'Google hasn’t granted this permission yet. Connect again to allow it.', { field: 'feature' });
   return a;
+}
+
+/** Rust `session_for` then `require_scope(feature)`, run before a Docs/Sheets job starts. */
+export function requireFeature(ctx: MockCtx, accountId: Id, feature: GoogleFeature): AccountRecord {
+  const a = requireAccount(ctx, accountId);
+  if (!a.scopes.includes(FEATURE_SCOPE[feature])) throw new BackendError('AUTH_REQUIRED', scopeMessage(feature), { field: 'feature' });
+  return a;
+}
+
+/** Rust `google_link`: INVALID (field `url`) with the same plain message. */
+export function requireLink(url: string | undefined, want: LinkKind): void {
+  const why = checkGoogleLink(url ?? '', want);
+  if (why) throw new BackendError('INVALID', why, { field: 'url' });
 }
 
 export function gLog(ctx: MockCtx, method: string, host: string, path: string, status = 200, bytes = 1200): void {

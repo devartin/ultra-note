@@ -105,16 +105,28 @@ export function MentionMenu({ editor, state }: { editor: Editor; state: SuggestS
     }
     if (!pagelink) {
       const dates: { label: string; value: DateValue }[] = [];
+      const now = new Date();
+      const inDays = (n: number) => {
+        const d = new Date(now);
+        d.setDate(now.getDate() + n);
+        return d;
+      };
+      const quick = [
+        { label: 'Today', value: toDateValue(now, false), typedOnly: false },
+        { label: 'Tomorrow', value: toDateValue(inDays(1), false), typedOnly: false },
+        { label: 'Next Monday', value: toDateValue(inDays((8 - now.getDay()) % 7 || 7), false), typedOnly: false },
+        { label: 'Yesterday', value: toDateValue(inDays(-1), false), typedOnly: true },
+      ];
       if (q) {
         const parsed = parseNatural(q);
         if (parsed.start) dates.push({ label: q, value: toDateValue(parsed.start, parsed.hasTime) });
+        // A word still being typed ("@tom") already offers the date it is on its way to.
+        const lq = q.toLowerCase();
+        for (const d of quick) {
+          if (d.label.toLowerCase().startsWith(lq) && !dates.some((x) => x.value.start === d.value.start)) dates.push({ label: d.label, value: d.value });
+        }
       } else {
-        const now = new Date();
-        const tomorrow = new Date(now.getTime() + 86_400_000);
-        dates.push({ label: 'Today', value: toDateValue(now, false) }, { label: 'Tomorrow', value: toDateValue(tomorrow, false) });
-        const nextMon = new Date(now);
-        nextMon.setDate(now.getDate() + ((8 - now.getDay()) % 7 || 7));
-        dates.push({ label: 'Next Monday', value: toDateValue(nextMon, false) });
+        for (const d of quick) if (!d.typedOnly) dates.push({ label: d.label, value: d.value });
       }
       // "@tomorrow" means the date unless a page is called that: dates go first when they are what was typed.
       const dateFirst = !!q && dates.length > 0 && !pageHits.some((h) => (h.title || '').toLowerCase().startsWith(q.toLowerCase()));

@@ -71,6 +71,8 @@
 .hm-capture-chip { color: var(--text-secondary); }
 .hm-capture-chip::before { content: "·"; margin-right: 8px; color: var(--text-tertiary); }
 .hm-capture-enter { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; color: var(--text-tertiary); }
+/* "Set up Money to record expenses" sits where the Enter key would be. */
+.hm-capture-action { margin-left: auto; font-size: inherit; }
 
 /* ── sections: a heading and ruled rows ── */
 .hm-section { margin-top: 28px; }

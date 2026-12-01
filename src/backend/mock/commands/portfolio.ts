@@ -519,17 +519,24 @@ function rebalance(ctx: MockCtx, l: PfLedger, req: { newCash: string; allowTaxab
     const d = Math.abs(cur - tg);
     return d > (t?.bandAbs ?? 5) + 1e-9 || d > (t?.bandRel ?? 0.25) * tg + 1e-9;
   };
-  // 1. New cash (plus the cash already in the receiving account, as Rust) → most underweight classes, in proportion
-  //    to their deficit.
+  // 1. New cash (plus the cash already in the receiving account, as Rust) → underweight classes in proportion to
+  //    their deficit (when it covers every deficit, the rest by target weight). Rust `rebalance::plan` step 1.
   const idle = Math.max(0, book.cash.get(taxable.id) ?? 0);
   const investable = newCash + idle;
   if (investable > 0) {
-    const under = [...target.keys()].filter((c) => deficit(c) > 0 && rep.has(c) && c !== 'Cash');
-    const sum = under.reduce((acc, c) => acc + deficit(c), 0);
+    const classes = [...target.keys()].filter((c) => c !== 'Cash');
+    const defs = classes.map((c) => [c, Math.max(0, deficit(c))] as const).filter(([, d]) => d > 0);
+    const totalDef = defs.reduce((acc, [, d]) => acc + d, 0);
+    const alloc = totalDef >= investable ? defs.map(([c, d]) => [c, (investable * d) / totalDef] as const) : classes.map((c) => [c, Math.max(0, deficit(c)) + ((investable - totalDef) * (target.get(c) ?? 0)) / total] as const);
     let left = investable;
-    for (const c of under.sort((a, b) => deficit(b) - deficit(a))) {
-      const share = sum > 0 ? Math.min(left, Math.round((investable * deficit(c)) / sum)) : 0;
-      left -= pushTrade(taxable.id, rep.get(c)!, 'buy', share);
+    for (const [c, amt] of [...alloc].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))) {
+      if (rep.has(c)) left -= pushTrade(taxable.id, rep.get(c)!, 'buy', Math.min(left, Math.round(amt)));
+    }
+    // The share meant for a class with nothing to buy tops up the other underweight classes, never past their targets;
+    // the rest stays as cash (`cashLeft`).
+    for (const c of classes.filter((x) => rep.has(x) && deficit(x) > 0).sort((a, b) => deficit(b) - deficit(a) || a.localeCompare(b))) {
+      if (left < minTrade || left <= 0) break;
+      left -= pushTrade(taxable.id, rep.get(c)!, 'buy', Math.min(left, Math.round(deficit(c))));
     }
   }
   // 2. Still out of band → trade inside tax-advantaged accounts (sell over, buy under, same account).
@@ -597,7 +604,7 @@ function rebalance(ctx: MockCtx, l: PfLedger, req: { newCash: string; allowTaxab
     }
   }
   const spent = trades.filter((t) => t.side === 'buy').reduce((a, t) => a + strToCents(t.amount), 0) - trades.filter((t) => t.side === 'sell').reduce((a, t) => a + strToCents(t.amount), 0);
-  const notes = [...target.keys()].filter((c) => c !== 'Cash' && deficit(c) > 0 && !rep.has(c) && outOfBand(c)).map((c) => `Nothing held in ${c} to buy more of: add a ${c} holding with Add trade`);
+  const notes = [...target.keys()].filter((c) => c !== 'Cash' && deficit(c) > 0 && !rep.has(c) && outOfBand(c)).map((c) => `Nothing held in ${c} yet: use Add trade to buy your first ${c} holding`);
   if (idle > 0) notes.unshift(`Includes the cash already in ${taxable.name}`);
   return {
     trades: [...merged.values()].sort((a, b) => (a.side === b.side ? strToCents(b.amount) - strToCents(a.amount) : a.side === 'sell' ? -1 : 1)),

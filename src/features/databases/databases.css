@@ -635,6 +635,8 @@ body.edb-dragging * { cursor: grabbing !important; }
 .edb-cal-day.is-outside .edb-cal-daynum { color: var(--text-disabled); }
 .edb-cal-day.is-drop { background: var(--state-active); }
 .edb-cal-daynum { display: flex; align-items: center; justify-content: flex-end; gap: 4px; height: 22px; font-size: 12px; font-weight: 500; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.edb-cal-date { display: inline-flex; align-items: center; gap: 4px; }
+.edb-cal-mon { font-weight: 600; }
 .edb-today { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 9999px; font-size: 12px; background: var(--accent-solid); color: var(--accent-contrast); }
 .edb-cal-add { order: -1; margin-right: auto; width: 20px; height: 20px; border-radius: var(--radius-xs); border: 0; background: transparent; color: var(--text-tertiary); display: inline-flex; align-items: center; justify-content: center; opacity: 0; transition: opacity var(--dur-fast) var(--ease-out); }
 .edb-cal-day:hover .edb-cal-add { opacity: 1; }

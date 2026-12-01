@@ -22,6 +22,7 @@ import { habitItems, installHabits, refreshHabitStats, sampleLog } from '@/featu
 import { installMoneyHq, installPortfolio, installTax } from '@/features/lifeapps/mock/finance';
 import { installSheets, addStudioSpreadsheet } from '@/features/lifeapps/mock/sheets';
 import { insightsFor, metricsFor, rawMetrics } from '@/features/lifeapps/mock/metrics';
+import { habitsView, lifeosLists, lifeosToday } from '@/features/lifeapps/mock/views';
 import { cellDate, cellText, c } from '@/features/lifeapps/mock/env';
 import { iconOf } from '../lib/icons';
 import { nextOccurrence } from '@/features/lifeapps/engine/recurrence';
@@ -48,13 +49,13 @@ const GENERATORS: Record<string, (env: Env) => Promise<void>> = {
 
 function requireManifest(id: string) {
   const m = manifestById(id);
-  if (!m) throw new BackendError('NOT_FOUND', 'That life app does not exist');
+  if (!m) throw new BackendError('NOT_FOUND', 'app not found');
   return m;
 }
 
 function requireInstance(ctx: MockCtx, id: Id): InstanceRecord {
   const inst = instancesTable(ctx).get(id);
-  if (!inst) throw new BackendError('NOT_FOUND', 'That life app is not installed');
+  if (!inst) throw new BackendError('NOT_FOUND', 'app not found');
   return inst;
 }
 
@@ -702,6 +703,54 @@ export const handlers: MockHandlers = {
     const id = addStudioSpreadsheet(ctx, inst, req.intent, structure);
     return ctx.pages.meta(id);
   },
+  // 1.0 compact views (Rust: crates/emp-store/src/lifeapps/views.rs).
+  // Checked in Rust's order (src-tauri/src/commands/lifeapp.rs `ViewReq`): unknown fields, instanceId, today, heatDays,
+  // then the instance itself; every malformed request is INVALID with its field, with Rust's messages.
+  lifeos_today: (req, ctx) => {
+    viewFields(req, ['instanceId', 'today']);
+    const id = checkId(req.instanceId);
+    const today = checkDay(req.today);
+    return lifeosToday(ctx, dbApi(ctx), viewInstance(ctx, id, 'life-os'), today);
+  },
+  lifeos_lists: (req, ctx) => {
+    viewFields(req, ['instanceId']);
+    return lifeosLists(ctx, dbApi(ctx), viewInstance(ctx, checkId(req.instanceId), 'life-os'));
+  },
+  habits_view: (req, ctx) => {
+    viewFields(req, ['instanceId', 'today', 'heatDays']);
+    const id = checkId(req.instanceId);
+    const today = checkDay(req.today);
+    const heatDays: unknown = req.heatDays;
+    if (typeof heatDays !== 'number' || !Number.isInteger(heatDays) || heatDays < 0 || heatDays > 366) throw new BackendError('INVALID', 'must be a whole number of days from 0 to 366', { field: 'heatDays' });
+    return habitsView(ctx, dbApi(ctx), viewInstance(ctx, id, 'habits'), today, heatDays);
+  },
 };
+
+/** Rejects fields other than `allowed` (Rust: INVALID, field = the unknown key). */
+function viewFields(req: object, allowed: string[]): void {
+  const extra = Object.keys(req).find((k) => !allowed.includes(k));
+  if (extra !== undefined) throw new BackendError('INVALID', 'unknown field', { field: extra.slice(0, 64) });
+}
+
+/** A record id, as Rust's `validate::id`. */
+function checkId(v: unknown): Id {
+  if (typeof v !== 'string' || !/^[0-9a-z:_-]{1,64}$/.test(v)) throw new BackendError('INVALID', 'invalid id', { field: 'instanceId' });
+  return v;
+}
+
+/** The instance behind a Tasks / Habits view. A detached one has no app screens: empty results, as in Rust. */
+function viewInstance(ctx: MockCtx, id: Id, appId: string): InstanceRecord {
+  const inst = requireInstance(ctx, id);
+  if (inst.appId !== appId) throw new BackendError('INVALID', `not a ${appId} instance`, { field: 'instanceId' });
+  return inst.detached ? { ...inst, keyMap: {} } : inst;
+}
+
+/** A real calendar day 'YYYY-MM-DD' (2026-02-30 is not one), as Rust's `validate::ymd`. */
+function checkDay(v: unknown): string {
+  const m = typeof v === 'string' ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(v) : null;
+  const d = m ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : null;
+  if (!m || !d || d.getUTCFullYear() !== Number(m[1]) || d.getUTCMonth() !== Number(m[2]) - 1 || d.getUTCDate() !== Number(m[3])) throw new BackendError('INVALID', 'must be a date (YYYY-MM-DD)', { field: 'today' });
+  return v as string;
+}
 
 export { listInstances };

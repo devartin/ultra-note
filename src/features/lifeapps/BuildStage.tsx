@@ -3,8 +3,8 @@
  * plan builds itself in front of the user: the app tile flies in from the wizard header, then every plan item drops in
  * as a wireframe slab (`settle`) and fills with its real content (crossfade). Cadence is 90ms per item, capped at
  * 2.4s, and the reveal can never run ahead of the real install progress. The progress groove is driven by real
- * progress events. On finish the tile pops a check with the mini-slab burst, an edge-light sweep crosses the header,
- * and the stage hands off to the app page (handoff.ts) — the veil lifts off the new hub and the tile lands in its
+ * progress events. On finish the tile pops a check with the mini-slab burst (1.0: no edge-light sweep, and the
+ * dashboard bars grow together, not one after another), and the stage hands off to the app page (handoff.ts) — the veil lifts off the new hub and the tile lands in its
  * header. Skippable at any time; under reduced motion everything crossfades in place.
  */
 import { Bell, Database, Eye, FileText, LayoutDashboard, Repeat, Sheet as SheetIcon, Target, Wand2 } from "lucide-react";
@@ -97,7 +97,7 @@ export function BuildStage({ appId, title, items, progress, label, done, error, 
     return () => window.clearTimeout(h);
   }, [revealed, filled, reduced, skip]);
 
-  // Finish: everything built and filled → check pop + mini-slab burst + sweep, then hand off.
+  // Finish: everything built and filled → check pop + mini-slab burst, then hand off.
   useEffect(() => {
     if (!done || error || ready || filled < total) return;
     const h = window.setTimeout(() => {
@@ -210,7 +210,6 @@ export function BuildStage({ appId, title, items, progress, label, done, error, 
           <div className="la-groove" aria-hidden>
             <m.i initial={false} animate={{ scaleX: pct }} transition={reduced ? { duration: 0 } : { duration: 0.32, ease: [0.2, 0, 0, 1] }} style={{ originX: 0 }} />
           </div>
-          <span className="la-sweep" data-run={ready ? "" : undefined} aria-hidden />
         </m.header>
 
         <ul className="la-stage-grid" aria-label="What’s being created">
@@ -308,7 +307,7 @@ function KindArt({ kind }: { kind: GenerationPlanItem["kind"] }): ReactNode {
           </div>
           <div className="la-bcard-bars w-[38%]">
             {[0.5, 0.78, 0.62, 0.9, 0.7, 1, 0.84].map((h, k) => (
-              <span key={k} style={{ ["--h" as string]: h, ["--i" as string]: k } as CSSProperties} />
+              <span key={k} style={{ ["--h" as string]: h } as CSSProperties} />
             ))}
           </div>
         </div>

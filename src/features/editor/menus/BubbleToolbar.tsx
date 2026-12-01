@@ -173,9 +173,9 @@ export function BubbleToolbar({ editor }: { editor: Editor }) {
         <Link2 size={15} />
       </Btn>
       <Popover onOpenChange={setMenuOpen}>
-        <Tooltip content="Colour" side="top">
+        <Tooltip content="Color" side="top">
           <PopoverTrigger asChild>
-            <button type="button" className="emp-bubble-btn emp-bubble-color slab slab-ghost" onMouseDown={(e) => e.preventDefault()} aria-label="Colour">
+            <button type="button" className="emp-bubble-btn emp-bubble-color slab slab-ghost" onMouseDown={(e) => e.preventDefault()} aria-label="Color">
               <span
                 className="emp-bubble-a"
                 style={{

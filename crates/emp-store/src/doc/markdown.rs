@@ -25,8 +25,14 @@ pub fn to_markdown(doc: &TipTapDoc, resolver: &dyn PageResolver) -> String {
     out
 }
 
-fn render_group(group: &TipTapNode, r: &dyn PageResolver, indent: &str, out: &mut String) {
+fn is_list_item(kind: &str) -> bool {
+    matches!(kind, "bulletItem" | "numberedItem" | "todoItem" | "toggle")
+}
+
+/// Renders the blocks of a group; returns whether the last line written belongs to a list item.
+fn render_group(group: &TipTapNode, r: &dyn PageResolver, indent: &str, out: &mut String) -> bool {
     let mut n_index = 0u64;
+    let mut after_list = false;
     for c in group.children() {
         if c.kind != "blockContainer" {
             continue;
@@ -40,12 +46,20 @@ fn render_group(group: &TipTapNode, r: &dyn PageResolver, indent: &str, out: &mu
         } else {
             n_index = 0;
         }
+        let list = is_list_item(&content.kind);
+        // Anything but another item straight after a list would be read as part of its last item (CommonMark lazy
+        // continuation): a paragraph or a table needs the blank line between them.
+        if after_list && !list && !out.is_empty() && !out.ends_with("\n\n") {
+            out.push('\n');
+        }
         render_block(content, r, indent, n_index, out);
+        after_list = list;
         for g in parts.filter(|p| p.kind == "blockGroup") {
             let child_indent = format!("{indent}  ");
-            render_group(g, r, &child_indent, out);
+            after_list |= render_group(g, r, &child_indent, out);
         }
     }
+    after_list
 }
 
 fn push_lines(out: &mut String, indent: &str, prefix: &str, text: &str) {
@@ -165,7 +179,9 @@ fn render_block(
         "columnList" => {
             for col in content.children() {
                 for g in col.children() {
-                    render_group(g, r, indent, out);
+                    if render_group(g, r, indent, out) {
+                        out.push('\n');
+                    }
                 }
             }
         }
@@ -469,5 +485,33 @@ mod tests {
             md.contains("```emp-block\n{\"attrs\":{\"label\":\"Net\"},\"type\":\"kpi\"}\n```")
                 || md.contains("emp-block")
         );
+    }
+
+    #[test]
+    fn a_list_ends_before_the_next_paragraph() {
+        let item = |kind: &str, text: &str, children: Option<Vec<TipTapNode>>| {
+            container(TipTapNode::new(kind).with_content(vec![t(text)]), children).unwrap()
+        };
+        let blocks = vec![
+            item("numberedItem", "first", None),
+            item("numberedItem", "second", None),
+            item("paragraph", "After the list", None),
+            item(
+                "paragraph",
+                "Parent",
+                Some(vec![item("bulletItem", "nested", None)]),
+            ),
+            item("paragraph", "Next", None),
+            item("todoItem", "order seeds", None),
+            item("bulletItem", "same list", None),
+        ];
+        let md = to_markdown(&TipTapDoc::from_blocks(blocks), &NoResolver);
+        assert!(
+            md.contains("1. first\n2. second\n\nAfter the list\n"),
+            "{md}"
+        );
+        assert!(md.contains("  - nested\n\nNext\n"), "{md}");
+        assert!(md.ends_with("- [ ] order seeds\n- same list\n"), "{md}");
+        assert!(!md.contains("\n\n\n"), "{md}");
     }
 }

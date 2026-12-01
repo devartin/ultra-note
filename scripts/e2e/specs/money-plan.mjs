@@ -7,7 +7,8 @@
 //   ledger       a payee is never shown twice on a row; Mark uncleared / Mark cleared from the row menu sticks
 //   a quarter    three months of pay, rent, bills and groceries (dated from today), pay and rent categorised:
 //                "Where the money went" draws income → spending (not "nothing to chart"), the forecast's line sits
-//                inside its own p10–p90 band, the spending change compares like with like
+//                inside its own p10–p90 band, the spending change compares like with like; a low-cash insight
+//                names its day in words
 //   recurring    "Add recurring" adds a subscription by hand (tiles and list update, "Review subscriptions" ticks);
 //                "Not recurring" hides a detected payment for good
 //   debt         a card whose minimum doesn't cover its interest: "At minimum payments: Never", no 8-digit "interest
@@ -187,6 +188,13 @@ export default async function run({ shots }) {
       await sleep(2000);
       const t = await main();
       expect(!/checking balance/i.test(t), 'the forecast is labelled "checking balance" while it projects all cash');
+      // A low-cash insight names its day in words ("around Dec 2"), never as a raw "12-02".
+      await press(s, 'Overview', { selector: '[role=tab]' });
+      await sleep(2000);
+      const ov = await main();
+      expect(!/around \d{2}-\d{2}\b/.test(ov), `an insight date reads ${(ov.match(/around \d{2}-\d{2}/) || [''])[0]}`);
+      await press(s, 'Plan', { selector: '[role=tab]' });
+      await sleep(1000);
     });
 
     await step('recurring', async () => {

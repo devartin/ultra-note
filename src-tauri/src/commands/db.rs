@@ -1176,4 +1176,135 @@ mod tests {
         .unwrap();
         assert!(matches!(b.target, TableTarget::New { .. }));
     }
+
+    /// `cargo test -p emp-app --release -- --ignored --nocapture money_overview_encrypted`: Money's Overview at 20k
+    /// transactions in an encrypted vault (ULTRANOTE-1.0 §5: ≤ 300 ms), through `all_rows`. Measures the first
+    /// Overview after a bulk write and the first one after unlock, which runs while the post-unlock jobs (integrity
+    /// check of every sealed row, search index build) decode the same rows on the same cores.
+    #[test]
+    #[ignore = "benchmark"]
+    fn money_overview_encrypted_bench() {
+        use crate::commands::finance::{
+            Ledger, clear_ledger_cache, load_instance, local_today, overview,
+        };
+        use emp_finance::period::YearMonth;
+        use std::time::Instant;
+
+        const PASSWORD: &str = "correct horse battery staple";
+        let dir = tempfile::tempdir().unwrap();
+        let opts = |background: bool| {
+            let mut o = emp_store::StoreOptions::new(dir.path().join("device.key"));
+            o.background_indexing = background;
+            o
+        };
+        let created = emp_store::Store::create(
+            dir.path(),
+            emp_store::CreateOptions {
+                password: Some(emp_crypto::SecretString::from(PASSWORD.to_owned())),
+                kdf: emp_crypto::KdfParams::INSECURE_TEST,
+                auto_lock: emp_store::model::AutoLock::default(),
+                workspace_name: Some("Test".into()),
+            },
+            opts(false),
+        )
+        .unwrap();
+        let mut store = created.store;
+        let ws = store.workspace_list().unwrap().remove(0).id;
+        let req: emp_store::LifeappInstall = serde_json::from_value(json!({
+            "appId": "money-hq", "answers": {}, "mode": "quick", "disabledKeys": [], "workspaceId": ws, "sampleData": false
+        }))
+        .unwrap();
+        let inst = store
+            .lifeapp_install(&req, &emp_store::NoProgress)
+            .unwrap()
+            .instance_id;
+        clear_ledger_cache();
+        let l = Ledger::load(&store, &inst).unwrap();
+        let acct = l.accounts[0].id.clone();
+        let cats: Vec<String> = l.categories.iter().map(|c| c.id.clone()).collect();
+        let (_, dbs) = load_instance(&store, &inst).unwrap();
+        let d = &dbs["transactions"];
+        let c = |role: &str, n: &str| d.col_id(role, &[n]).unwrap();
+        let (dt, am, ac, ca) = (
+            c("txn.date", "Date"),
+            c("txn.amount", "Amount"),
+            c("txn.account", "Account"),
+            c("txn.category", "Category"),
+        );
+        let raw = d
+            .col_id("txn.raw", &[])
+            .unwrap_or_else(|| d.title_id().to_owned());
+        let start: chrono::NaiveDate = "2021-01-01".parse().unwrap();
+        let rows: Vec<BTreeMap<String, CellValue>> = (0..20_000u32)
+            .map(|i| {
+                let day = start + chrono::Duration::days(i64::from(i / 11));
+                BTreeMap::from([
+                    (raw.clone(), CellValue::text(&format!("Payee {}", i % 300))),
+                    (
+                        dt.clone(),
+                        CellValue::Date {
+                            v: Some(emp_store::dbmodel::DateValue {
+                                start: day.to_string(),
+                                end: None,
+                                time: false,
+                                tz: None,
+                            }),
+                        },
+                    ),
+                    (
+                        am.clone(),
+                        CellValue::Money {
+                            v: Some(format!("-{}.{:02}", i % 90 + 1, i % 100)),
+                            cur: "USD".into(),
+                        },
+                    ),
+                    (
+                        ac.clone(),
+                        CellValue::Relation {
+                            v: vec![acct.clone()],
+                        },
+                    ),
+                    (
+                        ca.clone(),
+                        CellValue::Relation {
+                            v: vec![cats[i as usize % cats.len()].clone()],
+                        },
+                    ),
+                ])
+            })
+            .collect();
+        let db_id = d.id().to_owned();
+        for chunk in rows.chunks(1_000) {
+            store
+                .db_rows_insert_bulk(&db_id, chunk.to_vec(), None)
+                .unwrap();
+        }
+        let m = YearMonth::of(local_today(&store));
+        let time_overview = |store: &emp_store::Store| {
+            clear_ledger_cache();
+            let t = Instant::now();
+            let o = overview(store, &inst, m, None).unwrap();
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            drop(o);
+            ms
+        };
+        let after_write = time_overview(&store);
+        let t = Instant::now();
+        let _ = overview(&store, &inst, m, None).unwrap();
+        let cached = t.elapsed().as_secs_f64() * 1000.0;
+        let mut after_unlock = Vec::new();
+        for _ in 0..3 {
+            let root = store.paths().root().to_owned();
+            store.close().unwrap();
+            store = emp_store::Store::open(&root, opts(true)).unwrap();
+            store
+                .unlock(&emp_crypto::SecretString::from(PASSWORD.to_owned()))
+                .unwrap();
+            after_unlock.push(time_overview(&store));
+        }
+        println!(
+            "Money Overview, 20k transactions, encrypted: first after a bulk write {after_write:.1} ms, cached {cached:.1} ms, first after unlock (post-unlock jobs running) {after_unlock:.1?} ms"
+        );
+        assert!(after_unlock.iter().all(|ms| *ms > 0.0));
+    }
 }

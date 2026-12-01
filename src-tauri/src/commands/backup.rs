@@ -397,17 +397,23 @@ pub async fn snapshot_status(app: AppHandle, req: Empty) -> ApiResult<SnapshotSt
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BackupPasswordReq {
     password: Option<SecretString>,
+    /// Whether setting a password also turns automatic snapshots on (default `true`). `false` keeps them as they
+    /// were (off, for a first password): "Back up now" with that box unticked, and changing the password.
+    #[serde(default)]
+    turn_on: Option<bool>,
 }
 
-/// `snapshot_set_backup_password({ password | null }) → SnapshotStatus`: the password that protects automatic
+/// `snapshot_set_backup_password({ password | null, turnOn? }) → SnapshotStatus`: the password that protects
 /// snapshots of an **unencrypted** workspace (at least 10 characters). Snapshots are never written unencrypted: they
-/// are often kept in synced folders, and the password container also packs attachments inside the file. `null`
-/// removes it, which stops automatic snapshots. Encrypted workspaces use the vault key and refuse this.
+/// are often kept in synced folders, and the password container also packs attachments inside the file. Setting one
+/// turns automatic snapshots on unless `turnOn` is `false`. `null` removes it, which stops automatic snapshots.
+/// Encrypted workspaces use the vault key and refuse this.
 #[tauri::command]
 pub async fn snapshot_set_backup_password(
     app: AppHandle,
     req: BackupPasswordReq,
 ) -> ApiResult<SnapshotStatus> {
+    let turn_on = req.turn_on.unwrap_or(true);
     let password = req.password.filter(|p| !p.expose_secret().is_empty());
     if let Some(p) = &password {
         validate::password("password", p.expose_secret())?;
@@ -420,10 +426,15 @@ pub async fn snapshot_set_backup_password(
                 "Snapshots of an encrypted workspace use its password and recovery key",
             ));
         }
-        let turning_on = password.is_some();
+        // `enabled` defaults to on, but without a password nothing runs, so automatic backups *look* off. Keeping
+        // them as they were therefore means switching `enabled` off when this is the first password.
+        let first = password.is_some() && !store.has_backup_password()?;
+        let setting = password.is_some();
         store.set_backup_password(password)?;
-        if turning_on {
+        if setting && turn_on {
             store.settings_set_vault(&serde_json::json!({ "snapshots": { "enabled": true } }))?;
+        } else if first {
+            store.settings_set_vault(&serde_json::json!({ "snapshots": { "enabled": false } }))?;
         }
         snapshot_status_of(&store)
     })
@@ -562,6 +573,13 @@ mod tests {
         let r: BackupPasswordReq =
             serde_json::from_value(serde_json::json!({ "password": "a long password" })).unwrap();
         assert!(r.password.is_some());
+        // Setting a password turns automatic backups on unless the caller says otherwise.
+        assert_eq!(r.turn_on, None);
+        let keep: BackupPasswordReq = serde_json::from_value(
+            serde_json::json!({ "password": "a long password", "turnOn": false }),
+        )
+        .unwrap();
+        assert_eq!(keep.turn_on, Some(false));
         let none: BackupPasswordReq =
             serde_json::from_value(serde_json::json!({ "password": null })).unwrap();
         assert!(none.password.is_none());

@@ -8,15 +8,21 @@
 //     capture hint is plain words (FV-23, FV-N15);
 //   - Home's money line says "last import today" for a transaction imported now, whatever its date (FV-14);
 //   - "today" and the spelled-out date on Home follow Settings › Time zone and Region (EE-13);
-//   - Settings: breadcrumbs use the section titles (old ids too); Copy diagnostics copies (EE-16); Settings is never
-//     remembered as the place to come back to; the Habits check-in tab's crumb reads "Check-in";
+//   - Settings: breadcrumbs use the section titles (old ids too, and anchored links such as the integrity toast's
+//     "security:integrity" from the first frame); Copy diagnostics copies (EE-16); Settings is never remembered as
+//     the place to come back to; the Habits check-in tab's crumb reads "Check-in";
+//   - "Back up now" on an unencrypted workspace asks for a backup password and asks (a box) before turning automatic
+//     backups on: unticked, it backs up once and automatic backups stay off;
 //   - a favourite that goes to Trash leaves the sidebar at once, and an old list written back keeps it out (stale
 //     favourites);
 //   - a long workspace name ends in an ellipsis inside the 248 px sidebar and shows in full on hover;
-//   - an Obsidian / Markdown folder is chosen in the native folder dialog (xdotool) and imported as pages (FV-10);
+//   - an Obsidian / Markdown folder is chosen in the native folder dialog (xdotool) and imported as pages (the
+//     backend half of FV-10; the Import dialog has no folder button yet, so Settings no longer promises Obsidian);
 //   - a one-page Notion export through the Import dialog says "Imported 1 page." (FV-26, EE-19);
 //   - an app set up from a project's "Add an app…" lands in the project and its toast says so;
-//   Encrypted workspace
+//   Encrypted workspace, no Tasks and no Money
+//   - the capture hint says Enter adds a to-do to today's note and "n " a plain note (FV-23, FV-N15 without Tasks);
+//     an amount offers to set Money up instead of an Enter that could only fail, and Enter adds nothing;
 //   - Change password asks for the password once (FV-21, FV-N11); Turn off encryption is one password and one box;
 //   - a manual lock reloads the page once (not twice), says "You locked Ultranote", and the new password unlocks.
 //
@@ -266,6 +272,39 @@ export default async function run({ shots }) {
       check(/Diagnostics copied/.test(t), `Copy diagnostics: ${t || 'no toast'} (EE-16)`);
     }
     await u.shot('02-about');
+    // An anchored link (the integrity toast's "See details", Settings search) names its section from the first frame:
+    // every crumb trail shown after the route changes (recorded in the same script, so nothing earlier slips in).
+    await s.exec(`window.__trails=[];const rec=()=>{const t=[...document.querySelectorAll('.emp-crumbs .emp-crumb')].map(e=>e.textContent.trim()).filter(Boolean).join(' > ');if(t&&window.__trails[window.__trails.length-1]!==t)window.__trails.push(t)};window.__trailObs?.disconnect();window.__trailObs=new MutationObserver(rec);window.__trailObs.observe(document.body,{subtree:true,childList:true,characterData:true});location.hash='#/settings/security:integrity';`);
+    await sleep(1500);
+    const trails = await s.exec(`window.__trailObs.disconnect();return window.__trails.filter(t=>t.startsWith('Settings > '))`);
+    check(trails.length > 0 && trails.every((t) => t === 'Settings > Privacy & security'), `crumbs for #/settings/security:integrity: ${JSON.stringify(trails)}`);
+
+    // ── "Back up now" on an unencrypted workspace: a backup password, and a box (not a silent switch) for automatic
+    // backups. Unticked, it backs up once and automatic backups stay off.
+    await u.route('#/settings/data');
+    await u.click('Back up now', { within: '.st-dialog' });
+    await u.waitText('Set a backup password', 8000);
+    const pwForm = await s.exec(`const d=[...document.querySelectorAll('[role=dialog]')].find(d=>/Set a backup password/.test(d.innerText));return d?{text:d.innerText.replace(/\\s+/g,' '),box:d.querySelector('[role=checkbox]')?.getAttribute('aria-checked')??d.querySelector('[role=checkbox]')?.getAttribute('data-state')}:null`);
+    check(!!pwForm && /Also back up automatically/.test(pwForm.text) && /Save and back up/.test(pwForm.text), `Back up now password dialog: ${JSON.stringify(pwForm)}`);
+    check(!!pwForm && (pwForm.box === 'true' || pwForm.box === 'checked'), `"Also back up automatically" is not ticked by default: ${pwForm?.box}`);
+    await u.shot('02a-backup-password');
+    await s.exec(`const d=[...document.querySelectorAll('[role=dialog]')].find(d=>/Set a backup password/.test(d.innerText));d.querySelector('[role=checkbox]').click()`);
+    await u.fill('Backup password', 'hollow-pigeon-saffron-42');
+    await u.fill('Confirm', 'hollow-pigeon-saffron-42');
+    await waitFor(async () => clickExact(s, 'Save and back up'), 6000, 'Save and back up').catch(() => problems.push('"Save and back up" never enabled'));
+    const backedUp = await waitFor(async () => {
+      const l = await call(s, 'snapshot_list', {});
+      return l.length ? l : null;
+    }, 30000, 'the backup').catch(() => null);
+    check(!!backedUp, 'Back up now (box unticked) made no backup');
+    const snapSt = await call(s, 'snapshot_status', {});
+    check(snapSt.backupPasswordSet && !snapSt.automatic, `after Back up now with the box unticked: ${JSON.stringify({ password: snapSt.backupPasswordSet, automatic: snapSt.automatic })}`);
+    check(!/Automatic backups are on/.test(await toasts(s)), 'Back up now (box unticked) said automatic backups are on');
+    const autoSwitch = await s.exec(`return document.querySelector('[data-setting=snapshots] [role=switch]')?.getAttribute('aria-checked')`);
+    check(autoSwitch === 'false', `the Automatic backups switch reads ${autoSwitch} after a one-off backup`);
+    const importRow = await s.exec(`return document.querySelector('[data-setting=import]')?.innerText.replace(/\\s+/g,' ')||''`);
+    check(!!importRow && !/Obsidian/i.test(importRow), `Settings › Import promises: "${importRow}"`);
+    await u.shot('02b-backed-up');
     await s.keys(KEY.escape);
     await sleep(600);
     if (habits) {
@@ -350,14 +389,20 @@ export default async function run({ shots }) {
       await u.waitText('Drop a file here or click to choose', 8000);
       await u.click('Drop a file here or click to choose');
       await answerOpenDialog(s, zipPath).catch((e) => problems.push(`Notion import: ${e.message}`));
-      await u.waitText('Notion export', 15000).catch(() => problems.push('Notion import: the zip was not recognised as a Notion export'));
-      await u.click('Import', { within: '[role=dialog]', selector: 'button' });
-      const summary = await waitFor(async () => {
-        const t = await s.exec(`const d=[...document.querySelectorAll('[role=dialog]')].pop();return d?d.innerText.replace(/\\s+/g,' '):''`);
-        return /Imported /.test(t) ? t : null;
-      }, 20000, 'the import summary').catch(() => '');
-      check(/Imported 1 page\b/.test(summary) && !/\b1 pages\b/.test(summary), `Notion import summary: "${summary.slice(0, 160)}"`);
-      await u.shot('04-notion-import');
+      // A missed native dialog (another app's window on a shared display) is reported, and the rest still runs.
+      const recognised = await u.waitText('Notion export', 15000).then(
+        () => true,
+        () => (problems.push('Notion import: the zip was not recognised as a Notion export'), false),
+      );
+      if (recognised) {
+        await u.click('Import', { within: '[role=dialog]', selector: 'button' });
+        const summary = await waitFor(async () => {
+          const t = await s.exec(`const d=[...document.querySelectorAll('[role=dialog]')].pop();return d?d.innerText.replace(/\\s+/g,' '):''`);
+          return /Imported /.test(t) ? t : null;
+        }, 20000, 'the import summary').catch(() => '');
+        check(/Imported 1 page\b/.test(summary) && !/\b1 pages\b/.test(summary), `Notion import summary: "${summary.slice(0, 160)}"`);
+        await u.shot('04-notion-import');
+      }
       await s.keys(KEY.escape);
       await sleep(500);
     }
@@ -401,6 +446,40 @@ export default async function run({ shots }) {
   try {
     await waitBoot(s, u);
     await onboardEncrypted(s, u, { name: 'Robin', tasks: false, waitApps: false, password: PASSWORD });
+
+    // ── No Tasks, no Money: the capture hint says what Enter and "n " each do, and an amount can't be "entered".
+    const hint0 = await waitFor(async () => s.exec(`return document.querySelector('.hm-capture-hint')?.innerText.replace(/\\s+/g,' ')||''`), 8000, 'the capture hint').catch(() => '');
+    check(/add a to-do to today.s note/.test(hint0) && /for a plain note instead/.test(hint0) && !/note instead\b.*note instead/.test(hint0) && !/expense/.test(hint0), `capture hint without Tasks: "${hint0}"`);
+    const cap = await s.find('input.hm-capture-input');
+    await s.click(cap);
+    await s.type(cap, '-12.50 coffee');
+    const moneyPreview = await waitFor(async () => {
+      const t = await s.exec(`return document.querySelector('#hm-capture-help')?.innerText.replace(/\\s+/g,' ')||''`);
+      return /coffee/.test(t) ? t : null;
+    }, 8000, 'the expense preview').catch(() => '');
+    const offersEnter = await s.exec(`return !!document.querySelector('#hm-capture-help .hm-capture-enter')`);
+    check(/Set up Money to record expenses/.test(moneyPreview) && !offersEnter, `expense without Money: "${moneyPreview}" (Enter offered: ${offersEnter})`);
+    await s.keys(KEY.enter);
+    await sleep(1200);
+    const afterEnter = await toasts(s);
+    check(!/Couldn.t add that/.test(afterEnter), `Enter on an expense without Money: ${afterEnter}`);
+    const capTick = await call(s, 'kv_get', { ns: 'ui.gettingStarted', key: 'capture' });
+    check(capTick === null || capTick === undefined, 'Getting started ticked "add a task" for an expense that was not added');
+    await u.shot('03-capture-no-tasks');
+    // Escape empties the field (it kept focus after Enter).
+    await s.keys(KEY.escape);
+    await sleep(300);
+    check(!(await s.exec(`return document.querySelector('input.hm-capture-input')?.value`)), 'Escape did not empty the capture field');
+    // "Set up Money to record expenses" opens Money's set-up.
+    await s.click(cap);
+    await s.type(cap, '-4 bus');
+    const setUp = await waitFor(async () => s.exec(`const b=document.querySelector('#hm-capture-help .hm-capture-action');if(!b)return false;b.click();return true`), 8000, 'the Set up Money link').catch(() => false);
+    const wizard = setUp && (await waitFor(async () => s.exec(`const w=document.querySelector('.la-wiz');return !!w&&/Money/.test(w.innerText)`), 10000, 'the Money set-up').catch(() => false));
+    check(!!wizard, `"Set up Money to record expenses" did not open the Money set-up (link found: ${setUp})`);
+    await s.keys(KEY.escape);
+    await sleep(700);
+    await u.route('#/home');
+    await waitHome(s);
 
     // ── Change password: one dialog, one password prompt.
     await u.route('#/settings/security');

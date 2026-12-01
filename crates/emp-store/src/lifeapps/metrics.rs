@@ -13,6 +13,7 @@
 //! Every value carries "Show math" lines.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 use chrono::{Datelike, Duration, NaiveDate};
 use emp_sheets::dialect::RowValue;
@@ -25,7 +26,9 @@ use crate::life::recurrence::{Rule, next_after};
 use crate::lifeapps::answers::{AnswerContext, flatten, to_row_value};
 use crate::lifeapps::manifest::{LifeAppManifest, MetricKind};
 use crate::query::config::HasConfig;
-use crate::query::model::{CellValue, ComputedKind, Property, RecurrenceMode, rich_plain};
+use crate::query::model::{
+    CellValue, ComputedKind, DateValue, Property, RecurrenceMode, SelectOption, rich_plain,
+};
 
 /// One "Show math" line.
 #[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
@@ -64,16 +67,8 @@ impl MetricValue {
     }
 }
 
-/// One loaded row.
-#[derive(Clone, Debug, PartialEq)]
-pub struct RowData {
-    /// Id.
-    pub id: String,
-    /// Values by property id.
-    pub values: BTreeMap<String, CellValue>,
-    /// Created (unix ms).
-    pub created_at: i64,
-}
+/// One loaded row: the decoded row of the database cache (shared, never copied; values are `payload.values`).
+pub use crate::query::compute::RowRec as RowData;
 
 /// One loaded database.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -86,8 +81,10 @@ pub struct DbData {
     pub by_key: BTreeMap<String, String>,
     /// Role → id.
     pub roles: BTreeMap<String, String>,
-    /// Live rows.
-    pub rows: Vec<RowData>,
+    /// Live rows (shared with the database cache: building a [`MetricData`] never copies a row).
+    pub rows: Vec<Arc<RowData>>,
+    /// `data_rev` the cache signature read for this database (the rows are at least this recent).
+    pub data_rev: i64,
 }
 
 /// Everything metric functions can read.
@@ -101,6 +98,8 @@ pub struct MetricData {
     pub answers: Map<String, Value>,
     /// Local today.
     pub today: NaiveDate,
+    /// The Settings time zone (the day a timed value falls on is read in it).
+    pub tz: chrono_tz::Tz,
     /// Now (unix ms).
     pub now_ms: i64,
     /// Install time (unix ms).
@@ -166,7 +165,7 @@ impl DbData {
     }
 
     fn val<'a>(&self, r: &'a RowData, name: &str) -> Option<&'a CellValue> {
-        r.values.get(self.col(name)?)
+        r.payload.values.get(self.col(name)?)
     }
 
     /// Number (money, number, rating, progress, numeric computed).
@@ -227,6 +226,53 @@ impl DbData {
             .find(|o| &o.id == id)
             .map(|o| norm(&o.name))
             .unwrap_or_default()
+    }
+
+    /// The date value itself (start, end, whether it has a time).
+    #[must_use]
+    pub fn date_value<'a>(&self, r: &'a RowData, name: &str) -> Option<&'a DateValue> {
+        match self.val(r, name)? {
+            CellValue::Date { v: Some(d) } => Some(d),
+            _ => None,
+        }
+    }
+
+    /// The options of a select / status property by id, decoded once (for loops over many rows).
+    #[must_use]
+    pub fn options_by_id(&self, name: &str) -> HashMap<String, SelectOption> {
+        self.prop(name)
+            .map(|p| {
+                p.select_options()
+                    .into_iter()
+                    .map(|o| (o.id.clone(), o))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The option id of a select / status value.
+    #[must_use]
+    pub fn opt_id<'a>(&self, r: &'a RowData, name: &str) -> Option<&'a str> {
+        match self.val(r, name)? {
+            CellValue::Select { v: Some(id) } | CellValue::Status { v: Some(id) } => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Related row ids, without copying them.
+    #[must_use]
+    pub fn rel_ids<'a>(&self, r: &'a RowData, name: &str) -> &'a [String] {
+        match self.val(r, name) {
+            Some(CellValue::Relation { v }) => v,
+            _ => &[],
+        }
+    }
+
+    /// Whether a cell holds a value (any non-empty cell; a recurrence rule, a relation, text …).
+    #[must_use]
+    pub fn has(&self, r: &RowData, name: &str) -> bool {
+        self.val(r, name)
+            .is_some_and(|v| !crate::query::cells::is_empty(Some(v)))
     }
 
     /// Related row ids.
@@ -568,7 +614,7 @@ fn txn_rows(d: &MetricData) -> Vec<Txn<'_>> {
                 t.rel(r, "txn.category"),
                 !t.rel(r, "txn.transfer").is_empty(),
                 t.text(r, "txn.raw"),
-                r,
+                &**r,
             ))
         })
         .collect()
@@ -1317,6 +1363,7 @@ fn holdings(d: &MetricData) -> Vec<Holding> {
             .rows
             .iter()
             .filter(|r| tx.rel(r, "inv.security").contains(&s.id))
+            .map(|r| &**r)
             .collect();
         rows.sort_by_key(|r| tx.date(r, "inv.date"));
         for r in rows {
@@ -1728,6 +1775,7 @@ fn tax_fn(id: &str, d: &MetricData) -> Option<Out> {
                 .rows
                 .iter()
                 .filter(|r| docs.opt(r, "status") != "n_a")
+                .map(|r| &**r)
                 .collect();
             if id == "tax.docs_expected_count" {
                 return count_out(live.len(), "Documents expected");
@@ -2224,7 +2272,7 @@ fn schedule_of(h: &DbData, r: &RowData, today: NaiveDate) -> Schedule {
 
 fn habit_data(d: &MetricData) -> Option<Vec<HabitData>> {
     let h = db(d, "habits")?;
-    let log = db(d, "log");
+    let logs = habit_logs(d);
     Some(
         h.rows
             .iter()
@@ -2232,20 +2280,15 @@ fn habit_data(d: &MetricData) -> Option<Vec<HabitData>> {
             .map(|r| {
                 let mut done = BTreeSet::new();
                 let mut frozen = BTreeSet::new();
-                if let Some(l) = log {
-                    for e in l.rows.iter().filter(|e| l.rel(e, "habit").contains(&r.id)) {
-                        let Some(date) = l.date(e, "date") else {
-                            continue;
-                        };
-                        match l.opt(e, "status").as_str() {
-                            "done" | "partial" => {
-                                done.insert(date);
-                            }
-                            "frozen" | "skipped" => {
-                                frozen.insert(date);
-                            }
-                            _ => {}
+                for (date, status, _) in logs.get(r.id.as_str()).map_or(&[][..], Vec::as_slice) {
+                    match status.as_str() {
+                        "done" | "partial" => {
+                            done.insert(*date);
                         }
+                        "frozen" | "skipped" => {
+                            frozen.insert(*date);
+                        }
+                        _ => {}
                     }
                 }
                 HabitData {
@@ -2279,43 +2322,114 @@ pub fn habit_columns(d: &MetricData) -> Vec<HabitColumns> {
     let Some(h) = db(d, "habits") else {
         return Vec::new();
     };
-    let log = db(d, "log");
-    let today = d.today;
+    let logs = habit_logs(d);
     h.rows
         .iter()
         .map(|r| {
-            let mut done = BTreeSet::new();
-            let mut frozen = BTreeSet::new();
-            if let Some(l) = log {
-                for e in l.rows.iter().filter(|e| l.rel(e, "habit").contains(&r.id)) {
-                    let Some(date) = l.date(e, "date") else {
-                        continue;
-                    };
-                    match l.opt(e, "status").as_str() {
-                        "done" | "partial" | "" => {
-                            done.insert(date);
-                        }
-                        "frozen" | "skipped" => {
-                            frozen.insert(date);
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            let schedule = schedule_of(h, r, today);
-            let s = habits::streak(&done, &schedule, &grace_of(d, &frozen), today);
-            let start = h
-                .date(r, "started")
-                .unwrap_or(today - Duration::days(29))
-                .max(today - Duration::days(29));
-            HabitColumns {
-                row_id: r.id.clone(),
-                current: s.current,
-                best: s.best,
-                rate_30d: habits::completion_rate(&done, &schedule, start, today),
-            }
+            habit_column(
+                d,
+                h,
+                r,
+                logs.get(r.id.as_str()).map_or(&[][..], Vec::as_slice),
+            )
         })
         .collect()
+}
+
+/// One habit log entry: (date, status as a normalised option name — `""` without a status —, row).
+pub type HabitLogEntry<'a> = (NaiveDate, String, &'a RowData);
+
+/// The habit log grouped by habit id in one pass (each status option is decoded once, not once per row).
+#[must_use]
+pub fn habit_logs(d: &MetricData) -> HashMap<&str, Vec<HabitLogEntry<'_>>> {
+    let mut out: HashMap<&str, Vec<HabitLogEntry<'_>>> = HashMap::new();
+    let Some(l) = db(d, "log") else {
+        return out;
+    };
+    let names: HashMap<String, String> = l
+        .options_by_id("status")
+        .into_iter()
+        .map(|(id, o)| (id, norm(&o.name)))
+        .collect();
+    for e in &l.rows {
+        let Some(date) = l.date(e, "date") else {
+            continue;
+        };
+        let status = l
+            .opt_id(e, "status")
+            .and_then(|id| names.get(id).cloned())
+            .unwrap_or_default();
+        for h in l.rel_ids(e, "habit") {
+            out.entry(h.as_str())
+                .or_default()
+                .push((date, status.clone(), &**e));
+        }
+    }
+    out
+}
+
+/// The streak columns of one habit from its log entries: the one definition the `Current streak`, `Best streak`
+/// and `30-day rate` columns, the Habits screen and Home use.
+#[must_use]
+pub fn habit_column(
+    d: &MetricData,
+    h: &DbData,
+    r: &RowData,
+    log: &[HabitLogEntry<'_>],
+) -> HabitColumns {
+    habit_column_at(d, h, r, log, d.today)
+}
+
+/// [`habit_column`] as of `today` (a view asked for a day other than the data's own today keeps one "today" for
+/// every figure it returns).
+#[must_use]
+pub fn habit_column_at(
+    d: &MetricData,
+    h: &DbData,
+    r: &RowData,
+    log: &[HabitLogEntry<'_>],
+    today: NaiveDate,
+) -> HabitColumns {
+    let mut done = BTreeSet::new();
+    let mut frozen = BTreeSet::new();
+    for (date, status, _) in log {
+        match status.as_str() {
+            "done" | "partial" | "" => {
+                done.insert(*date);
+            }
+            "frozen" | "skipped" => {
+                frozen.insert(*date);
+            }
+            _ => {}
+        }
+    }
+    let schedule = schedule_of(h, r, today);
+    let s = habits::streak(&done, &schedule, &grace_of(d, &frozen), today);
+    // The rate counts from the start date, or from the first check-in when the log goes back further (a streak
+    // the log shows is never "0% in the last 30 days").
+    let start = habit_started(h, r, log)
+        .unwrap_or(today - Duration::days(29))
+        .max(today - Duration::days(29));
+    HabitColumns {
+        row_id: r.id.clone(),
+        current: s.current,
+        best: s.best,
+        rate_30d: habits::completion_rate(&done, &schedule, start, today),
+    }
+}
+
+/// When a habit started: its `Started` date, moved back to its first check-in when the log goes back further
+/// (`None` without a `Started` date).
+#[must_use]
+pub fn habit_started(h: &DbData, r: &RowData, log: &[HabitLogEntry<'_>]) -> Option<NaiveDate> {
+    let started = h.date(r, "started")?;
+    Some(log.iter().map(|(d, _, _)| *d).fold(started, NaiveDate::min))
+}
+
+/// A habit's schedule (the anchor of "every N days" is its start date, else `today`).
+#[must_use]
+pub fn habit_schedule(h: &DbData, r: &RowData, today: NaiveDate) -> Schedule {
+    schedule_of(h, r, today)
 }
 
 fn grace_of(d: &MetricData, frozen: &BTreeSet<NaiveDate>) -> Grace {

@@ -159,7 +159,7 @@ export function SlashMenu({ editor, state }: { editor: Editor; state: SuggestSta
           key: i.id,
           title: i.title,
           icon: <Tile swatch={i.swatch} />,
-          group: i.swatch?.kind === 'text' ? 'Text colour' : 'Background',
+          group: i.swatch?.kind === 'text' ? 'Text color' : 'Background',
           indices: r!.indices,
           run: () => run(() => i.run?.(editor)),
         }));

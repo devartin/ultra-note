@@ -193,8 +193,12 @@ export const handlers: MockHandlers = {
       throw new BackendError('INVALID', 'backup passwords need at least 10 characters', { field: 'password' });
     }
     if (req.password) {
+      const first = !backupPassword(ctx);
       ctx.db.setMeta('snapshots.backupPassword', req.password);
-      patchVaultSettings(ctx, { snapshots: { ...vaultSettings(ctx).snapshots, enabled: true } });
+      // As in Rust: setting one turns automatic backups on unless `turnOn` is false ("Back up now" with the box
+      // unticked, a changed password), which keeps them as they looked: off, for a first password.
+      if (req.turnOn !== false) patchVaultSettings(ctx, { snapshots: { ...vaultSettings(ctx).snapshots, enabled: true } });
+      else if (first) patchVaultSettings(ctx, { snapshots: { ...vaultSettings(ctx).snapshots, enabled: false } });
     } else {
       ctx.db.setMeta('snapshots.backupPassword', null);
     }

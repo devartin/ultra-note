@@ -49,7 +49,7 @@ interface PackJson {
   socialSecurity?: { base1: StatusMap<Dec>; base2: StatusMap<Dec> };
   itemizedRules?: { kind: string; cap?: StatusMap<Dec>; capPhasedown?: { start: StatusMap<Dec>; rate: Dec; floor: StatusMap<Dec> }; agiFloorPct?: Dec }[];
   nonItemizerCharity?: { kinds: string[]; cap: StatusMap<Dec> };
-  estimated?: { periods: { id: string; due: string }[]; safeHarbor: { priorYearPct: Dec; highIncomePct: Dec; highIncomeAgi: StatusMap<Dec>; currentYearPct: Dec } };
+  estimated?: { periods: { id: string; due: string }[]; safeHarbor: { priorYearPct: Dec; highIncomePct: Dec; highIncomeAgi: StatusMap<Dec>; currentYearPct: Dec }; minimumBalance?: Dec };
   rounding: 'whole_dollar_half_up' | 'cents_half_up';
 }
 
@@ -637,14 +637,18 @@ export const handlers: MockHandlers = {
       const high = agi > p.safeHarbor.highAgi['*'];
       const pct = high ? p.safeHarbor.high : p.safeHarbor.prior;
       required = Math.max(0, pct * n(req.priorYearTax) - withheld - already);
-      note = `Safe harbor: ${Math.round(pct * 100)}% of last year's tax (${fmt(n(req.priorYearTax))}), minus expected withholding and payments already made, spread over the remaining ${k === 1 ? 'payment' : `${k} payments`}.`;
+      note = `Safe harbor: ${Math.round(pct * 100)}% of last year's tax, minus expected withholding and payments made.`;
     } else if (req.method === 'current_90') {
       required = Math.max(0, p.safeHarbor.current * total - withheld - already);
-      note = `90% of this year's estimated tax (${fmt(total)}), minus expected withholding and payments already made, over ${k === 1 ? 'one remaining payment' : `${k} remaining payments`}.`;
+      note = `${Math.round(p.safeHarbor.current * 100)}% of this year's estimated tax, minus expected withholding and payments made.`;
     } else {
       required = Math.max(0, n(est.balance));
-      note = `The estimated balance due, split evenly over ${k === 1 ? 'the last payment' : `the ${k} remaining payments`}.`;
+      note = 'The estimated balance due, split evenly over the remaining periods.';
     }
+    // The same wording as Rust `estimated::plan`, the minimum balance written as money ("$1,000").
+    note += ' Estimates for planning only.';
+    const minBal = est0.minimumBalance !== undefined ? n(est0.minimumBalance) : null;
+    if (minBal !== null && n(est.balance) < minBal) note += ` With an estimated balance under ${moneyWords(minBal, currencyOf(pk))}, quarterly payments may not be required.`;
     const each = Math.ceil(required / k);
     const due = periods.map((x) => {
       const paid = paidBy.get(x.id) ?? 0;
@@ -665,8 +669,14 @@ function addDays(day: string, k: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-function fmt(x: number): string {
-  return `$${Math.round(x).toLocaleString('en-US')}`;
+/** Rust `money_words`: a whole amount with grouping and the currency's symbol or code. */
+function moneyWords(x: number, currency?: string): string {
+  const g = Math.round(Math.abs(x)).toLocaleString('en-US');
+  const sign = x < 0 ? '-' : '';
+  if (currency === 'USD' || currency === 'CAD' || currency === 'AUD' || currency === 'NZD') return `${sign}$${g}`;
+  if (currency === 'EUR') return `${sign}€${g}`;
+  if (currency === 'GBP') return `${sign}£${g}`;
+  return currency ? `${sign}${g} ${currency}` : `${sign}${g}`;
 }
 
 export function setup(_ctx: MockCtx): void {

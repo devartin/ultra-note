@@ -1,88 +1,165 @@
 /**
- * Habits hub (§16.7): Check-in · Habits · Stats. It lands on Check-in: each habit is a name, a glyph and a checkbox;
- * click to check in, right-click (or the menu key) to log an amount. Habits shows 12×12 heatmaps and streaks; Stats
- * the trends. Streaks honour the grace mode (§15.8). Home shows today's count and links here (PROGRAMME-v3 K4).
- * The work leads: no KPI row, rings or flame pills; numbers are plain text and appear only once the data has loaded.
- * Options are matched by manifest key (`yes_no`, `x_per_week`, `done`), the option id on both backends. The Habits tab
- * adds a habit in one line; the desktop backend keeps the streak columns of the Habits database current.
+ * Habits hub (§16.7): Check-in · Habits · Stats. It lands on Check-in: each habit due today is a round check on the
+ * left (the same check as Tasks), its name and cue; click the check to check in, right-click (or "Amount", for
+ * quantity habits) to log an amount. Habits shows 12×12 heatmaps and streaks; Stats the trends.
+ *
+ * Fast at any log size (1.0): everything shown comes from Rust's `habits_view` — today's check-ins, the streaks (the
+ * one implementation that also writes the habit's streak columns), the 30-day rates and a 144-day heatmap per habit —
+ * so the screen never pages the habit log. Check-ins stay ordinary row writes on the log database; counts roll after
+ * them (markUserEdit). Options are matched by manifest key (`yes_no`, `x_per_week`, `done`), the option id on both
+ * backends.
  */
-import { BarChart3, Check, Grid3x3, ListChecks, Plus } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { BarChart3, Grid3x3, ListChecks } from "lucide-react";
+import { lazy, Suspense, useEffect, useRef, useState, type PointerEvent } from "react";
 import { api } from "@/backend";
-import type { Id, LifeAppInstance } from "@/backend/types";
+import type { CellValue, HabitLogStatus, HabitView, HabitsView, Id, LifeAppInstance } from "@/backend/types";
 import { navigate } from "@/app/router";
-import { BarChart } from "@/charts/Bar";
-import { LineChart } from "@/charts/Line";
-import { Sparkline } from "@/charts/Sparkline";
 import { cn } from "@/lib/cn";
 import { notify } from "@/stores/toasts";
 import { Button } from "@/ui/Button";
-import { Checkbox } from "@/ui/Checkbox";
-import { Card } from "@/ui/Card";
+import { EmptyState } from "@/ui/EmptyState";
+import { Kbd } from "@/ui/Kbd";
 import { NumberField } from "@/ui/NumberField";
-import { Segmented } from "@/ui/Segmented";
+import { RollingNumber, markUserEdit } from "@/ui/motion/RollingNumber";
 import { Popover, PopoverAnchor, PopoverContent } from "@/ui/Popover";
+import { Segmented } from "@/ui/Segmented";
 import { Skeleton } from "@/ui/Skeleton";
-import { Tooltip } from "@/ui/Tooltip";
+import { tooltipDelay } from "@/ui/motion/tokens";
 import { AppHeader } from "../AppHeader";
 import { MissingData } from "../MissingData";
-import { localDay, optionFor, write } from "../cells";
-import { useAppDatabases, useStableNow, type AppDb } from "../data";
-import { addDays, heatCells, isExpected, streakStats, type GraceMode, type HabitLogEntry, type StreakStats } from "../engine/habitMath";
-import { Glyph } from "../Glyph";
-import { HABIT_TIMES, TIME_LABEL, TYPE_LABEL, dueOn, isDoneEntry, useHabitData, type Habit } from "../habitData";
+import { QuickField } from "../QuickField";
+import { optionFor, write } from "../cells";
+import { useAppDatabases, type AppDb } from "../data";
 import { identity } from "../identity";
 import { InsightsFeed } from "../Insights";
+import { useHabitsView, useToday } from "../views";
+import { Streak } from "./habitParts";
+
+/** The Stats tab and its charts load on first use: the Check-in tab opens without the chart code. */
+const StatsTab = lazy(() => import("./HabitsStats"));
 
 type Tab = "checkin" | "habits" | "stats";
 
+/** Days in each habit's heatmap (12 weeks of 12 days, as the grid draws them). */
+const HEAT_DAYS = 144;
+const TIMES = ["morning", "afternoon", "evening", "anytime"] as const;
+const TIME_LABEL: Record<(typeof TIMES)[number], string> = { morning: "Morning", afternoon: "Afternoon", evening: "Evening", anytime: "Anytime" };
+const TYPE_LABEL: Record<HabitView["type"], string> = { yes_no: "Yes or no", count: "Count", duration: "Duration", quantity: "Quantity", avoid: "Avoid" };
+/** Heat codes (habits_view) → tooltip word and fill level. */
+const HEAT: Record<number, { word: string; level?: number }> = { 0: { word: "Not scheduled" }, 1: { word: "Missed" }, 2: { word: "Skipped", level: 1 }, 3: { word: "Frozen", level: 1 }, 4: { word: "Partly done", level: 3 }, 5: { word: "Done", level: 4 } };
+
+const dayBefore = (today: string, n: number) => {
+  const d = new Date(`${today}T12:00:00`);
+  d.setDate(d.getDate() - n);
+  return d;
+};
+const isDone = (h: HabitView) => !!h.today && (h.today.status === "done" || h.today.status === "partial");
+const wantsValue = (h: HabitView) => h.type !== "yes_no" && h.type !== "avoid";
+const scheduleLabel = (h: HabitView) => (h.schedule === "x_per_week" ? `${h.perWeek}× a week` : h.schedule === "weekdays" ? "Weekdays" : h.schedule === "every_n_days" ? `Every ${h.everyN ?? 2} days` : "Every day");
+
 // ───────────────────────────────────────────────────────────────────────────── pieces
 
-function Streak({ n }: { n: number }) {
-  return <span className="flex-none text-caption tabular text-tertiary">{n ? `${n}-day streak` : "No streak"}</span>;
+/** The round check on the left of a habit (the same check as a task): click to check in, again to undo. */
+function HabitCheck({ h, onToggle }: { h: HabitView; onToggle: (h: HabitView) => void }) {
+  const done = isDone(h);
+  return (
+    <button type="button" className="lo-check" aria-pressed={done} aria-label={done ? `${h.name}: done. Undo` : `Check in ${h.name}`} onClick={() => onToggle(h)}>
+      <svg viewBox="0 0 16 16" aria-hidden>
+        <path className="lo-check-tick" pathLength={1} d="M4.6 8.3 7 10.7l4.5-5" />
+      </svg>
+    </button>
+  );
 }
 
-function Heatmap({ h, entries, today }: { h: Habit; entries: HabitLogEntry[]; today: string }) {
-  const cells = useMemo(() => heatCells(h.def, entries, today, 144), [h.def, entries, today]);
+interface Tip {
+  i: number;
+  x: number;
+  y: number;
+}
+
+/** Above the hovered cell (positioned by the pointer, so a computed style, not a class). */
+const tipStyle = (t: Tip) => ({ left: t.x, top: t.y });
+
+/**
+ * The last 144 days as a 12 × 12 grid of plain cells. One tooltip serves the whole grid (the cell under the
+ * pointer, after the usual tooltip delay, then instantly while the pointer stays on the grid), so a screen of habits
+ * costs a few hundred spans, not a tooltip per day.
+ */
+function Heatmap({ h, today }: { h: HabitView; today: string }) {
+  const last = h.heat.length - 1;
+  const [tip, setTip] = useState<Tip | null>(null);
+  const hover = useRef<Tip | null>(null);
+  const timer = useRef<number | null>(null);
+  const clear = () => {
+    if (timer.current !== null) window.clearTimeout(timer.current);
+    timer.current = null;
+  };
+  useEffect(() => clear, []);
+  const over = (e: PointerEvent<HTMLDivElement>) => {
+    const el = (e.target as HTMLElement).closest<HTMLElement>("[data-i]");
+    if (!el) return;
+    const next = { i: Number(el.dataset.i), x: el.offsetLeft + el.offsetWidth / 2, y: el.offsetTop };
+    hover.current = next;
+    if (tip) setTip(next);
+    else if (timer.current === null)
+      timer.current = window.setTimeout(() => {
+        timer.current = null;
+        setTip(hover.current);
+      }, tooltipDelay.open);
+  };
+  const leave = () => {
+    clear();
+    hover.current = null;
+    setTip(null);
+  };
+  const label = (i: number) => {
+    const code = h.heat[i] ?? 0;
+    const word = i === last && code === 1 ? "Not checked in yet" : HEAT[code]?.word ?? "Missed";
+    return `${dayBefore(today, last - i).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })} · ${word}`;
+  };
   return (
-    <div className="hb-heat well" data-static="" role="img" aria-label={`${h.def.name}: last 144 days`}>
-      {cells.map((c) => (
-        <Tooltip key={c.date} content={`${new Date(`${c.date}T12:00:00`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })} · ${c.status ? c.status[0].toUpperCase() + c.status.slice(1) : c.expected ? "Missed" : "Not scheduled"}`}>
-          <span className={cn("hb-cell", c.date === today && "is-today", !c.expected && !c.status && "is-off")} data-level={c.level > 0 ? Math.min(4, Math.ceil(c.level * 4)) : undefined} />
-        </Tooltip>
+    <div className="hb-heat" role="img" aria-label={`${h.name}: last ${h.heat.length} days`} onPointerOver={over} onPointerLeave={leave}>
+      {h.heat.map((code, i) => (
+        <span key={i} data-i={i} className={cn("hb-cell", i === last && "is-today", code === 0 && "is-off")} data-level={HEAT[code]?.level} />
       ))}
+      {tip ? (
+        <span className="emp-tip hb-tip" aria-hidden style={tipStyle(tip)}>
+          {label(tip.i)}
+        </span>
+      ) : null}
     </div>
   );
 }
 
-function CheckRow({ h, entry, onToggle, onValue }: { h: Habit; entry?: HabitLogEntry; onToggle: (h: Habit) => void; onValue: (h: Habit, v: number) => void }) {
-  const done = !!entry && (entry.status === "done" || entry.status === "partial");
+function CheckRow({ h, onToggle, onValue }: { h: HabitView; onToggle: (h: HabitView) => void; onValue: (h: HabitView, v: number) => void }) {
+  const done = isDone(h);
   const [valueOpen, setValueOpen] = useState(false);
   const [val, setVal] = useState<number | null>(h.target);
-  const wantsValue = h.type !== "yes_no" && h.type !== "avoid";
-  const sub = done && entry?.value ? `${entry.value.toLocaleString()} ${h.unit}`.trim() : h.target && wantsValue ? `${h.target.toLocaleString()} ${h.unit}`.trim() : h.cue;
+  const amount = wantsValue(h);
+  const sub = done && h.today?.value ? `${h.today.value.toLocaleString()} ${h.unit}`.trim() : h.target && amount ? `${h.target.toLocaleString()} ${h.unit}`.trim() : h.cue;
   return (
     <Popover open={valueOpen} onOpenChange={setValueOpen}>
       <PopoverAnchor asChild>
         <div
-          className={cn("hb-check", done && "is-done")}
+          className="hb-check"
+          data-done={done ? "" : undefined}
           onContextMenu={(e) => {
-            if (!wantsValue) return;
+            if (!amount) return;
             e.preventDefault();
             setValueOpen(true);
           }}
         >
-          <Glyph icon={h.row.icon} />
+          <HabitCheck h={h} onToggle={onToggle} />
           <span className="flex min-w-0 flex-1 flex-col">
-            <span className="truncate text-body text-primary">{h.def.name}</span>
+            <span className="hb-check-name truncate text-body text-primary">{h.name}</span>
             {sub ? <span className="truncate text-caption text-tertiary">{sub}</span> : null}
           </span>
-          {wantsValue ? (
-            <Button size="xs" variant="ghost" onClick={() => setValueOpen(true)} aria-label={`Log an amount for ${h.def.name}`}>
+          {/* An amount is the point of a quantity habit; count and duration habits log one with a right-click. */}
+          {h.type === "quantity" ? (
+            <Button size="xs" variant="ghost" onClick={() => setValueOpen(true)} aria-label={`Log an amount for ${h.name}`}>
               Amount
             </Button>
           ) : null}
-          <Checkbox checked={done} onCheckedChange={() => onToggle(h)} aria-label={done ? `${h.def.name}: done. Undo` : `Check in ${h.def.name}`} />
         </div>
       </PopoverAnchor>
       <PopoverContent side="bottom" align="end" form className="w-[240px]">
@@ -111,94 +188,99 @@ function CheckRow({ h, entry, onToggle, onValue }: { h: Habit; entry?: HabitLogE
 
 // ───────────────────────────────────────────────────────────────────────────── page
 
+/** `v` with habit `id` changed by `fn`, and today's "done" count kept in step. */
+function patchHabit(v: HabitsView, id: Id, fn: (h: HabitView) => HabitView): HabitsView {
+  let done = v.done;
+  const habits = v.habits.map((h) => {
+    if (h.id !== id) return h;
+    const next = fn(h);
+    if (h.due) done += (isDone(next) ? 1 : 0) - (isDone(h) ? 1 : 0);
+    return next;
+  });
+  return { ...v, habits, done: Math.max(0, done) };
+}
+
 export default function Habits({ instance, tab: tabProp }: { instance: LifeAppInstance; tab?: string }) {
   // "today" is an older link to this tab.
   const tab = (tabProp === "habits" || tabProp === "stats" ? tabProp : "checkin") as Tab;
   const { byRole, dbs } = useAppDatabases(instance.id);
   const habitsDb = byRole("habit.name");
   const logDb = byRole("log.date");
-  const { habits, entries, loading, setLog } = useHabitData(habitsDb, logDb);
-  const now = useStableNow();
-  const today = localDay(now);
-  const [grace, setGrace] = useState<GraceMode>("never_miss_twice");
+  const today = useToday();
+  const { view, setView } = useHabitsView(instance.id, today, HEAT_DAYS);
+  const loading = !view;
+  const habits = view?.habits ?? [];
+  const due = habits.filter((h) => h.due);
 
-  // Grace mode + identity come from the wizard answers.
-  useEffect(() => {
-    api.kv
-      .get({ ns: "ui.lifeapps", key: `answers:${instance.id}` })
-      .then((a) => {
-        const ans = (a ?? {}) as { grace?: GraceMode };
-        if (ans.grace) setGrace(ans.grace);
-      })
-      .catch(() => undefined);
-  }, [instance.id]);
-
-  const active = habits.filter((h) => h.def.active);
-  const stats = useMemo(() => new Map(active.map((h) => [h.def.id, streakStats(h.def, entries.filter((e) => e.habitId === h.def.id), today, grace)] as const)), [active, entries, today, grace]);
-  const todayEntry = (id: Id) => entries.find((e) => e.habitId === id && e.date === today);
-  const { due: dueToday, done: doneToday } = dueOn(habits, entries, today);
-
-  const week = useMemo(() => {
-    // Mon..today: completed ÷ expected
-    const d = new Date(`${today}T12:00:00`);
-    const monday = addDays(today, -((d.getDay() + 6) % 7));
-    let exp = 0;
-    let got = 0;
-    for (let day = monday; day <= today; day = addDays(day, 1)) {
-      for (const h of active) {
-        if (!isExpected(h.def, day) && h.def.schedule !== "x_per_week") continue;
-        if (h.def.schedule === "x_per_week") {
-          exp += h.def.perWeek / 7;
-        } else exp += 1;
-        const e = entries.find((x) => x.habitId === h.def.id && x.date === day);
-        if (e && (e.status === "done" || e.status === "partial")) got += e.status === "partial" ? 0.5 : 1;
-      }
-    }
-    return exp ? Math.min(1, got / exp) : 0;
-  }, [active, entries, today]);
-
-  const toggle = async (h: Habit, value?: number) => {
-    if (!logDb) return;
-    const existing = entries.find((e) => e.habitId === h.def.id && e.date === today);
+  /** Habits with a check-in being written: further clicks wait for it (a second click must not undo a row that does not exist yet). */
+  const saving = useRef(new Set<Id>());
+  const toggle = async (h: HabitView, value?: number) => {
+    if (!logDb || saving.current.has(h.id)) return;
+    saving.current.add(h.id);
+    const existing = h.today;
     const statusProp = logDb.p("log.status");
+    markUserEdit();
     try {
       // A done check-in toggles off; a skipped / missed / frozen one is upgraded to done.
-      if (existing && isDoneEntry(existing) && value === undefined) {
-        setLog((rows) => rows.filter((r) => r.id !== existing.rowId));
+      if (existing && isDone(h) && value === undefined) {
+        setView((v) => patchHabit(v, h.id, (x) => ({ ...x, today: null })));
         await api.db.rowsDelete({ ids: [existing.rowId] });
         return;
       }
-      const status = value !== undefined && h.target && value < h.target ? "partial" : "done";
+      const status: HabitLogStatus = value !== undefined && h.target && value < h.target ? "partial" : "done";
       const sid = optionFor(statusProp, status);
-      const values: Record<Id, ReturnType<typeof write.text>> = {};
+      const values: Record<Id, CellValue> = {};
       const title = logDb.schema.properties.find((p) => p.id === logDb.schema.database.primaryPropId);
-      if (title) values[title.id] = write.text(`${h.def.name} · ${today}`);
+      if (title) values[title.id] = write.text(`${h.name} · ${today}`);
       const date = logDb.p("log.date");
       if (date) values[date.id] = write.date(today);
       const habit = logDb.p("log.habit");
-      if (habit) values[habit.id] = write.rel([h.def.id]);
+      if (habit) values[habit.id] = write.rel([h.id]);
       if (statusProp && sid) values[statusProp.id] = statusProp.type === "status" ? write.status(sid) : write.select(sid);
       const v = logDb.p("log.value");
       if (v && value !== undefined) values[v.id] = write.num(value);
+      const entry = (rowId: Id) => ({ rowId, status, value: value ?? existing?.value ?? null });
       if (existing) {
-        setLog((rows) => rows.map((r) => (r.id === existing.rowId ? { ...r, values: { ...r.values, ...values } } : r)));
+        setView((x) => patchHabit(x, h.id, (y) => ({ ...y, today: entry(existing.rowId) })));
         await api.db.rowsUpdate({ updates: [{ id: existing.rowId, values }] });
       } else {
+        setView((x) => patchHabit(x, h.id, (y) => ({ ...y, today: entry("") })));
         const row = await api.db.rowCreate({ databaseId: logDb.id, values });
-        setLog((rows) => (rows.some((r) => r.id === row.id) ? rows : [...rows, row]));
+        setView((x) => patchHabit(x, h.id, (y) => (y.today && !y.today.rowId ? { ...y, today: { ...y.today, rowId: row.id } } : y)));
       }
     } catch (e) {
       notify.fromError(e, "Couldn’t save the check-in");
+    } finally {
+      saving.current.delete(h.id);
     }
   };
 
   const setTab = (t: Tab) => navigate({ t: "app", instanceId: instance.id, tab: t });
+  const subtitle = !view ? undefined : view.due ? (
+    <span>
+      <RollingNumber value={view.done} /> of {view.due} done today · <RollingNumber value={Math.round(view.week * 100)} />% of this week’s check-ins
+    </span>
+  ) : (
+    "Nothing due today"
+  );
+  const notes = (
+    <EmptyState
+      icon={ListChecks}
+      title="Nothing to note yet"
+      body="Patterns in your check-ins show up here."
+      actions={
+        <Button size="sm" variant="secondary" onClick={() => setTab("habits")}>
+          See your streaks
+        </Button>
+      }
+    />
+  );
   return (
     <div className="la-hub">
       <AppHeader<Tab>
         instance={instance}
         title={identity("habits").name}
-        subtitle={loading ? undefined : dueToday.length ? `${doneToday} of ${dueToday.length} done today · ${Math.round(week * 100)}% of this week’s check-ins` : "Nothing due today"}
+        subtitle={subtitle}
         tabs={[
           { value: "checkin", label: "Check-in", icon: ListChecks },
           { value: "habits", label: "Habits", icon: Grid3x3 },
@@ -215,30 +297,30 @@ export default function Habits({ instance, tab: tabProp }: { instance: LifeAppIn
             <div className="flex min-w-0 flex-col gap-5">
               <div className="flex items-baseline justify-between">
                 <h2 className="text-title text-primary">Check-in</h2>
-                <span className="text-caption text-tertiary">Click to check in{dueToday.some((h) => h.type !== "yes_no" && h.type !== "avoid") ? " · right-click to log an amount" : ""}</span>
+                <span className="text-caption text-tertiary">Click the circle to check in{due.some(wantsValue) ? " · right-click to log an amount" : ""}</span>
               </div>
               {loading ? (
-                <div className="flex flex-col gap-2">
+                <div className="flex flex-col gap-2" data-route-busy="">
                   {Array.from({ length: 5 }, (_, i) => (
-                    <Skeleton key={i} height={52} radius={12} />
+                    <Skeleton key={i} height={44} radius={10} />
                   ))}
                 </div>
-              ) : dueToday.length ? (
+              ) : due.length ? (
                 <div className="hb-today">
-                  {HABIT_TIMES.map((slot) => {
-                    const list = dueToday.filter((h) => h.time === slot);
+                  {TIMES.map((slot) => {
+                    const list = due.filter((h) => h.time === slot);
                     if (!list.length) return null;
                     return (
-                      <div key={slot} className="flex flex-col gap-1.5">
-                        <span className="mt-2 text-caption text-tertiary">{TIME_LABEL[slot]}</span>
+                      <div key={slot} className="flex flex-col">
+                        <span className="mt-2 mb-1 text-caption text-tertiary">{TIME_LABEL[slot]}</span>
                         {list.map((h) => (
-                          <CheckRow key={h.def.id} h={h} entry={todayEntry(h.def.id)} onToggle={(x) => void toggle(x)} onValue={(x, v) => void toggle(x, v)} />
+                          <CheckRow key={h.id} h={h} onToggle={(x) => void toggle(x)} onValue={(x, v) => void toggle(x, v)} />
                         ))}
                       </div>
                     );
                   })}
                 </div>
-              ) : active.length ? (
+              ) : habits.length ? (
                 <p className="py-6 text-body-sm text-tertiary">Nothing due today. Weekly habits keep their streaks.</p>
               ) : (
                 <div className="flex flex-col gap-3 py-2">
@@ -249,58 +331,66 @@ export default function Habits({ instance, tab: tabProp }: { instance: LifeAppIn
             </div>
             <section className="flex min-w-0 flex-col">
               <h2 className="la-section-title">Notes</h2>
-              <InsightsFeed instanceId={instance.id} limit={3} empty="Nothing to note." />
+              <InsightsFeed instanceId={instance.id} limit={3} emptyState={notes} />
             </section>
           </div>
         ) : tab === "habits" ? (
           loading ? (
-            <Skeleton height={300} radius={16} />
+            <div data-route-busy="">
+              <Skeleton height={300} radius={12} />
+            </div>
           ) : (
             <div className="flex flex-col gap-4">
-            {habitsDb ? <NewHabit db={habitsDb} today={today} /> : null}
-            <div className="hb-grid">
-              {active.map((h) => {
-                const s = stats.get(h.def.id)!;
-                return (
-                  <div key={h.def.id} className="hb-card panel">
+              {habitsDb ? <NewHabit db={habitsDb} today={today} /> : null}
+              <div className="hb-grid">
+                {habits.map((h) => (
+                  <div key={h.id} className="hb-card panel" data-done={isDone(h) ? "" : undefined}>
                     <div className="flex items-center gap-3">
-                      <Glyph icon={h.row.icon} size={18} />
+                      <HabitCheck h={h} onToggle={(x) => void toggle(x)} />
                       <div className="min-w-0 flex-1">
-                        <div className="truncate text-body font-semibold text-primary">{h.def.name}</div>
+                        <div className="truncate text-body font-semibold text-primary">{h.name}</div>
                         <div className="text-caption text-tertiary">
-                          {h.def.schedule === "x_per_week" ? `${h.def.perWeek}× a week` : h.def.schedule === "weekdays" ? "Weekdays" : h.def.schedule === "every_n_days" ? `Every ${h.def.everyN ?? 2} days` : "Every day"} · {TIME_LABEL[h.time].toLowerCase()}
+                          {scheduleLabel(h)} · {TIME_LABEL[h.time].toLowerCase()}
                         </div>
                       </div>
-                      <Streak n={s.current} />
+                      <Streak n={h.streak} weekly={h.schedule === "x_per_week"} />
                     </div>
                     <div className="hb-card-body">
-                      <Heatmap h={h} entries={entries.filter((e) => e.habitId === h.def.id)} today={today} />
+                      <Heatmap h={h} today={today} />
                       <div className="hb-stats">
                         <div className="hb-stat">
-                          <b>{Math.round(s.rate30 * 100)}%</b>
+                          <b>{Math.round(h.rate30 * 100)}%</b>
                           <span>last 30 days</span>
                         </div>
                         <div className="hb-stat">
-                          <b>{s.best}</b>
+                          <b>{h.best}</b>
                           <span>best streak</span>
                         </div>
                         <div className="hb-stat">
                           <b>{h.target ? `${h.target.toLocaleString()} ${h.unit}`.trim() : TYPE_LABEL[h.type]}</b>
                           <span>{h.cue || "target"}</span>
                         </div>
-                        <Button size="sm" variant="secondary" active={!!todayEntry(h.def.id)} aria-pressed={!!todayEntry(h.def.id)} icon={todayEntry(h.def.id) ? Check : undefined} onClick={() => void toggle(h)}>
-                          {todayEntry(h.def.id) ? "Checked in" : "Check in"}
-                        </Button>
                       </div>
                     </div>
                   </div>
-                );
-              })}
-            </div>
+                ))}
+              </div>
             </div>
           )
+        ) : view ? (
+          <Suspense
+            fallback={
+              <div data-route-busy="">
+                <Skeleton height={300} radius={12} />
+              </div>
+            }
+          >
+            <StatsTab view={view} />
+          </Suspense>
         ) : (
-          <StatsTab habits={active} entries={entries} stats={stats} today={today} />
+          <div data-route-busy="">
+            <Skeleton height={300} radius={12} />
+          </div>
         )}
       </div>
     </div>
@@ -321,10 +411,10 @@ function NewHabit({ db, today }: { db: AppDb; today: string }) {
   const add = async () => {
     const title = name.trim();
     const nameProp = db.p("habit.name");
-    if (!title || !nameProp) return;
+    if (!title || !nameProp || busy) return;
     setBusy(true);
     try {
-      const values: Record<Id, ReturnType<typeof write.text>> = { [nameProp.id]: write.text(title) };
+      const values: Record<Id, CellValue> = { [nameProp.id]: write.text(title) };
       const sel = (role: string, key: string) => {
         const p = db.p(role);
         const id = optionFor(p, key);
@@ -348,82 +438,30 @@ function NewHabit({ db, today }: { db: AppDb; today: string }) {
       setBusy(false);
     }
   };
+  const how = NEW_SCHEDULES.find((o) => o.value === schedule)?.label.toLowerCase() ?? "every day";
   return (
-    <div className="flex flex-wrap items-center gap-3">
-      <div className="lo-quickadd well min-w-[260px] flex-1">
-        <Plus size={16} className="lo-plus flex-none text-tertiary" aria-hidden />
-        <input
-          value={name}
-          onChange={(e) => setName(e.currentTarget.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              void add();
-            }
-          }}
-          placeholder="New habit, e.g. Read 10 pages"
-          aria-label="New habit"
-          disabled={busy}
-        />
-        <Button size="sm" variant="primary" disabled={!name.trim() || busy} onClick={add} kbd="↵">
-          Add
-        </Button>
-      </div>
-      <Segmented value={schedule} onValueChange={setSchedule} options={NEW_SCHEDULES.map((o) => ({ value: o.value, label: o.label }))} aria-label="How often" />
-    </div>
-  );
-}
-
-function StatsTab({ habits, entries, stats, today }: { habits: Habit[]; entries: HabitLogEntry[]; stats: Map<Id, StreakStats>; today: string }) {
-  const rates = habits.map((h) => ({ habit: h.def.name, rate: Math.round((stats.get(h.def.id)?.rate30 ?? 0) * 1000) / 10 }));
-  const weekly = useMemo(() => {
-    const out: { week: string; pct: number }[] = [];
-    for (let w = 11; w >= 0; w--) {
-      const end = addDays(today, -w * 7);
-      const start = addDays(end, -6);
-      let exp = 0;
-      let got = 0;
-      for (let d = start; d <= end; d = addDays(d, 1)) {
-        for (const h of habits) {
-          if (h.def.started > d || h.def.schedule === "x_per_week" || !isExpected(h.def, d)) continue;
-          exp += 1;
-          if (entries.some((e) => e.habitId === h.def.id && e.date === d && (e.status === "done" || e.status === "partial"))) got += 1;
-        }
+    <QuickField
+      id="hb-newhabit"
+      value={name}
+      onChange={setName}
+      onSubmit={() => void add()}
+      busy={busy}
+      placeholder="New habit, e.g. Read 10 pages"
+      label="New habit"
+      ready={!!name.trim()}
+      aside={<Segmented value={schedule} onValueChange={setSchedule} options={NEW_SCHEDULES.map((o) => ({ value: o.value, label: o.label }))} aria-label="How often" />}
+      help={
+        name.trim() ? (
+          <>
+            <span className="lo-field-what">{name.trim()}</span>
+            <span className="lo-field-chip">{how.charAt(0).toUpperCase() + how.slice(1)}</span>
+          </>
+        ) : (
+          <span className="lo-field-hint">
+            Press <Kbd keys="enter" size="xs" /> to add a yes-or-no habit that starts today.
+          </span>
+        )
       }
-      out.push({ week: start, pct: exp ? Math.round((got / exp) * 1000) / 10 : 0 });
-    }
-    return out;
-  }, [habits, entries, today]);
-  const month = today.slice(0, 7);
-  const checkins = entries.filter((e) => e.date.startsWith(month) && (e.status === "done" || e.status === "partial")).length;
-  return (
-    <div className="flex flex-col gap-5">
-      <div className="grid grid-cols-2 gap-5 max-[1080px]:grid-cols-1">
-        <Card title="Consistency" subtitle="Weekly completion, last 12 weeks">
-          <LineChart data={weekly} x="week" series={[{ key: "pct", label: "Completion" }]} height={220} format={(n) => `${n}%`} xFormat={(v) => new Date(`${String(v)}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" })} curve="monotoneX" area colorBySign={false} startReference={false} yAxis="right" summaryLabel="Weekly habit completion over the last 12 weeks" />
-        </Card>
-        <Card title="30-day rate by habit" subtitle={`${checkins} check-ins this month`}>
-          <BarChart data={rates} x="habit" series={[{ key: "rate", label: "30-day rate" }]} height={220} format={(n) => `${n}%`} horizontal summaryLabel="Thirty-day completion rate per habit" />
-        </Card>
-      </div>
-      <Card title="Streaks">
-        <ul className="flex flex-col">
-          {habits
-            .map((h) => ({ h, s: stats.get(h.def.id)! }))
-            .sort((a, b) => b.s.current - a.s.current)
-            .map(({ h, s }) => (
-              <li key={h.def.id} className="flex items-center gap-3 border-b border-subtle py-2.5 last:border-0">
-                <Glyph icon={h.row.icon} />
-                <span className="flex-1 text-body text-primary">{h.def.name}</span>
-                <span className="text-caption tabular text-tertiary">best {s.best}</span>
-                <Streak n={s.current} />
-                <div className="w-28">
-                  <Sparkline data={s.last28.map((x) => Math.max(0, x))} height={24} endDot={false} aria-label={`${h.def.name} last 28 days`} />
-                </div>
-              </li>
-            ))}
-        </ul>
-      </Card>
-    </div>
+    />
   );
 }

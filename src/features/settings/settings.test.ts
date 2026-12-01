@@ -125,6 +125,20 @@ describe('mock backups for an unencrypted workspace', () => {
     expect(off.automatic).toBe(false);
   });
 
+  test('"Back up now" with the box unticked sets a password without turning automatic backups on', async () => {
+    const { api } = await mockApi({ seed: 'empty' });
+    await api.vault.create({ profile: 'standard', autoLock: { idleMinutes: 15, onSleep: true, onScreenLock: true, onBlurMinutes: null, maxSessionHours: null } });
+    const once = await api.snapshot.setBackupPassword({ password: 'a long backup password', turnOn: false });
+    expect(once).toMatchObject({ backupPasswordSet: true, automatic: false });
+    const { id } = await (await api.snapshot.now({})).result;
+    expect((await api.snapshot.list()).map((s) => s.id)).toContain(id);
+    // Changing the password later keeps automatic backups as they are, on or off.
+    expect(await api.snapshot.setBackupPassword({ password: 'another long password', turnOn: false })).toMatchObject({ automatic: false });
+    const snaps = (await api.settings.get()).vault!.snapshots;
+    await api.settings.setVault({ patch: { snapshots: { ...snaps, enabled: true } } });
+    expect(await api.snapshot.setBackupPassword({ password: 'a third long password', turnOn: false })).toMatchObject({ automatic: true });
+  });
+
   test('the update check never pretends', async () => {
     const { api } = await mockApi();
     await expectCode(api.app.checkUpdate(), 'UNSUPPORTED');

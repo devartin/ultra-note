@@ -535,6 +535,90 @@ pub async fn lifeapp_add_workbook(app: AppHandle, req: AddWorkbookReq) -> ApiRes
     blocking(move || Ok(session(&app)?.lifeapp_add_workbook(&req.instance_id, &req.intent)?)).await
 }
 
+// ───────────────────────────────────────────────────────────────────────────── Tasks and Habits views
+
+/// A Tasks / Habits view request, read as a plain object and checked field by field, so that every malformed
+/// request (a missing or mistyped field, an unknown one) answers `INVALID` with its `field`, as the browser preview
+/// does, rather than an uncoded deserialisation error.
+#[derive(Debug, Deserialize)]
+pub struct ViewReq(Map<String, Value>);
+
+impl ViewReq {
+    /// Rejects fields other than `allowed`.
+    fn only(&self, allowed: &[&str]) -> ApiResult<()> {
+        match self.0.keys().find(|k| !allowed.contains(&k.as_str())) {
+            Some(k) => Err(ApiError::invalid(
+                &k.chars().take(64).collect::<String>(),
+                "unknown field",
+            )),
+            None => Ok(()),
+        }
+    }
+
+    fn instance_id(&self) -> ApiResult<String> {
+        let id = self.0.get("instanceId").and_then(Value::as_str).unwrap_or("");
+        validate::id("instanceId", id)?;
+        Ok(id.to_owned())
+    }
+
+    fn today(&self) -> ApiResult<chrono::NaiveDate> {
+        validate::ymd(
+            "today",
+            self.0.get("today").and_then(Value::as_str).unwrap_or(""),
+        )
+    }
+
+    fn heat_days(&self) -> ApiResult<u32> {
+        self.0
+            .get("heatDays")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| *n <= emp_store::lifeapps::views::MAX_HEAT_DAYS)
+            .ok_or_else(|| ApiError::invalid("heatDays", HEAT_DAYS_MSG))
+    }
+}
+
+/// The `heatDays` rule (the browser preview answers with the same message).
+const HEAT_DAYS_MSG: &str = "must be a whole number of days from 0 to 366";
+
+/// `lifeos_today({ instanceId, today }) → LifeOsToday`: the Tasks counts, Home's to-do list (at most 20) and the
+/// Review figures, computed in Rust from the cached app data (1.0; constant-size payload).
+#[tauri::command]
+pub async fn lifeos_today(
+    app: AppHandle,
+    req: ViewReq,
+) -> ApiResult<emp_store::lifeapps::views::LifeOsToday> {
+    req.only(&["instanceId", "today"])?;
+    let id = req.instance_id()?;
+    let today = req.today()?;
+    blocking(move || Ok(session(&app)?.lifeos_today(&id, today)?)).await
+}
+
+/// `lifeos_lists({ instanceId }) → LifeOsList[]`: one summary per list (progress, next task), in list order.
+#[tauri::command]
+pub async fn lifeos_lists(
+    app: AppHandle,
+    req: ViewReq,
+) -> ApiResult<Vec<emp_store::lifeapps::views::LifeOsList>> {
+    req.only(&["instanceId"])?;
+    let id = req.instance_id()?;
+    blocking(move || Ok(session(&app)?.lifeos_lists(&id)?)).await
+}
+
+/// `habits_view({ instanceId, today, heatDays }) → HabitsView`: today's check-ins, streaks (the definition of the
+/// habit's streak columns) and a `heatDays` heatmap per active habit; the payload does not grow with the log.
+#[tauri::command]
+pub async fn habits_view(
+    app: AppHandle,
+    req: ViewReq,
+) -> ApiResult<emp_store::lifeapps::views::HabitsView> {
+    req.only(&["instanceId", "today", "heatDays"])?;
+    let id = req.instance_id()?;
+    let today = req.today()?;
+    let heat_days = req.heat_days()?;
+    blocking(move || Ok(session(&app)?.habits_view(&id, today, heat_days)?)).await
+}
+
 // ───────────────────────────────────────────────────────────────────────────── upkeep
 
 /// A message to the upkeep worker.
@@ -556,6 +640,11 @@ struct PageChangedMsg {
 }
 
 #[derive(Deserialize)]
+struct StatusMsg {
+    state: String,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DbChangedMsg {
     database_id: String,
@@ -567,8 +656,9 @@ struct DbChangedMsg {
 const UPKEEP_DEBOUNCE: Duration = Duration::from_millis(150);
 /// Idle wake-up (a new day moves streaks and recurring dates).
 const UPKEEP_IDLE: Duration = Duration::from_secs(600);
-/// Wake-up until the first pass of an unlocked session ran (the vault-open upgrade must not wait for an event; an
-/// unencrypted vault opens without one).
+/// Wait before the first pass of an unlocked session (the vault-open upgrade must not wait for an event; an
+/// unencrypted vault can open before this worker listens). One wait, not a poll: while the vault is locked the
+/// worker blocks until a message arrives.
 const UPKEEP_FIRST: Duration = Duration::from_secs(1);
 /// Document saves remembered per pass.
 const MAX_PAGES: usize = 256;
@@ -597,7 +687,11 @@ pub fn start_upkeep(app: &AppHandle) {
             let _ = page_tx.send(Upkeep::Page(m.id));
         }
     });
-    app.listen_any(crate::events::VAULT_STATUS, move |_| {
+    app.listen_any(crate::events::VAULT_STATUS, move |e| {
+        // Lock hygiene: the lifeapps caches of decoded rows go with the session, at once (they touch no store).
+        if serde_json::from_str::<StatusMsg>(e.payload()).is_ok_and(|m| m.state != "unlocked") {
+            emp_store::repo::lifeapps::drop_caches();
+        }
         let _ = tx.send(Upkeep::Status);
     });
     let app = app.clone();
@@ -631,12 +725,23 @@ fn run_upkeep(app: &AppHandle, rx: &Receiver<Upkeep>) {
             }
             Upkeep::Status => status = true,
         };
-        let wait = if last_day.is_none() {
-            UPKEEP_FIRST
+        // While no vault is unlocked there is nothing to keep up: block until a message arrives (an unlock sends
+        // `vault:status`). Unlocked: wait briefly for the first pass of the session, then for the day to change.
+        let unlocked = app
+            .state::<AppState>()
+            .store_opt()
+            .is_some_and(|s| s.is_unlocked());
+        let first = if unlocked {
+            let wait = if last_day.is_none() {
+                UPKEEP_FIRST
+            } else {
+                UPKEEP_IDLE
+            };
+            rx.recv_timeout(wait)
         } else {
-            UPKEEP_IDLE
+            rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
         };
-        match rx.recv_timeout(wait) {
+        match first {
             Ok(m) => {
                 add(m);
                 let until = Instant::now() + UPKEEP_DEBOUNCE;
@@ -656,6 +761,8 @@ fn run_upkeep(app: &AppHandle, rx: &Receiver<Upkeep>) {
             continue;
         };
         if !store.is_unlocked() {
+            // Also dropped by the `vault:status` listener; again here in case a view refilled them meanwhile.
+            emp_store::repo::lifeapps::drop_caches();
             last_day = None;
             money_at = None;
             continue;
@@ -807,7 +914,7 @@ fn money_balances(
             ));
         }
     }
-    store.lifeapp_set_computed(acc.id(), updates)?;
+    store.lifeapp_set_computed(acc.id(), updates, None)?;
     Ok(())
 }
 
@@ -886,7 +993,7 @@ fn budget_lines(store: &Store, instance_id: &str, l: &super::finance::Ledger) ->
             updates.push((row.clone(), p.clone(), money_cell(c.available, &l.currency)));
         }
     }
-    store.lifeapp_set_computed(b.id(), updates)?;
+    store.lifeapp_set_computed(b.id(), updates, None)?;
     Ok(())
 }
 
@@ -937,7 +1044,7 @@ fn recurring_next(
             },
         ));
     }
-    store.lifeapp_set_computed(r.id(), updates)?;
+    store.lifeapp_set_computed(r.id(), updates, None)?;
     Ok(())
 }
 

@@ -61,6 +61,8 @@ pub struct MdResult {
     pub doc: TipTapDoc,
     /// Text of the first level-1 heading.
     pub title: Option<String>,
+    /// The document opened with that heading and it was left out (`drop_first_h1`): it names the page.
+    pub title_dropped: bool,
     /// Front matter `key: value` pairs.
     pub front_matter: Vec<(String, String)>,
     /// `#tags` found in text.
@@ -199,6 +201,7 @@ struct Builder<'r> {
     front: Option<String>,
     front_done: Option<String>,
     title: Option<String>,
+    title_dropped: bool,
     first_block: bool,
     opts: MdOptions,
     tags: Vec<String>,
@@ -656,8 +659,26 @@ impl Builder<'_> {
                 let text = plain(&nodes).trim().to_owned();
                 if level == 1 && self.title.is_none() {
                     self.title = Some(text.clone());
-                    if self.opts.drop_first_h1 && self.first_block && self.frames.len() == 1 {
+                    // A `title:` in the front matter names the page; a heading that says something else then
+                    // stays in the text (one that repeats it, as Ultranote's own export writes, does not).
+                    let titled = self
+                        .front_done
+                        .as_deref()
+                        .map(parse_front_matter)
+                        .is_some_and(|fm| {
+                            fm.iter().any(|(k, v)| {
+                                k.eq_ignore_ascii_case("title")
+                                    && !v.trim().is_empty()
+                                    && !v.trim().eq_ignore_ascii_case(text.trim())
+                            })
+                        });
+                    if self.opts.drop_first_h1
+                        && !titled
+                        && self.first_block
+                        && self.frames.len() == 1
+                    {
                         self.first_block = false;
+                        self.title_dropped = true;
                         return self.flush_pending();
                     }
                 }
@@ -839,6 +860,7 @@ pub fn convert(md: &str, opts: MdOptions, r: &mut dyn Resolve) -> Result<MdResul
         front: None,
         front_done: None,
         title: None,
+        title_dropped: false,
         first_block: true,
         opts,
         tags: Vec::new(),
@@ -909,6 +931,7 @@ pub fn convert(md: &str, opts: MdOptions, r: &mut dyn Resolve) -> Result<MdResul
     Ok(MdResult {
         doc,
         title: b.title,
+        title_dropped: b.title_dropped,
         front_matter,
         tags: b.tags,
         unresolved: b.unresolved,
@@ -963,6 +986,8 @@ mod tests {
             k,
             vec![
                 "callout",
+                // The front matter names the page ("Hello"), so the different opening heading stays.
+                "heading",
                 "paragraph",
                 "todoItem",
                 "todoItem",
@@ -987,8 +1012,8 @@ mod tests {
         assert!(json.contains("\"language\":\"rust\""));
         assert!(json.contains("alias"));
         assert!(json.contains("<script>"), "html is kept as literal text");
-        // The nested bullet is a child of the done item.
-        let done = &r.doc.blocks()[3];
+        // The nested bullet is a child of the done item (after the callout, the heading, the paragraph, the todo).
+        let done = &r.doc.blocks()[4];
         assert_eq!(done.children().len(), 2);
     }
 

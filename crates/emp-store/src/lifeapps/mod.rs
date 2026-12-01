@@ -32,6 +32,7 @@ pub mod recommend;
 pub mod sample;
 pub mod settle;
 pub mod upkeep;
+pub mod views;
 pub mod workbook;
 
 use std::sync::LazyLock;

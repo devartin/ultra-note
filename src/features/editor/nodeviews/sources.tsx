@@ -194,7 +194,7 @@ export function SourceSetup({ mode, initial, onDone, onCancel }: { mode: 'chart'
   return (
     <div className="emp-source-setup">
       <div className="emp-source-head">
-        <span className="emp-source-title">{mode === 'chart' ? 'Chart data' : 'KPI source'}</span>
+        <span className="emp-source-title">{mode === 'chart' ? 'Chart data' : 'Key number source'}</span>
         <Segmented
           size="sm"
           value={kind}
@@ -323,7 +323,7 @@ export function SourceSetup({ mode, initial, onDone, onCancel }: { mode: 'chart'
           </Button>
         ) : null}
         <Button size="sm" variant="primary" disabled={!canSave} onClick={save}>
-          {mode === 'chart' ? 'Show chart' : 'Show KPI'}
+          {mode === 'chart' ? 'Show chart' : 'Show key number'}
         </Button>
       </div>
       <PagePicker

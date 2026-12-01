@@ -32,7 +32,8 @@ export default function Goals() {
   const plans = useAsync(
     () =>
       Promise.all(
-        l.goals.map((g) => (g.date ? api.finance.goalPlan({ target: g.target.toFixed(2), by: g.date, current: saved(g).toFixed(2), annualYieldPct: g.accountId ? "4.1" : "0" }) : Promise.resolve(null))),
+        // A date that has passed has no monthly plan (it would ask for the whole gap in one month).
+        l.goals.map((g) => (g.date && g.date > todayIso() ? api.finance.goalPlan({ target: g.target.toFixed(2), by: g.date, current: saved(g).toFixed(2), annualYieldPct: g.accountId ? "4.1" : "0" }) : Promise.resolve(null))),
       ),
     [l.goals.map((g) => `${g.id}:${g.target}:${saved(g)}:${g.date}`).join("|")],
   );
@@ -211,6 +212,10 @@ function GoalCard({ g, saved: s, plan }: { g: GoalRow; saved: number; plan: Plan
                   <>
                     <Sensitive>{fmtWhole(plan.monthlyRequired)}</Sensitive>/mo needed
                   </>
+                ) : g.date && left !== null && left <= 0 ? (
+                  <>
+                    {left === 0 ? "Due today" : "Date passed"} · <Sensitive>{fmtWhole(g.target - s)}</Sensitive> to go
+                  </>
                 ) : g.kind === "emergency" ? (
                   `${fmtWhole(g.target - s)} to go`
                 ) : (
@@ -237,7 +242,9 @@ function AddGoal({ onClose }: { onClose: () => void }) {
   const [date, setDate] = useState("");
   const [busy, setBusy] = useState(false);
   const { instanceId } = useMoney();
-  const valid = !!l.dbs.goals && name.trim() && num(target) > 0;
+  // The target date lies ahead (the backend refuses a past one too).
+  const pastDate = !!date && date < todayIso();
+  const valid = !!l.dbs.goals && name.trim() && num(target) > 0 && !pastDate;
   const save = async () => {
     if (!valid) return;
     setBusy(true);
@@ -274,7 +281,7 @@ function AddGoal({ onClose }: { onClose: () => void }) {
         <Input label="Name" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Winter holiday" autoFocus />
         <div className="grid grid-cols-2 gap-3">
           <MoneyField label="Target" value={target} onChange={setTarget} />
-          <Input label="By" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+          <Input label="By" type="date" value={date} min={todayIso()} onChange={(e) => setDate(e.target.value)} error={pastDate ? "Choose a date from today on" : undefined} />
         </div>
       </div>
     </Dialog>

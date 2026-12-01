@@ -12,8 +12,9 @@
 //! * [`Store::lifeapp_react`] runs after writes to app databases (the app calls it from its `db:changed`
 //!   listener): Tasks keeps the status and the `Done` checkbox in step (whichever the user changed wins) and
 //!   `Completed at` with them, spawns the next occurrence of a completed recurring task and takes it back when the
-//!   completed one is reopened; Habits refreshes the streak and 30-day-rate columns. Every rule is idempotent, so
-//!   the writes it makes (which change the database again) settle after one more pass.
+//!   completed one is reopened; Habits refreshes the streak and 30-day-rate columns (from the cached metric data;
+//!   the event of that write does not start another Habits pass). Every rule is idempotent, so the writes it makes
+//!   (which change the database again) settle after one more pass.
 //! * [`Store::lifeapp_pages_changed`] ticks Habits' "Do a weekly reflection" once a to-do on the weekly review page
 //!   is checked.
 //! * [`Store::lifeapp_add_workbook`] creates a new spreadsheet from a Spreadsheet Studio template.
@@ -65,6 +66,18 @@ struct UpgradeMark {
 }
 
 static UPGRADED: LazyLock<Mutex<Vec<UpgradeMark>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+
+/// `data_rev` of each database right after upkeep last wrote its calculated columns ([`Store::lifeapp_set_computed`]).
+/// When the only change upkeep hears about for a database is that write, there is nothing to recompute: one
+/// check-in costs one Habits pass, not a second one that finds every column already current.
+static DERIVED_REVS: LazyLock<Mutex<BTreeMap<String, i64>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+/// Databases remembered in [`DERIVED_REVS`].
+const DERIVED_MAX: usize = 256;
+
+/// Habits upkeep passes run per habits database (diagnostics; see [`Store::lifeapp_habits_passes`]).
+static HABITS_PASSES: LazyLock<Mutex<BTreeMap<String, u64>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
 thread_local! {
     /// Set while this thread runs the upgrade: a metric provider that lists instances must not start it again.
@@ -742,7 +755,9 @@ impl Store {
                     Some((db, rows)) => self.upkeep_tasks(&s, inst, db, rows.as_deref()),
                     None => Ok(()),
                 },
-                "habits" if hit("log").is_some() || hit("habits").is_some() => {
+                "habits"
+                    if hit("log").is_some() || self.changed_by_user(km.get("habits"), changed) =>
+                {
                     self.upkeep_habits(&s, inst)
                 }
                 _ => Ok(()),
@@ -752,6 +767,26 @@ impl Store {
             }
         }
         first_err.map_or(Ok(out), Err)
+    }
+
+    /// Whether `db` is among the changed databases for a reason other than upkeep's own calculated-column write
+    /// (its `data_rev` moved past the one that write left).
+    fn changed_by_user(
+        &self,
+        db: Option<&String>,
+        changed: &[(String, Option<Vec<String>>)],
+    ) -> bool {
+        let Some(db) = db else { return false };
+        if !changed.iter().any(|(d, _)| d == db) {
+            return false;
+        }
+        let Some(derived) = DERIVED_REVS.lock().get(db).copied() else {
+            return true;
+        };
+        match self.read(|c| crate::repo::lifeapps::live_db_revs(c, db)) {
+            Ok(Some((_, data_rev))) => data_rev != derived,
+            _ => true,
+        }
     }
 
     /// Tasks: the status and the `Done` checkbox stay in step (the Lists progress rollup reads `Done`): when only
@@ -1057,8 +1092,27 @@ impl Store {
         })
     }
 
+    /// How many Habits upkeep passes ran for a habits database in this process (diagnostics and tests: one check-in
+    /// costs one pass).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn lifeapp_habits_passes(&self, habits_database_id: &str) -> u64 {
+        HABITS_PASSES
+            .lock()
+            .get(habits_database_id)
+            .copied()
+            .unwrap_or(0)
+    }
+
     /// Habits: the `Current streak`, `Best streak` and `30-day rate` columns of every habit.
     fn upkeep_habits(&self, s: &Arc<Session>, inst: &InstanceRow) -> Result<()> {
+        if let Some(db) = inst.payload.key_map.get("habits") {
+            let mut g = HABITS_PASSES.lock();
+            if g.len() >= DERIVED_MAX && !g.contains_key(db) {
+                g.clear();
+            }
+            *g.entry(db.clone()).or_default() += 1;
+        }
         let m = manifest_of(&inst.app_id)?;
         let (data, _) = self.metric_data(s, inst, m)?;
         let Some(h) = data.dbs.get("habits") else {
@@ -1112,7 +1166,7 @@ impl Store {
             }
         }
         let db = h.id.clone();
-        self.lifeapp_set_computed(&db, updates)?;
+        self.lifeapp_set_computed(&db, updates, Some(h.data_rev))?;
         Ok(())
     }
 
@@ -1151,10 +1205,16 @@ impl Store {
 
     /// Writes app-calculated (`computed`) cells of one database in one transaction, skipping cells that already
     /// hold the value (so upkeep settles). Rows keep their "last edited" time. Returns the rows changed.
+    ///
+    /// `based_on` is the database's `data_rev` the values were computed from. When the database moved past it
+    /// before this write (a user edit landed while the values were computed), the write is not remembered as
+    /// upkeep's own ([`DERIVED_REVS`]): the event of that edit still starts a pass that recomputes from it. `None`
+    /// remembers the write unconditionally.
     pub fn lifeapp_set_computed(
         &self,
         database_id: &str,
         updates: Vec<(String, String, CellValue)>,
+        based_on: Option<i64>,
     ) -> Result<usize> {
         if updates.is_empty() {
             return Ok(0);
@@ -1180,6 +1240,13 @@ impl Store {
                     by_row.entry(r).or_default().push((p, v));
                 }
             }
+            let data_rev = |tx: &rusqlite::Connection| {
+                tx.query_row("SELECT data_rev FROM databases WHERE id = ?1", [&db], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .ok()
+            };
+            let before = data_rev(tx);
             let mut changed = Vec::new();
             for (rid, cells) in by_row {
                 let Some((r, rdb, deleted)) = crate::repo::rows::load_row(tx, codec, &rid)? else {
@@ -1199,11 +1266,27 @@ impl Store {
                     changed.push(rid);
                 }
             }
+            let mut rev = None;
             if !changed.is_empty() {
                 bump(tx, &db, false, true)?;
+                rev = data_rev(tx);
             }
-            Ok(changed)
+            let stale = based_on.is_some_and(|b| before != Some(b));
+            Ok((changed, rev, stale))
         })?;
+        let (ids, rev, stale) = ids;
+        if let Some(rev) = rev {
+            let mut g = DERIVED_REVS.lock();
+            if stale {
+                // Computed from data older than the database: the change in between is someone else's.
+                g.remove(database_id);
+            } else {
+                if g.len() >= DERIVED_MAX && !g.contains_key(database_id) {
+                    g.clear();
+                }
+                g.insert(database_id.to_owned(), rev);
+            }
+        }
         let n = ids.len();
         if n > 0 {
             self.db_changed_rows(database_id, Some(ids));

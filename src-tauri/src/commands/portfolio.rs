@@ -1032,6 +1032,14 @@ pub async fn portfolio_rebalance_plan(app: AppHandle, req: RebalanceReq) -> ApiR
         .copied()
         .unwrap_or_default()
         .max(Decimal::ZERO);
+    // Idle cash in the other accounts is part of the portfolio the targets describe (the allocation counts it as
+    // Cash), so it counts in the plan's total; the plan only invests the receiving account's cash.
+    let held_cash: Decimal = cash_book
+        .balances
+        .iter()
+        .filter(|(a, _)| Some(*a) != cash_account.as_ref())
+        .map(|(_, v)| (*v).max(Decimal::ZERO))
+        .sum();
     let opts = emp_finance::portfolio::rebalance::RebalanceOptions {
         new_cash: new_cash + idle,
         cash_account: cash_account.clone(),
@@ -1040,6 +1048,7 @@ pub async fn portfolio_rebalance_plan(app: AppHandle, req: RebalanceReq) -> ApiR
         fractional: req.fractional,
         class_proxies: BTreeMap::new(),
         proxy_prices: BTreeMap::new(),
+        held_cash,
     };
     let plan =
         emp_finance::portfolio::rebalance::plan(&positions, &data.treatment, &data.targets, &opts)

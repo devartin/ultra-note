@@ -118,7 +118,7 @@ function isPlainKey(e: KeyboardEvent, key: string): boolean {
 
 export default function Transactions() {
   const l = useLedgerCtx();
-  const { instanceId, txnFilter, clearTxnFilter, reloadOverview } = useMoney();
+  const { instanceId, txnFilter, clearTxnFilter, reloadOverview, openImport } = useMoney();
   const [q, setQ] = useState("");
   const [search, setSearch] = useState("");
   useEffect(() => {
@@ -131,6 +131,19 @@ export default function Transactions() {
   const txq = useTxnPage(instanceId, l.dbIds, filter, account, search);
   // `review.count` (definitions.ts): rows not yet reviewed, when the Transactions database has the Reviewed property.
   const reviewCount = txq.page?.counts.review ?? l.counts.toReview ?? 0;
+  // The weekly check-in (checklist `ritual.weekly_done`) is done when you empty the To review list yourself: the
+  // count reaches zero after you marked rows reviewed here, whatever else was selected.
+  const markedReviewed = useRef(false);
+  const prevReview = useRef<number | null>(null);
+  useEffect(() => {
+    const prev = prevReview.current;
+    prevReview.current = txq.page ? reviewCount : prev;
+    if (!txq.page || !l.hasReviewed) return;
+    if (markedReviewed.current && prev !== null && prev > 0 && reviewCount === 0) {
+      markedReviewed.current = false;
+      checklistEvent("ritual.weekly_done");
+    }
+  }, [reviewCount, txq.page, l.hasReviewed]);
   const [selected, setSelected] = useState<Set<Id>>(new Set());
   const [splitting, setSplitting] = useState<Txn | null>(null);
   const [adding, setAdding] = useState(false);
@@ -289,6 +302,23 @@ export default function Transactions() {
                 <Skeleton key={k} height={14} width={`${70 + ((k * 13) % 30)}%`} />
               ))}
             </div>
+          ) : rows.length === 0 && !search && l.counts.txns === 0 ? (
+            // A newcomer has nothing to filter yet: point at the two ways in.
+            <Quiet
+              icon={Plus}
+              title="No transactions yet"
+              body="Add one by hand, or import a file from your bank (CSV, OFX or QIF)."
+              action={
+                <div className="flex items-center gap-2">
+                  <Button size="sm" variant="primary" icon={Plus} onClick={() => setAdding(true)}>
+                    Add transaction
+                  </Button>
+                  <Button size="sm" variant="secondary" onClick={openImport}>
+                    Import a file
+                  </Button>
+                </div>
+              }
+            />
           ) : rows.length === 0 ? (
             <Quiet icon={Check} title={filter === "uncategorized" ? "Nothing uncategorised" : filter === "review" ? "Nothing to review" : "No transactions match"} body={filter === "uncategorized" || filter === "review" ? undefined : "Try a different search or filter."} />
           ) : (
@@ -355,11 +385,8 @@ export default function Transactions() {
                 variant="secondary"
                 icon={Check}
                 onClick={() => {
-                  const all = selected.size >= reviewCount;
-                  void edit([...selected].map((id) => ({ id, reviewed: true }))).then(() => {
-                    // Clearing the To review list is the weekly check-in.
-                    if (all) checklistEvent("ritual.weekly_done");
-                  });
+                  markedReviewed.current = true;
+                  void edit([...selected].map((id) => ({ id, reviewed: true })));
                   setSelected(new Set());
                 }}
               >

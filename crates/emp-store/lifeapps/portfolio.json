@@ -1770,7 +1770,7 @@
     },
     {
       "id": "harvest-review",
-      "when": "metrics.month == 12 and metrics.taxable_losses < 0",
+      "when": "metrics.month == 12 and metrics.taxable_losses < 0 and metrics.price_age_days <= 30",
       "severity": "info",
       "title": "Tax-loss harvesting check",
       "body": "Taxable accounts hold {{fmt_money(metrics.taxable_losses)}} of unrealised losses. Losses realised before year-end can offset gains; wash-sale rules apply.",

@@ -98,6 +98,20 @@ pub fn fmt_num(n: f64) -> String {
     }
 }
 
+/// A formula's number as shown: at most 4 decimals below 1 and 2 from 1 up, trailing zeros dropped, so
+/// `Price / Pages` reads 0.0491 rather than 0.04906976744186046 (the value keeps full precision for sorting,
+/// filters and money formats). The browser engine's `toComputed` rounds the same way.
+#[must_use]
+pub fn fmt_computed_num(n: f64) -> String {
+    if !n.is_finite() || n.fract() == 0.0 {
+        return fmt_num(n);
+    }
+    let places = if n.abs() < 1.0 { 4 } else { 2 };
+    let s = format!("{n:.places$}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" { "0".into() } else { s.to_owned() }
+}
+
 fn date_display(d: &DateValue) -> String {
     match &d.end {
         Some(e) => format!("{} → {}", d.start, e),
@@ -772,7 +786,7 @@ pub fn computed_from_row(v: &RowValue, display: &str) -> CellValue {
         RowValue::Empty | RowValue::Text(_) | RowValue::Row(_) => ComputedKind::Text,
     };
     let display = match v {
-        RowValue::Number(n) => fmt_num(*n),
+        RowValue::Number(n) => fmt_computed_num(*n),
         _ => display.to_owned(),
     };
     CellValue::Computed {
@@ -923,5 +937,16 @@ mod tests {
         let c = computed_from_row(&RowValue::Number(4.0), "4");
         assert_eq!(number(Some(&c)), Some(4.0));
         assert_eq!(plain_text(&c), "4");
+    }
+
+    #[test]
+    fn computed_numbers_read_rounded_and_keep_their_value() {
+        let c = computed_from_row(&RowValue::Number(0.049_069_767_441_860_46), "");
+        assert_eq!(plain_text(&c), "0.0491");
+        assert_eq!(number(Some(&c)), Some(0.049_069_767_441_860_46));
+        assert_eq!(fmt_computed_num(1234.5678), "1234.57");
+        assert_eq!(fmt_computed_num(2.5), "2.5");
+        assert_eq!(fmt_computed_num(-0.00001), "0");
+        assert_eq!(fmt_computed_num(1e20), "100000000000000000000");
     }
 }

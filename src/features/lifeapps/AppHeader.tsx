@@ -4,7 +4,7 @@
  * for removing content). `kpis` stays for hubs that still pass a row; Life OS and Habits lead with their work instead.
  */
 import { Database, Ellipsis, FlaskConical, Settings2, Trash2, Unlink } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { api, errorMessage } from "@/backend";
 import type { LifeAppInstance } from "@/backend/types";
 import { navigate } from "@/app/router";
@@ -18,7 +18,6 @@ import { IconButton } from "@/ui/IconButton";
 import { Input } from "@/ui/Input";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/ui/Menu";
 import { Tabs, type TabItem } from "@/ui/Tabs";
-import { wasJustInstalled } from "./handoff";
 import { appVars, identity } from "./identity";
 import { openWizard } from "./wizardStore";
 
@@ -40,13 +39,6 @@ export function AppHeader<V extends string>({ instance, title, subtitle, kpis, t
   const [keep, setKeep] = useState(true);
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
-  const [sweep, setSweep] = useState(false);
-  // S6 finish: one edge-light sweep across the header the first time the new app lands.
-  useEffect(() => {
-    if (!wasJustInstalled(instance.id)) return;
-    const h = window.setTimeout(() => setSweep(true), 420);
-    return () => window.clearTimeout(h);
-  }, [instance.id]);
 
   const sample = async (on: boolean) => {
     try {
@@ -81,7 +73,6 @@ export function AppHeader<V extends string>({ instance, title, subtitle, kpis, t
     <header className="la-hero" style={appVars(instance.appId)}>
       <div className="la-hero-inner">
         <div className="la-hero-row">
-          <span className="la-sweep" data-run={sweep ? "" : undefined} aria-hidden onAnimationEnd={() => setSweep(false)} />
           {/* The build stage's hand-off lands on this anchor (handoff.ts). */}
           <span data-app-tile={instance.appId} className="la-hero-glyph">
             <id.icon size={20} strokeWidth={1.75} aria-hidden />

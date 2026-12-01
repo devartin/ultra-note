@@ -3019,7 +3019,7 @@
     },
     {
       "id": "forecast-breach",
-      "when": "metrics.forecast_breach",
+      "when": "metrics.forecast_breach and metrics.txn_count > 0",
       "severity": "warn",
       "title": "Cash may dip below your threshold within 30 days",
       "body": "Recurring bills and income take the balance to {{fmt_money(metrics.forecast_min_balance_30d)}}, below the low-balance threshold of {{fmt_money(metrics.low_balance_threshold)}}.",

@@ -76,7 +76,7 @@ export default function KpiBlockView({ node, updateAttributes, editor }: NodeVie
         {!editing ? (
           <div className="emp-embed-caption">
             <Gauge size={14} />
-            <span>KPI</span>
+            <span>Key number</span>
           </div>
         ) : null}
         {editor.isEditable ? (
@@ -90,7 +90,7 @@ export default function KpiBlockView({ node, updateAttributes, editor }: NodeVie
             }}
           />
         ) : (
-          <div className="emp-source-hint">This KPI has no data source yet.</div>
+          <div className="emp-source-hint">This key number has no data source yet.</div>
         )}
       </div>
     );
@@ -112,7 +112,7 @@ export default function KpiBlockView({ node, updateAttributes, editor }: NodeVie
       />
       {editor.isEditable ? (
         <span className="emp-kpi-edit">
-          <IconButton icon={Settings2} label="Edit KPI" size="xs" onClick={() => setEditing(true)} />
+          <IconButton icon={Settings2} label="Edit key number" size="xs" onClick={() => setEditing(true)} />
         </span>
       ) : null}
     </div>

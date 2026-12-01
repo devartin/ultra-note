@@ -1680,7 +1680,16 @@ export const handlers: MockHandlers = {
     }
     if (req.target !== undefined) values[G['goal.target']] = V.money(amountCents(ctx, 'target', req.target), set.baseCurrency);
     if (req.saved !== undefined) values[G['goal.saved']] = V.money(amountCents(ctx, 'saved', req.saved), set.baseCurrency);
-    if (req.date !== undefined && G['goal.date']) values[G['goal.date']] = req.date === null ? null : V.date(isoDate(ctx, 'date', req.date));
+    if (req.date !== undefined && G['goal.date']) {
+      if (req.date === null) values[G['goal.date']] = null;
+      else {
+        const day = isoDate(ctx, 'date', req.date);
+        // As Rust: a target date lies ahead; a goal whose date has passed can be edited without moving it.
+        const unchanged = !!req.id && l.goals.find((g) => g.id === req.id)?.date === day;
+        if (day < ctx.clock.today() && !unchanged) ctx.fail('INVALID', 'choose a date from today on', { field: 'date' });
+        values[G['goal.date']] = V.date(day);
+      }
+    }
     if (req.kind !== undefined) {
       if (!['emergency', 'sinking', 'savings'].includes(req.kind)) ctx.fail('INVALID', 'must be emergency, sinking or savings', { field: 'kind' });
       if (G['goal.kind']) values[G['goal.kind']] = V.sel(req.kind);

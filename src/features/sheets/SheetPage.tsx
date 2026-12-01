@@ -4,7 +4,7 @@
  */
 import { AnimatePresence, m } from 'motion/react';
 import { ChevronDown, Download, FileSpreadsheet, FileText, FileUp, Search, Sheet as SheetIcon, TableProperties } from 'lucide-react';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { registerFlush } from '@/app/boot';
 import { navigate } from '@/app/router';
 import { api, hasCode } from '@/backend';
@@ -85,7 +85,7 @@ export default function SheetPage({ pageId, sheetId }: SheetPageProps) {
             <RouteSkeleton variant="grid" label="Loading spreadsheet" />
           </m.div>
         ) : (
-          <m.div key="page" className="emp-sheet-page" initial={{ opacity: 0 }} animate={{ opacity: 1, transition: transitions.crossfade }}>
+          <m.div key="page" className="emp-sheet-page" initial={{ opacity: 0 }} animate={{ opacity: 1, transition: transitions.crossfade }} onPointerDownCapture={notePointerDown} onMouseDownCapture={replayPointerDown}>
             <SheetHeader ctrl={ctrl} pageId={pageId} onFind={onFind} />
             <Toolbar ctrl={ctrl} cfOpen={cfOpen} onCfOpenChange={setCfOpen} />
             <FormulaBar ctrl={ctrl} barRef={barRef} />
@@ -100,6 +100,25 @@ export default function SheetPage({ pageId, sheetId }: SheetPageProps) {
     </div>
   );
 }
+
+let lastPointerDown = 0;
+const notePointerDown = () => {
+  lastPointerDown = performance.now();
+};
+/**
+ * WebKitGTK can stop sending pointerdown after a context menu (it keeps the right button "pressed", so the next left
+ * press arrives as a chorded pointermove and a plain mousedown). Toolbar menus, the number-format and named-range
+ * pickers open on pointerdown, so a mousedown with no pointerdown before it is replayed on its trigger. The grid has
+ * its own mouse fallback.
+ */
+const replayPointerDown = (e: ReactMouseEvent) => {
+  if (e.button !== 0 || performance.now() - lastPointerDown < 400) return;
+  const t = e.target instanceof Element ? e.target : null;
+  if (!t || t.closest('.emp-sheet-grid')) return;
+  const trigger = t.closest<HTMLElement>('[aria-haspopup="menu"], [role="combobox"]');
+  if (!trigger || trigger.matches(':disabled, [data-disabled]')) return;
+  trigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, composed: true, button: 0, buttons: 1, pointerType: 'mouse', isPrimary: true, clientX: e.clientX, clientY: e.clientY, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey, metaKey: e.metaKey }));
+};
 
 /** The active cell as shown in the Import menu; subscribes on its own so the header doesn't follow the selection. */
 function SelectionAnchor({ ctrl }: { ctrl: GridController }) {

@@ -84,6 +84,8 @@ export const REGISTER = {
   vaultUnlock: { cls: "C3", in: 600, out: 200, where: "features/vault (signature)" },
   lifeAppBuild: { cls: "C3", in: 600, out: 200, where: "features/lifeapps BuildStage (per step; length = real work)" },
   reconcileSuccess: { cls: "C3", in: 600, out: 200, where: "finance reconcile (signature)" },
+  // Tasks (lifeapps lane, 1.0 MOT-06): completing a task ticks and strikes (in), then the row fades and lifts 4px (out).
+  taskComplete: { cls: "C1", in: 160, out: 160, where: "lifeapps.css .lo-check tick + .lo-task-text::after strike (in); .lo-task[data-leaving] fade + 4px, rows below glide (out)" },
 } as const satisfies Record<string, MotionEntry>;
 
 export type MotionName = keyof typeof REGISTER;

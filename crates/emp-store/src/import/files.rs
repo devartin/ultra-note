@@ -10,7 +10,9 @@ use super::guard::{Guard, contain};
 use super::markdown::{MdOptions, Resolve, convert};
 use super::zipfs::normalize_path;
 use super::{UndoLog, clean_title};
-use crate::model::{AssetImport, DocOwnerKind, Id, PageCreate, PageKind, ids::new_id};
+use crate::model::{
+    AssetImport, DocOwnerKind, Id, PageCreate, PageKind, PageMetaPatch, ids::new_id,
+};
 use crate::{Progress, Result, Store, StoreError};
 
 /// Maximum files per import.
@@ -319,13 +321,31 @@ impl Store {
                 &text,
                 MdOptions {
                     front_matter_callout: true,
-                    drop_first_h1: false,
+                    drop_first_h1: true,
                     tags_line: true,
                 },
                 &mut r,
             )?;
             for u in &res.unresolved {
                 warnings.push(format!("{}: unresolved link {u}", stem(f)));
+            }
+            // The page is named by the file's `title:`, else by the heading it opens with (taken out of the text),
+            // else by the file name it was created with; links between the files still resolve by file name.
+            let named = res
+                .front_matter
+                .iter()
+                .find(|(k, v)| k.eq_ignore_ascii_case("title") && !v.trim().is_empty())
+                .map(|(_, v)| v.clone())
+                .or_else(|| res.title.clone().filter(|_| res.title_dropped));
+            if let Some(t) = named {
+                let t = clean_title(&t);
+                self.page_update_meta(
+                    &page,
+                    PageMetaPatch {
+                        title: Some(t),
+                        ..Default::default()
+                    },
+                )?;
             }
             self.page_save_doc(&page, DocOwnerKind::Page, res.doc, 0)?;
             pages += 1;

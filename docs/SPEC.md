@@ -2049,6 +2049,9 @@ Lock sequence, all in Rust:
 4. **Token exchange.** The exchange happens in Rust. The refresh token, scopes and an account label are stored as a secret. The access token lives only in memory.
 5. **Expired grant.** On `invalid_grant`, set the account status to `reauth_required` and show a "Reconnect Google" toast. The setup wizard warns that Testing-mode tokens expire after 7 days and recommends publishing the app.
 6. **Disconnect.** Call `POST https://oauth2.googleapis.com/revoke`, then delete the secret. Cached data is optionally deleted too.
+   Kept cached events stay in Calendar and search: the account stays as a record without token or scopes, listed in
+   `google_status().kept` (not `accounts`) and never synced, until `google_disconnect` is called for it again (which deletes
+   everything) or the same Google identity connects again (which takes the record over and syncs on).
 7. **Scopes.** Scopes are requested incrementally:
 
    | Feature | Scope |
@@ -2577,14 +2580,14 @@ snapshot_now({ onEvent }) (job) ⇒ { id:string }
 snapshot_set_folder({ grantId:Id|null }) → void   // 1.0: null = back to the data folder; folders are chosen with snapshot_choose_folder
 snapshot_verify({ id:string; onEvent }) (job) ⇒ { ok:boolean }
 snapshot_status({}) → { encrypted:boolean; backupPasswordSet:boolean; automatic:boolean; folderPath:string; customFolder:boolean; folderUnavailable:boolean }   // 1.0
-snapshot_set_backup_password({ password:string|null }) → SnapshotStatus   // 1.0: unencrypted workspaces only (≥10 chars); setting one turns automatic snapshots on
+snapshot_set_backup_password({ password:string|null, turnOn?:boolean }) → SnapshotStatus   // 1.0: unencrypted workspaces only (≥10 chars); setting one turns automatic snapshots on unless turnOn is false (then they stay as they were: off after a first password)
 snapshot_choose_folder({}) → SnapshotStatus | null   // 1.0: native folder dialog in Rust; null = cancelled; snapshots go to <folder>/Ultranote snapshots <id>/
 snapshot_reveal({}) → void   // 1.0: opens the folder new snapshots go to
 snapshot_grant({ id:string }) → FileGrant   // 1.0: a restore grant for a listed snapshot (then backup_restore)
 backup_vaults({}) → { dir:string; current:boolean; encrypted:boolean; createdDay:string|null; restoredAt:Ts|null; modifiedAt:Ts|null }[]   // 1.0: every vault directory on this computer (plaintext metadata only), so Settings can switch back after a restore
 backup_vault_open({ dir:string }) → void   // 1.0: makes another listed vault the one to open and restarts into it
 import_detect({ grantId:Id }) → { kind:'markdown'|'markdown_folder'|'notion_zip'|'csv'|'xlsx'|'ofx'|'qfx'|'qif'|'ics'|'empbackup'|'unknown'; details:Record<string,unknown> }
-import_markdown({ grantId:Id; workspaceId:Id; parentId:Id|null; onEvent }) (job) ⇒ { pages:number; warnings:string[] }
+import_markdown({ grantId:Id; workspaceId:Id; parentId:Id|null; onEvent }) (job) ⇒ { pages:number; warnings:string[]; rootIds:Id[] }
 import_notion({ grantId:Id; workspaceId:Id; parentId:Id|null; onEvent }) (job) ⇒ { pages:number; databases:number; rows:number; assets:number; unresolved:{ title:string; ref:string }[]; warnings:string[] }
 import_ics({ grantId:Id; target:'calendar'|{ databaseId:Id }; onEvent }) (job) ⇒ { events:number }
 import_undo({ importJobId:Id }) → { removed:number }
@@ -2801,6 +2804,24 @@ lifeapp_sample_data({ instanceId:Id; on:boolean }) → { rows:number }
 lifeapp_checklist_tick({ instanceId:Id; itemId:string }) → void         // also auto-ticked in Rust on matching events
 lifeapp_event({ event:string; data?:Record<string,unknown> }) → { instanceId:Id; itemId:string }[]   // 1.0: UI-only checklist events
 lifeapp_add_workbook({ instanceId:Id; intent:string }) → PageMeta      // 1.0: Spreadsheet Studio template → a new spreadsheet each call
+// 1.0 compact views of Tasks (life-os) and Habits, computed in Rust from the cached app data; payloads do not grow with the data
+interface LifeOsTodo { id:Id; title:string; status:string|null; due:string|null; at:string|null; late:boolean; daysLate:number; top3:boolean; listName:string|null; repeats:boolean }
+interface LifeOsToday { tasksDatabaseId:Id|null; open:number; dueToday:number; overdue:number; inbox:number; byStatus:Record<string,number>;
+  todos:LifeOsTodo[]; todosTotal:number; doneByArea:{ area:string; done:number }[]; dailyNoteId:Id|null }
+interface LifeOsList { id:Id; name:string; icon?:Icon; status:{ id:Id; name:string; color:string }|null; outcome:string; deadline:string|null;
+  areaName:string|null; done:number; total:number; next:{ id:Id; title:string }|null }
+interface HabitView { id:Id; name:string; icon?:Icon; type:'yes_no'|'count'|'duration'|'quantity'|'avoid'; schedule:'daily'|'x_per_week'|'weekdays'|'every_n_days';
+  perWeek:number; everyN:number|null; time:'morning'|'afternoon'|'evening'|'anytime'; target:number|null; unit:string; cue:string; due:boolean;
+  today:{ rowId:Id; status:'done'|'partial'|'skipped'|'missed'|'frozen'; value:number|null }|null; streak:number; best:number; rate30:number;
+  heat:number[] }   // heat: heatDays codes, oldest first ending today: 0 not scheduled · 1 missed / not yet · 2 skipped · 3 frozen · 4 partly done · 5 done
+                    // (weekly targets: an unchecked day is 1 only in a finished week below the target); streak counts weeks for weekly targets
+interface HabitsView { habitsDatabaseId:Id|null; logDatabaseId:Id|null; due:number; done:number; week:number; monthCheckins:number;
+  weekly:{ week:string; pct:number }[]; habits:HabitView[] }   // weekly: up to 12 weeks (none before the first expected check-in), empty when heatDays is 0
+lifeos_today({ instanceId:Id; today:string }) → LifeOsToday           // 1.0: counts, Home's to-dos (≤ 20: Top 3, overdue, due or scheduled today), 7-day done by area, today's daily note
+lifeos_lists({ instanceId:Id }) → LifeOsList[]                         // 1.0: list progress and next task from one pass over the tasks
+habits_view({ instanceId:Id; today:string; heatDays:number }) → HabitsView   // 1.0: heatDays 0–366 (Home: 0); streaks = the habit's streak columns (one implementation)
+// These three: every figure is as of the request's `today`; a timed date counts on its day in the Settings time zone. A malformed request
+// (unknown field, bad instanceId / today / heatDays) is INVALID with that `field`.
 ```
 
 #### Finance
@@ -2904,8 +2925,9 @@ interface Quote { symbol:SymbolKey; price:number; change:number; changePct:numbe
 interface ProviderInfo { id:string; name:string; needsKey:boolean; configured:boolean; enabled:boolean; termsUrl:string; community:boolean;
   caps:('quote'|'daily'|'intraday'|'search'|'fx'|'crypto'|'dividends')[]; rateLimit:string; health:'ok'|'degraded'|'down'|'unknown' }
 market_providers({}) → ProviderInfo[]
-market_provider_configure({ id:string; enabled:boolean; apiKey?:string|null; priority?:number }) → ProviderInfo
-market_provider_test({ id:string }) → { ok:boolean; latencyMs:number; error?:string }
+market_provider_configure({ id:string; enabled:boolean; apiKey?:string|null; priority?:number }) → ProviderInfo & { keyCheck?:ProviderTest }   // 1.0: a new key is checked with one real request first; a key the provider refuses → INVALID (field apiKey), not stored
+market_provider_test({ id:string }) → ProviderTest
+interface ProviderTest { ok:boolean; latencyMs:number; error?:string /* 1.0: plain words, never a raw transport error */; code?:ErrorCode /* 1.0: AUTH_REQUIRED = key refused */ }
 market_search({ q:string; limit:number; reqId:number }) → { reqId:number; results:{ symbol:SymbolKey; name:string; exchange:string; type:'equity'|'etf'|'fund'|'crypto'|'fx'|'index'; currency:string }[] }
 market_quotes({ symbols:SymbolKey[] }) → Quote[]                      // served from cache; fetch enqueued if stale
 market_bars({ symbol:SymbolKey; interval:'1d'|'1wk'|'1mo'; from:string; to:string; adjusted:boolean }) → { t:number[]; o:number[]; h:number[]; l:number[]; c:number[]; v:number[]; currency:string; source:string; stale:boolean }
@@ -2923,8 +2945,8 @@ v1 supports only daily, weekly and monthly bars. Intraday bars are P1, but `mark
 interface GoogleAccount { id:Id; email:string; scopes:string[]; connectedAt:Ts; status:'ok'|'reauth_required' }
 interface CalendarEvent { id:Id; source:'google'|'ics'|'db'; calendarId:string; title:string; start:string; end:string; allDay:boolean; tz?:string;
   location?:string; description?:string; color:string; recurring:boolean; link?:Route }
-google_status({}) → { clientConfigured:boolean; accounts:GoogleAccount[] }
-google_set_client({ clientId:string; clientSecret?:string }) (reauth) → void
+google_status({}) → { clientConfigured:boolean; accounts:GoogleAccount[]; kept?:{ accountId:Id; email:string }[] }   // kept: disconnected, calendar events kept
+google_set_client({ clientId:string; clientSecret?:string }) (reauth) → void   // no secret: keeps the saved one of the same clientId, else INVALID field clientSecret
 google_connect({ feature:'calendar'|'docs_import'|'sheets_import'|'export'; accountId?:Id; onEvent }) (reauth)(job) ⇒ GoogleAccount
 google_disconnect({ accountId:Id; revoke:boolean; deleteCache:boolean }) → void
 gcal_calendars({ accountId:Id }) → { id:string; summary:string; color:string; primary:boolean; selected:boolean }[]
@@ -2935,6 +2957,9 @@ gdocs_import({ accountId:Id; url:string; workspaceId:Id; parentId:Id|null; onEve
 gdocs_export({ accountId:Id; pageId:Id; onEvent }) (job) ⇒ { fileId:string; webViewLink:string }
 gsheets_import({ accountId:Id; url:string; workspaceId:Id; parentId:Id|null; asDatabase:boolean; onEvent }) (job) ⇒ { page:PageMeta; warnings:string[] }
 gsheets_export({ accountId:Id; source:{ workbookId:Id } | { databaseId:Id; viewId?:Id }; onEvent }) (job) ⇒ { fileId:string; webViewLink:string }
+// 1.0: gdocs_*/gsheets_* check the link (INVALID, field url, plain words naming what to paste) and the account's
+// scope for the feature (AUTH_REQUIRED, field feature → google_connect({ feature, accountId }) and retry) before the job
+// starts; Google errors (offline, unreachable, not found, no access, API turned off) come back in plain words.
 ics_export({ source:{ databaseId:Id; dateProp:Id } | { pageIds:Id[] }; grantId:Id }) → { events:number }
 ics_calendar_list({}) → { id:Id; name:string; color:string; events:number; importedAt:Ts }[]   // 1.0: calendars imported from .ics files (their events' calendarId)
 ics_calendar_rename({ id:Id; name:string }) → void   // 1.0
@@ -3450,6 +3475,9 @@ A role maps a well-known concept to a property. Roles are stored in `DatabasePay
 - **Dedupe.**
   - *Exact match:* OFX and QFX match on `(account, FITID)`. CSV and QIF match on `sha256(account ‖ date ‖ amount_minor ‖ normalized_payee ‖ occurrence_index)`.
   - *Fuzzy match:* same amount, within ±3 days, and Jaro-Winkler(payee) ≥ 0.90. These go to a "possible duplicate" review lane and are never dropped automatically.
+  - *Two more "possible duplicate" signals* (1.0), for exports of one account that spell payees differently (`WHOLEFDS MKT #10234` / `Whole Foods`, `CHECK 1042` / the cheque's payee). Both need the same amount and both only ever go to the review lane:
+    - within a day, the payees share a word stem (a word of 4+ letters that starts a word of the other, or two words with the same first 5 letters);
+    - the same day, for an amount of at least 100.
 - **Transfers.** Link two transactions as a transfer when they meet all of these:
   - opposite amounts of equal magnitude
   - in two different accounts the user owns
@@ -3505,7 +3533,7 @@ A role maps a well-known concept to a property. Roles are stored in `DatabasePay
   - Output: a per-month schedule, payoff dates, total interest, and interest saved compared with paying minimums only.
 - **Forecast** (`forecast::cashflow`):
   - Expand recurring items (`rrule`) over the horizon, which defaults to 90 days.
-  - Discretionary daily spend is the median of daily non-recurring spend in variable categories over the trailing 90 days.
+  - Discretionary daily spend is the mean of daily non-recurring spend in variable categories over the trailing 90 days (1.0: the mean, not the median — with lumpy spending most days are $0, so the median is $0 and the projection would sit above its own p10/p90 band, whose resamples average the same days).
   - The optional p10/p90 band comes from 1,000 bootstrap resamples of daily spend (seeded with `vault_id ‖ month`).
   - Report a breach when the projected balance falls below the account's low-balance threshold, along with the top 3 outflows that cause it.
 - **Net worth.**
@@ -3638,7 +3666,7 @@ When inputs are incomplete (some questions answered "not sure"), `range` is comp
   - Drift is current minus target, in percentage points.
   - A class is outside its band when `|drift| > band_abs` (default 5 pp) or `|drift| > band_rel × target` (default 25%).
 - **Rebalance plan** (`rebalance::plan`). Steps, in order:
-  1. Allocate new cash greedily to the most underweight classes, in proportion to their deficit.
+  1. Allocate new cash (plus the cash already in the receiving account) to the underweight classes in proportion to their deficit; when it covers every deficit, the rest by target weight. A class with nothing held to buy gets a note (none for a cash class: its share simply stays cash). Its share then tops up the other underweight classes, never past their targets; what is still left is reported as `cashLeft`. Targets apply to the whole portfolio, idle cash in the other accounts included (it is counted, not invested).
   2. If still out of band, trade inside tax-advantaged accounts.
   3. Only if `allowTaxableSells`: sell taxable lots, losses first and then the highest basis.
   4. Respect `minTrade` and whole-share rounding unless `fractional` is set.

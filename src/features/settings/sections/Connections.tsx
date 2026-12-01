@@ -1,106 +1,400 @@
 /**
- * Connections (1.0 brief §2.4): Google (set up with your own OAuth client, then calendars and Docs/Sheets import) and
- * market data. Most people need nothing here: free sources give live prices without a key. More options: the
- * provider list (order, on/off, keys, test) and every saved key.
+ * Connections (1.0 brief §2.4): one Google row (connect / connected as <email> / disconnect, with the two choices),
+ * calendar events kept from a disconnected account, Google Docs and Sheets in and out (import by link; send a
+ * document, spreadsheet or database to Google), and market data in one line. More options: the Google client, the
+ * calendars to show, the market data sources and their keys (EE-N06: no fallback order, rate limits or terms on the
+ * first screen), and every saved key.
  */
-import { KeyRound, Plus, Trash2 } from "lucide-react";
+import { FileSpreadsheet, FileText, KeyRound, RefreshCw, Send, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "@/backend";
-import type { ProviderInfo, SecretInfo } from "@/backend/types";
-import { GoogleAccountsCard, GoogleSetupSheet } from "@/features/integrations/GoogleSetupSheet";
-import { PROVIDER_DISCLOSURE, ProvidersPanel } from "@/features/integrations/ProvidersPanel";
+import type { GoogleAccount, GoogleCalendarInfo, ProviderInfo, SecretInfo } from "@/backend/types";
+import { GoogleExportPicker } from "@/features/integrations/GoogleExport";
+import { GoogleImportDialog } from "@/features/integrations/GoogleImport";
+import { GoogleSetupSheet } from "@/features/integrations/GoogleSetupSheet";
+import { grantedFeature, grantedLabel, hasScope, type LinkKind } from "@/features/integrations/links";
+import { ProvidersPanel } from "@/features/integrations/ProvidersPanel";
+import { primaryAccount, useGoogleStatus } from "@/features/integrations/useGoogle";
 import { formatRelative } from "@/lib/dates";
 import { notify } from "@/stores/toasts";
 import { AlertDialog } from "@/ui/AlertDialog";
 import { Button } from "@/ui/Button";
+import { Checkbox } from "@/ui/Checkbox";
+import { Dialog } from "@/ui/Dialog";
 import { IconButton } from "@/ui/IconButton";
 import { Skeleton } from "@/ui/Skeleton";
 import { Block, Group, MoreOptions, Row, SectionHeader, useSettingsUi } from "../parts";
 
-const KIND: Record<SecretInfo["kind"], string> = { api_key: "API key", oauth: "Account connection", client: "OAuth client", field: "Secret field" };
+const KIND: Record<SecretInfo["kind"], string> = {
+  api_key: "Key",
+  oauth: "Google account",
+  client: "Google client",
+  field: "Secret",
+};
+
+/** Which sources give prices right now, in one sentence. */
+function marketLine(list: ProviderInfo[] | null): string {
+  if (!list) return "Checking…";
+  const usable = list.filter((p) => p.enabled && (!p.needsKey || p.configured));
+  if (!usable.length) return "All sources are off, so prices don’t update.";
+  const names = usable.map((p) => (p.needsKey ? `${p.name} (your key)` : p.name));
+  const joined = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  return usable.some((p) => p.needsKey) ? `Prices come from ${joined}.` : `Prices come from ${joined}. Free, no key needed.`;
+}
 
 export function ConnectionsSection() {
-  const [googleOpen, setGoogleOpen] = useState(false);
-  const [connected, setConnected] = useState<boolean | null>(null);
   const [rev, setRev] = useState(0);
+  const { status, refresh } = useGoogleStatus(true);
   const [providers, setProviders] = useState<ProviderInfo[] | null>(null);
-  const loadGoogle = useCallback(() => {
-    api.google
-      .status()
-      .then((s) => setConnected(s.accounts.length > 0))
-      .catch(() => setConnected(false));
-  }, []);
-  useEffect(() => loadGoogle(), [loadGoogle, rev]);
+  const moreOpen = useSettingsUi((s) => !!s.more.connections);
   useEffect(() => {
     api.market
       .providers()
       .then(setProviders)
       .catch(() => setProviders([]));
-  }, [rev]);
-
-  const on = providers?.filter((p) => p.enabled) ?? [];
-  const keyed = on.filter((p) => p.needsKey);
-  const marketLine = !providers
-    ? "Checking…"
-    : on.length
-      ? `${on.map((p) => p.name).join(", ")}. ${keyed.length ? "" : "Free sources, no key needed. "}Delayed quotes unless your plan says otherwise.`
-      : "All providers are off, so prices don’t update.";
+  }, [rev, moreOpen]);
+  const changed = () => {
+    void refresh();
+    setRev((r) => r + 1);
+  };
 
   return (
     <div>
-      <SectionHeader title="Connections" description="Optional. They run only while Ultranote is unlocked, and keys are stored encrypted." />
+      <SectionHeader title="Connections" description="Optional. They work only while Ultranote is unlocked, and keys are stored encrypted." />
 
       <Group>
-        {connected === null ? (
-          <Block>
-            <Skeleton height={40} radius={10} />
-          </Block>
-        ) : connected ? (
-          <>
-            <Row id="google" label="Google" description="Connected. Calendars sync next to your tasks; Docs and Sheets import by link.">
-              <Button size="sm" variant="secondary" icon={Plus} onClick={() => setGoogleOpen(true)}>
-                Add access
-              </Button>
-            </Row>
-            <Block>
-              <GoogleAccountsCard key={rev} compact onChange={() => setRev((r) => r + 1)} />
-            </Block>
-          </>
-        ) : (
-          <Row id="google" label="Google" description="See your Google Calendar next to your tasks and import Docs and Sheets. You set it up once with your own Google Cloud project; the guide walks you through it.">
-            <Button size="sm" variant="secondary" onClick={() => setGoogleOpen(true)}>
-              Set up Google…
-            </Button>
-          </Row>
-        )}
-        <Row id="market-data" label="Market data" description={marketLine}>
-          <Button size="sm" variant="ghost" onClick={() => useSettingsUi.getState().setMore("connections", true)}>
-            Providers and keys
+        <GoogleRow status={status} onChanged={changed} />
+        {(status?.kept ?? []).map((k) => (
+          <KeptEventsRow key={k.accountId} kept={k} onChanged={changed} />
+        ))}
+        <DocsSheetsRow />
+        <Row id="market-data" label="Market data" description={marketLine(providers)}>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              useSettingsUi.getState().setMore("connections", true);
+              // Once More options has opened, bring the sources into view.
+              window.setTimeout(
+                () =>
+                  document.querySelector('.st-pane [data-setting="market-providers"]')?.scrollIntoView({
+                    block: "start",
+                    behavior: document.documentElement.getAttribute("data-motion") === "reduced" ? "auto" : "smooth",
+                  }),
+                220,
+              );
+            }}
+          >
+            Sources and keys
           </Button>
         </Row>
       </Group>
 
       <MoreOptions section="connections">
-        <Group id="market-providers" title="Market data providers" description={`Tried in order until one answers. ${PROVIDER_DISCLOSURE}`}>
+        <GoogleMore status={status} onChanged={changed} />
+        <Group id="market-providers" title="Market data sources" description="Free sources work without a key. A free Finnhub or Tiingo key adds live stock prices, search and dividends.">
           <Block>
-            <ProvidersPanel compact />
+            <ProvidersPanel compact onChange={() => setRev((r) => r + 1)} />
           </Block>
         </Group>
-        <SavedKeys />
+        <SavedKeys key={rev} hidden={(status?.kept ?? []).map((k) => k.accountId)} onChanged={changed} />
       </MoreOptions>
-
-      <GoogleSetupSheet
-        open={googleOpen}
-        onOpenChange={(o) => {
-          setGoogleOpen(o);
-          if (!o) setRev((r) => r + 1);
-        }}
-      />
     </div>
   );
 }
 
-function SavedKeys() {
+/** Connect, connected as <email>, reconnect, disconnect. */
+function GoogleRow({ status, onChanged }: { status: ReturnType<typeof useGoogleStatus>["status"]; onChanged: () => void }) {
+  const [connectOpen, setConnectOpen] = useState(false);
+  const [disconnecting, setDisconnecting] = useState<GoogleAccount | null>(null);
+  if (!status) {
+    return (
+      <Block id="google">
+        <Skeleton height={40} radius={10} />
+      </Block>
+    );
+  }
+  const account = primaryAccount(status);
+  let description: string;
+  let actions;
+  if (account && !status.clientConfigured) {
+    // The client was deleted under Saved keys: the account can't reach Google until it is added again.
+    description = `Signed in as ${account.email || "your Google account"}, but Google’s sign-in client was deleted, so Ultranote can’t reach Google. Add the client again to keep using it.`;
+    actions = (
+      <>
+        <Button size="sm" variant="secondary" onClick={() => setConnectOpen(true)}>
+          Add client…
+        </Button>
+        <Button size="sm" variant="ghost" onClick={() => setDisconnecting(account)}>
+          Disconnect…
+        </Button>
+      </>
+    );
+  } else if (account) {
+    const granted = grantedLabel(account);
+    description = account.status === "ok" ? `Connected as ${account.email || "your Google account"}${granted ? `. Ultranote can use ${granted}.` : "."}` : `${account.email || "Your Google account"} needs to sign in again.`;
+    actions = (
+      <>
+        {account.status !== "ok" ? (
+          <Button size="sm" variant="secondary" onClick={() => setConnectOpen(true)}>
+            Reconnect
+          </Button>
+        ) : null}
+        <Button size="sm" variant="ghost" onClick={() => setDisconnecting(account)}>
+          Disconnect…
+        </Button>
+      </>
+    );
+  } else {
+    description = status.clientConfigured ? "Your Google client is saved. Connect to sign in with your Google account." : "See your Google Calendar next to your tasks, and bring Google Docs and Sheets in and out of Ultranote.";
+    actions = (
+      <Button size="sm" variant="secondary" onClick={() => setConnectOpen(true)}>
+        {status.clientConfigured ? "Connect" : "Connect Google…"}
+      </Button>
+    );
+  }
+  return (
+    <>
+      <Row id="google" label="Google" description={description}>
+        <div className="flex items-center gap-2">{actions}</div>
+      </Row>
+      <GoogleSetupSheet
+        open={connectOpen}
+        onOpenChange={(o) => {
+          setConnectOpen(o);
+          if (!o) onChanged();
+        }}
+        // A reconnect asks again for what the account already allows, nothing new.
+        feature={grantedFeature(account)}
+      />
+      <DisconnectDialog account={disconnecting} onClose={() => setDisconnecting(null)} onDone={onChanged} />
+    </>
+  );
+}
+
+/**
+ * Disconnect with the two choices: revoke at Google, and delete the calendar events saved here. Kept events stay in
+ * Calendar, no longer updated, until they are deleted from the row that then appears here (Rust `disconnect_local`).
+ */
+function DisconnectDialog({ account, onClose, onDone }: { account: GoogleAccount | null; onClose: () => void; onDone: () => void }) {
+  const [revoke, setRevoke] = useState(true);
+  const [deleteCache, setDeleteCache] = useState(false);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (account) {
+      setRevoke(true);
+      setDeleteCache(false);
+    }
+  }, [account]);
+  const calendar = !!account && hasScope(account, "calendar");
+  const run = async () => {
+    if (!account) return;
+    setBusy(true);
+    try {
+      const keep = calendar && !deleteCache;
+      await api.google.disconnect({
+        accountId: account.id,
+        revoke,
+        deleteCache: !keep,
+      });
+      notify.success("Google disconnected", {
+        description: keep ? "Your calendar events stay in Calendar until you delete them in Settings, Connections." : revoke ? "Ultranote was removed from your Google account too." : "Access was removed from this device.",
+      });
+      onClose();
+      onDone();
+    } catch (e) {
+      notify.fromError(e, "Couldn’t disconnect Google");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog
+      open={!!account}
+      onOpenChange={(o) => !o && !busy && onClose()}
+      size="sm"
+      title={`Disconnect ${account?.email || "Google"}?`}
+      description="Ultranote stops syncing your calendars and can’t reach your Google Docs or Sheets until you connect again. Pages and spreadsheets you imported stay."
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose} disabled={busy}>
+            Cancel
+          </Button>
+          <Button variant="destructive" onClick={() => void run()} loading={busy}>
+            Disconnect
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3">
+        <Checkbox checked={revoke} onCheckedChange={setRevoke} label="Also remove access in your Google account" description="Ultranote leaves the list of apps that can use your Google account." />
+        {calendar ? (
+          <Checkbox checked={deleteCache} onCheckedChange={setDeleteCache} label="Delete the calendar events saved here" description="Otherwise they stay in Calendar, no longer updated, until you delete them in Settings, Connections." />
+        ) : null}
+      </div>
+    </Dialog>
+  );
+}
+
+/** Import a document or a spreadsheet by its link; send a document, spreadsheet or database to Google. */
+function DocsSheetsRow() {
+  const [kind, setKind] = useState<LinkKind | null>(null);
+  const [last, setLast] = useState<LinkKind>("doc");
+  const [sendOpen, setSendOpen] = useState(false);
+  const open = (k: LinkKind) => {
+    setLast(k);
+    setKind(k);
+  };
+  return (
+    <>
+      {/* Stacked: three actions beside the label left it a few words wide at the 800 px minimum window. */}
+      <Row id="google-docs-sheets" stacked label="Google Docs and Google Sheets" description="Bring a document or spreadsheet in by its link, or send one of yours to Google Docs or Google Sheets.">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="secondary" icon={FileText} onClick={() => open("doc")}>
+            Import a document
+          </Button>
+          <Button size="sm" variant="secondary" icon={FileSpreadsheet} onClick={() => open("sheet")}>
+            Import a spreadsheet
+          </Button>
+          <Button size="sm" variant="ghost" icon={Send} onClick={() => setSendOpen(true)}>
+            Send to Google…
+          </Button>
+        </div>
+      </Row>
+      <GoogleImportDialog open={!!kind} onOpenChange={(o) => !o && setKind(null)} kind={kind ?? last} />
+      <GoogleExportPicker open={sendOpen} onOpenChange={setSendOpen} />
+    </>
+  );
+}
+
+/** Calendar events kept from a disconnected account: still in Calendar, no longer updated, deleted from here. */
+function KeptEventsRow({ kept, onChanged }: { kept: { accountId: string; email: string }; onChanged: () => void }) {
+  const [confirm, setConfirm] = useState(false);
+  return (
+    <Row id="google-kept" label="Saved Google Calendar events" description={`From ${kept.email || "a Google account you disconnected"}. They show in Calendar but no longer update. Connect this Google account again to update them.`}>
+      <Button size="sm" variant="ghost" onClick={() => setConfirm(true)}>
+        Delete…
+      </Button>
+      <AlertDialog
+        open={confirm}
+        onOpenChange={setConfirm}
+        tone="danger"
+        title="Delete the saved calendar events?"
+        description="They leave Calendar and search on this device. Your Google Calendar isn’t changed."
+        confirmLabel="Delete"
+        onConfirm={async () => {
+          try {
+            await api.google.disconnect({
+              accountId: kept.accountId,
+              revoke: false,
+              deleteCache: true,
+            });
+            notify.success("Saved calendar events deleted");
+            onChanged();
+          } catch (e) {
+            notify.fromError(e, "Couldn’t delete the saved events");
+          }
+        }}
+      />
+    </Row>
+  );
+}
+
+/** More options: the Google client and the calendars to show. */
+function GoogleMore({ status, onChanged }: { status: ReturnType<typeof useGoogleStatus>["status"]; onChanged: () => void }) {
+  const [clientOpen, setClientOpen] = useState(false);
+  const account = primaryAccount(status);
+  if (!status || (!status.clientConfigured && !account)) return null;
+  return (
+    <Group id="google-more" title="Google">
+      <Row id="google-client" label="Google client" description="The OAuth client from your Google Cloud account that Ultranote signs in with.">
+        <Button size="sm" variant="ghost" onClick={() => setClientOpen(true)}>
+          Change client…
+        </Button>
+      </Row>
+      {account && account.status === "ok" && hasScope(account, "calendar") ? <Calendars account={account} /> : null}
+      <GoogleSetupSheet
+        open={clientOpen}
+        changeClient
+        onOpenChange={(o) => {
+          setClientOpen(o);
+          if (!o) onChanged();
+        }}
+        feature={grantedFeature(account)}
+      />
+    </Group>
+  );
+}
+
+function Calendars({ account }: { account: GoogleAccount }) {
+  const [cals, setCals] = useState<GoogleCalendarInfo[] | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  useEffect(() => {
+    api.gcal
+      .calendars({ accountId: account.id })
+      .then(setCals)
+      .catch(() => setCals([]));
+  }, [account.id]);
+  const toggle = async (id: string, on: boolean) => {
+    const list = cals ?? [];
+    const next = list.map((c) => (c.id === id ? { ...c, selected: on } : c));
+    setCals(next);
+    try {
+      await api.gcal.setSync({
+        accountId: account.id,
+        calendarIds: next.filter((c) => c.selected).map((c) => c.id),
+        intervalMin: 5,
+      });
+    } catch (e) {
+      setCals(list);
+      notify.fromError(e, "Couldn’t change which calendars show");
+    }
+  };
+  const syncNow = async () => {
+    setSyncing(true);
+    try {
+      const r = await (await api.gcal.syncNow({ accountId: account.id })).result;
+      notify.success("Google Calendar synced", {
+        description: r.added ? `${r.added} new ${r.added === 1 ? "event" : "events"}.` : "Everything was up to date.",
+      });
+    } catch (e) {
+      notify.fromError(e, "Couldn’t sync Google Calendar");
+    } finally {
+      setSyncing(false);
+    }
+  };
+  return (
+    <Row id="google-calendars" stacked label="Calendars to show" description="Shown in Calendar and on Home. Read-only, saved on this device.">
+      <div className="flex w-full flex-col gap-1">
+        {!cals ? (
+          <Skeleton height={32} radius={10} />
+        ) : !cals.length ? (
+          <p className="text-caption text-tertiary">No calendars yet. They appear after the first sync.</p>
+        ) : (
+          cals.map((c) => <Checkbox key={c.id} checked={c.selected} onCheckedChange={(v) => void toggle(c.id, v)} label={c.summary} description={c.primary ? "Your main calendar" : undefined} />)
+        )}
+        <div>
+          <Button size="sm" variant="ghost" icon={RefreshCw} loading={syncing} onClick={() => void syncNow()}>
+            Sync now
+          </Button>
+        </div>
+      </div>
+    </Row>
+  );
+}
+
+/** What deleting a saved key does, in words. */
+function deleteWhat(s: SecretInfo | null): string {
+  if (s?.provider === "google-client") return "Google stops working in Ultranote until you add the client again.";
+  if (s?.provider === "google" && s.kind === "oauth") return "Ultranote disconnects from this Google account and deletes its saved calendar events.";
+  return "Anything using it stops working until you add it again.";
+}
+
+/**
+ * Every saved key. `hidden`: secrets shown elsewhere (kept calendar events have their own row). Deleting a Google
+ * account goes through disconnect so its saved events don't stay behind; any delete refreshes the Google row.
+ */
+function SavedKeys({ hidden, onChanged }: { hidden: string[]; onChanged: () => void }) {
   const [list, setList] = useState<SecretInfo[] | null>(null);
   const [confirm, setConfirm] = useState<SecretInfo | null>(null);
   const load = useCallback(() => {
@@ -111,51 +405,60 @@ function SavedKeys() {
   }, []);
   useEffect(() => load(), [load]);
   return (
-    <Group id="api-keys" title="Saved keys and connections" description="Write-only: a saved key is never shown again, only its last four characters if you allowed it.">
+    <Group id="api-keys" title="Saved keys and connections" description="A saved key is never shown again, only its last four characters.">
       {!list ? (
         <Block>
           <Skeleton height={40} radius={10} />
         </Block>
-      ) : !list.length ? (
-        <Row label="No keys saved" description="Keys you add for market data or Google show here." />
+      ) : !list.filter((s) => !hidden.includes(s.id)).length ? (
+        <Row label="No keys saved" description="Keys you add for market data, and your Google connection, show here." />
       ) : (
-        list.map((s) => (
-          <Row
-            key={s.id}
-            label={
-              <span className="inline-flex items-center gap-2">
-                <KeyRound size={14} className="text-tertiary" aria-hidden />
-                {s.label || s.provider}
-              </span>
-            }
-            badge={<span className="st-tag">{KIND[s.kind]}</span>}
-            description={
-              <>
-                <span className="capitalize">{s.provider.replace(/-/g, " ")}</span>
-                {s.last4 ? <span className="st-mono"> · ••••{s.last4}</span> : null} · added {formatRelative(s.createdAt)}
-                {s.lastUsedAt ? ` · used ${formatRelative(s.lastUsedAt)}` : " · never used"}
-              </>
-            }
-          >
-            <IconButton icon={Trash2} label="Delete key" size="sm" variant="destructive-ghost" onClick={() => setConfirm(s)} />
-          </Row>
-        ))
+        list
+          .filter((s) => !hidden.includes(s.id))
+          .map((s) => (
+            <Row
+              key={s.id}
+              label={
+                <span className="inline-flex items-center gap-2">
+                  <KeyRound size={14} className="text-tertiary" aria-hidden />
+                  {s.label || s.provider}
+                </span>
+              }
+              badge={<span className="st-tag">{KIND[s.kind]}</span>}
+              description={
+                <>
+                  {s.last4 ? <span className="st-mono">••••{s.last4} · </span> : null}
+                  added {formatRelative(s.createdAt)}
+                  {s.lastUsedAt ? ` · used ${formatRelative(s.lastUsedAt)}` : " · not used yet"}
+                </>
+              }
+            >
+              <IconButton icon={Trash2} label="Delete key" size="sm" variant="destructive-ghost" onClick={() => setConfirm(s)} />
+            </Row>
+          ))
       )}
       <AlertDialog
         open={!!confirm}
         onOpenChange={(o) => !o && setConfirm(null)}
         tone="danger"
         title={`Delete “${confirm?.label || confirm?.provider}”?`}
-        description="Anything using this key stops working until you add it again."
-        confirmLabel="Delete key"
+        description={deleteWhat(confirm)}
+        confirmLabel="Delete"
         onConfirm={async () => {
           if (!confirm) return;
           try {
-            await api.secret.delete({ id: confirm.id });
-            notify.success("Key deleted");
+            if (confirm.provider === "google" && confirm.kind === "oauth")
+              await api.google.disconnect({
+                accountId: confirm.id,
+                revoke: false,
+                deleteCache: true,
+              });
+            else await api.secret.delete({ id: confirm.id });
+            notify.success("Deleted");
             load();
+            onChanged();
           } catch (e) {
-            notify.fromError(e, "Couldn’t delete the key");
+            notify.fromError(e, "Couldn’t delete it");
           }
         }}
       />

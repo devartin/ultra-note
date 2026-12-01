@@ -84,7 +84,7 @@ const LABELS: Record<string, string> = {
   mathBlock: 'This equation',
   databaseView: 'This database',
   chart: 'This chart',
-  kpi: 'This KPI',
+  kpi: 'This key number',
   sheetEmbed: 'This spreadsheet range',
   watchlist: 'This watchlist',
 };

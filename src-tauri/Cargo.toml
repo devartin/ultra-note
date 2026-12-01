@@ -92,4 +92,6 @@ keyring = { version = "3.6", features = ["async-secret-service", "tokio", "crypt
 
 [dev-dependencies]
 emp-crypto = { workspace = true, features = ["insecure-test-kdf"] }
+# Routes Google hosts to a local scripted server in the Docs/Sheets import and export tests (tests only).
+emp-integrations = { workspace = true, features = ["testing"] }
 tempfile = "3"

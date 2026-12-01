@@ -126,7 +126,7 @@ export const SETTING_ENTRIES: SettingEntry[] = [
   { id: "backup-now", section: "data", title: "Back up now", keywords: ["snapshot now"] },
   { id: "restore", section: "data", title: "Restore from a backup", keywords: ["restore"] },
   { id: "other-workspaces", section: "data", title: "Other workspaces on this computer", keywords: ["switch workspace", "restored", "original workspace", "go back"], fallback: "restore" },
-  { id: "import", section: "data", title: "Import", keywords: ["notion", "markdown", "csv", "excel", "obsidian"] },
+  { id: "import", section: "data", title: "Import", keywords: ["notion", "markdown", "csv", "excel", "calendar", "ics", "bank", "ofx"] },
   { id: "export-everything", section: "data", title: "Export everything", keywords: ["archive", "take out", "folder"] },
   { id: "trash-retention", section: "data", title: "Keep items in Trash", keywords: ["delete", "purge"] },
   { id: "snapshot-list", section: "data", title: "Backup history", keywords: ["verify", "snapshots"], more: true },

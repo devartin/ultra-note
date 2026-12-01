@@ -142,9 +142,11 @@ export function formatGeneral(n: number): string {
 }
 
 function roundDec(n: number, d: number): number {
-  if (d > 15) return n;
-  const s = `${Math.abs(n)}e${d}`;
-  const r = Number(`${Math.round(Number(s))}e-${d}`);
+  if (d > 15 || !Number.isFinite(n)) return n;
+  // Shift by exponent arithmetic: `${n}e${d}` breaks when n itself prints in exponent form (5.8e-11 → NaN).
+  const [m, e = '0'] = String(Math.abs(n)).split('e');
+  const [m2, e2 = '0'] = String(Math.round(Number(`${m}e${Number(e) + d}`))).split('e');
+  const r = Number(`${m2}e${Number(e2) - d}`);
   return n < 0 ? -r : r;
 }
 

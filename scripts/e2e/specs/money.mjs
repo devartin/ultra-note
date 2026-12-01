@@ -258,6 +258,21 @@ export default async function run({ shots }) {
 
     // ── Money
     await step('open Money', () => openApp(u, ['Money', 'Money HQ']));
+    // A brand-new Money judges nothing it has no data for (MO-20, MO-N05): no low-cash warning, no 0% kept from
+    // income, and the empty ledger points at Add and Import rather than at filters.
+    await step('fresh Money', async () => {
+      await sleep(3000);
+      const t = await main(u);
+      if (/may dip below/i.test(t)) problems.push(`fresh Money warns about cash: ${(t.match(/[^.]{0,60}may dip below[^.]{0,40}/i) || [''])[0]}`);
+      if (!/Kept from income · 3 months — Add income and spending to see this/.test(t)) problems.push(`fresh Money "Kept from income": ${(t.match(/Kept from income.{0,60}/) || [t.slice(0, 200)])[0]}`);
+      await press(s, 'Transactions', { selector: '[role=tab]' });
+      await expectText(u, 'No transactions yet', problems, 'empty ledger title', { where: 'main' });
+      const tx = await main(u);
+      if (/Try a different search or filter/.test(tx)) problems.push('the empty ledger suggests changing filters');
+      if (!/Add transaction/.test(tx) || !/Import a file/.test(tx)) problems.push(`the empty ledger offers no way in: ${tx.slice(0, 300)}`);
+      await press(s, 'Overview', { selector: '[role=tab]' });
+      await sleep(800);
+    });
     await step('add accounts', async () => {
       await press(s, 'Accounts', { selector: '[role=tab]' });
       await u.waitText('Checking');
@@ -311,6 +326,9 @@ export default async function run({ shots }) {
       await u.waitText('Mark reviewed', 8000);
       await press(s, 'Mark reviewed');
       await expectText(u, 'To review · 11', problems, 'review count after marking one', { where: 'main' });
+      await sleep(800);
+      const weekly = (await inv('lifeapp_instances', { workspaceId: ws })).find((i) => i.appId === 'money-hq')?.checklist.find((c) => c.id === 'weekly')?.done;
+      if (weekly) problems.push('the weekly check-in ticked while 11 rows were still to review');
       // Search narrows with exact totals.
       await press(s, 'All', { selector: '[role=radio]' });
       await u.fill('Search transactions', 'payroll');
@@ -441,6 +459,18 @@ export default async function run({ shots }) {
       await u.fill('Name', 'Holiday');
       await u.fill('Target', '1200');
       await s.keys(KEY.tab);
+      // A target date in the past is refused before it reaches the backend (which refuses it too).
+      await setInput(s, 'By', '2020-01-01', '[role=dialog]');
+      await sleep(400);
+      const past = await dialog(u);
+      const addDisabled = await s.exec(`const b=[...document.querySelectorAll('[role=dialog] button')].find(x=>x.textContent.trim()==='Add goal');return !!b&&b.disabled`);
+      if (!/Choose a date from today on/.test(past) || !addDisabled) problems.push(`a past goal date is accepted: ${past.slice(0, 200)} (Add disabled: ${addDisabled})`);
+      try {
+        await inv('finance_goal_upsert', { instanceId: money, name: 'Old', target: '100', date: '2020-01-01' });
+        problems.push('finance_goal_upsert accepted a date in the past');
+      } catch (e) {
+        if (!/date/i.test(e.message)) problems.push(`finance_goal_upsert past date: ${e.message}`);
+      }
       await setInput(s, 'By', '2027-06-01', '[role=dialog]');
       await press(s, 'Add goal', { within: '[role=dialog]' });
       await u.waitGone('Name, target and an optional date');
@@ -610,6 +640,8 @@ export default async function run({ shots }) {
         problems.push('Taxes documents: no documents waiting');
         return;
       }
+      // Whose form it is, in words: "For you", never the raw "self".
+      if (!/For you · expected by/.test(before) || /· self\b|\bself ·/.test(before)) problems.push(`Taxes documents: owner wording ${(before.match(/[^·]{0,30}expected by[^·]{0,20}/) || [''])[0]}`);
       await s.exec(`const b=[...document.querySelectorAll('main button[aria-label="Received"]')].find(e=>e.offsetParent);b&&b.click()`);
       await sleep(1500);
       const after = await main(u);
@@ -647,6 +679,30 @@ export default async function run({ shots }) {
       if (!t.includes(`$${expected}`)) problems.push(`after reload: net worth should be $${expected} (investments ${invValue})`);
       const ov = await inv('finance_overview', { instanceId: money, month: new Date().toISOString().slice(0, 7) });
       if (Math.abs(Number(ov.netWorth.amount) - (16045.25 - 1063.59 + invValue)) > 0.005) problems.push(`after reload: finance_overview net worth ${ov.netWorth.amount}`);
+    });
+    // The weekly check-in is emptying the To review list yourself (ritual.weekly_done).
+    await step('weekly check-in', async () => {
+      await openApp(u, ['Money', 'Money HQ']);
+      await press(s, 'Transactions', { selector: '[role=tab]' });
+      await press(s, 'To review', { selector: '[role=radio]' });
+      await sleep(1500);
+      for (let round = 0; round < 3; round++) {
+        const n = await s.exec(`let n=0;for(const r of document.querySelectorAll('main [role=grid] [role=row].fh-txn')){const c=r.querySelector('[role=checkbox]');if(c&&c.getAttribute('aria-checked')!=='true'){c.click();n++;}}return n`);
+        if (!n) break;
+        await sleep(500);
+        await press(s, 'Mark reviewed');
+        await sleep(2000);
+      }
+      await expectText(u, 'Nothing to review', problems, 'the To review list after marking every row', { where: 'main' });
+      const t0 = Date.now();
+      let done = false;
+      while (Date.now() - t0 < 8000 && !done) {
+        done = !!(await inv('lifeapp_instances', { workspaceId: ws })).find((i) => i.appId === 'money-hq')?.checklist.find((c) => c.id === 'weekly')?.done;
+        if (!done) await sleep(500);
+      }
+      if (!done) problems.push('emptying the To review list did not tick "Do your first weekly check-in"');
+      await press(s, 'Accounts', { selector: '[role=tab]' });
+      await sleep(800);
     });
     await step('import register.qif', async () => {
       await press(s, 'Add account', { within: 'main' });

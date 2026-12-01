@@ -18,17 +18,17 @@
     "tofixed_finance": "toFixed( in finance features (use the money/number formatters)"
   },
   "totals": {
-    "color_literal": 434,
-    "shadow_literal": 411,
-    "gradient": 146,
+    "color_literal": 408,
+    "shadow_literal": 381,
+    "gradient": 132,
     "backdrop_filter": 20,
-    "keyframes": 72,
+    "keyframes": 71,
     "infinite_animation": 6,
     "transition_all": 0,
-    "font_weight_off_scale": 45,
-    "radius_off_scale": 193,
-    "uppercase": 16,
-    "inline_style": 415,
+    "font_weight_off_scale": 24,
+    "radius_off_scale": 154,
+    "uppercase": 13,
+    "inline_style": 414,
     "usd_literal": 58,
     "sparkles_import": 3,
     "deltapill_import": 9,
@@ -325,15 +325,7 @@
     "src/features/lifeapps/WizardSheet.tsx": {
       "color_literal": 1,
       "inline_style": 3,
-      "uppercase": 1,
       "usd_literal": 1
-    },
-    "src/features/lifeapps/apps/Habits.tsx": {
-      "radius_off_scale": 1
-    },
-    "src/features/lifeapps/apps/LifeOS.tsx": {
-      "inline_style": 1,
-      "radius_off_scale": 1
     },
     "src/features/lifeapps/apps/Studio.tsx": {
       "gradient": 1,
@@ -353,13 +345,8 @@
       "color_literal": 7
     },
     "src/features/lifeapps/lifeapps.css": {
-      "color_literal": 28,
-      "font_weight_off_scale": 21,
-      "gradient": 14,
-      "keyframes": 2,
-      "radius_off_scale": 37,
-      "shadow_literal": 30,
-      "uppercase": 2
+      "color_literal": 2,
+      "keyframes": 1
     },
     "src/features/lifeapps/mock/env.ts": {
       "usd_literal": 2

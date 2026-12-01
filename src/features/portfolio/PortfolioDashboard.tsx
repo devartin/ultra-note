@@ -168,9 +168,17 @@ function Overview({ instanceId, summary: s, go }: { instanceId: Id; summary?: Po
         <Allocation summary={s} onRebalance={() => go("rebalance")} />
       </div>
       <div className="fh-span-5">
-        <Section title="Today's heat map" subtitle="Tile size is value · colour is today's move">
-          <Treemap data={(s?.holdings ?? []).map((h) => ({ id: h.symbol, label: ticker(h.symbol), value: num(h.value.amount), change: h.dayPct ?? 0, sub: h.dayPct !== undefined ? `${h.dayPct >= 0 ? "+" : "−"}${Math.abs(h.dayPct * 100).toFixed(2)}%` : undefined }))} colorBy="change" changeScale={0.03} height={268} loading={!s} summaryLabel="Holdings by value, coloured by today's change" />
-        </Section>
+        {/* Without today's prices (offline, never fetched) there is no move to colour by: the tiles show each holding's
+            share instead of a row of "0.0%" moves. */}
+        {s && !s.holdings.some((h) => h.dayPct !== undefined && h.dayPct !== null) ? (
+          <Section title="Holdings by value" subtitle="Tile size is value · today's moves appear once prices load">
+            <Treemap data={s.holdings.map((h) => ({ id: h.symbol, label: ticker(h.symbol), value: num(h.value.amount) }))} currency={s.totalValue.currency} height={268} summaryLabel="Holdings by value" />
+          </Section>
+        ) : (
+          <Section title="Today's heat map" subtitle="Tile size is value · colour is today's move">
+            <Treemap data={(s?.holdings ?? []).map((h) => ({ id: h.symbol, label: ticker(h.symbol), value: num(h.value.amount), change: h.dayPct ?? 0, sub: h.dayPct !== undefined ? `${h.dayPct >= 0 ? "+" : "−"}${Math.abs(h.dayPct * 100).toFixed(2)}%` : undefined }))} colorBy="change" changeScale={0.03} height={268} loading={!s} summaryLabel="Holdings by value, coloured by today's change" />
+          </Section>
+        )}
       </div>
       <div className="fh-span-12">
         <TopHoldings instanceId={instanceId} summary={s} />
@@ -378,8 +386,9 @@ function Allocation({ summary: s, onRebalance }: { summary?: PortfolioSummary; o
 function TopHoldings({ instanceId, summary: s }: { instanceId: Id; summary?: PortfolioSummary }) {
   const list = (s?.holdings ?? []).slice(0, 8);
   const quotes = useQuotes(list.map((h) => h.symbol));
+  const anyPrice = list.some((h, i) => quotes[i] || (h.price !== null && h.price !== undefined));
   return (
-    <Section title="Holdings" subtitle="Live prices · click a holding for lots, chart and research notes" pad={false}>
+    <Section title="Holdings" subtitle={s && list.length && !anyPrice ? "No prices yet, valued at cost · click a holding for lots, chart and research notes" : "Live prices · click a holding for lots, chart and research notes"} pad={false}>
       {!s ? (
         <div className="p-4">
           <Skeleton height={352} radius={10} />
@@ -399,7 +408,8 @@ function TopHoldings({ instanceId, summary: s }: { instanceId: Id; summary?: Por
           <tbody>
             {list.map((h, i) => {
               const q = quotes[i];
-              const price = q?.price ?? h.price ?? 0;
+              // No quote (offline, never fetched): the price and the gain are unknown, not zero (as on the Holdings tab).
+              const price: number | null = q?.price ?? h.price ?? null;
               return (
                 <tr key={h.symbol} data-clickable onClick={() => navigate({ t: "app", instanceId, tab: `holding:${h.symbol}` })}>
                   <td>
@@ -413,19 +423,29 @@ function TopHoldings({ instanceId, summary: s }: { instanceId: Id; summary?: Por
                     </div>
                   </td>
                   <td className="num">
-                    <PriceFlash value={price} symbol={h.symbol}>
-                      {fmtPrice(price)}
-                    </PriceFlash>
+                    {price === null ? (
+                      <span className="text-tertiary" title="No price yet">—</span>
+                    ) : (
+                      <PriceFlash value={price} symbol={h.symbol}>
+                        {fmtPrice(price)}
+                      </PriceFlash>
+                    )}
                   </td>
                   <td className="num">{q ? <Signed value={q.changePct}>{fmtPct(q.changePct, 2, true)}</Signed> : "—"}</td>
                   <td className="num font-medium">
                     <Amount value={toMoney(Math.round((q ? q.price * num(h.qty) : num(h.value.amount)) * 100) / 100)} align="end" noCents />
                   </td>
                   <td className="num">
-                    <Signed value={num(h.gain.amount)}>
-                      <Sensitive align="end">{fmtWhole(h.gain.amount, { signed: true, currency: h.gain.currency })}</Sensitive>
-                    </Signed>
-                    <span className="text-tertiary text-caption ml-1.5">{fmtPct(h.gainPct, 0, true)}</span>
+                    {price === null ? (
+                      <span className="text-tertiary" title="No price yet">—</span>
+                    ) : (
+                      <>
+                        <Signed value={num(h.gain.amount)}>
+                          <Sensitive align="end">{fmtWhole(h.gain.amount, { signed: true, currency: h.gain.currency })}</Sensitive>
+                        </Signed>
+                        <span className="text-tertiary text-caption ml-1.5">{fmtPct(h.gainPct, 0, true)}</span>
+                      </>
+                    )}
                   </td>
                   <td className="num">
                     <div className="flex items-center justify-end gap-2">
@@ -445,10 +465,20 @@ function TopHoldings({ instanceId, summary: s }: { instanceId: Id; summary?: Por
   );
 }
 
+/**
+ * Advisor rules (portfolio.json) whose metrics value holdings at market prices. Before any price has loaded they would
+ * judge every holding at zero, so the hub derives drift, concentration and cash locally from the summary (valued at
+ * cost, like every figure on the page) instead.
+ */
+const PRICED_RULES = new Set(["harvest-review", "concentration-10", "drift-band", "cash-drag"]);
+
 function PfInsights({ instanceId, summary: s }: { instanceId: Id; summary?: PortfolioSummary }) {
   const remote = useAsync(() => api.lifeapp.insights({ instanceId }).catch(() => [] as Insight[]), [instanceId]);
   const list = useMemo(() => {
-    const r = (remote.data ?? []).filter((i) => i.appInstanceId === instanceId && !i.mutedUntil);
+    // Rules that read market values (losses to harvest, today's move) mean nothing before any price has loaded: the
+    // backend values an unpriced holding at zero there, which would read as a loss of its whole cost.
+    const noPrices = !!s && unpriced(s).all;
+    const r = (remote.data ?? []).filter((i) => i.appInstanceId === instanceId && !i.mutedUntil && !(noPrices && PRICED_RULES.has(i.ruleId)));
     if (r.length || !s) return r;
     const out: Insight[] = [];
     const tab = (t: string) => ({ t: "app" as const, instanceId, tab: t });

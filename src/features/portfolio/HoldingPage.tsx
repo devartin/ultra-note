@@ -21,7 +21,8 @@ import { Textarea } from "@/ui/Textarea";
 import { daysBetween, dayLabel, fmtPct, fmtPrice, fmtPriceMove, fmtQty, num, todayIso, fmtWhole, plural } from "../finance/shared/format";
 import { Disclaimer, FreshnessBadge, MarketStateChip, Section, Signed, Stat } from "../finance/shared/ui";
 import PriceChart from "../markets/CandleChart";
-import { ticker, useSymbolInfo } from "../markets/data";
+import { ticker, useMarketAvailability, useSymbolInfo } from "../markets/data";
+import { useSettings } from "@/stores/settings";
 import "../markets/markets.css";
 import { usePortfolioBook } from "./data";
 import "./portfolio.css";
@@ -36,6 +37,10 @@ interface Note {
 export default function HoldingPage({ instanceId, symbol, summary }: { instanceId: Id; symbol: string; summary?: PortfolioSummary }) {
   const q = useQuote(symbol);
   const info = useSymbolInfo(symbol);
+  // Offline (or no provider) the quote never arrives: say so instead of an endless skeleton (as Markets does).
+  const offlineMode = useSettings((st) => st.vault?.offline ?? false);
+  const market = useMarketAvailability([symbol], offlineMode);
+  const down = market.status === "offline" || market.status === "unavailable";
   const book = usePortfolioBook(instanceId);
   const h = summary?.holdings.find((x) => x.symbol === symbol);
   const lots = useMemo(() => book.lotsFor(symbol), [book, symbol]);
@@ -72,6 +77,11 @@ export default function HoldingPage({ instanceId, symbol, summary }: { instanceI
                 <FreshnessBadge freshness={q.freshness} source={q.source} delayedMin={q.delayedMin} />
                 <MarketStateChip state={q.marketState} asOf={q.asOf} />
               </>
+            ) : down ? (
+              <span className="text-body-sm text-tertiary">
+                {market.status === "offline" ? "No price: offline mode is on" : "No price right now"}
+                {h?.price === null || h?.price === undefined ? " · valued at cost" : ""}
+              </span>
             ) : (
               <Skeleton width={220} height={30} />
             )}
@@ -83,7 +93,7 @@ export default function HoldingPage({ instanceId, symbol, summary }: { instanceI
       </header>
       <div className="fh-grid">
         <Section className="fh-span-8">
-          <PriceChart symbol={symbol} height={320} defaultRange="1y" defaultMode={experience === "advanced" ? "candles" : "line"} indicators={experience === "advanced"} />
+          <PriceChart symbol={symbol} height={320} defaultRange="1y" defaultMode={experience === "advanced" ? "candles" : "line"} indicators={experience === "advanced"} unavailable={down && !q ? (market.status as "offline" | "unavailable") : undefined} />
         </Section>
         <div className="fh-span-4 flex flex-col gap-3">
           <div className="fh-card">

@@ -1465,6 +1465,18 @@ export interface Quote {
 
 export type ProviderCap = 'quote' | 'daily' | 'intraday' | 'search' | 'fx' | 'crypto' | 'dividends';
 
+/**
+ * 1.0 (EE-29): `market_provider_test` result, and `keyCheck` on `market_provider_configure` when a key was given.
+ * `error` is plain words for people (never a raw transport error); `code` is `AUTH_REQUIRED` when the provider refused
+ * the key, else `OFFLINE`, `NETWORK`, `RATE_LIMITED`, `QUOTA`, `UNSUPPORTED` (no key yet) or `PROVIDER`.
+ */
+export interface ProviderTestResult {
+  ok: boolean;
+  latencyMs: number;
+  error?: string;
+  code?: ErrorCode;
+}
+
 export interface ProviderInfo {
   id: string;
   name: string;
@@ -1627,7 +1639,8 @@ export interface EventMap {
   'sheet:changed': { workbookId: Id; sheetId: Id; rects: Rect[] };
   'search:ready': { docs: number };
   'file:dropped': { grants: FileGrant[]; x: number; y: number };
-  'open-external:confirm': { requestId: Id; url: string; host: string; punycode: boolean };
+  /** `punycode`: the host in punycode (ASCII) as Rust sends it (events.rs `OpenExternalConfirm`); `xn--` labels mark an internationalised name. */
+  'open-external:confirm': { requestId: Id; url: string; host: string; punycode: string };
   'reminder:due': { id: Id; text: string };
   'insight:new': Insight;
   'sync:status': { provider: string; state: 'idle' | 'syncing' | 'error'; lastSync?: Ts; error?: string };
@@ -1816,4 +1829,99 @@ export interface SelectionStats {
   average: number | null;
   min: number | null;
   max: number | null;
+}
+
+// ── Tasks and Habits views (1.0): compact read models computed in Rust (SPEC §11.3 "Life apps")
+
+/** One task of Home's to-do list (`lifeos_today`). */
+export interface LifeOsTodo {
+  id: Id;
+  title: string;
+  /** List key (`inbox` … `someday`). */
+  status: string | null;
+  /** Due day 'YYYY-MM-DD'. */
+  due: string | null;
+  /** The time it shows: its time block today, else its due time (ISO date-time). */
+  at: string | null;
+  late: boolean;
+  daysLate: number;
+  top3: boolean;
+  listName: string | null;
+  repeats: boolean;
+}
+
+/** `lifeos_today` result: the Tasks counts, Home's to-dos (at most 20) and the Review figures. */
+export interface LifeOsToday {
+  tasksDatabaseId: Id | null;
+  open: number;
+  dueToday: number;
+  overdue: number;
+  inbox: number;
+  /** Tasks per list key (`inbox` … `done`; `none` without a status). */
+  byStatus: Record<string, number>;
+  /** Top 3 first, then overdue, then by time; at most 20. */
+  todos: LifeOsTodo[];
+  todosTotal: number;
+  /** Tasks completed in the last 7 days by area, most first. */
+  doneByArea: { area: string; done: number }[];
+  /** Today's daily-notes row. */
+  dailyNoteId: Id | null;
+}
+
+/** `lifeos_lists` entry: one list with its progress and next task. */
+export interface LifeOsList {
+  id: Id;
+  name: string;
+  icon?: Icon;
+  status: { id: Id; name: string; color: string } | null;
+  outcome: string;
+  deadline: string | null;
+  areaName: string | null;
+  done: number;
+  total: number;
+  next: { id: Id; title: string } | null;
+}
+
+export type HabitTypeKey = 'yes_no' | 'count' | 'duration' | 'quantity' | 'avoid';
+export type HabitScheduleKey = 'daily' | 'x_per_week' | 'weekdays' | 'every_n_days';
+export type HabitTimeKey = 'morning' | 'afternoon' | 'evening' | 'anytime';
+export type HabitLogStatus = 'done' | 'partial' | 'skipped' | 'missed' | 'frozen';
+
+/** One active habit of `habits_view`. */
+export interface HabitView {
+  id: Id;
+  name: string;
+  icon?: Icon;
+  type: HabitTypeKey;
+  schedule: HabitScheduleKey;
+  perWeek: number;
+  everyN: number | null;
+  time: HabitTimeKey;
+  target: number | null;
+  unit: string;
+  cue: string;
+  /** Due today (weekly targets are always due). */
+  due: boolean;
+  today: { rowId: Id; status: HabitLogStatus; value: number | null } | null;
+  /** The habit's streak columns' definition (Rust `habits::streak`). */
+  streak: number;
+  best: number;
+  rate30: number;
+  /** `heatDays` codes, oldest first, ending today: 0 not scheduled · 1 missed / not yet · 2 skipped · 3 frozen · 4 partly done · 5 done. */
+  heat: number[];
+}
+
+/** `habits_view` result. */
+export interface HabitsView {
+  habitsDatabaseId: Id | null;
+  logDatabaseId: Id | null;
+  /** Active habits due today and how many are checked in. */
+  due: number;
+  done: number;
+  /** This week's check-ins (Monday to today) ÷ expected, 0–1. */
+  week: number;
+  monthCheckins: number;
+  /** Weekly completion (%) over the last 12 weeks; empty when `heatDays` is 0. */
+  weekly: { week: string; pct: number }[];
+  habits: HabitView[];
 }

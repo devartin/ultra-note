@@ -204,13 +204,42 @@ pub struct ConfigureReq {
     priority: Option<u32>,
 }
 
-/// `market_provider_configure({ id, enabled, apiKey?: string|null, priority? }) → ProviderInfo`. A key is stored as a
-/// vault secret bound to the provider's hosts; `null` removes it.
+/// `market_provider_configure` result: the provider, plus `keyCheck` when a new key was given (1.0, EE-29).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigureDto {
+    #[serde(flatten)]
+    info: ProviderInfo,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key_check: Option<ProviderTest>,
+}
+
+/// A key's shape before anything is sent: 8–200 visible ASCII characters, no spaces (a pasted sentence, a partial
+/// copy or a stray word fails here, offline too).
+pub fn key_shape(name: &str, key: &str) -> ApiResult<()> {
+    let ok = (8..=200).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic());
+    if ok {
+        Ok(())
+    } else {
+        Err(ApiError::invalid(
+            "apiKey",
+            format!(
+                "This doesn’t look like a {name} key. Copy the whole key from your {name} account and paste it here."
+            ),
+        ))
+    }
+}
+
+/// `market_provider_configure({ id, enabled, apiKey?: string|null, priority? }) → ProviderInfo & { keyCheck? }`.
+/// A new key is first checked with one real request (EE-29): a key the provider refuses is not stored
+/// (`INVALID`, field `apiKey`, in plain words); when the provider can't be reached (offline, no network) the key is
+/// stored and `keyCheck` says it couldn't be checked yet. A key is stored as a vault secret bound to the provider's
+/// hosts; `null` removes it.
 #[tauri::command]
 pub async fn market_provider_configure(
     app: AppHandle,
     req: ConfigureReq,
-) -> ApiResult<ProviderInfo> {
+) -> ApiResult<ConfigureDto> {
     provider_id("id", &req.id)?;
     if let Some(Some(k)) = &req.api_key {
         validate::non_empty("apiKey", emp_crypto::ExposeSecret::expose_secret(k), 512)?;
@@ -220,13 +249,47 @@ pub async fn market_provider_configure(
     {
         return Err(ApiError::invalid("priority", "must be 0–32"));
     }
-    blocking(move || {
+    let r = {
+        let app = app.clone();
+        blocking(move || {
+            let state = app.state::<AppState>();
+            state.session()?;
+            router(&state)
+        })
+        .await?
+    };
+    let info = r
+        .providers_info()
+        .into_iter()
+        .find(|p| p.id == req.id)
+        .ok_or_else(|| ApiError::not_found("provider"))?;
+    let mut key_check = None;
+    if let Some(Some(k)) = &req.api_key {
+        let value = emp_crypto::ExposeSecret::expose_secret(k).trim().to_owned();
+        if !info.needs_key {
+            return Err(ApiError::invalid(
+                "apiKey",
+                format!("{} doesn’t use a key.", info.name),
+            ));
+        }
+        key_shape(&info.name, &value)?;
+        let check = r
+            .check_key(&req.id, emp_integrations::SecretString::new(value))
+            .await?;
+        if check.code == Some(emp_integrations::ErrorCode::AuthRequired) {
+            return Err(ApiError::invalid(
+                "apiKey",
+                check
+                    .error
+                    .unwrap_or_else(|| format!("{} didn’t accept the key.", info.name)),
+            ));
+        }
+        key_check = Some(check);
+    }
+    let name = info.name.clone();
+    let info = blocking(move || {
         let state = app.state::<AppState>();
         let store = state.session()?;
-        let r = router(&state)?;
-        if !r.providers_info().iter().any(|p| p.id == req.id) {
-            return Err(ApiError::not_found("provider"));
-        }
         let hosts = provider_hosts(&req.id);
         let key = match req.api_key {
             None => KeyUpdate::Keep,
@@ -244,7 +307,7 @@ pub async fn market_provider_configure(
                 store.secret_set(emp_store::model::SecretSet {
                     id: existing,
                     provider: req.id.clone(),
-                    label: format!("{} API key", req.id),
+                    label: format!("{name} key"),
                     kind: SecretKind::ApiKey,
                     value: emp_crypto::SecretString::from(value.clone()),
                     show_last4: true,
@@ -261,7 +324,8 @@ pub async fn market_provider_configure(
         store.kv_set_any(CONFIG_NS, PROVIDERS_KEY, json!(settings), None)?;
         Ok(r.configure(&req.id, req.enabled, key, req.priority.map(|p| p as usize))?)
     })
-    .await
+    .await?;
+    Ok(ConfigureDto { info, key_check })
 }
 
 /// An `{ id }` request with a string id.
@@ -271,7 +335,8 @@ pub struct ProviderReq {
     id: String,
 }
 
-/// `market_provider_test({ id }) → { ok, latencyMs, error? }`.
+/// `market_provider_test({ id }) → { ok, latencyMs, error?, code? }`: one real request; `error` is in plain words
+/// (EE-29) and `code` says what kind of failure it was (`AUTH_REQUIRED` when the provider refused the key).
 #[tauri::command]
 pub async fn market_provider_test(app: AppHandle, req: ProviderReq) -> ApiResult<ProviderTest> {
     provider_id("id", &req.id)?;
@@ -1191,6 +1256,23 @@ pub fn ensure_sheet_host(app: &AppHandle, store: &Store) {
 mod tests {
     use super::*;
     use emp_integrations::market::{Freshness, MarketState};
+
+    #[test]
+    fn key_shape_refuses_obvious_non_keys() {
+        // EE-29: "garbage", a pasted sentence or a key cut short is refused before anything is sent.
+        for bad in ["garbage", "my key is c1a2b3c4d5", "", "short"] {
+            let e = key_shape("Finnhub", bad).unwrap_err();
+            assert_eq!(e.code, ErrorCode::Invalid);
+            assert!(
+                e.message
+                    .starts_with("This doesn’t look like a Finnhub key"),
+                "{}",
+                e.message
+            );
+        }
+        assert!(key_shape("Finnhub", "c1a2b3c4d5e6f7g8h9i0").is_ok());
+        assert!(key_shape("Tiingo", &"0123456789abcdef".repeat(2)).is_ok());
+    }
 
     fn quote(sym: &str, price: f64, pct: f64) -> Quote {
         Quote {

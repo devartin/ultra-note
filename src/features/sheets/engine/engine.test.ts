@@ -97,6 +97,8 @@ describe('formula engine', () => {
 describe('number formats', () => {
   it('formats numbers', () => {
     expect(formatValue(1234.567, '#,##0.00').text).toBe('1,234.57');
+    // Tiny residues print in exponent form; they still round to 0.00, not NaN.
+    expect(formatValue(5.8e-11, '#,##0.00').text).toBe('0.00');
     expect(formatValue(-1234.5, '$#,##0.00').text).toBe('-$1,234.50');
     expect(formatValue(-1234.5, '#,##0.00;(#,##0.00)').text).toBe('(1,234.50)');
     expect(formatValue(0.256, '0.0%').text).toBe('25.6%');

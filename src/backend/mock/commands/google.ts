@@ -1,6 +1,8 @@
 /**
  * Google account commands (§9.19, §11.3 "Google and calendars"): client config, connect (simulated installed-app
- * OAuth with PKCE — the browser preview never contacts Google), incremental scopes and disconnect / revoke.
+ * OAuth with PKCE — the browser preview never contacts Google), incremental scopes and disconnect / revoke, with
+ * Rust's rules: an empty client secret keeps the saved one of the same client, and a disconnect that keeps the
+ * calendar events leaves a `kept` record (listed in `kept`, not `accounts`) whose events stay in Calendar.
  */
 import { BackendError } from '../../errors';
 import type { GoogleFeature } from '../../types';
@@ -8,73 +10,92 @@ import type { MockHandlers } from '../ctx';
 import { G, gLog, requireOnline, SCOPES, toAccount, type AccountRecord } from '@/features/integrations/mock/googleStore';
 import { SAMPLE_CALENDARS } from '@/features/integrations/mock/sampleCalendar';
 
-const CLIENT_RE = /^[0-9]{6,20}-[a-z0-9]{10,64}\.apps\.googleusercontent\.com$/;
+/** Rust `client_id`: something before `.apps.googleusercontent.com`, letters, digits, `-`, `.`, `_`, ≤ 256. */
+const CLIENT_RE = /^[A-Za-z0-9._-]+\.apps\.googleusercontent\.com$/;
 
 export const handlers: MockHandlers = {
-  google_status: (_req, ctx) => ({
-    clientConfigured: !!G.client(ctx).get('client'),
-    accounts: G.accounts(ctx)
+  google_status: (_req, ctx) => {
+    const all = G.accounts(ctx)
       .all()
-      .sort((a, b) => a.connectedAt - b.connectedAt)
-      .map(toAccount),
-  }),
+      .sort((a, b) => a.connectedAt - b.connectedAt);
+    return {
+      clientConfigured: !!G.client(ctx).get('client'),
+      accounts: all.filter((a) => !a.kept).map(toAccount),
+      kept: all.filter((a) => a.kept).map((a) => ({ accountId: a.id, email: a.email })),
+    };
+  },
 
   google_set_client: (req, ctx) => {
     const clientId = (req.clientId ?? '').trim();
-    if (!CLIENT_RE.test(clientId)) throw new BackendError('INVALID', 'That doesn’t look like a Desktop client ID — it ends in .apps.googleusercontent.com', { field: 'clientId' });
+    if (clientId.length > 256 || !CLIENT_RE.test(clientId)) throw new BackendError('INVALID', 'That isn’t a Google client ID. It ends in .apps.googleusercontent.com.', { field: 'clientId' });
+    if ((req.clientSecret ?? '').length > 256) throw new BackendError('INVALID', 'must be at most 256 characters', { field: 'clientSecret' });
     const secret = (req.clientSecret ?? '').trim();
-    if (secret && !/^GOCSPX-[A-Za-z0-9_-]{20,}$/.test(secret)) throw new BackendError('INVALID', 'Client secrets start with GOCSPX-', { field: 'clientSecret' });
-    G.client(ctx).put({ id: 'client', clientId, hasSecret: !!secret || !!G.client(ctx).get('client')?.hasSecret, updatedAt: ctx.clock.now() });
+    // Rust `save_client`: no secret keeps the saved one of the same client; none at all is refused.
+    const saved = G.client(ctx).get('client');
+    if (!secret && !(saved && saved.clientId === clientId && saved.hasSecret)) {
+      const message = saved && saved.clientId !== clientId ? 'Paste this client’s secret too. The saved secret belongs to the client you used before.' : 'Paste the client secret too. Google shows it next to the client ID.';
+      throw new BackendError('INVALID', message, { field: 'clientSecret' });
+    }
+    G.client(ctx).put({ id: 'client', clientId, hasSecret: true, updatedAt: ctx.clock.now() });
   },
 
   google_connect: async (req, ctx) => {
-    if (!G.client(ctx).get('client')) throw new BackendError('AUTH_REQUIRED', 'Add your Google client ID first');
-    requireOnline(ctx);
+    if (!G.client(ctx).get('client')) throw new BackendError('INVALID', 'Add your Google client ID first.', { field: 'feature' });
     const feature = req.feature as GoogleFeature;
     if (!SCOPES[feature]) throw new BackendError('INVALID', 'Unknown Google feature', { field: 'feature' });
-    const existing = req.accountId ? G.accounts(ctx).get(req.accountId) : undefined;
-    if (req.accountId && !existing) throw new BackendError('NOT_FOUND', 'That Google account is not connected');
-    ctx.progress(1, 4, 'Opening Google in your browser…');
-    await ctx.sleep(650, ctx.signal);
-    ctx.progress(2, 4, 'Waiting for you to approve access…');
-    await ctx.sleep(1100, ctx.signal);
+    // The simulated sign-in is always the same Google identity, so a kept record is taken over (Rust matches the
+    // OpenID subject) and its saved events sync on.
+    const existing = req.accountId ? G.accounts(ctx).get(req.accountId) : G.accounts(ctx).find((a) => !!a.kept);
+    if (req.accountId && !existing) throw new BackendError('NOT_FOUND', 'That Google account isn’t connected any more.');
+    ctx.progress(0, 2, 'Waiting for you to finish in your browser');
+    requireOnline(ctx);
+    await ctx.sleep(1400, ctx.signal);
     ctx.checkCancelled();
-    ctx.progress(3, 4, 'Exchanging the code for tokens…');
     gLog(ctx, 'POST', 'oauth2.googleapis.com', '/token', 200, 1320);
-    await ctx.sleep(350, ctx.signal);
+    ctx.progress(1, 2, 'Saving');
     const now = ctx.clock.now();
-    const scopes = [...new Set([...(existing?.scopes ?? SCOPES.label), ...SCOPES[feature]])];
+    const scopes = [...new Set([...(existing?.scopes ?? SCOPES.label), ...SCOPES[feature], ...SCOPES.label])];
     let acct: AccountRecord;
     if (existing) {
       acct = G.accounts(ctx).update(existing.id, (a) => {
         a.scopes = scopes;
         a.status = 'ok';
+        delete a.kept;
       });
     } else {
-      gLog(ctx, 'GET', 'www.googleapis.com', '/oauth2/v3/userinfo', 200, 410);
       const n = G.accounts(ctx).size;
       acct = G.accounts(ctx).insert({ id: ctx.id(), email: n ? `alex.${n + 1}@example.com` : 'alex.rivera@example.com', scopes, connectedAt: now, status: 'ok', testing: false });
     }
     if (feature === 'calendar' && !G.calendars(ctx).find((c) => c.accountId === acct.id)) {
-      ctx.progress(4, 4, 'Fetching your calendars…');
       gLog(ctx, 'GET', 'www.googleapis.com', '/calendar/v3/users/me/calendarList', 200, 2840);
       for (const c of SAMPLE_CALENDARS) G.calendars(ctx).insert({ ...c, id: `${acct.id}:${c.calId}`, accountId: acct.id });
       G.sync(ctx).put({ id: acct.id, calendarIds: SAMPLE_CALENDARS.filter((c) => c.selected).map((c) => c.calId), intervalMin: 5 });
-    } else ctx.progress(4, 4, 'Connected');
+    }
+    ctx.progress(2, 2, 'Connected');
     return toAccount(acct);
   },
 
   google_disconnect: (req, ctx) => {
     const acct = G.accounts(ctx).get(req.accountId);
-    if (!acct) throw new BackendError('NOT_FOUND', 'That Google account is not connected');
-    if (req.revoke) {
-      if (ctx.isOffline()) throw new BackendError('OFFLINE', 'Offline mode is on — turn it off to revoke access at Google, or disconnect without revoking.');
-      gLog(ctx, 'POST', 'oauth2.googleapis.com', '/revoke', 200, 0);
+    if (!acct) throw new BackendError('NOT_FOUND', 'That Google account isn’t connected any more.');
+    if (req.revoke && !acct.kept) {
+      // Rust revokes best effort: offline, the account is still removed from this device.
+      if (!ctx.isOffline()) gLog(ctx, 'POST', 'oauth2.googleapis.com', '/revoke', 200, 0);
     }
-    G.accounts(ctx).delete(acct.id);
-    G.sync(ctx).delete(acct.id);
-    G.calendars(ctx).deleteWhere((c) => c.accountId === acct.id);
-    if (req.deleteCache) G.events(ctx).deleteWhere((e) => e.accountId === acct.id);
+    // Rust `disconnect_local`: keep the events (and what Calendar needs to show them) unless asked, or nothing to keep.
+    const hasEvents = !!G.events(ctx).find((e) => e.accountId === acct.id);
+    if (req.deleteCache || acct.kept || !hasEvents) {
+      G.accounts(ctx).delete(acct.id);
+      G.sync(ctx).delete(acct.id);
+      G.calendars(ctx).deleteWhere((c) => c.accountId === acct.id);
+      G.events(ctx).deleteWhere((e) => e.accountId === acct.id);
+    } else {
+      G.accounts(ctx).update(acct.id, (a) => {
+        a.kept = true;
+        a.scopes = [];
+        a.status = 'reauth_required';
+      });
+    }
     ctx.emit('sync:status', { provider: 'google', state: 'idle' });
   },
 };

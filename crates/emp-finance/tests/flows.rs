@@ -349,6 +349,7 @@ fn portfolio_flow() {
             fractional: false,
             class_proxies: BTreeMap::new(),
             proxy_prices: BTreeMap::new(),
+            held_cash: Decimal::ZERO,
         },
     )
     .unwrap();

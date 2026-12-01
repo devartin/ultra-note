@@ -46,7 +46,8 @@ export const handlers: MockHandlers = {
       requestId,
       url: parsed.href,
       host,
-      punycode: /(^|\.)xn--/.test(host),
+      // As Rust sends it: the host in punycode (URL.hostname is already ASCII; `xn--` marks an internationalised name).
+      punycode: host,
     });
   },
   open_external_confirm: (req, ctx) => {

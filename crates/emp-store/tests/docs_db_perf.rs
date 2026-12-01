@@ -2,14 +2,17 @@
 //! `cargo test -p emp-store --release --test docs_db_perf -- --ignored --nocapture`.
 //!
 //! `db_query_all` cold is what Money's Overview pays after unlock or after any write to the transactions
-//! (`db::all_rows` → `Ledger::load`): decode every row, run the view, build one `RowDto` per row.
+//! (`db::all_rows` → `Ledger::load`): decode every row, run the view, build one `RowDto` per row. "First after
+//! unlock" reopens the vault (fresh session, empty caches; the tests run the post-unlock jobs inline). The whole
+//! Overview on an encrypted vault, with those jobs running alongside as in the app, is measured by emp-app's
+//! `money_overview_encrypted_bench`.
 
 mod common;
 
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use common::env;
+use common::{PASSWORD, env, pw};
 use emp_store::query::model::*;
 use serde_json::json;
 
@@ -18,7 +21,7 @@ fn ms(t: Instant) -> f64 {
 }
 
 fn run(encrypted: bool, n: usize) {
-    let e = env(encrypted);
+    let mut e = env(encrypted);
     let ws = e.workspace();
     let c = e
         .store
@@ -121,8 +124,21 @@ fn run(encrypted: bool, n: usize) {
     let t = Instant::now();
     let _ = e.store.db_query_all(&db, None).unwrap();
     let after_edit = ms(t);
+    // After unlock: a fresh session (empty caches), the vault file read back from disk.
+    let mut unlocked = Vec::new();
+    for _ in 0..3 {
+        e.reopen();
+        if encrypted {
+            e.store.unlock(&pw(PASSWORD)).unwrap();
+        } else {
+            e.store.unlock_device().unwrap();
+        }
+        let t = Instant::now();
+        let _ = e.store.db_query_all(&db, None).unwrap();
+        unlocked.push(ms(t));
+    }
     println!(
-        "db_query_all {} rows, encrypted={encrypted}: first {first:.1} ms, cold median {cold:.1} ms (best {best:.1}), warm {warm:.1} ms, after a one-row edit {after_edit:.1} ms",
+        "db_query_all {} rows, encrypted={encrypted}: first {first:.1} ms, cold median {cold:.1} ms (best {best:.1}), warm {warm:.1} ms, after a one-row edit {after_edit:.1} ms, first after unlock {unlocked:.1?} ms",
         rows.len()
     );
 }
