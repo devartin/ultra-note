@@ -307,11 +307,25 @@ pub fn remove_local_calendar(store: &Store, id: &str) -> ApiResult<bool> {
         return Ok(false);
     };
     let c = index.remove(pos);
+    // Reminders on its events go with it (unless another imported calendar holds the same event).
+    let mut uids: std::collections::BTreeSet<String> = load_events(store, &c)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|e| e.uid)
+        .collect();
+    for other in &index {
+        for e in load_events(store, other).unwrap_or_default() {
+            uids.remove(&e.uid);
+        }
+    }
     for i in 0..c.chunks {
         store.kv_delete(CAL_NS, &chunk_key(&c.id, i))?;
     }
     store.kv_set_any(CAL_NS, INDEX_KEY, json!(index), None)?;
     super::search::reindex_calendar_events(store);
+    if let Err(e) = store.reminders_delete_for_events(&uids) {
+        tracing::warn!(code = e.code(), "reminders of a removed calendar were not deleted");
+    }
     Ok(true)
 }
 

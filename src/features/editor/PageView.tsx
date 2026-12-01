@@ -422,7 +422,6 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
         onTitleExit={focusEditorStart}
         onIcon={(emoji) => patchMeta({ icon: emoji ? { t: 'emoji', v: emoji } : null })}
         onCover={(cover) => patchMeta({ cover })}
-        onFlags={(flags) => patchMeta({ flags })}
         onHistory={() => setHistoryOpen(true)}
         backlinksOpen={backlinksOpen}
         onBacklinksOpen={(open) => setBacklinks({ id: pageId, open })}

@@ -21,6 +21,7 @@ import { cn } from "@/lib/cn";
 import { usePrivacy } from "@/stores/privacy";
 import { useSettings } from "@/stores/settings";
 import { notify } from "@/stores/toasts";
+import { useTree } from "@/stores/tree";
 import { useUi } from "@/stores/ui";
 import { useUndo } from "@/stores/undo";
 import { useVault } from "@/stores/vault";
@@ -289,9 +290,11 @@ export function WizardSheet() {
           },
         };
         useUndo.getState().push(cmd);
+        // Set up inside a project: the app lives there in the sidebar, not under Apps.
+        const project = parentId ? useTree.getState().byId.get(parentId)?.title.trim() || "Untitled" : null;
         notifyRef.current = () =>
           notify.success(`${title} is ready`, {
-            description: "Find it under Apps in the sidebar.",
+            description: project ? `Find it in “${project}” in the sidebar.` : "Find it under Apps in the sidebar.",
             duration: 10_000,
             action: { label: `Undo ${title} setup`, onClick: () => void useUndo.getState().undoCommand(cmd) },
           });

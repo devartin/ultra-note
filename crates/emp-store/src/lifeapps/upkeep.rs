@@ -96,8 +96,6 @@ static TASK_DONE: LazyLock<Mutex<TaskDone>> =
 type TaskDone = (Weak<Session>, BTreeMap<String, bool>);
 /// Bound of [`TASK_DONE`] (it starts over when full).
 const TASK_DONE_MAX: usize = 200_000;
-/// When pages the vault-open upgrade renamed or moved are announced a second time (see `upgrade_all`).
-const ANNOUNCE_AGAIN: std::time::Duration = std::time::Duration::from_millis(1_500);
 /// Completed recurring tasks remembered for "reopen takes the next one back".
 const RESPAWNS_MAX: usize = 500;
 
@@ -515,7 +513,6 @@ impl Store {
         let instances = self.read(|c| list_instances(c, &s.codec, None))?;
         let mut n = 0;
         let mut first_err = None;
-        let mut renamed: Vec<(String, Vec<String>)> = Vec::new();
         for inst in instances
             .iter()
             .filter(|i| !i.payload.detached && i.payload.upgraded < UPGRADE_LEVEL)
@@ -525,9 +522,6 @@ impl Store {
                     n += 1;
                     self.invalidate_metrics(&inst.id);
                     self.announce_pages(&s, &inst.workspace_id, &pages);
-                    if !pages.is_empty() {
-                        renamed.push((inst.workspace_id.clone(), pages));
-                    }
                     for d in dbs {
                         self.db_changed(&d);
                     }
@@ -544,21 +538,6 @@ impl Store {
         drop(done);
         let upkeep = self.lifeapp_upkeep_all();
         drop(guard);
-        if keep_error && !renamed.is_empty() {
-            // Run on behalf of `workspace_open`, whose page tree was read before this upgrade: say it again once the
-            // app has loaded that tree, so the new names and places show without a reload.
-            let store = self.clone();
-            let _ = std::thread::Builder::new()
-                .name("app-upgrade-announce".into())
-                .spawn(move || {
-                    std::thread::sleep(ANNOUNCE_AGAIN);
-                    if let Ok(s) = store.session() {
-                        for (ws, pages) in renamed {
-                            store.announce_pages(&s, &ws, &pages);
-                        }
-                    }
-                });
-        }
         let err = first_err.or_else(|| upkeep.err());
         match err {
             Some(e) if keep_error => {

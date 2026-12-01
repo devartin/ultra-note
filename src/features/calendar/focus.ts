@@ -44,3 +44,22 @@ export function dayOfStart(start: string): string {
   if (Number.isNaN(d.getTime())) return start.slice(0, 10);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
+
+/** The event whose details were last opened on the Calendar (for "Remind me about this…" in the palette). */
+export interface CalendarSelection {
+  kind: "row" | "event";
+  id: string;
+  title: string;
+  start: string;
+  allDay: boolean;
+}
+
+let selection: CalendarSelection | null = null;
+
+export function setCalendarSelection(s: CalendarSelection | null): void {
+  selection = s;
+}
+
+export function calendarSelection(): CalendarSelection | null {
+  return selection;
+}

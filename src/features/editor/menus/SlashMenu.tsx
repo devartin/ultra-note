@@ -223,6 +223,9 @@ export function SlashMenu({ editor, state }: { editor: Editor; state: SuggestSta
       return 2;
     };
     return scored
+      // Search-only items (colours, layout variants, block actions) need a word that starts with the query: "/db"
+      // must not list "Default background" next to the databases.
+      .filter((x) => !x.item.searchOnly || tier(x.item) < 2)
       .sort((a, b) => tier(a.item) - tier(b.item) || b.r.score + recentBoost(b.item.id) - (a.r.score + recentBoost(a.item.id)))
       .slice(0, 24)
       .map(({ item, r }) => toRow(item, r.indices, 'Best matches'));

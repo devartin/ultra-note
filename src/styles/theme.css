@@ -269,7 +269,10 @@
   }
   html {
     font-size: var(--ui-base);
-    background: var(--bg-window);
+    /* The theme canvas, like the native window background (src-tauri window_background) and index.html's boot paint,
+       so nothing flashes another grey between the first paint and the first screen. The shell paints its own window
+       paper. */
+    background: var(--bg-canvas);
     color: var(--text-primary);
     font-family: var(--font-ui);
     font-feature-settings: "calt" 1, "tnum" 1;
@@ -292,7 +295,7 @@
     font-size: 1rem;
     line-height: calc(20 / 14);
     letter-spacing: 0;
-    background: var(--bg-window);
+    background: var(--bg-canvas);
     color: var(--text-primary);
   }
   ::selection {

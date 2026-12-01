@@ -19,7 +19,7 @@ import type { CalendarEvent, Id, RowDTO } from "@/backend/types";
 import { openTodayNote } from "@/app/commands";
 import { navigate } from "@/app/router";
 import { cn } from "@/lib/cn";
-import { formatRelative, formatTime } from "@/lib/dates";
+import { formatLongDay, formatRelative, formatTime, zonedDay } from "@/lib/dates";
 import { notify } from "@/stores/toasts";
 import { useUi } from "@/stores/ui";
 import { Amount } from "@/ui/Amount";
@@ -29,7 +29,7 @@ import { optionId, read, write } from "@/features/lifeapps/cells";
 import { useAppDatabases, useRows, useStableNow, type AppDb } from "@/features/lifeapps/data";
 import { CaptureField } from "./CaptureField";
 import { GettingStarted, RecoveryReminder, SetupProgress, StartHere, useFirstRun } from "./firstRun";
-import { localDay, useAppInstance, useHabitsToday, useMoneyGlance, useNoteTodos, useRecentPages, useTodayEvents, useTodayNoteMeta } from "./data";
+import { useAppInstance, useHabitsToday, useMoneyGlance, useNoteTodos, useRecentPages, useTodayEvents, useTodayNoteMeta } from "./data";
 import "./home.css";
 
 // ───────────────────────────────────────────────────────────────────────────── pieces
@@ -425,13 +425,14 @@ function useListKeys(pageRef: RefObject<HTMLDivElement | null>) {
 
 export default function HomePage() {
   const now = useStableNow(30_000);
-  const today = localDay(now);
+  // "Today" in the time zone chosen in Settings, as Rust's (daily note, task due dates, database filters).
+  const today = zonedDay(now);
   const events = useTodayEvents(today);
   const lifeos = useLifeOsTodos(today);
   const note = useTodayNoteMeta(today);
   const [first, setFirst] = useFirstRun();
   const allDay = (events ?? []).filter((e) => e.allDay);
-  const date = now.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
+  const date = formatLongDay(today);
   const pageRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const settled = useSettled(bodyRef);

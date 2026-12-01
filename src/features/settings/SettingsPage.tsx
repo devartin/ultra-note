@@ -14,10 +14,8 @@
  */
 import { Search, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ComponentType } from "react";
-import { api } from "@/backend";
 import { navigate, useRoute } from "@/app/router";
 import { cn } from "@/lib/cn";
-import { useNav } from "@/stores/nav";
 import { useSettings } from "@/stores/settings";
 import { useUi } from "@/stores/ui";
 import { useVault } from "@/stores/vault";
@@ -104,15 +102,6 @@ export default function SettingsPage({ section }: SettingsPageProps) {
     closeSettings();
     useUi.getState().setShortcutsOpen(true);
   }, [mine, target.shortcuts]);
-
-  // "Where I left off" should reopen the page under Settings. The nav store remembers each route 600 ms after it
-  // changes (stores/nav.ts), Settings included, so once it has, remember the page underneath instead.
-  useEffect(() => {
-    if (!mine) return;
-    const behind = [...useNav.getState().back].reverse().find((r) => r.t !== "settings") ?? { t: "home" as const };
-    const timer = window.setTimeout(() => void api.kv.set({ ns: "ui.nav", key: "lastRoute", value: behind }).catch(() => undefined), 900);
-    return () => window.clearTimeout(timer);
-  }, [mine, section]);
 
   // Deep-link anchor: open More options when the row lives there, wait for it to render, then scroll and flash it.
   // A row this workspace doesn't show lands on the one that stands in for it.

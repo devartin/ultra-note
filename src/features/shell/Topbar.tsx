@@ -93,7 +93,7 @@ export function Topbar({ sidebarHidden, scrolled }: TopbarProps) {
   }, [sidebarHidden, motion]);
 
   return (
-    <header className="emp-topbar drag-region" data-region="topbar" data-scrolled={scrolled ? "" : undefined} data-glass="" data-tauri-drag-region style={trafficLights ? { paddingLeft: 78 } : undefined}>
+    <header className="emp-topbar drag-region" data-region="topbar" data-scrolled={scrolled ? "" : undefined} data-tauri-drag-region style={trafficLights ? { paddingLeft: 78 } : undefined}>
       <div className="no-drag flex items-center gap-0.5">
         {sidebarHidden ? (
           <span data-sidebar-toggle="" className="emp-sb-show flex" data-motion={motion ? "" : undefined}>

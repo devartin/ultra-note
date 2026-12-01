@@ -11,6 +11,7 @@ import { useWorkspace } from '@/stores/workspace';
 import { Button } from '@/ui/Button';
 import { Segmented } from '@/ui/Segmented';
 import { PagePicker } from '../menus/PagePicker';
+import { identity } from '@/features/lifeapps/identity';
 
 export type BlockSource =
   | { kind: 'db'; databaseId: Id; viewId?: Id }
@@ -63,7 +64,8 @@ export function useMetricOptions(enabled: boolean): MetricOption[] | null {
       instances.map((i) =>
         api.lifeapp
           .manifest({ id: i.appId })
-          .then((m) => m.metrics.map((x) => ({ instanceId: i.id, appTitle: m.title, metric: x.name })))
+          // Only the numbers a person would put on a page, in plain words (the rest are the apps' own bookkeeping).
+          .then((m) => m.metrics.filter((x) => METRIC_LABELS[x.name]).map((x) => ({ instanceId: i.id, appTitle: identity(i.appId).name, metric: x.name })))
           .catch(() => [] as MetricOption[]),
       ),
     ).then((all) => live && setOpts(all.flat()));
@@ -199,7 +201,7 @@ export function SourceSetup({ mode, initial, onDone, onCancel }: { mode: 'chart'
           onValueChange={(v) => setKind(v as typeof kind)}
           options={[
             { value: 'db', label: 'Database' },
-            { value: 'metric', label: 'Life app' },
+            { value: 'metric', label: 'App' },
             { value: 'sheet', label: 'Sheet' },
           ]}
         />
@@ -287,10 +289,10 @@ export function SourceSetup({ mode, initial, onDone, onCancel }: { mode: 'chart'
         </div>
       ) : kind === 'metric' ? (
         <div className="emp-source-body">
-          {metrics === null ? <div className="emp-source-hint">Loading life apps…</div> : null}
+          {metrics === null ? <div className="emp-source-hint">Loading your apps…</div> : null}
           {metrics && !metrics.length ? (
             <div className="emp-source-hint">
-              <LayoutGrid size={14} absoluteStrokeWidth strokeWidth={1.25} /> Install a life app (Money HQ, Habits…) to use its metrics here.
+              <LayoutGrid size={14} absoluteStrokeWidth strokeWidth={1.25} /> Add an app (Money, Habits, Tasks…) to show its numbers here.
             </div>
           ) : null}
           <div className="emp-source-metrics">
@@ -346,6 +348,69 @@ export function SourceSetup({ mode, initial, onDone, onCancel }: { mode: 'chart'
   );
 }
 
+/** Plain names for the app numbers offered in charts and key numbers (ED-27); metrics not listed are not offered. */
+const METRIC_LABELS: Record<string, string> = {
+  // Tasks
+  inbox_count: 'Tasks in the inbox',
+  overdue_count: 'Overdue tasks',
+  today_scheduled_min: 'Minutes planned today',
+  working_min_today: 'Minutes worked today',
+  projects_without_next: 'Lists without a next step',
+  days_since_review: 'Days since the weekly review',
+  task_count: 'Tasks',
+  done_count: 'Tasks done',
+  // Habits
+  active_count: 'Active habits',
+  today_done_pct: 'Habits done today',
+  best_streak: 'Best streak',
+  max_current_streak: 'Longest current streak',
+  rate_30d_avg: 'Average completion, last 30 days',
+  missed_yesterday_count: 'Habits missed yesterday',
+  low_rate_3w_count: 'Habits behind, last 3 weeks',
+  high_rate_21d_count: 'Habits on track, last 3 weeks',
+  new_active_14d_count: 'New habits, last 2 weeks',
+  log_days: 'Days logged',
+  // Money
+  net_worth: 'Net worth',
+  net_worth_delta_30d: 'Net worth change, 30 days',
+  to_be_assigned: 'Money to assign',
+  left_to_spend: 'Left to spend this month',
+  savings_rate_3m: 'Savings rate, 3 months',
+  essential_monthly_spend: 'Essential spending per month',
+  ef_balance: 'Emergency fund',
+  ef_months: 'Emergency fund in months',
+  upcoming_bills_7d: 'Bills due this week',
+  uncategorized_count: 'Transactions to categorise',
+  txn_count: 'Transactions',
+  utilization_max: 'Highest credit card use',
+  forecast_min_balance_30d: 'Lowest balance, next 30 days',
+  days_since_reconcile: 'Days since balancing accounts',
+  // Investments
+  total_value: 'Investments value',
+  day_change: 'Change today',
+  unrealized: 'Unrealised gain',
+  xirr_ytd: 'Return this year',
+  xirr_all: 'Return since you started',
+  div_ttm: 'Dividends, last 12 months',
+  div_fwd_12m: 'Expected dividends, next 12 months',
+  max_drift: 'Largest drift from target',
+  fees_per_year: 'Fees per year',
+  cash_pct: 'Cash share',
+  position_count: 'Holdings',
+  // Taxes
+  docs_received_pct: 'Tax documents received',
+  doc_late_count: 'Late tax documents',
+  days_to_next_deadline: 'Days to the next tax deadline',
+  est_balance: 'Estimated tax still due',
+  est_effective_rate: 'Estimated tax rate',
+  deductions_total: 'Deductions',
+  estimates_paid_count: 'Estimated payments made',
+  receipt_missing_count: 'Missing receipts',
+  // Spreadsheet Studio
+  workbook_count: 'Spreadsheets',
+  lint_total: 'Formula warnings',
+};
+
 export function humanMetric(name: string): string {
-  return name.replace(/[_.-]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^\w/, (c) => c.toUpperCase());
+  return METRIC_LABELS[name] ?? name.replace(/[_.-]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^\w/, (c) => c.toUpperCase());
 }

@@ -6,7 +6,9 @@
 import { Bell, Monitor, Moon, MoonStar, Palette, Rows3, Settings, Sun, SunMoon, Type, Waves, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { currentRoute, navigate } from "@/app/router";
-import { formatWhen, setReminder } from "@/features/calendar/reminders";
+import { api } from "@/backend";
+import { calendarSelection } from "@/features/calendar/focus";
+import { formatWhen, reminderPresets, setReminder, type RemindTarget } from "@/features/calendar/reminders";
 import { formatTime } from "@/lib/dates";
 import { notify } from "@/stores/toasts";
 import { useTree } from "@/stores/tree";
@@ -40,13 +42,41 @@ export interface NestedPage {
   available?: () => boolean;
 }
 
-/** What the open screen is, for "Remind me about this…": a page (documents, databases, spreadsheets) or a row. */
-function remindTarget(): { kind: "page" | "row"; id: string; title: string } | null {
+/**
+ * What the open screen is, for "Remind me about this…": a page (documents, databases, spreadsheets), a row, or on the
+ * Calendar the event whose details were opened last. A row's title is read when the reminder is set (the tree holds
+ * pages only).
+ */
+function remindTarget(): (RemindTarget & { label: string }) | null {
   const r = currentRoute();
+  if (r.t === "calendar") {
+    const sel = calendarSelection();
+    return sel ? { ...sel, label: sel.title || "This event" } : null;
+  }
   const id = r.t === "page" || r.t === "db" || r.t === "sheet" || r.t === "row" ? r.id : null;
   if (!id) return null;
-  const title = useTree.getState().byId.get(id)?.title || (r.t === "row" ? "This row" : "Untitled");
-  return { kind: r.t === "row" ? "row" : "page", id, title };
+  if (r.t === "row") return { kind: "row", id, title: "", label: "This row" };
+  const title = useTree.getState().byId.get(id)?.title || "Untitled";
+  return { kind: "page", id, title, label: title };
+}
+
+/** The palette entry's group: what the reminder is for. */
+export function remindLabel(): string {
+  const t = remindTarget();
+  return t?.kind === "event" || (t?.kind === "row" && t.title) ? t.label : t?.kind === "row" ? "This row" : "This page";
+}
+
+/** A row's title (its primary property), for the reminder text. */
+async function rowTitle(id: string): Promise<string> {
+  try {
+    const g = await api.db.rowGet({ id });
+    const schema = await api.db.getSchema({ id: g.databaseId });
+    const cell = g.row.values[schema.database.primaryPropId];
+    const text = cell && cell.t === "text" ? cell.v.map((x) => x.text).join("").trim() : "";
+    return text || "Untitled";
+  } catch {
+    return "Untitled";
+  }
 }
 
 function remindPresets(now = new Date()): { value: string; title: string; at: Date }[] {
@@ -197,15 +227,20 @@ export const NESTED: Record<NestedId, NestedPage> = {
     options: () => {
       const t = remindTarget();
       if (!t) return [];
-      return remindPresets().map((p) => ({
+      // On the Calendar: the event's own choices ("1 hour before" …) first; they follow a row's date when it moves.
+      const own = t.start ? reminderPresets(t.start, t.allDay).filter((p) => p.anchored) : [];
+      const choices = [...own.map((p) => ({ value: `ev-${p.key}`, title: p.label, at: p.at, anchored: true })), ...remindPresets().map((p) => ({ ...p, anchored: false }))];
+      return choices.map((p) => ({
         value: p.value,
         title: p.title,
         subtitle: formatWhen(p.at.getTime()),
         icon: tile(<Bell size={16} strokeWidth={1.75} />),
         apply: () =>
-          void setReminder({ kind: t.kind, id: t.id, title: t.title }, p.at)
-            .then(() => notify.success("Reminder set", { description: `${t.title} · ${formatWhen(p.at.getTime())}` }))
-            .catch((e) => notify.fromError(e, "Couldn’t set the reminder")),
+          void (async () => {
+            const title = t.kind === "row" && !t.title ? await rowTitle(t.id) : t.title;
+            await setReminder({ ...t, title }, p.at, null, p.anchored);
+            notify.success("Reminder set", { description: `${title} · ${formatWhen(p.at.getTime())}` });
+          })().catch((e) => notify.fromError(e, "Couldn’t set the reminder")),
       }));
     },
   },

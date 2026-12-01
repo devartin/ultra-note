@@ -265,7 +265,7 @@ pub enum ManualReason {
 }
 
 /// How long a manual lock waits after `vault:will-lock` before dropping the keys. The app's own lock command flushes
-/// every pending save *before* it calls `vault_lock` (`src/app/boot.ts`, `installLockFlush`), so this is only a
+/// every pending save *before* it calls `vault_lock` (`src/stores/vault.ts`, `lock`), so this is only a
 /// backstop for saves started elsewhere (another view's debounce firing on the event). The saves arrive as ordinary
 /// commands and `lock_now` waits for commands in flight. Automatic locks use the longer
 /// [`crate::state::WILL_LOCK_GRACE`].

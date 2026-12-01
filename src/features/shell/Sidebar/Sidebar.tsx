@@ -656,7 +656,10 @@ function SidebarHeader({ floating, compact }: { floating: boolean; compact: bool
         <MenuTrigger asChild>
           <button type="button" className="emp-ws-button" aria-label={`Workspace: ${ws?.name ?? ""}. Switch workspace`}>
             <WorkspaceGlyph ws={ws} />
-            <span className="name">{ws?.name ?? "Workspace"}</span>
+            {/* A long name ends in an ellipsis; the whole name shows on hover. */}
+            <span className="name" title={ws?.name}>
+              {ws?.name ?? "Workspace"}
+            </span>
             <ChevronsUpDown size={14} className="chev flex-none text-tertiary" aria-hidden />
           </button>
         </MenuTrigger>

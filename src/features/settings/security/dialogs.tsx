@@ -1,6 +1,6 @@
 /**
  * Privacy & security flows (§9.10, §9.22): turn encryption on (password → re-encryption progress → recovery key
- * ceremony), turn it off (re-auth, typed DECRYPT, progress), change password, view / regenerate the recovery key,
+ * ceremony), turn it off (the password and one checkbox, progress), change password, view / regenerate the recovery key,
  * and strengthen key derivation. Every flow asks for re-auth where §9.10 requires it.
  */
 import { AlertTriangle, KeyRound, Lock, LockOpen, ShieldCheck, Sparkles } from "lucide-react";
@@ -17,7 +17,6 @@ import { Banner } from "@/ui/Banner";
 import { Button } from "@/ui/Button";
 import { Checkbox } from "@/ui/Checkbox";
 import { Dialog } from "@/ui/Dialog";
-import { Input } from "@/ui/Input";
 import { celebrate } from "@/ui/motion/Celebrate";
 import { ease } from "@/ui/motion/tokens";
 import { JobProgress, useJob } from "../JobProgress";
@@ -215,8 +214,11 @@ function EncryptingVisual() {
 
 // ───────────────────────────────────────────────────────────────────────────── turn encryption off
 
+/**
+ * One confirmation (audit FV-21): the password, plus one box saying what happens. It used to ask for the password, a
+ * typed DECRYPT, a checkbox and then the password again. Rust still takes `confirm: "DECRYPT"` in the request.
+ */
 export function DisableEncryptionDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
-  const [typed, setTyped] = useState("");
   const [pw, setPw] = useState("");
   const [ack, setAck] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -224,7 +226,6 @@ export function DisableEncryptionDialog({ open, onOpenChange }: { open: boolean;
 
   useEffect(() => {
     if (open) {
-      setTyped("");
       setPw("");
       setAck(false);
       setError(null);
@@ -235,7 +236,7 @@ export function DisableEncryptionDialog({ open, onOpenChange }: { open: boolean;
 
   const running = job.state.phase === "running";
   const done = job.state.phase === "done";
-  const ready = typed === "DECRYPT" && pw.length > 0 && ack;
+  const ready = pw.length > 0 && ack;
 
   const run = async () => {
     setError(null);
@@ -246,7 +247,7 @@ export function DisableEncryptionDialog({ open, onOpenChange }: { open: boolean;
       setPw("");
       if (r === null) return;
       await useVault.getState().refresh();
-      notify.info("Encryption is off", { description: "Your workspace is now stored unencrypted on this device." });
+      notify.info("Encryption is off", { description: "Your workspace is now stored as plain files on this computer." });
     } catch (e) {
       setError(hasCode(e, "BAD_PASSWORD") ? "Incorrect password" : errorMessage(e));
     }
@@ -265,7 +266,7 @@ export function DisableEncryptionDialog({ open, onOpenChange }: { open: boolean;
           <LockOpen size={18} />
         </span>
       }
-      description="Ultranote will decrypt every page, row and attachment and store them as plain files on this device."
+      description="Ultranote will decrypt every page, row and attachment and store them as plain files on this computer."
       footer={
         done ? (
           <Button variant="primary" onClick={() => onOpenChange(false)}>
@@ -288,11 +289,10 @@ export function DisableEncryptionDialog({ open, onOpenChange }: { open: boolean;
       ) : (
         <div className="flex flex-col gap-4">
           <Banner tone="warning" inline icon={AlertTriangle}>
-            Anyone who can open this computer’s files will be able to read your notes, finances and API keys’ labels. Automatic snapshots stop until you set a backup password.
+            Anyone who can open this computer’s files will be able to read your notes and finances. Automatic backups stop until you set a backup password.
           </Banner>
           <PasswordField value={pw} onChange={setPw} label="Password" size="lg" purpose="current" error={error ?? undefined} autoFocus={false} />
-          <Input label={<>Type <b className="st-mono">DECRYPT</b> to confirm</>} value={typed} onChange={(e) => setTyped(e.currentTarget.value)} placeholder="DECRYPT" autoComplete="off" spellCheck={false} className="st-mono" />
-          <Checkbox checked={ack} onCheckedChange={setAck} label="I understand my data will be readable by anyone with access to this device" />
+          <Checkbox checked={ack} onCheckedChange={setAck} label="I understand anyone who can use this computer will be able to read my workspace" />
         </div>
       )}
     </Dialog>

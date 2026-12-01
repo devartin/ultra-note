@@ -51,7 +51,7 @@ import { fuzzy, fuzzyAny } from "./fuzzy";
 import { commandIcon } from "./icons";
 import type { MoneyTarget } from "./capture";
 import { takeHeldKeys } from "./keyBuffer";
-import { NESTED, type NestedPage, type NestedId } from "./nested";
+import { NESTED, remindLabel, type NestedPage, type NestedId } from "./nested";
 import { takePaletteOrigin } from "./origin";
 import type { Place } from "./places";
 import { useExtras } from "./useExtras";
@@ -883,7 +883,7 @@ function Palette({ initialScope, initialQuery, onClose, escRef }: { initialScope
         const avail = commands.filter((c) => !c.hidden && isAvailable(c));
         const nestedIds = (Object.keys(NESTED) as NestedId[]).filter((id) => !NESTED[id].available || NESTED[id].available!());
         if (!query) {
-          for (const id of nestedIds) out.push(nestedEntry(id, id === "remind" ? "This page" : "Preferences"));
+          for (const id of nestedIds) out.push(nestedEntry(id, id === "remind" ? remindLabel() : "Preferences"));
           const sections = new Map<string, AppCommand[]>();
           for (const c of avail) sections.set(c.section, [...(sections.get(c.section) ?? []), c]);
           for (const [section, list] of sections) for (const c of list) out.push(commandItem(c, section));

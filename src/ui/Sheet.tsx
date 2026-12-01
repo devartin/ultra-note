@@ -1,9 +1,8 @@
 import * as RD from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
-import { useEffect, useRef, type PointerEvent as RPointerEvent, type ReactNode } from "react";
+import { useRef, type PointerEvent as RPointerEvent, type ReactNode } from "react";
 import { cn } from "@/lib/cn";
-import { pauseFrameMonitor } from "@/lib/perf";
 import { OriginPanel } from "./Dialog";
 import { IconButton } from "./IconButton";
 import { OverlayLayer } from "./layer";
@@ -35,10 +34,6 @@ export interface SheetProps {
 export function Sheet({ open, onOpenChange, title, description, size = "default", header, footer, children, className, bodyClassName, scrim = true, dismissible = true }: SheetProps) {
   const panel = useRef<HTMLDivElement | null>(null);
   const drag = useRef<{ x0: number; t0: number; dx: number } | null>(null);
-  useEffect(() => {
-    if (open) pauseFrameMonitor();
-  }, [open]);
-
   const onDown = (e: RPointerEvent<HTMLDivElement>) => {
     if (!dismissible || e.button !== 0 || isReducedMotion() || (e.target as HTMLElement).closest("button, a, input, textarea, [role='button']")) return;
     drag.current = { x0: e.clientX, t0: performance.now(), dx: 0 };

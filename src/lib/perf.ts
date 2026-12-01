@@ -38,11 +38,3 @@ export function time<T>(name: string, fn: () => T): T {
     marks[name] = Math.round((performance.now() - t0) * 10) / 10;
   }
 }
-
-/**
- * @deprecated No-op: the frame monitor is gone. Kept so `ui/Dialog` and `ui/Sheet` keep compiling until their owner
- * drops the call.
- */
-export function pauseFrameMonitor(_ms = 600): void {
-  void _ms;
-}

@@ -154,7 +154,21 @@ impl Store {
                 row.payload.icon = i;
             }
             if let Some(f) = patch.favorites {
-                row.payload.favorites = f;
+                // Only live pages of this workspace, each once: a page that went to Trash (or another workspace)
+                // must not come back because a client wrote back a list it still had in memory.
+                let mut live = tx.prepare_cached(
+                    "SELECT 1 FROM pages WHERE id = ?1 AND workspace_id = ?2 AND deleted_at IS NULL",
+                )?;
+                let mut seen = std::collections::HashSet::new();
+                let mut kept = Vec::with_capacity(f.len());
+                for page in f {
+                    if seen.contains(&page) || !live.exists(params![page, id])? {
+                        continue;
+                    }
+                    seen.insert(page.clone());
+                    kept.push(page);
+                }
+                row.payload.favorites = kept;
             }
             if let Some(d) = patch.defaults {
                 row.payload.defaults = d;
@@ -184,8 +198,12 @@ impl Store {
     }
 
     /// `workspace_open`: the workspace, its live page tree and recents (the app adds `lifeapps` / `lastRoute`).
+    ///
+    /// The vault-open upgrade of older app installs (which renames and moves app pages) runs first, so the tree the
+    /// app loads already has the new names and places.
     pub fn workspace_open(&self, id: &str) -> Result<WorkspaceOpen> {
         let s = self.session()?;
+        self.lifeapp_ensure_upgraded();
         let row = self
             .read(|c| load_ws(c, &s.codec, id))?
             .ok_or(StoreError::NotFound("workspace"))?;
@@ -199,8 +217,11 @@ impl Store {
             .cloned()
             .collect();
         let lifeapps = self.lifeapp_instances(id)?;
+        // Favourites saved before pages left (older versions kept them) are not shown.
+        let mut workspace = to_dto(&row);
+        workspace.favorites.retain(|f| live.contains(f.as_str()));
         Ok(WorkspaceOpen {
-            workspace: to_dto(&row),
+            workspace,
             pages,
             recents,
             lifeapps,

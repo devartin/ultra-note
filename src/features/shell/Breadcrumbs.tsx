@@ -17,19 +17,6 @@ import { PageIcon } from "./PageIcon";
 import { lifeAppIdentity } from "./Sidebar/lifeAppIdentity";
 import { SECTIONS, resolveSection } from "@/features/settings/meta";
 
-const SETTINGS_TITLES: Record<string, string> = {
-  general: "General",
-  appearance: "Appearance",
-  accessibility: "Accessibility",
-  security: "Security Center",
-  integrations: "Integrations",
-  connections: "Integrations",
-  markets: "Market data",
-  backups: "Backups & snapshots",
-  shortcuts: "Keyboard shortcuts",
-  about: "About",
-};
-
 interface Crumb {
   key: string;
   label: string;
@@ -121,7 +108,8 @@ function useCrumbs(): Crumb[] {
     case "settings":
       return [
         { key: "settings", label: "Settings", icon: ic(Settings), route: { t: "settings", section: "general" } },
-        { key: route.section, label: SETTINGS_TITLES[route.section] ?? SECTIONS.find((x) => x.id === resolveSection(route.section))?.title ?? route.section.replace(/^\w/, (c) => c.toUpperCase()), icon: null },
+        // The section's own title (old section ids resolve to the section that holds them now).
+        { key: route.section, label: SECTIONS.find((x) => x.id === resolveSection(route.section))?.title ?? "General", icon: null },
       ];
     case "app": {
       const id = app ? lifeAppIdentity(app.appId) : null;
@@ -234,7 +222,7 @@ function CurrentCrumb({ crumb, meta }: { crumb: Crumb; meta: PageMeta }) {
 export default Breadcrumbs;
 
 /** Tab ids that don't title-case cleanly. */
-const TAB_LABELS: Record<string, string> = { networth: "Net worth", ips: "Investment policy" };
+const TAB_LABELS: Record<string, string> = { networth: "Net worth", ips: "Investment policy", checkin: "Check-in" };
 
 function tabLabel(tab: string): string {
   return TAB_LABELS[tab] ?? tab.replace(/[-_]/g, " ").replace(/^\w/, (c) => c.toUpperCase());

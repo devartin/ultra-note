@@ -575,7 +575,8 @@ export interface Commands {
   // ── Reminders and jobs
   reminder_list: C<{ from: Ts; to: Ts }, T.Reminder[]>;
   reminder_upsert: C<
-    { id?: Id; fireAt: Ts; targetKind: T.ReminderTargetKind; targetId: Id; blockId?: string; text: string },
+    // `anchor` (1.0): the start of the row's date this reminder is relative to; it then follows that date.
+    { id?: Id; fireAt: Ts; targetKind: T.ReminderTargetKind; targetId: Id; blockId?: string; text: string; anchor?: string },
     { id: Id }
   >;
   reminder_delete: C<{ id: Id }, void>;

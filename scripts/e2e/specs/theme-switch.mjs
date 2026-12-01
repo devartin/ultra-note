@@ -2,7 +2,7 @@
 // (WEBKIT_DISABLE_COMPOSITING_MODE=1, which desktopSession sets). 0.3.0 crashed here via document.startViewTransition.
 import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
-import { waitBoot, onboardPlain } from '../lib/flows.mjs';
+import { waitBoot, onboardPlain, endSession } from '../lib/flows.mjs';
 
 export const name = 'theme-switch';
 export default async function run({ shots }) {
@@ -30,7 +30,8 @@ export default async function run({ shots }) {
       problems.push(...errs.map((e) => `console: ${e}`));
     }
   } finally {
-    await s.end();
+    // endSession also stops the app: a leftover instance holds the single-instance lock for the next spec.
+    await endSession(s);
   }
   return problems;
 }

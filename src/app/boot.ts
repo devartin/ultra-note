@@ -14,7 +14,7 @@
  * `app_ready` from its first commit (App.tsx → `reportReady`), which shows the window; `showWindow` after boot is the
  * backup. Neither waits on `requestAnimationFrame` alone: a hidden WebKitGTK window never runs it.
  *
- * Lock (§2.6 lifecycle): a manual lock first sends every pending save (`installLockFlush`), then asks Rust to lock;
+ * Lock (§2.6 lifecycle): a manual lock first sends every pending save (`useVault.lock`), then asks Rust to lock;
  * before the desktop reload, the current route and the lock reason go to sessionStorage, so the lock screen says why
  * it locked and unlocking returns to the same page.
  */
@@ -22,6 +22,7 @@ import { api, backendMode, backendReady, errorMessage, listenMany, onBackendErro
 import type { LockReason } from '@/backend/types';
 import { getMarks, mark } from '@/lib/perf';
 import { isMac, shortcutLabel } from '@/lib/platform';
+import { flushAll } from '@/stores/flush';
 import { useNav } from '@/stores/nav';
 import { installPrivacyWatchers, usePrivacy } from '@/stores/privacy';
 import { useSearch } from '@/stores/search';
@@ -36,27 +37,14 @@ import { installJobTracking } from '@/stores/jobs';
 import { resetMarket } from '@/stores/market';
 import { resumeSetup } from '@/features/vault/Onboarding/setup';
 import { registerAppCommands } from './commands';
-import { installGlass, syncGlassFromKv } from './glass';
 import { formatRoute, initialHashRoute, isContentRoute, navigate, startRouter, type AppRoute } from './router';
 import { ROUTE_READY_EVENT } from './routeReady';
 import { installShortcuts } from './shortcuts';
 
 // ───────────────────────────────────────────────────────────────────────────── flush registry (autosave)
 
-type Flusher = () => void | Promise<void>;
-const flushers = new Set<Flusher>();
-
-/** Editors/sheets register a flush for pending saves; called before lock and on close. */
-export function registerFlush(fn: Flusher): () => void {
-  flushers.add(fn);
-  return () => flushers.delete(fn);
-}
-
-/** Run every flusher, giving up after `timeoutMs` (Rust allows 1.5 s after `vault:will-lock`). */
-export async function flushAll(timeoutMs = 1500): Promise<void> {
-  const all = Promise.allSettled(Array.from(flushers, (fn) => Promise.resolve().then(fn)));
-  await Promise.race([all, new Promise((r) => setTimeout(r, timeoutMs))]);
-}
+// The registry lives in stores/flush (the vault store's lock() runs it); editors and sheets import it from here.
+export { flushAll, registerFlush } from '@/stores/flush';
 
 // ───────────────────────────────────────────────────────────────────────────── shell preload
 
@@ -143,6 +131,8 @@ function readResume(consume: boolean): LockResume | null {
 // ───────────────────────────────────────────────────────────────────────────── phases
 
 let pendingRoute: AppRoute | null = null;
+/** How long after `vault:locked` the page reloads itself if Rust's reload (250 ms) has not replaced it. */
+const LOCK_RELOAD_FALLBACK_MS = 2000;
 let wired = false;
 /** The desktop reload after a lock has started (see `handleLocked`). */
 let reloadingForLock = false;
@@ -155,8 +145,6 @@ function setPhase(phase: AppPhase, error?: string) {
 /** Decide the first screen. Safe to call once at startup. */
 export async function boot(): Promise<AppPhase> {
   mark('boot:start');
-  // Synchronous, before the first paint: takes over data-glass from initAppearance's platform default.
-  installGlass();
   try {
     await backendReady();
   } catch (e) {
@@ -201,7 +189,7 @@ export async function boot(): Promise<AppPhase> {
 export async function enterShell(opts: { route?: AppRoute } = {}): Promise<void> {
   mark('shell:enter');
   const ui = useUi.getState();
-  await Promise.all([useSettings.getState().load(), ui.loadPrefs(), useSearch.getState().load(), syncGlassFromKv()]);
+  await Promise.all([useSettings.getState().load(), ui.loadPrefs(), useSearch.getState().load()]);
   const ws = await useWorkspace.getState().openDefault();
   const vault = useSettings.getState().vault;
 
@@ -234,35 +222,12 @@ export async function enterShell(opts: { route?: AppRoute } = {}): Promise<void>
     installActivityTracking();
     installPrivacyWatchers();
     installLockHint();
-    installLockFlush();
   }
   setPhase(ws ? 'shell' : 'onboarding');
   mark('shell:ready');
   // First run continues in the background: the apps picked in onboarding build with progress on Home, and a build
   // cut short by quitting picks up where it stopped (1.0 brief §2.5).
   if (ws) void resumeSetup(ws.id).catch(() => undefined);
-}
-
-/**
- * Every manual lock (Ctrl+Shift+L, the lock indicator, the command palette, Settings) goes through
- * `useVault.getState().lock()`: wrap it so the editors' and sheets' pending saves are sent and acknowledged *before*
- * `vault_lock` runs, instead of relying on Rust's short grace after `vault:will-lock` (text typed just before the
- * shortcut used to be lost on a slow save). A second press while one lock is under way joins it.
- */
-function installLockFlush(): void {
-  const lock = useVault.getState().lock;
-  let running: Promise<void> | null = null;
-  useVault.setState({
-    lock: () =>
-      (running ??= (async () => {
-        try {
-          await flushAll(1500);
-          await lock();
-        } finally {
-          running = null;
-        }
-      })()),
-  });
 }
 
 /**
@@ -299,14 +264,16 @@ export async function handleLocked(reason: LockReason, opts: { inferred?: boolea
   if (backendMode === 'tauri') {
     if (reloadingForLock) return;
     reloadingForLock = true;
-    // A reload discards the whole JS heap, so nothing decrypted survives in memory. The URL changes in place first
-    // (no navigation of its own), so the one reload opens the lock screen.
+    // A reload discards the whole JS heap, so nothing decrypted survives in memory. Rust reloads the webview at the
+    // lock route right after `vault:locked` (state.rs `reload_webview`, 250 ms later): that is the one reload. The URL
+    // changes in place first (no navigation of its own) so it opens the lock screen; reloading here as well loaded
+    // the page twice. This reload is only the fallback for when Rust's does not come.
     try {
       window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#/lock`);
     } catch {
-      /* the reload below still locks; the lock screen ignores the old hash */
+      /* the reload still locks; the lock screen ignores the old hash */
     }
-    window.location.reload();
+    window.setTimeout(() => window.location.reload(), LOCK_RELOAD_FALLBACK_MS);
     return;
   }
   // Browser preview: the mock lives in this heap, so reset the stores instead of reloading.
@@ -364,9 +331,11 @@ export function wireBackendEvents(): () => void {
       }),
     'update:available': (e) => void notify.info(`Ultranote ${e.version} is available`, { description: 'Install it from Settings → About.' }),
     'integrity:warning': (e) =>
-      void notify.error('Integrity check found a problem', {
-        description: `${e.damaged} item${e.damaged === 1 ? '' : 's'} could not be verified. Open Security Center for details.`,
+      void notify.error('Something changed outside Ultranote', {
+        id: 'integrity-warning',
+        description: `${e.damaged} item${e.damaged === 1 ? '' : 's'} could not be verified.`,
         duration: Infinity,
+        action: { label: 'See details', onClick: () => navigate({ t: 'settings', section: 'security:integrity' }) },
       }),
     'clipboard:cleared': () => void notify.info('Clipboard cleared'),
   });

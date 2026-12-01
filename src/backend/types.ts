@@ -1584,7 +1584,8 @@ export interface GoogleExportResult {
 
 // ───────────────────────────────────────────────────────────────────────────── Reminders and jobs
 
-export type ReminderTargetKind = 'page' | 'row' | 'block';
+/** 1.0: `event` is a read-only calendar event (imported .ics or Google); its target id is the event id. */
+export type ReminderTargetKind = 'page' | 'row' | 'block' | 'event';
 
 export interface Reminder {
   id: Id;
@@ -1593,6 +1594,13 @@ export interface Reminder {
   targetId: Id;
   text: string;
   fired: boolean;
+  /** 1.0: repeats (a life-app ritual or bill); removing it ends the series. */
+  recurring?: boolean;
+  /** 1.0: the start of the row's date this reminder follows (set with `anchor`); its text then names the row's
+   * current title and date. */
+  anchor?: string;
+  /** Block reminders: the block. */
+  blockId?: string;
 }
 
 export interface JobInfo {

@@ -877,6 +877,14 @@
 .emp-columns[data-resizing] { cursor: col-resize; user-select: none; }
 .emp-column { flex: 1 1 0; min-width: 0; }
 .emp-column > .emp-group { padding: 0; }
+/* An empty column shows its outline and a hint, so a newly inserted column layout is visible (read-only pages stay plain). */
+.ProseMirror[contenteditable="true"] .emp-column:has(> .emp-group > .emp-block:only-child > .emp-p:not(:has(:not(br)))) {
+  min-height: 34px; outline: 1px dashed var(--border-field-hover); outline-offset: 4px; border-radius: 6px;
+}
+.ProseMirror[contenteditable="true"] .emp-column > .emp-group > .emp-block:only-child > .emp-p:not(.is-empty):not(:has(:not(br)))::before {
+  content: "Empty column"; position: absolute; left: 2px; top: 3px; color: var(--text-disabled); pointer-events: none;
+}
+.ProseMirror[contenteditable="true"] .emp-column > .emp-group > .emp-block:only-child > .emp-p:not(:has(:not(br))) { position: relative; }
 
 /* Embeds (React node views) */
 .emp-embed { margin-block: 6px; border-radius: var(--radius-lg); }
