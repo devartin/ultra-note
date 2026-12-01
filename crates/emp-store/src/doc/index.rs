@@ -64,6 +64,63 @@ impl DocExtract {
     }
 }
 
+/// Opens a page mention inside a backlink snippet: `MENTION_OPEN` + page id + `MENTION_CLOSE`. A mention stores only
+/// the page id (its title is looked up when shown), so `page_backlinks` puts the current title in its place; without
+/// this, "See @Plan and @Notes" read "See and" (ED-29). Never part of the search text.
+pub const MENTION_OPEN: char = '\u{E000}';
+/// Closes a page mention inside a snippet (see [`MENTION_OPEN`]).
+pub const MENTION_CLOSE: char = '\u{E001}';
+
+fn strip_mentions(text: &str) -> String {
+    if !text.contains(MENTION_OPEN) {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut inside = false;
+    for c in text.chars() {
+        match c {
+            MENTION_OPEN => inside = true,
+            MENTION_CLOSE => inside = false,
+            _ if !inside => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Replaces the page mentions in a snippet with `title(id)`; fragments of a mention cut by the snippet window are
+/// dropped.
+pub fn resolve_snippet(snippet: &str, mut title: impl FnMut(&str) -> String) -> String {
+    if !snippet.contains(MENTION_OPEN) && !snippet.contains(MENTION_CLOSE) {
+        return snippet.to_owned();
+    }
+    let mut out = String::with_capacity(snippet.len());
+    let mut id: Option<String> = None;
+    // Text before a lone closing mark belongs to a mention the window cut in half.
+    let mut rest = snippet;
+    if let (Some(close), open) = (snippet.find(MENTION_CLOSE), snippet.find(MENTION_OPEN))
+        && open.is_none_or(|o| close < o)
+    {
+        rest = &snippet[close + MENTION_CLOSE.len_utf8()..];
+        out.push('…');
+    }
+    for c in rest.chars() {
+        match (c, id.as_mut()) {
+            (MENTION_OPEN, _) => id = Some(String::new()),
+            (MENTION_CLOSE, Some(_)) => {
+                if let Some(pid) = id.take() {
+                    out.push('@');
+                    out.push_str(&title(&pid));
+                }
+            }
+            (MENTION_CLOSE, None) => {}
+            (_, Some(buf)) => buf.push(c),
+            (_, None) => out.push(c),
+        }
+    }
+    out
+}
+
 fn snippet_around(text: &str, char_pos: usize, char_len: usize) -> String {
     let chars: Vec<char> = text.chars().collect();
     let start = char_pos.saturating_sub(SNIPPET_CONTEXT);
@@ -95,7 +152,14 @@ fn inline_with_links(
         match c.kind.as_str() {
             "mention" if c.attr_str("kind") == Some("page") || c.attr_str("pageId").is_some() => {
                 let before = text.chars().count();
-                super::walk::push_inline_text(c, text);
+                match (c.attr_str("label"), c.attr_str("pageId")) {
+                    (None, Some(id)) => {
+                        text.push(MENTION_OPEN);
+                        text.push_str(id);
+                        text.push(MENTION_CLOSE);
+                    }
+                    _ => super::walk::push_inline_text(c, text),
+                }
                 if let Some(id) = c.attr_str("pageId") {
                     links.push((id.to_owned(), before, text.chars().count() - before));
                 }
@@ -181,7 +245,7 @@ pub fn extract(doc: &TipTapDoc) -> DocExtract {
                         snippet: snippet_around(&t, pos, len),
                     });
                 }
-                text = t;
+                text = strip_mentions(&t);
             }
         }
         if content.kind == "heading" {
@@ -393,6 +457,25 @@ mod tests {
         assert!(x.links[0].snippet.contains("for details."));
         assert_eq!(x.assets.len(), 1);
         assert!(x.full_text().contains("Go to other page"));
+    }
+
+    #[test]
+    fn backlink_snippets_keep_mentioned_titles() {
+        let p = TipTapNode::new("paragraph").with_content(vec![
+            TipTapNode::text("See "),
+            mention("p-plan"),
+            TipTapNode::text(" and also "),
+            mention("p-notes"),
+        ]);
+        let doc = TipTapDoc::from_blocks(vec![container(p, None).unwrap()]);
+        let x = extract(&doc);
+        // Search text has no markers; the snippet names both pages.
+        assert_eq!(x.full_text(), "See  and also ");
+        let s = resolve_snippet(&x.links[0].snippet, |id| if id == "p-plan" { "Plan".into() } else { "Notes".into() });
+        assert_eq!(s, "See @Plan and also @Notes");
+        // A window that cut a mention in half drops the fragment.
+        let cut = format!("{}{} tail", "an-id", MENTION_CLOSE);
+        assert_eq!(resolve_snippet(&cut, |_| "X".into()), "… tail");
     }
 
     #[test]
