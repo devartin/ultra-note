@@ -957,6 +957,26 @@ impl Store {
         drop_caches();
     }
 
+    /// Lifeapps cache entries held for this store's unlocked session (metric values, metric data, views); 0 when
+    /// locked. Diagnostics for lock hygiene.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn lifeapps_cached_entries(&self) -> usize {
+        let Ok(s) = self.session() else { return 0 };
+        let w = Arc::downgrade(&s);
+        METRIC_CACHE
+            .lock()
+            .iter()
+            .filter(|e| Weak::ptr_eq(&e.session, &w))
+            .count()
+            + DATA_CACHE
+                .lock()
+                .iter()
+                .filter(|e| Weak::ptr_eq(&e.session, &w))
+                .count()
+            + crate::lifeapps::views::cached_for(&w)
+    }
+
     /// `lifeapp_list`: the catalog with installed counts (in `workspace_id`, or overall).
     pub fn lifeapp_list(&self, workspace_id: Option<&str>) -> Result<Vec<LifeAppSummary>> {
         let counts: BTreeMap<String, u32> = self.read(|c| {
@@ -1975,8 +1995,7 @@ impl Store {
         let now = self.now();
         let (sess, iid, items) = (Arc::clone(s), instance_id.to_owned(), items.to_vec());
         self.write(move |tx| {
-            let inst = load_instance(tx, &sess.codec, &iid)?
-                .ok_or(StoreError::NotFound("app"))?;
+            let inst = load_instance(tx, &sess.codec, &iid)?.ok_or(StoreError::NotFound("app"))?;
             let mut p = inst.payload.clone();
             for i in &items {
                 p.checklist.entry(i.clone()).or_insert(now);
@@ -2055,8 +2074,7 @@ impl Store {
         }
         let (sess, iid, rid) = (Arc::clone(&s), instance_id.to_owned(), rule_id.to_owned());
         self.write(move |tx| {
-            let inst = load_instance(tx, &sess.codec, &iid)?
-                .ok_or(StoreError::NotFound("app"))?;
+            let inst = load_instance(tx, &sess.codec, &iid)?.ok_or(StoreError::NotFound("app"))?;
             let mut p = inst.payload.clone();
             match until {
                 Some(t) => {

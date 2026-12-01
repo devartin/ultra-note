@@ -53,6 +53,29 @@ pub fn apply(conn: &Connection, wal: bool) -> Result<()> {
     Ok(())
 }
 
+/// Page cache of a reader connection (KiB, negative = size): reads are mostly served from the 256 MiB memory map,
+/// so the four readers keep a small cache each and the writer keeps the 32 MiB one (SPEC §10.1 sizes).
+pub const READER_CACHE: &str = "-8192";
+
+/// Settings of a read-only reader connection: the §10.1 pragmas with a smaller page cache ([`READER_CACHE`]).
+pub fn apply_reader(conn: &Connection) -> Result<()> {
+    apply(conn, false)?;
+    conn.pragma_update(None, "cache_size", READER_CACHE)?;
+    Ok(())
+}
+
+/// Refreshes the planner statistics (`sqlite_stat1`) where SQLite thinks they help. `first` is the call right after
+/// a connection opened (`0x10002`: also look at tables never analysed); later calls (idle, before close) use the
+/// default mask. `analysis_limit` bounds the work to a few milliseconds even on large vaults.
+pub fn optimize(conn: &Connection, first: bool) -> Result<()> {
+    conn.execute_batch(if first {
+        "PRAGMA analysis_limit=400; PRAGMA optimize=0x10002;"
+    } else {
+        "PRAGMA analysis_limit=400; PRAGMA optimize;"
+    })?;
+    Ok(())
+}
+
 /// Pragmas applied once, before the first table is created.
 pub fn apply_creation(conn: &Connection) -> Result<()> {
     conn.pragma_update(None, "page_size", 4096)?;
@@ -78,5 +101,36 @@ mod tests {
             .unwrap();
         assert_eq!(sd, 1);
         assert_eq!(c.limit(Limit::SQLITE_LIMIT_ATTACHED).unwrap(), 1);
+    }
+
+    #[test]
+    fn readers_keep_a_smaller_cache() {
+        let c = Connection::open_in_memory().unwrap();
+        apply_reader(&c).unwrap();
+        let size: i64 = c.query_row("PRAGMA cache_size", [], |r| r.get(0)).unwrap();
+        assert_eq!(size, -8192);
+    }
+
+    #[test]
+    fn optimize_runs_on_a_hardened_connection_and_writes_statistics() {
+        let c = Connection::open_in_memory().unwrap();
+        harden(&c).unwrap();
+        apply(&c, false).unwrap();
+        c.execute_batch(
+            "CREATE TABLE t (a INTEGER, b TEXT); CREATE INDEX t_a ON t(a);\
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500) \
+             INSERT INTO t SELECT i % 7, 'x' FROM n;",
+        )
+        .unwrap();
+        optimize(&c, true).unwrap();
+        optimize(&c, false).unwrap();
+        let stats: i64 = c
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name = 'sqlite_stat1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stats, 1);
     }
 }

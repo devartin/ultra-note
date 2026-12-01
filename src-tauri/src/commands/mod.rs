@@ -330,6 +330,8 @@ pub const ALL_COMMANDS: &[&str] = &[
     "reminder_snooze",
     "job_list",
     "job_cancel",
+    // ── Performance (3c)
+    "finance_glance",
 ];
 
 /// The request of commands that take `{}`.

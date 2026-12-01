@@ -1,9 +1,10 @@
 import { AlertCircle, AlertTriangle, Info, X } from "lucide-react";
-import { animate, AnimatePresence, m, useMotionValue, type PanInfo } from "motion/react";
+import { AnimatePresence, m, type PanInfo } from "motion/react";
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Button } from "./Button";
 import { IconButton } from "./IconButton";
-
+import { motionSeconds, REGISTER } from "./motion/register";
+import { ease } from "./motion/tokens";
 import { useReducedMotionPref } from "./motion/useReducedEffects";
 
 /* ───────────────────────── store ───────────────────────── */
@@ -263,7 +264,6 @@ function ToastCard({
 }) {
   const ref = useRef<HTMLLIElement>(null);
   const reduced = useReducedMotionPref();
-  const progress = useMotionValue(1);
   const remaining = useRef(t.duration);
   const startedAt = useRef(Date.now());
 
@@ -279,19 +279,16 @@ function ToastCard({
 
   useEffect(() => {
     remaining.current = t.duration;
-    progress.set(1);
-  }, [t.version, t.duration, progress]);
+  }, [t.version, t.duration]);
 
-  // Auto-dismiss timer with pause/resume.
+  // Auto-dismiss timer with pause/resume. The progress bar is a CSS animation that pauses with it.
   useEffect(() => {
     if (!Number.isFinite(t.duration)) return;
     if (paused) return;
     startedAt.current = Date.now();
     const id = window.setTimeout(() => dismiss(t.id), remaining.current);
-    const bar = animate(progress, 0, { duration: remaining.current / 1000, ease: "linear" });
     return () => {
       window.clearTimeout(id);
-      bar.stop();
       remaining.current = Math.max(0, remaining.current - (Date.now() - startedAt.current));
     };
   }, [paused, t.id, t.duration, t.version]);
@@ -320,9 +317,9 @@ function ToastCard({
       aria-atomic="true"
       tabIndex={0}
       style={{ zIndex: 10 - n, height: hiddenBehind ? frontHeight : undefined }}
-      initial={reduced ? { opacity: 0 } : { opacity: 0, y: 8 }}
-      animate={{ opacity, y, scale, transition: { duration: 0.15, ease: [0.2, 0, 0, 1] } }}
-      exit={reduced ? { opacity: 0, transition: { duration: 0.1 } } : { opacity: 0, transition: { duration: 0.1, ease: [0.4, 0, 1, 1] } }}
+      initial={{ opacity: 0, y: 8 }}
+      animate={{ opacity, y, scale, transition: { duration: motionSeconds("toast"), ease: [...ease.out] } }}
+      exit={{ opacity: 0, transition: { duration: REGISTER.toast.out / 1000, ease: [...ease.in] } }}
       drag={reduced ? false : "x"}
       dragConstraints={{ left: 0, right: 0 }}
       dragElastic={{ left: 0.05, right: 0.9 }}
@@ -356,7 +353,7 @@ function ToastCard({
       </div>
       {Number.isFinite(t.duration) && !hiddenBehind ? (
         <span className="emp-toast-track" aria-hidden>
-          <m.span className="emp-toast-progress" style={{ scaleX: progress }} />
+          <span key={t.version} className="emp-toast-progress" style={{ animationDuration: `${t.duration}ms`, animationPlayState: paused ? "paused" : "running" }} />
         </span>
       ) : null}
     </m.li>

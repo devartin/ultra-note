@@ -491,20 +491,17 @@
 }
 .emp-tab-panel-motion { will-change: auto; }
 
-/* ════════ Floating surfaces: menu / popover / tooltip. Opaque paper, E2. Mouse-opened menus grow from their
-   origin (.97 → 1, 120ms); keyboard-opened ones appear at once (MotionProvider sets data-input). ════════ */
+/* ════════ Floating surfaces: menu / popover / tooltip. Opaque paper, E2. Menus, popovers and tooltips grow from their
+   origin (.98 → 1 + fade, 120ms; brief §4), opened with the pointer or the keyboard. Submenus open at once. ════════ */
 .emp-pop {
   transform-origin: var(
     --radix-dropdown-menu-content-transform-origin,
     var(--radix-popover-content-transform-origin, var(--radix-context-menu-content-transform-origin, var(--radix-tooltip-content-transform-origin, center)))
   );
 }
-.emp-pop[data-state="open"] { animation: emp-pop-in 120ms var(--ease-out) both; }
+.emp-pop[data-state="open"] { animation: emp-pop-in var(--dur-menu) var(--ease-out) both; }
 .emp-pop[data-state="closed"] { animation: emp-fade-out 80ms var(--ease-in) forwards; }
 .emp-pop[data-sub][data-state="open"] { animation: none; }
-:root[data-input="keyboard"] .emp-pop[data-state="open"],
-:root[data-motion="reduced"] .emp-pop[data-state="open"] { animation: none; }
-:root[data-motion="reduced"] .emp-pop[data-state="closed"] { animation: none; }
 
 .emp-menu {
   position: relative;
@@ -608,8 +605,9 @@
   align-items: center;
   gap: 8px;
   user-select: none;
+  transform-origin: var(--radix-tooltip-content-transform-origin, center);
 }
-.emp-tip[data-state="delayed-open"] { animation: emp-fade-in 80ms var(--ease-out) both; }
+.emp-tip[data-state="delayed-open"] { animation: emp-pop-in var(--dur-menu) var(--ease-out) both; }
 .emp-tip[data-state="closed"] { animation: emp-fade-out 60ms var(--ease-in) forwards; }
 /* Kbd chips inside the ink tooltip */
 .emp-tip .emp-kbd {
@@ -764,12 +762,23 @@
   background: var(--border);
   overflow: hidden;
 }
+/* The time left before the toast leaves: a compositor animation (no JS per frame) that pauses with the toast. Its
+   length is the toast's own duration (inline animation-duration); it is a countdown, not motion, so reduced motion
+   hides it rather than shortening it. */
 .emp-toast-progress {
   position: absolute;
   inset: 0;
   background: color-mix(in oklab, var(--text-primary) 30%, transparent);
   transform-origin: left;
+  animation-name: emp-toast-drain;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
 }
+@keyframes emp-toast-drain {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+:root[data-motion="reduced"] .emp-toast-track { display: none; }
 
 /* ════════ Badge / tag / chip / avatar — printed, not raised ════════ */
 .emp-badge {

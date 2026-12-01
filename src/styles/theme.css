@@ -386,18 +386,6 @@
   }
 }
 
-/* Accent / theme colour crossfade (§3.2): one root View Transition (themeTransition.ts crossfadeColors), composited —
-   no per-element transition overrides, so in-flight transform transitions keep running. */
-:root.emp-vt-crossfade::view-transition-group(*) {
-  animation-duration: var(--emp-switch-ms, 240ms);
-  animation-timing-function: var(--ease-out);
-}
-:root.emp-vt-crossfade::view-transition-old(root),
-:root.emp-vt-crossfade::view-transition-new(root) {
-  animation-duration: var(--emp-switch-ms, 240ms);
-  animation-timing-function: var(--ease-out);
-}
-
 /* ─── Privacy: Hide numbers (§5.10). Real value is also removed from the a11y tree by <Sensitive>. ─── */
 :root[data-privacy="on"] [data-sensitive] {
   position: relative;
@@ -463,7 +451,7 @@
 @keyframes emp-pop-in {
   from {
     opacity: 0;
-    transform: scale(0.97);
+    transform: scale(0.98);
   }
 }
 @keyframes emp-pop-out {
@@ -549,9 +537,14 @@
   z-index: 2;
 }
 
-/* Reduced motion: no transforms anywhere in our keyframes (§4.3) */
-:root[data-motion="reduced"] *,
+/* Reduced motion (1.0 brief §4): everything is instant (or, in a few signature places, an opacity fade of at most
+   80ms set from TS). One clamp covers every stylesheet, including feature CSS and inline transitions; delays stay, so
+   a late reveal still appears late, at once. Loading spinners keep turning: they report work, they don't decorate.
+   motion's JS animations are made instant by MotionProvider (MotionGlobalConfig.instantAnimations). */
+:root[data-motion="reduced"] *:not(.emp-spinner, .emp-spin, .st-job-spin, .animate-spin),
 :root[data-motion="reduced"] *::before,
 :root[data-motion="reduced"] *::after {
+  animation-duration: 0s !important;
+  transition-duration: 0s !important;
   scroll-behavior: auto !important;
 }

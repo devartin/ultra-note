@@ -212,18 +212,26 @@ export default function Habits({ instance, tab: tabProp }: { instance: LifeAppIn
   const habits = view?.habits ?? [];
   const due = habits.filter((h) => h.due);
 
-  /** Habits with a check-in being written: further clicks wait for it (a second click must not undo a row that does not exist yet). */
+  /**
+   * Habits with a check-in being written: further clicks wait for it. A new check-in's row id is remembered as soon
+   * as it is known, because a click can land before the screen has re-rendered with it (a second click must never
+   * try to undo a row it has no id for).
+   */
   const saving = useRef(new Set<Id>());
+  const created = useRef(new Map<Id, Id>());
   const toggle = async (h: HabitView, value?: number) => {
     if (!logDb || saving.current.has(h.id)) return;
+    const known = h.today && !h.today.rowId ? created.current.get(h.id) : undefined;
+    const existing = known && h.today ? { ...h.today, rowId: known } : h.today;
+    if (existing && !existing.rowId) return;
     saving.current.add(h.id);
-    const existing = h.today;
     const statusProp = logDb.p("log.status");
     markUserEdit();
     try {
       // A done check-in toggles off; a skipped / missed / frozen one is upgraded to done.
       if (existing && isDone(h) && value === undefined) {
         setView((v) => patchHabit(v, h.id, (x) => ({ ...x, today: null })));
+        created.current.delete(h.id);
         await api.db.rowsDelete({ ids: [existing.rowId] });
         return;
       }
@@ -246,6 +254,7 @@ export default function Habits({ instance, tab: tabProp }: { instance: LifeAppIn
       } else {
         setView((x) => patchHabit(x, h.id, (y) => ({ ...y, today: entry("") })));
         const row = await api.db.rowCreate({ databaseId: logDb.id, values });
+        created.current.set(h.id, row.id);
         setView((x) => patchHabit(x, h.id, (y) => (y.today && !y.today.rowId ? { ...y, today: { ...y.today, rowId: row.id } } : y)));
       }
     } catch (e) {

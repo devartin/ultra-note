@@ -161,19 +161,19 @@
 /* ════════ Motion curves: no overshoot outside the three C3 moments (register.ts). Names kept for features. ════════ */
 :root {
   --spring-release: var(--ease-out);
-  --dur-release: 120ms;
+  --dur-release: 100ms;
   --spring-thumb: var(--ease-out);
   --dur-thumb: 140ms;
   --spring-pop: var(--ease-out);
   --dur-pop: 160ms;
   --spring-glide: var(--ease-out);
-  --dur-glide: 160ms;
+  --dur-glide: 140ms;
   --spring-settle: var(--ease-out);
   --dur-settle: 200ms;
   --spring-morph: var(--ease-out);
   --dur-morph: 220ms;
   --spring-roll: var(--ease-out);
-  --dur-roll: 300ms;
+  --dur-roll: 200ms;
   --spring-magnet: var(--ease-out);
   --dur-magnet: 0ms;
 }

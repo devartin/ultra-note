@@ -555,7 +555,11 @@ fn weekly_targets_mark_misses_only_in_weeks_that_fell_short() {
         }])
         .unwrap();
     // Two check-ins in the first week (target met), one in the second (short).
-    for d in [w1, w1 + chrono::Duration::days(2), w2 + chrono::Duration::days(1)] {
+    for d in [
+        w1,
+        w1 + chrono::Duration::days(2),
+        w2 + chrono::Duration::days(1),
+    ] {
         check_in(&e, &k, &habit, &ymd(d), "done");
     }
     let days = (t - w1).num_days() + 1;
@@ -618,7 +622,11 @@ fn a_user_edit_during_a_streak_write_still_starts_a_pass() {
         .store
         .lifeapp_set_computed(
             &habits_db,
-            vec![(habit.clone(), k["habits.prop:current_streak"].clone(), stale)],
+            vec![(
+                habit.clone(),
+                k["habits.prop:current_streak"].clone(),
+                stale,
+            )],
             Some(read_at),
         )
         .unwrap();
@@ -633,4 +641,23 @@ fn a_user_edit_during_a_streak_write_still_starts_a_pass() {
         row.values.get(&k["habits.prop:current_streak"]),
         Some(CellValue::Computed { v }) if v.value != json!(42)
     ));
+}
+
+#[test]
+fn lifeapps_caches_are_dropped_on_demand_for_lock() {
+    let e = env(false);
+    let tasks = install(&e, "life-os", json!({}));
+    let habits = install(&e, "habits", json!({}));
+    let t = today();
+    e.store.lifeos_today(&tasks, t).unwrap();
+    e.store.lifeos_lists(&tasks).unwrap();
+    e.store.habits_view(&habits, t, 30).unwrap();
+    e.store.lifeapp_metrics(&habits, &[]).unwrap();
+    assert!(e.store.lifeapps_cached_entries() >= 4);
+    // What the app calls on lock: nothing decoded stays reachable from the process-wide caches.
+    e.store.lifeapps_drop_cache();
+    assert_eq!(e.store.lifeapps_cached_entries(), 0);
+    // They refill on the next call.
+    e.store.lifeos_today(&tasks, t).unwrap();
+    assert!(e.store.lifeapps_cached_entries() >= 2);
 }

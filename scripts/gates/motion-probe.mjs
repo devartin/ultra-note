@@ -1,0 +1,115 @@
+// Frame-sampled motion timings on a live WebDriver session (desktop or WebKit browser build): brief §4 durations,
+// measured the way a person sees them. Arm a sampler, perform the input (native click, key chord), then collect:
+//
+//   import { armSampler, collectSamples, summarize } from '../../gates/motion-probe.mjs';
+//   await armSampler(s, { selector: '.emp-route', read: 'opacity', ms: 600 });
+//   await s.click(await s.find('[data-id="…"]'));            // the next pointerdown / keydown starts the clock
+//   const sum = summarize(await collectSamples(s));
+//   // sum: { present, first, start, end, duration, from, to, values }  (ms after the input)
+//
+// `read` is 'opacity', 'transform', 'translateX', 'scale' or a CSS property name. Samples are taken every animation
+// frame (≈16 ms) from the input until `ms` after it, querying `selector` each frame (elements may mount late).
+// `pick: 'last'` samples the last match (e.g. the route that just mounted) instead of the first.
+
+const ARM = `
+const [sel, read, ms, pick, startNow] = arguments;
+const S = (window.__empMotion = { t0: null, frames: [], done: false });
+const value = (el) => {
+  const cs = getComputedStyle(el);
+  if (read === 'opacity') {
+    // Effective opacity: multiply up the tree, so a fading ancestor counts.
+    let o = 1;
+    for (let e = el; e && e.nodeType === 1; e = e.parentElement) o *= parseFloat(getComputedStyle(e).opacity);
+    return Math.round(o * 1000) / 1000;
+  }
+  if (read === 'transform' ) return cs.transform;
+  if (read === 'translateX' || read === 'scale' || read === 'scaleX' || read === 'translateY') {
+    const t = cs.transform;
+    if (!t || t === 'none') return read.startsWith('scale') ? 1 : 0;
+    const m = t.match(/matrix\\(([^)]+)\\)/);
+    if (!m) return t;
+    const [a, b, , d, e, f] = m[1].split(',').map(Number);
+    if (read === 'translateX') return Math.round(e * 10) / 10;
+    if (read === 'translateY') return Math.round(f * 10) / 10;
+    if (read === 'scaleX') return Math.round(a * 1000) / 1000;
+    return Math.round(Math.hypot(a, b) * 1000) / 1000;
+  }
+  return cs.getPropertyValue(read);
+};
+const tick = () => {
+  if (S.t0 === null) return requestAnimationFrame(tick);
+  const now = performance.now();
+  const all = document.querySelectorAll(sel);
+  const el = pick === 'last' ? all[all.length - 1] : all[0];
+  S.frames.push([Math.round(now - S.t0), el ? 1 : 0, el ? value(el) : null]);
+  if (now - S.t0 < ms) requestAnimationFrame(tick);
+  else S.done = true;
+};
+const start = (e) => {
+  if (S.t0 !== null) return;
+  S.t0 = e && e.timeStamp ? e.timeStamp : performance.now();
+  removeEventListener('pointerdown', start, true);
+  removeEventListener('keydown', start, true);
+};
+if (startNow) start();
+else {
+  addEventListener('pointerdown', start, true);
+  addEventListener('keydown', start, true);
+}
+requestAnimationFrame(tick);
+return true;
+`;
+
+export function armSampler(s, { selector, read = 'opacity', ms = 700, pick = 'first', startNow = false }) {
+  return s.exec(ARM, [selector, read, ms, pick, startNow]);
+}
+
+/** Wait for the sampler to finish and return its frames: [msAfterInput, present (0/1), value]. */
+export async function collectSamples(s, maxWait = 5000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < maxWait) {
+    const r = await s.exec('const S=window.__empMotion;return S&&S.done?S.frames:null');
+    if (r) return r;
+    await new Promise((res) => setTimeout(res, 50));
+  }
+  return s.exec('return (window.__empMotion&&window.__empMotion.frames)||[]');
+}
+
+const same = (a, b) => (typeof a === 'number' && typeof b === 'number' ? Math.abs(a - b) < 0.002 : a === b);
+
+/**
+ * Reduce frames to the visible animation:
+ *   first     first frame the element is present
+ *   start     last frame still at the initial value before it started changing (≈ when the motion began)
+ *   end       first frame at the final value after the last change
+ *   duration  end − start (frame resolution ≈ 16 ms)
+ *   from/to   initial and final values; values: the distinct values in order (compact)
+ * When nothing changes after the element appears, duration is 0 (instant).
+ */
+export function summarize(frames, { fromPresent = true } = {}) {
+  const f = fromPresent ? frames.filter((x) => x[1]) : frames;
+  if (!f.length) return { present: false, first: null, start: null, end: null, duration: null, from: null, to: null, values: [] };
+  const to = f[f.length - 1][2];
+  const from = f[0][2];
+  let lastChange = -1;
+  for (let i = 1; i < f.length; i++) if (!same(f[i][2], f[i - 1][2])) lastChange = i;
+  let firstChange = -1;
+  for (let i = 1; i < f.length; i++)
+    if (!same(f[i][2], f[i - 1][2])) {
+      firstChange = i;
+      break;
+    }
+  const values = [];
+  for (const x of f) if (!values.length || !same(values[values.length - 1][1], x[2])) values.push([x[0], x[2]]);
+  if (lastChange < 0) return { present: true, first: f[0][0], start: f[0][0], end: f[0][0], duration: 0, from, to, values };
+  const start = f[firstChange - 1][0];
+  const end = f[lastChange][0];
+  return { present: true, first: f[0][0], start, end, duration: end - start, from, to, values };
+}
+
+/** Compact string of a summary for logs. */
+export function fmt(sum) {
+  if (!sum.present) return 'not present';
+  const vals = sum.values.map(([t, v]) => `${t}:${typeof v === 'number' ? v : String(v).replace(/matrix\(([^)]+)\)/, (_, m) => m.split(',').map((x) => Math.round(Number(x) * 1000) / 1000).join(','))}`);
+  return `first ${sum.first} ms, motion ${sum.start}→${sum.end} ms (${sum.duration} ms), ${vals.length > 9 ? vals.slice(0, 4).join(' ') + ' … ' + vals.slice(-3).join(' ') : vals.join(' ')}`;
+}

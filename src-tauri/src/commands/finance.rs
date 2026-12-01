@@ -780,55 +780,74 @@ fn base_currency(store: &Store) -> String {
         .unwrap_or_else(|| "USD".into())
 }
 
+/// The layout, base currency and revision fingerprint of an instance's ledger (schemas only, no rows).
+fn ledger_key(store: &Store, instance_id: &str) -> ApiResult<(InstanceLayout, String, LedgerKey)> {
+    let lay = instance_layout(store, instance_id)?;
+    let currency = base_currency(store);
+    let key: LedgerKey = (
+        lay.dbs
+            .iter()
+            .map(|(k, s, _)| {
+                (
+                    k.clone(),
+                    s.database.id.clone(),
+                    s.database.data_rev,
+                    s.database.schema_rev,
+                )
+            })
+            .collect(),
+        currency.clone(),
+    );
+    Ok((lay, currency, key))
+}
+
+/// [`Ledger::rev`] of a fingerprint: FNV-1a over its fields, stable across runs and builds (the Home glance snapshot
+/// stores it in the vault).
+fn ledger_rev(key: &LedgerKey) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |b: &[u8]| {
+        for x in b.iter().chain(std::iter::once(&0xff)) {
+            h ^= u64::from(*x);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for (k, id, data, schema) in &key.0 {
+        eat(k.as_bytes());
+        eat(id.as_bytes());
+        eat(&data.to_le_bytes());
+        eat(&schema.to_le_bytes());
+    }
+    eat(key.1.as_bytes());
+    format!("{h:016x}")
+}
+
+/// The cached ledger of `instance_id` when it was built at `key`.
+fn cached_ledger(instance_id: &str, key: &LedgerKey) -> Option<Arc<Ledger>> {
+    LEDGERS
+        .lock()
+        .get(instance_id)
+        .filter(|(k, _)| k == key)
+        .map(|(_, l)| Arc::clone(l))
+}
+
 impl Ledger {
     /// The ledger of `instance_id`, from the session cache while none of the instance's databases changed (one
     /// schema read per database to check), else freshly loaded.
     pub fn load(store: &Store, instance_id: &str) -> ApiResult<Arc<Self>> {
-        let fingerprint = || -> ApiResult<(InstanceLayout, String, LedgerKey)> {
-            let lay = instance_layout(store, instance_id)?;
-            let currency = base_currency(store);
-            let key: LedgerKey = (
-                lay.dbs
-                    .iter()
-                    .map(|(k, s, _)| {
-                        (
-                            k.clone(),
-                            s.database.id.clone(),
-                            s.database.data_rev,
-                            s.database.schema_rev,
-                        )
-                    })
-                    .collect(),
-                currency.clone(),
-            );
-            Ok((lay, currency, key))
-        };
-        let cached = |key: &LedgerKey| {
-            LEDGERS
-                .lock()
-                .get(instance_id)
-                .filter(|(k, _)| k == key)
-                .map(|(_, l)| Arc::clone(l))
-        };
-        let (_, _, key) = fingerprint()?;
-        if let Some(l) = cached(&key) {
+        let (_, _, key) = ledger_key(store, instance_id)?;
+        if let Some(l) = cached_ledger(instance_id, &key) {
             return Ok(l);
         }
         // Single flight: whoever holds the gate builds; the others wait, then find the fresh ledger in the cache.
         let gate = build_gate(&LEDGER_GATES, instance_id);
         let _building = gate.lock();
-        let (lay, currency, key) = fingerprint()?;
-        if let Some(l) = cached(&key) {
+        let (lay, currency, key) = ledger_key(store, instance_id)?;
+        if let Some(l) = cached_ledger(instance_id, &key) {
             return Ok(l);
         }
         let dbs = load_rows(store, lay.dbs)?;
         let mut l = Self::build(dbs, currency)?;
-        l.rev = {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            key.hash(&mut h);
-            format!("{:016x}", h.finish())
-        };
+        l.rev = ledger_rev(&key);
         let l = Arc::new(l);
         let mut cache = LEDGERS.lock();
         if cache.len() >= MAX_CACHED_LEDGERS && !cache.contains_key(instance_id) {
@@ -1979,6 +1998,259 @@ pub async fn finance_overview(app: AppHandle, req: MonthReq) -> ApiResult<Overvi
         let from = local_today(&store) - chrono::Duration::days(31);
         let marks = marks_now(&store, Some(&state), &req.instance_id, Some(from))?;
         overview(&store, &req.instance_id, m, marks.as_ref())
+    })
+    .await
+}
+
+// ───────────────────────────────────────────────────────────────────────────── Home glance (3c perf M2)
+
+/// kv namespace of the Home glance snapshots (key: instance id).
+pub const GLANCE_NS: &str = "fin.glance";
+/// Bills due within this many days are the glance's alert.
+const GLANCE_BILL_DAYS: i64 = 3;
+/// Bills kept in the snapshot (the next due dates within this many days).
+const GLANCE_BILLS_AHEAD: i64 = 35;
+
+/// `finance_glance` request. `fresh` builds (or reuses) the ledger instead of answering from the stored snapshot.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GlanceReq {
+    instance_id: String,
+    #[serde(default)]
+    fresh: bool,
+}
+
+/// The glance's one alert.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlanceAlert {
+    /// `over` (a spending category over budget this month) or `bill` (due within 3 days).
+    kind: &'static str,
+    /// Category or bill name.
+    name: String,
+    /// How much over budget, or the bill's amount (a positive decimal).
+    amount: String,
+    /// The bill's due date.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    due: Option<String>,
+}
+
+/// An upcoming bill in the snapshot.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct GlanceBill {
+    name: String,
+    due: String,
+    amount: String,
+}
+
+/// What Home's Money line is made of, stored per instance after each computation so Home's first render reads it
+/// without building the ledger (20k transactions: ~300 ms cold).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GlanceSnapshot {
+    /// [`Ledger::rev`] the figures came from.
+    rev: String,
+    /// The day (Settings time zone) they were computed on.
+    day: String,
+    /// Its month (`YYYY-MM`): the budget figures belong to it.
+    month: String,
+    currency: String,
+    /// Assigned minus spent in spending envelopes this month; `None` without a budget.
+    left: Option<String>,
+    /// The spending category most over budget this month: name and how much over.
+    over: Option<(String, String)>,
+    /// Bills (not income) with their next due date within [`GLANCE_BILLS_AHEAD`] days.
+    bills: Vec<GlanceBill>,
+    to_review: usize,
+    /// `review` (rows not marked Reviewed) or `categorise` (rows without a category, when there is no Reviewed
+    /// column).
+    review_kind: String,
+    /// When the newest imported row was created (unix ms).
+    last_import_at: Option<i64>,
+}
+
+/// `finance_glance` result: Money's one line on Home.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlanceDto {
+    currency: String,
+    /// `YYYY-MM` the budget figures belong to.
+    month: String,
+    /// Assigned minus spent in spending envelopes this month (negative: over); `None` without a budget.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left: Option<String>,
+    to_review: usize,
+    review_kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_import_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    alert: Option<GlanceAlert>,
+    /// Answered from a snapshot older than the data (or another day): ask again with `fresh`.
+    stale: bool,
+}
+
+/// The glance figures of a loaded ledger on `today` (the same definitions as Home's old client-side glance and the
+/// Overview: spending envelopes exclude income and savings groups).
+fn glance_snapshot(
+    store: &Store,
+    instance_id: &str,
+    l: &Ledger,
+    today: NaiveDate,
+) -> ApiResult<GlanceSnapshot> {
+    let m = YearMonth::of(today);
+    let bm = budget_month(store, instance_id, l, m)?;
+    let cats: HashMap<&str, &Category> = l.categories.iter().map(|c| (c.id.as_str(), c)).collect();
+    let (mut assigned, mut spent) = (Decimal::ZERO, Decimal::ZERO);
+    let mut over: Option<(&str, Decimal)> = None;
+    for c in &bm.categories {
+        let Some(cat) = cats.get(c.category_id.as_str()) else {
+            continue;
+        };
+        if cat.is_income || cat.is_saving {
+            continue;
+        }
+        assigned += c.assigned;
+        spent -= c.activity;
+        if c.available < Decimal::ZERO && over.is_none_or(|(_, a)| c.available < a) {
+            over = Some((cat.name.as_str(), c.available));
+        }
+    }
+    let mut bills = Vec::new();
+    if let Some(d) = l.dbs.get("recurring") {
+        let am = d.col_id("rec.amount", &["Amount"]);
+        let kind = d.col("rec.kind", &["Kind", "Type"]);
+        for r in d.rows.iter() {
+            if option_key(r, kind, REC_KINDS).as_deref() == Some("income") {
+                continue;
+            }
+            let Some(due) = recurring_next(d, r) else {
+                continue;
+            };
+            if due < today || due > today + chrono::Duration::days(GLANCE_BILLS_AHEAD) {
+                continue;
+            }
+            let a = amount(am.as_ref().and_then(|c| r.values.get(c))).unwrap_or_default();
+            bills.push(GlanceBill {
+                name: d.title(r),
+                due: due.to_string(),
+                amount: s(a.abs()),
+            });
+        }
+        bills.sort_by(|a, b| a.due.cmp(&b.due).then_with(|| a.name.cmp(&b.name)));
+    }
+    let (mut to_review, mut review_kind, mut last_import_at) = (0, "categorise", None);
+    if let Some(d) = l.dbs.get("transactions") {
+        if let Some(rc) = d.col_id("txn.reviewed", &["Reviewed"]) {
+            review_kind = "review";
+            to_review = d.rows.iter().filter(|r| !check(r.values.get(&rc))).count();
+        } else {
+            to_review = l
+                .txns
+                .iter()
+                .filter(|t| t.category_id.is_none() && !t.is_transfer() && t.counts())
+                .count();
+        }
+        let source = d.col("txn.source", &["Source"]);
+        last_import_at = d
+            .rows
+            .iter()
+            .filter(|r| option_key(r, source, TXN_SOURCES).as_deref() == Some("import"))
+            .map(|r| r.created_at)
+            .max();
+    }
+    Ok(GlanceSnapshot {
+        rev: l.rev.clone(),
+        day: today.to_string(),
+        month: m.to_string(),
+        currency: l.currency.clone(),
+        left: (assigned > Decimal::ZERO).then(|| s(assigned - spent)),
+        over: over.map(|(n, a)| (n.to_owned(), s(-a))),
+        bills,
+        to_review,
+        review_kind: review_kind.to_owned(),
+        last_import_at,
+    })
+}
+
+/// The glance a snapshot gives on `today`: the budget figures only for their own month, the bill alert from the
+/// stored due dates. `stale` when `rev` (the current ledger fingerprint) or the day moved on.
+fn glance_of(snap: &GlanceSnapshot, today: NaiveDate, rev: &str) -> GlanceDto {
+    let month = YearMonth::of(today).to_string();
+    let same_month = snap.month == month;
+    let day = today.to_string();
+    let until = (today + chrono::Duration::days(GLANCE_BILL_DAYS)).to_string();
+    let over = snap.over.as_ref().filter(|_| same_month).map(|(n, a)| GlanceAlert {
+        kind: "over",
+        name: n.clone(),
+        amount: a.clone(),
+        due: None,
+    });
+    let alert = over.or_else(|| {
+        snap.bills
+            .iter()
+            .find(|b| b.due >= day && b.due <= until)
+            .map(|b| GlanceAlert {
+                kind: "bill",
+                name: b.name.clone(),
+                amount: b.amount.clone(),
+                due: Some(b.due.clone()),
+            })
+    });
+    GlanceDto {
+        currency: snap.currency.clone(),
+        month,
+        left: snap.left.clone().filter(|_| same_month),
+        to_review: snap.to_review,
+        review_kind: snap.review_kind.clone(),
+        last_import_at: snap.last_import_at,
+        alert,
+        stale: snap.rev != rev || snap.day != day,
+    }
+}
+
+/// Money's one line on Home ([`finance_glance`]). From the cached ledger when there is one; otherwise, unless
+/// `fresh`, from the stored snapshot (no rows are read: Home's first render never builds a cold ledger); otherwise
+/// the ledger is built. Every computation refreshes the snapshot.
+pub fn glance(store: &Store, instance_id: &str, fresh: bool) -> ApiResult<GlanceDto> {
+    let today = local_today(store);
+    let (_, _, key) = ledger_key(store, instance_id)?;
+    let rev = ledger_rev(&key);
+    let stored: Option<GlanceSnapshot> = store
+        .kv_get_any(GLANCE_NS, instance_id)
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_value(v).ok());
+    let cached = cached_ledger(instance_id, &key);
+    if cached.is_none()
+        && !fresh
+        && let Some(snap) = &stored
+    {
+        return Ok(glance_of(snap, today, &rev));
+    }
+    let l = match cached {
+        Some(l) => l,
+        None => Ledger::load(store, instance_id)?,
+    };
+    let snap = glance_snapshot(store, instance_id, &l, today)?;
+    if stored.as_ref() != Some(&snap)
+        && let Ok(v) = serde_json::to_value(&snap)
+        && let Err(e) = store.kv_set_any(GLANCE_NS, instance_id, v, None)
+    {
+        tracing::debug!(code = e.code(), "glance snapshot not stored");
+    }
+    Ok(glance_of(&snap, today, &snap.rev))
+}
+
+/// `finance_glance({ instanceId, fresh? }) → { currency, month, left?, toReview, reviewKind, lastImportAt?, alert?,
+/// stale }`: Money's one line on Home, without building a cold ledger on Home's first render (see [`glance`]). Home
+/// asks again with `fresh: true` after its first paint when the answer was `stale`, which also warms the ledger
+/// for the Money screens.
+#[tauri::command]
+pub async fn finance_glance(app: AppHandle, req: GlanceReq) -> ApiResult<GlanceDto> {
+    validate::id("instanceId", &req.instance_id)?;
+    blocking(move || {
+        let store = app.state::<AppState>().session()?;
+        glance(&store, &req.instance_id, req.fresh)
     })
     .await
 }
@@ -7210,9 +7482,21 @@ mod tests {
             loaded.iter().all(|x| Arc::ptr_eq(x, &loaded[0])),
             "one build, shared"
         );
+        // Where a rebuild's time goes: materialising every row (decoded rows cached) and building the ledger.
+        let tdb = l.db("transactions").unwrap().id().to_owned();
+        let t = Instant::now();
+        let all = super::super::db::all_rows(&store, &tdb, None).unwrap();
+        let rows_dto = t.elapsed();
+        let lay = instance_layout(&store, &inst).unwrap();
+        let dbs = load_rows(&store, lay.dbs).unwrap();
+        let t = Instant::now();
+        let _ = Ledger::build(dbs, "USD".into()).unwrap();
+        let build = t.elapsed();
         println!(
             "20k txns: ledger cold {cold:?}, cached {warm:?}, ledger view {view:?}, overview (cached ledger) {ov:?}, search {q:?}, \
-             after a budget assignment {after_assign:?}, 8 concurrent loads after categorising one row {eight:?}"
+             after a budget assignment {after_assign:?}, 8 concurrent loads after categorising one row {eight:?}; \
+             all_rows of {} rows (decoded rows cached) {rows_dto:?}, Ledger::build {build:?}",
+            all.len()
         );
     }
 

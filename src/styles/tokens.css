@@ -165,19 +165,34 @@
   --z-drag: 95;
   --z-lock: 100;
 
-  /* ─── Motion register mirrors (src/ui/motion/register.ts): C0 instant · C1 feedback · C2 continuity · C3 moment ─── */
+  /* ─── Motion register mirrors (src/ui/motion/register.ts; brief §4): C0 instant · C1 micro · C2 small · C3 signature ─── */
   --dur-micro: 60ms;
   --dur-fast: 100ms;
   --dur-base: 140ms;
   --dur-moderate: 200ms;
   --dur-slow: 240ms;
   --dur-press: 60ms;
-  --dur-hover: 0ms;
+  --dur-hover: 100ms; /* hover fade-in; :hover rules only, never selection or keyboard highlight */
   --dur-hover-out: 120ms;
   --dur-deliberate: 220ms;
-  --dur-chart: 300ms;
-  --dur-draw: 300ms;
+  --dur-chart: 220ms;
+  --dur-draw: 220ms;
   --dur-cinematic: 600ms;
+  /* Brief §4 numbers, one token each */
+  --press-scale: 0.98; /* keys and cards */
+  --dur-menu: 120ms; /* menus, popovers, tooltips: .98 → 1 + fade */
+  --dur-tab: 140ms; /* tab underline slide */
+  --dur-caret: 120ms; /* disclosure caret rotation */
+  --dur-expand: 160ms; /* expand / collapse: grid rows + opacity */
+  --dur-tick: 160ms; /* checkbox tick draw */
+  --dur-strike: 160ms; /* task strike-through */
+  --dur-row: 160ms; /* list row insert / remove: fade + 4px */
+  --dur-route: 120ms; /* route change: content crossfade */
+  --dur-skeleton: 120ms; /* skeleton → content */
+  --dur-dialog: 180ms; /* dialogs and the pointer-opened palette */
+  --dur-toast: 200ms; /* toast slide-up */
+  --dur-sidebar: 200ms; /* sidebar hide / show */
+  --dur-reduced: 80ms; /* the longest fade under reduced motion */
   --ease-press: cubic-bezier(0.3, 0, 0.6, 1);
   --ease-sheen: cubic-bezier(0.2, 0, 0, 1);
   --ease-out: cubic-bezier(0.2, 0, 0, 1);

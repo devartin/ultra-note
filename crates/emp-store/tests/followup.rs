@@ -154,7 +154,32 @@ fn db_changed_events_name_rows_and_dependents() {
             Some(CellValue::number(4.0)),
         )])
         .unwrap();
-    let changes = e.events.db_changes();
+    let ev = e.events.take();
+    // The related database's event is marked `dependent` (its own rows did not change); the edited one is not.
+    let dependent: Vec<(String, bool)> = ev
+        .iter()
+        .filter_map(|x| match x {
+            StoreEvent::DbChanged {
+                database_id,
+                dependent,
+                ..
+            } => Some((database_id.clone(), *dependent)),
+            _ => None,
+        })
+        .collect();
+    assert!(dependent.contains(&(tdb.clone(), false)));
+    assert!(dependent.contains(&(pdb.clone(), true)));
+    let changes: Vec<(String, Option<Vec<String>>)> = ev
+        .into_iter()
+        .filter_map(|x| match x {
+            StoreEvent::DbChanged {
+                database_id,
+                row_ids,
+                ..
+            } => Some((database_id, row_ids)),
+            _ => None,
+        })
+        .collect();
     assert!(changes.contains(&(tdb.clone(), Some(vec![task.id.clone()]))));
     assert!(changes.contains(&(pdb.clone(), None)));
     assert_eq!(changes.len(), 2);
@@ -164,7 +189,7 @@ fn db_changed_events_name_rows_and_dependents() {
     let schema = e.store.db_get_schema(&tdb).unwrap();
     let ev = e.events.take();
     assert!(ev.iter().any(|x| matches!(x,
-        StoreEvent::DbChanged { database_id, data_rev, schema_rev, row_ids: None }
+        StoreEvent::DbChanged { database_id, data_rev, schema_rev, row_ids: None, dependent: false }
             if *database_id == tdb && *data_rev == schema.database.data_rev && *schema_rev == schema.database.schema_rev)));
     // `page:changed` is still emitted for the database page.
     assert!(

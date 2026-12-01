@@ -594,6 +594,9 @@ export interface Commands {
   reminder_snooze: C<{ id: Id; minutes: 5 | 15 | 60 | 1440 }, void>;
   job_list: C<Empty, T.JobInfo[]>;
   job_cancel: C<{ jobId: Id }, void>;
+  // ── Performance (3c)
+  /** Money's one line on Home from a stored snapshot (no cold ledger on Home's first render); `fresh` builds it. */
+  finance_glance: C<{ instanceId: Id; fresh?: boolean }, T.FinanceGlance>;
 }
 
 export type CommandName = keyof Commands;
@@ -906,6 +909,7 @@ export const COMMAND_FLAGS: { readonly [K in CommandName]: CommandFlags & (Comma
   reminder_snooze: none,
   job_list: none,
   job_cancel: none,
+  finance_glance: none,
 };
 
 /** SPEC §11.3 normative list (must match `src-tauri/src/commands/mod.rs::ALL_COMMANDS`). */

@@ -1635,7 +1635,8 @@ export interface EventMap {
   'vault:autolock-soon': { secondsLeft: number };
   'tree:changed': { workspaceId: Id; upserted: PageMeta[]; removed: Id[] };
   'page:changed': { id: Id; metaRev?: Rev; docRev?: Rev };
-  'db:changed': { databaseId: Id; dataRev: Rev; schemaRev: Rev; rowIds?: Id[] };
+  /** `dependent`: sent only because a database this one reads through a relation changed (its own rows did not). */
+  'db:changed': { databaseId: Id; dataRev: Rev; schemaRev: Rev; rowIds?: Id[]; dependent?: boolean };
   'sheet:changed': { workbookId: Id; sheetId: Id; rects: Rect[] };
   'search:ready': { docs: number };
   'file:dropped': { grants: FileGrant[]; x: number; y: number };
@@ -1924,4 +1925,22 @@ export interface HabitsView {
   /** Weekly completion (%) over the last 12 weeks; empty when `heatDays` is 0. */
   weekly: { week: string; pct: number }[];
   habits: HabitView[];
+}
+
+/** `finance_glance` result: Money's one line on Home (3c perf M2). Amounts are decimal strings in `currency`. */
+export interface FinanceGlance {
+  currency: string;
+  /** `YYYY-MM` the budget figures belong to. */
+  month: string;
+  /** Assigned minus spent in this month's spending envelopes (negative: over budget); absent without a budget. */
+  left?: string;
+  toReview: number;
+  /** `review`: rows not marked Reviewed; `categorise`: rows without a category (no Reviewed column). */
+  reviewKind: 'review' | 'categorise';
+  /** When the newest imported row was created (unix ms). */
+  lastImportAt?: Ts;
+  /** At most one: the spending category most over budget, else a bill due within 3 days. */
+  alert?: { kind: 'over' | 'bill'; name: string; amount: string; due?: string };
+  /** Answered from a snapshot older than the data or from another day: ask again with `fresh: true`. */
+  stale: boolean;
 }

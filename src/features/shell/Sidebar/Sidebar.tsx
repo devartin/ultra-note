@@ -7,11 +7,8 @@
  * double-click resets). Its resting position is CSS keyed by `data-state`, never the end of an animation: a hide or
  * show that happens while the window is hidden (WebKitGTK runs no frames then) still lands in place (shellMotion.ts).
  */
-import { DndContext, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
-import { SortableContext, arrayMove, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { CSS } from "@dnd-kit/utilities";
 import { ArrowDown, ArrowUp, Calendar, ChartLine, Check, ChevronsUpDown, Eye, EyeOff, House, Lock, LockOpen, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, SquarePen, Star, Trash2 } from "lucide-react";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { createPageAndOpen, createProjectAndOpen, createSheetAndOpen, openPaletteHeld, runCommand } from "@/app/commands";
 import { navigate, routesEqual, useRoute, type AppRoute } from "@/app/router";
@@ -27,6 +24,8 @@ import { SIDEBAR_DEFAULT, SIDEBAR_MAX, SIDEBAR_MIN, useUi } from "@/stores/ui";
 import { useVault } from "@/stores/vault";
 import { useWorkspace } from "@/stores/workspace";
 import { useNav } from "@/stores/nav";
+import { ROUTE_READY_EVENT } from "@/app/routeReady";
+import { cancelIdle, requestIdle } from "@/lib/idle";
 import { Button } from "@/ui/Button";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/ui/ContextMenu";
 import { Dialog } from "@/ui/Dialog";
@@ -47,6 +46,47 @@ import { NewMenu } from "./NewMenu";
 import { LazyMenu, PageTree } from "./PageTree";
 import { Section, SectionEmpty } from "./Section";
 import { useTreeDrag } from "./useTreeDrag";
+import type { SortableBits } from "./FavoritesDnd";
+
+// Favourites reordering (@dnd-kit) is not part of Home's first render (3c perf P1-8). The rows render the same without
+// drag handles until FavoritesDnd arrives: once Home is ready and the main thread is idle, or when a pointer enters
+// Favorites (before a drag can start: the sensor needs 4 px of movement).
+type FavDnd = typeof import("./FavoritesDnd");
+let favDnd: FavDnd | null = null;
+let favDndLoading: Promise<FavDnd> | null = null;
+const favDndListeners = new Set<() => void>();
+function loadFavDnd(): Promise<FavDnd> {
+  favDndLoading ??= import("./FavoritesDnd").then((m) => {
+    favDnd = m;
+    for (const f of favDndListeners) f();
+    return m;
+  });
+  return favDndLoading;
+}
+const subscribeFavDnd = (f: () => void) => {
+  favDndListeners.add(f);
+  return () => void favDndListeners.delete(f);
+};
+function useFavDnd(): FavDnd | null {
+  const mod = useSyncExternalStore(subscribeFavDnd, () => favDnd);
+  useEffect(() => {
+    if (favDnd) return;
+    let idle = 0;
+    const start = () => {
+      window.removeEventListener(ROUTE_READY_EVENT, start);
+      window.clearTimeout(cap);
+      idle = requestIdle(() => void loadFavDnd(), { timeout: 2000 });
+    };
+    window.addEventListener(ROUTE_READY_EVENT, start);
+    const cap = window.setTimeout(start, 4000);
+    return () => {
+      window.removeEventListener(ROUTE_READY_EVENT, start);
+      window.clearTimeout(cap);
+      if (idle) cancelIdle(idle);
+    };
+  }, []);
+  return mod;
+}
 
 /** The id the toggles point their `aria-controls` at. */
 export const SIDEBAR_ID = "emp-sidebar";
@@ -508,16 +548,10 @@ function FavoritesDropZone({ active }: { active: boolean }) {
 function FavoritesSection({ dropActive, apps }: { dropActive: boolean; apps: AppIndex }) {
   const ids = useWorkspace(useShallow((s) => s.workspace?.favorites ?? []));
   const metas = useTree(useShallow((s) => ids.map((id) => s.byId.get(id)).filter((m): m is PageMeta => !!m && !m.deletedAt)));
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
+  const dnd = useFavDnd();
   const [ctxId, setCtxId] = useState<Id | null>(null);
   const ctxMeta = ctxId ? metas.find((m) => m.id === ctxId) : undefined;
   if (!metas.length) return null;
-  const onEnd = (e: DragEndEvent) => {
-    const from = ids.indexOf(String(e.active.id));
-    const to = e.over ? ids.indexOf(String(e.over.id)) : -1;
-    if (from < 0 || to < 0 || from === to) return;
-    void useWorkspace.getState().reorderFavorites(arrayMove(ids, from, to));
-  };
   const actionsFor = (meta: PageMeta) => {
     const hub = apps.hubs.get(meta.id);
     return hub ? hubActions(meta, hub) : pageActions(meta);
@@ -534,14 +568,15 @@ function FavoritesSection({ dropActive, apps }: { dropActive: boolean; apps: App
               if (!id) e.preventDefault();
               else setCtxId(id);
             }}
+            onPointerEnter={dnd ? undefined : () => void loadFavDnd()}
           >
-            <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onEnd}>
-              <SortableContext items={metas.map((m) => m.id)} strategy={verticalListSortingStrategy}>
-                {metas.map((meta) => (
-                  <FavoriteRow key={meta.id} meta={meta} ctxOpen={ctxId === meta.id} apps={apps} actions={() => actionsFor(meta)} />
-                ))}
-              </SortableContext>
-            </DndContext>
+            {dnd ? (
+              <dnd.SortableList items={metas} order={ids} onReorder={(next) => void useWorkspace.getState().reorderFavorites(next)}>
+                {(meta, sortable) => <FavoriteRow key={meta.id} meta={meta} ctxOpen={ctxId === meta.id} apps={apps} actions={() => actionsFor(meta)} sortable={sortable} />}
+              </dnd.SortableList>
+            ) : (
+              metas.map((meta) => <FavoriteRow key={meta.id} meta={meta} ctxOpen={ctxId === meta.id} apps={apps} actions={() => actionsFor(meta)} />)
+            )}
           </div>
         </ContextMenuTrigger>
         {ctxMeta ? (
@@ -554,33 +589,28 @@ function FavoritesSection({ dropActive, apps }: { dropActive: boolean; apps: App
   );
 }
 
-function FavoriteRow({ meta, ctxOpen, apps, actions }: { meta: PageMeta; ctxOpen: boolean; apps: AppIndex; actions: () => ReturnType<typeof pageActions> }) {
+function FavoriteRow({ meta, ctxOpen, apps, actions, sortable }: { meta: PageMeta; ctxOpen: boolean; apps: AppIndex; actions: () => ReturnType<typeof pageActions>; sortable?: SortableBits }) {
   const route = useRoute();
   const hub = apps.hubs.get(meta.id);
   const app = hub ? lifeAppIdentity(hub.appId) : null;
   const target: AppRoute = hub ? { t: "app", instanceId: hub.instanceId } : { t: "page", id: meta.id };
   const active = hub ? route.t === "app" && route.instanceId === hub.instanceId : (route.t === "page" || route.t === "db" || route.t === "sheet") && route.id === meta.id;
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: meta.id, transition: { duration: 220, easing: "var(--ease-out)" } });
   const [menuOpen, setMenuOpen] = useState(false);
   const [armed, setArmed] = useState(false);
   const title = app ? app.name : meta.title || "Untitled";
   const Glyph = app?.icon;
   return (
     <div
-      ref={setNodeRef}
-      {...attributes}
-      {...listeners}
+      ref={sortable?.ref}
+      {...sortable?.props}
       role="link"
       tabIndex={0}
       className="emp-sb-row"
       data-fav-id={meta.id}
       aria-current={active ? "page" : undefined}
       data-menu-open={menuOpen || ctxOpen ? "" : undefined}
-      data-fav-dragging={isDragging ? "" : undefined}
-      style={{
-        transform: CSS.Translate.toString(transform),
-        transition: isDragging ? "none" : transition,
-      }}
+      data-fav-dragging={sortable?.dragging ? "" : undefined}
+      style={sortable?.style}
       onClick={(e) => (e.shiftKey ? useUi.getState().openPeek(target) : navigate(target))}
       onKeyDown={(e) => {
         if (e.key === "Enter") navigate(target);

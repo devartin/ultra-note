@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { REDUCED_FADE_MS, REGISTER } from "./register";
 import { css } from "./tokens";
 import { isReducedMotion } from "./useReducedEffects";
 
@@ -31,7 +32,7 @@ function originOf(at: HTMLElement | { x: number; y: number }) {
 /**
  * A quiet confirmation (register.ts C2): an ink check badge fades in over the element (180ms), holds, then fades out.
  * v3 retired the mini-slab confetti and the ray burst; the three signature moments (vault unlock, life-app build,
- * reconcile success) own their own scenes. Disabled via Settings → Celebrations; a crossfade under reduced motion.
+ * reconcile success) own their own scenes. Disabled via Settings → Celebrations; ≤ 80ms fades under reduced motion.
  */
 export function celebrate(at: HTMLElement | { x: number; y: number }, opts: CelebrateOptions = {}): void {
   if (!enabled || typeof document === "undefined" || opts.badge === false) return;
@@ -44,15 +45,21 @@ export function celebrate(at: HTMLElement | { x: number; y: number }, opts: Cele
   b.innerHTML = CHECK;
   b.className = "emp-celebrate-badge";
   h.appendChild(b);
+  // In (180ms), hold, out (180ms): 900ms in all (register confirmation). Reduced motion: an opacity-only badge whose
+  // fades take at most 80ms each.
+  const total = 900;
+  const fade = isReducedMotion() ? REDUCED_FADE_MS : REGISTER.confirmation.in;
+  const inAt = fade / total;
+  const outAt = 1 - Math.min(fade, REGISTER.confirmation.out) / total;
   const frames = isReducedMotion()
-    ? [{ opacity: 0 }, { opacity: 1, offset: 0.2 }, { opacity: 1, offset: 0.8 }, { opacity: 0 }]
+    ? [{ opacity: 0 }, { opacity: 1, offset: inAt }, { opacity: 1, offset: outAt }, { opacity: 0 }]
     : [
         { opacity: 0, transform: "scale(.9)" },
-        { opacity: 1, transform: "scale(1)", offset: 0.2 },
-        { opacity: 1, transform: "scale(1)", offset: 0.8 },
+        { opacity: 1, transform: "scale(1)", offset: inAt },
+        { opacity: 1, transform: "scale(1)", offset: outAt },
         { opacity: 0, transform: "scale(1)" },
       ];
-  const anim = b.animate(frames, { duration: 900, easing: css.easeOut, fill: "forwards" });
+  const anim = b.animate(frames, { duration: total, easing: css.easeOut, fill: "forwards" });
   void anim.finished.catch(() => undefined).finally(() => h.remove());
   window.setTimeout(() => h.remove(), 1500);
 }

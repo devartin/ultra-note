@@ -278,6 +278,15 @@ pub(crate) fn drop_cache() {
     VIEWS.lock().clear();
 }
 
+/// Cached views of one session.
+pub(crate) fn cached_for(s: &Weak<Session>) -> usize {
+    VIEWS
+        .lock()
+        .iter()
+        .filter(|e| Weak::ptr_eq(&e.session, s))
+        .count()
+}
+
 fn remember(s: &Arc<Session>, slot: &str, key: String, view: View) {
     let w = Arc::downgrade(s);
     let mut g = VIEWS.lock();
@@ -343,7 +352,11 @@ fn instant(v: &DateValue, tz: Tz) -> Option<DateTime<Tz>> {
         .or_else(|_| NaiveDateTime::parse_from_str(&v.start, "%Y-%m-%dT%H:%M"))
         .ok()?;
     let own: Tz = v.tz.as_deref().and_then(|z| z.parse().ok()).unwrap_or(tz);
-    Some(own.from_local_datetime(&naive).earliest()?.with_timezone(&tz))
+    Some(
+        own.from_local_datetime(&naive)
+            .earliest()?
+            .with_timezone(&tz),
+    )
 }
 
 /// The day a date value falls on in the Settings time zone `tz`: a timed value (`2026-12-01T07:00:00Z`) is the

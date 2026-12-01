@@ -10,7 +10,7 @@
 //!   a window plus a `queryRev`; a matching `knownQueryRev` short-circuits to `notModified`.
 //! * Secret cells store their value in the `secrets` table (provider `emp:row`); rows only keep a mask.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Weak};
 use std::time::Instant;
 
@@ -269,6 +269,41 @@ fn row_keys(tx: &Connection, db_id: &str) -> Result<Vec<(String, String)>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// The last live row's sort key (one index seek, not a scan of every key).
+fn last_row_key(tx: &Connection, db_id: &str) -> Result<Option<String>> {
+    Ok(tx
+        .prepare_cached(
+            "SELECT sort_key FROM db_rows WHERE database_id = ?1 AND deleted_at IS NULL \
+             ORDER BY sort_key DESC, id DESC LIMIT 1",
+        )?
+        .query_row([db_id], |r| r.get(0))
+        .optional()?)
+}
+
+/// The sort key of the live row right after `(sort_key, id)` in manual order (one index seek).
+fn next_row_key(tx: &Connection, db_id: &str, sort_key: &str, id: &str) -> Result<Option<String>> {
+    Ok(tx
+        .prepare_cached(
+            "SELECT sort_key FROM db_rows WHERE database_id = ?1 AND deleted_at IS NULL \
+             AND (sort_key > ?2 OR (sort_key = ?2 AND id > ?3)) ORDER BY sort_key, id LIMIT 1",
+        )?
+        .query_row(params![db_id, sort_key, id], |r| r.get(0))
+        .optional()?)
+}
+
+/// A key right after the row `(sort_key, id)` (before its next sibling), as [`crate::repo::databases::key_among`]
+/// places a copy, without reading every key of the database.
+fn key_right_after(tx: &Connection, db_id: &str, sort_key: &str, id: &str) -> Result<String> {
+    let next = next_row_key(tx, db_id, sort_key, id)?;
+    match crate::model::sort_key::key_between(Some(sort_key), next.as_deref()) {
+        Ok(k) => Ok(k),
+        Err(_) => {
+            let last = last_row_key(tx, db_id)?;
+            Ok(crate::model::sort_key::key_between(last.as_deref(), None)?)
+        }
+    }
+}
+
 fn count_rows(tx: &Connection, db_id: &str) -> Result<usize> {
     let n: i64 = tx.query_row(
         "SELECT count(*) FROM db_rows WHERE database_id = ?1 AND deleted_at IS NULL",
@@ -280,6 +315,7 @@ fn count_rows(tx: &Connection, db_id: &str) -> Result<usize> {
 
 #[allow(clippy::too_many_arguments)]
 /// Updates the paired property of related rows after `row_id`'s relation `prop` changed from `old` to `new`.
+#[allow(clippy::too_many_arguments)]
 fn sync_dual(
     tx: &Connection,
     codec: &Codec,
@@ -289,6 +325,33 @@ fn sync_dual(
     new: &[String],
     now: i64,
     touched: &mut HashSet<String>,
+) -> Result<()> {
+    sync_dual_tracked(
+        tx,
+        codec,
+        prop,
+        row_id,
+        old,
+        new,
+        now,
+        touched,
+        &mut BTreeMap::new(),
+    )
+}
+
+/// [`sync_dual`], also recording every row it rewrote (`database id → row ids`), so the caller can bring the cached
+/// databases up to date row by row ([`patch_cached_rows`]) instead of decoding them again.
+#[allow(clippy::too_many_arguments)]
+fn sync_dual_tracked(
+    tx: &Connection,
+    codec: &Codec,
+    prop: &Property,
+    row_id: &str,
+    old: &[String],
+    new: &[String],
+    now: i64,
+    touched: &mut HashSet<String>,
+    rewritten: &mut BTreeMap<String, Vec<String>>,
 ) -> Result<()> {
     let rc = prop.relation();
     let Some(dual) = rc.dual_prop() else {
@@ -315,12 +378,14 @@ fn sync_dual(
             if dual_single {
                 // The target row's previous partner loses it.
                 for prev in ids.iter().filter(|x| x.as_str() != row_id) {
-                    if let Some((pr, _, _)) = load_row(tx, codec, prev)? {
+                    if let Some((pr, pdb, _)) = load_row(tx, codec, prev)? {
                         let mut pp = pr.payload.clone();
                         let mut pids = cells::ids(pp.values.get(&prop.id));
                         pids.retain(|x| x != tid);
                         set_relation(&mut pp, &prop.id, pids);
                         save_row_payload(tx, codec, &pr.id, pr.rev, &pp, now)?;
+                        rewritten.entry(pdb.clone()).or_default().push(pr.id.clone());
+                        touched.insert(pdb);
                     }
                 }
                 ids = vec![row_id.to_owned()];
@@ -333,6 +398,7 @@ fn sync_dual(
         if ids != before {
             set_relation(&mut p, dual, ids);
             save_row_payload(tx, codec, &t.id, t.rev, &p, now)?;
+            rewritten.entry(tdb.clone()).or_default().push(t.id.clone());
             touched.insert(tdb);
         }
     }
@@ -1232,11 +1298,12 @@ impl Store {
         let s = self.session()?;
         let now = self.now();
         let sess = Arc::clone(&s);
-        let (by_db, touched, relations_changed) = self.write(move |tx| {
+        let (by_db, touched, relations_changed, rewritten) = self.write(move |tx| {
             let codec = &sess.codec;
             let mut by_db: BTreeMap<String, Vec<String>> = BTreeMap::new();
             let mut touched = HashSet::new();
             let mut relations_changed = false;
+            let mut rewritten: BTreeMap<String, Vec<String>> = BTreeMap::new();
             let mut props_cache: BTreeMap<String, Vec<Property>> = BTreeMap::new();
             for u in updates {
                 let (r, db, deleted) =
@@ -1278,7 +1345,17 @@ impl Store {
                 save_row_payload(tx, codec, &r.id, r.rev, &p, now)?;
                 for (prop, old, new) in rel_changes {
                     relations_changed = true;
-                    sync_dual(tx, codec, &prop, &r.id, &old, &new, now, &mut touched)?;
+                    sync_dual_tracked(
+                        tx,
+                        codec,
+                        &prop,
+                        &r.id,
+                        &old,
+                        &new,
+                        now,
+                        &mut touched,
+                        &mut rewritten,
+                    )?;
                 }
                 touched.insert(db.clone());
                 by_db.entry(db).or_default().push(r.id);
@@ -1286,11 +1363,16 @@ impl Store {
             for d in &touched {
                 bump(tx, d, false, true)?;
             }
-            Ok((by_db, touched, relations_changed))
+            Ok((by_db, touched, relations_changed, rewritten))
         })?;
-        if !relations_changed {
-            self.patch_cache(&s, &by_db);
+        // Every database this wrote is bumped once and every row it rewrote is known (the edited rows and the
+        // paired rows of two-way relations), so the cached copies are patched row by row in both cases; a
+        // categorised transaction no longer decodes all 20k transactions again (3c perf P1-6).
+        let mut patch = by_db.clone();
+        for (d, ids) in rewritten {
+            patch.entry(d).or_default().extend(ids);
         }
+        self.patch_cache(&s, &patch);
         // Relation edits also rewrite paired rows (and rollups elsewhere): those need a full re-query.
         self.notify_dbs_rows(touched, (!relations_changed).then_some(&by_db));
         let mut out = Vec::new();
@@ -1461,9 +1543,10 @@ impl Store {
         let (db, touched, linked) = self.write(move |tx| {
             let codec = &sess.codec;
             let (_, db, _) = load_row(tx, codec, &ids_v[0])?.ok_or(StoreError::NotFound("row"))?;
+            let moving: HashSet<&str> = ids_v.iter().map(String::as_str).collect();
             let keys: Vec<(String, String)> = row_keys(tx, &db)?
                 .into_iter()
-                .filter(|(id, _)| !ids_v.contains(id))
+                .filter(|(id, _)| !moving.contains(id.as_str()))
                 .collect();
             let (lo, hi) = if let Some(a) = &after {
                 let i = keys.iter().position(|(id, _)| id == a).ok_or_else(|| {
@@ -1558,13 +1641,18 @@ impl Store {
             let codec = &sess.codec;
             let mut by: BTreeMap<String, Vec<String>> = BTreeMap::new();
             let mut touched = HashSet::new();
+            // Properties are decoded once per database and each copy's key comes from two index seeks, so a batch
+            // costs O(batch · log N) instead of re-reading every key of the database per copy.
+            let mut props_of: HashMap<String, Vec<Property>> = HashMap::new();
             for id in ids_v {
                 let Some((r, db, None)) = load_row(tx, codec, &id)? else {
                     continue;
                 };
-                let props = live_properties(tx, codec, &db)?;
-                let keys = row_keys(tx, &db)?;
-                let key = crate::repo::databases::key_among(&keys, Some(&id), None, None)?;
+                if !props_of.contains_key(&db) {
+                    props_of.insert(db.clone(), live_properties(tx, codec, &db)?);
+                }
+                let props = props_of.get(&db).cloned().unwrap_or_default();
+                let key = key_right_after(tx, &db, &r.sort_key, &id)?;
                 let mut values = r.payload.values.clone();
                 values.retain(|k, _| {
                     props.iter().any(|p| {
@@ -1931,7 +2019,7 @@ impl Store {
             if count_rows(tx, &db)? + rows.len() > MAX_ROWS {
                 return Err(StoreError::TooLarge("rows"));
             }
-            let last = row_keys(tx, &db)?.pop().map(|k| k.1);
+            let last = last_row_key(tx, &db)?;
             let keys = n_keys_between(last.as_deref(), None, rows.len())?;
             let mut touched = HashSet::new();
             let mut ids = Vec::with_capacity(rows.len());
