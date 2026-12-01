@@ -188,9 +188,8 @@ function useEventDrag(canDrag: (e: CalendarEvent) => boolean, onDrop: (e: Calend
         if (!cur) return;
         x.set(pe.clientX - cur.ox);
         y.set(pe.clientY - cur.oy);
-        const vx = pe.clientX - lastX.current;
         lastX.current = pe.clientX;
-        const tilt = Math.abs(vx) > 1.5 ? Math.sign(vx) * 1.5 : cur.tilt;
+        const tilt = cur.tilt; // the ghost no longer tilts with pointer velocity (brief §4)
         const t = targetAt(pe.clientX, pe.clientY, cur.oy);
         const tKey = t ? `${t.day}|${t.minutes ?? ""}` : "";
         const cKey = cur.target ? `${cur.target.day}|${cur.target.minutes ?? ""}` : "";
@@ -251,7 +250,8 @@ function DragGhost({ st, x, y }: { st: DragState; x: MotionValue<number>; y: Mot
         : null;
   return createPortal(
     <m.div className="cal-ghost" style={{ x, y, width: st.w, height: st.h, ...chipStyle(e.color) }} data-mode={st.mode} aria-hidden>
-      <m.div className={cn("cal-ghost-card", e.allDay ? "is-allday" : "is-timed")} initial={{ scale: 1, rotate: 0 }} animate={{ scale: 1.03, rotate: st.tilt }} transition={spring.release}>
+      {/* Lifted for the drag (register dragDrop): a 2% scale, no tilt (brief §4, DESIGN §7 retires tilt). */}
+      <m.div className={cn("cal-ghost-card", e.allDay ? "is-allday" : "is-timed")} initial={{ scale: 1 }} animate={{ scale: 1.02 }} transition={spring.release}>
         {!e.allDay && st.mode === "month" ? <span className="cal-chip-dot" /> : null}
         <span className="truncate">{e.title}</span>
       </m.div>
@@ -848,7 +848,7 @@ export default function CalendarPage() {
 
   // Period steps slide with direction (±24px); a view switch is lateral by tab order (±16px) with a slight scale.
   const slide: Pick<HTMLMotionProps<"div">, "initial" | "animate" | "exit"> = reduced
-    ? { initial: { opacity: 0 }, animate: { opacity: 1, transition: { duration: 0.14 } }, exit: { opacity: 0, transition: { duration: 0.1 } } }
+    ? { initial: { opacity: 0 }, animate: { opacity: 1, transition: { duration: 0.08 } }, exit: { opacity: 0, transition: { duration: 0.08 } } }
     : {
         initial: { opacity: 0, x: dir * 24, scale: dir ? 1 : 0.992 },
         animate: { opacity: 1, x: 0, scale: 1, transition: { x: spring.glide, scale: spring.glide, opacity: { duration: 0.18, ease: [0.2, 0, 0, 1] } } },
@@ -869,9 +869,9 @@ export default function CalendarPage() {
               <m.h1
                 key={title}
                 className="cal-title tabular"
-                initial={reduced ? { opacity: 0 } : { opacity: 0, y: dir ? dir * 10 : 6, filter: "blur(3px)" }}
-                animate={{ opacity: 1, y: 0, filter: "blur(0px)", transition: reduced ? { duration: 0.14 } : spring.glide }}
-                exit={reduced ? { opacity: 0, transition: { duration: 0.1 } } : { opacity: 0, y: dir ? -dir * 10 : -6, filter: "blur(3px)", transition: { duration: 0.12, ease: [0.4, 0, 1, 1] } }}
+                initial={reduced ? { opacity: 0 } : { opacity: 0, y: dir ? dir * 10 : 6 }}
+                animate={{ opacity: 1, y: 0, transition: reduced ? { duration: 0.08 } : spring.glide }}
+                exit={reduced ? { opacity: 0, transition: { duration: 0.08 } } : { opacity: 0, y: dir ? -dir * 10 : -6, transition: { duration: 0.12, ease: [0.4, 0, 1, 1] } }}
               >
                 {title}
               </m.h1>

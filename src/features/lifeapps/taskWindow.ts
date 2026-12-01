@@ -25,6 +25,11 @@ export interface TaskWindow {
   refresh: () => Promise<void>;
   /** Edits a loaded row in place (optimistic updates). */
   patch: (id: Id, fn: (r: RowDTO) => RowDTO) => void;
+  /**
+   * Takes a loaded row out of the list at once (a completed task whose exit has played): the rows after it move up
+   * one place without a refetch. The next refresh confirms it.
+   */
+  drop: (id: Id) => void;
   /** Position of a loaded row (`-1` when it is not in a loaded page). */
   indexOf: (id: Id) => number;
   /** Changes whenever the loaded rows change. */
@@ -159,6 +164,39 @@ export function useTaskWindow(databaseId: Id | undefined, override: DbQueryOverr
     }
   }, []);
 
+  const drop = useCallback((id: Id) => {
+    const s = st.current;
+    let at = -1;
+    let i = -1;
+    for (const [p, rows] of s.pages) {
+      i = rows.findIndex((r) => r.id === id);
+      if (i >= 0) {
+        at = p;
+        break;
+      }
+    }
+    if (at < 0) return;
+    // Each following loaded page gives its first row to the page before it; the last loaded page ends a row short
+    // (that place shows a placeholder until the refresh).
+    let cur = s.pages.get(at)?.slice() ?? [];
+    cur.splice(i, 1);
+    let p = at;
+    for (let next = s.pages.get(p + 1); next; next = s.pages.get(p + 1)) {
+      const rest = next.slice();
+      const first = rest.shift();
+      if (first) cur.push(first);
+      s.pages.set(p, cur);
+      cur = rest;
+      p += 1;
+    }
+    s.pages.set(p, cur);
+    if (s.total !== null) s.total = Math.max(0, s.total - 1);
+    // A page load started before this is off by one place: it is dropped and asked for again.
+    s.epoch += 1;
+    s.loading = new Set();
+    bump();
+  }, []);
+
   const indexOf = useCallback((id: Id) => {
     for (const [p, rows] of st.current.pages) {
       const i = rows.findIndex((r) => r.id === id);
@@ -169,5 +207,5 @@ export function useTaskWindow(databaseId: Id | undefined, override: DbQueryOverr
 
   const total = st.current.total;
   // A new object only when the data changed (`version`), so consumers can depend on it.
-  return useMemo(() => ({ total, rowAt, ensureRange, refresh, patch, indexOf, version }), [total, rowAt, ensureRange, refresh, patch, indexOf, version]);
+  return useMemo(() => ({ total, rowAt, ensureRange, refresh, patch, drop, indexOf, version }), [total, rowAt, ensureRange, refresh, patch, drop, indexOf, version]);
 }

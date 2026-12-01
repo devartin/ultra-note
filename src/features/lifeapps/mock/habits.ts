@@ -7,7 +7,7 @@ import type { MockCtx } from '@/backend/mock/ctx';
 import { createReminder } from '@/backend/mock/commands/reminder';
 import type { DbApi } from '@/backend/mock/commands/db';
 import { HABIT_LIBRARY } from '../engine/manifests';
-import { streakStats, type HabitDef, type HabitLogEntry } from '../engine/habitMath';
+import { habitColumns, type HabitDef, type HabitLogEntry } from '../engine/habitMath';
 import { md } from './content';
 import { c, DAY, F, isoDay, lucide, P, prng, sel, cellNum, cellOpt, cellText, cellBool, cellDate, cellRel, type DbHandle, type Env, type InstanceRecord } from './env';
 
@@ -289,9 +289,15 @@ export function refreshHabitStats(ctx: MockCtx, db: DbApi, inst: InstanceRecord,
   const byRole = Object.fromEntries(hs.properties.map((p) => [p.role ?? p.name, p]));
   const updates: { id: Id; values: Record<Id, { t: 'number'; v: number }> }[] = [];
   for (const def of data.defs) {
-    const s = streakStats(def, data.entries.filter((e) => e.habitId === def.id), today, grace);
     const row = data.rows.find((r) => r.id === def.id);
     if (!row) continue;
+    // The cells as Rust's streak columns read them (metrics::habit_column_at): the same numbers as the desktop app.
+    const s = habitColumns(
+      { schedule: def.schedule, perWeek: cellNum(row, byRole['habit.per_week']), everyN: cellNum(row, byRole['habit.every_n']), started: cellDate(row, byRole['habit.started'])?.start?.slice(0, 10) ?? null },
+      data.entries.filter((e) => e.habitId === def.id),
+      today,
+      grace,
+    );
     const want = { streak: s.current, best: s.best, rate: Math.round(s.rate30 * 1000) / 1000 };
     const have = { streak: cellNum(row, byRole['habit.streak']), best: cellNum(row, byRole['habit.best']), rate: cellNum(row, byRole['habit.rate30']) };
     if (have.streak === want.streak && have.best === want.best && have.rate === want.rate) continue;

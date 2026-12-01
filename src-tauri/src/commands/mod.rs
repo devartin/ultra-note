@@ -360,7 +360,7 @@ mod tests {
                 "{c}"
             );
         }
-        assert_eq!(ALL_COMMANDS.len(), 270);
+        assert_eq!(ALL_COMMANDS.len(), 271);
     }
 
     /// The command names in SPEC §11.3 code blocks (`name(` at the start of a line).

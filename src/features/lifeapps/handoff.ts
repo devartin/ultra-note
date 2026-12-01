@@ -32,7 +32,8 @@ function lift(p: Pending, target: HTMLElement | null) {
   const reduced = isReducedMotion();
   const veil = p.veil;
   if (veil) {
-    const veilAnim = veil.animate([{ opacity: 1 }, { opacity: 0 }], { duration: reduced ? 140 : 520, easing: "cubic-bezier(.16,1,.3,1)", fill: "forwards", delay: reduced ? 0 : 90 });
+    // motion: lifeAppBuild
+    const veilAnim = veil.animate([{ opacity: 1 }, { opacity: 0 }], { duration: reduced ? 80 : 500, easing: "cubic-bezier(.16,1,.3,1)", fill: "forwards", delay: reduced ? 0 : 90 });
     veilAnim.finished.catch(() => undefined).finally(() => veil.remove());
   }
   const tile = p.tile;
@@ -47,6 +48,7 @@ function lift(p: Pending, target: HTMLElement | null) {
   const dx = to.left - from.left;
   const dy = to.top - from.top;
   target.style.visibility = "hidden";
+  // motion: lifeAppBuild
   const a = tile.animate([{ transform: "translate(0,0) scale(1)" }, { transform: `translate(${dx}px, ${dy}px) scale(${s})` }], {
     duration: 520,
     easing: cssVar("--spring-settle", "cubic-bezier(.16,1,.3,1)"),

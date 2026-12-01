@@ -10,34 +10,27 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/backend";
 import type { CellValue, HabitsView, Id, LifeOsList, LifeOsToday, LifeOsTodo } from "@/backend/types";
 import { zonedDay } from "@/lib/dates";
+import { useSettings } from "@/stores/settings";
 import { notify } from "@/stores/toasts";
 import { useWorkspace } from "@/stores/workspace";
 import { markUserEdit } from "@/ui/motion/RollingNumber";
 import { optionFor, write } from "./cells";
-import { useDbEvents, useInstanceDbIds, type AppDb } from "./data";
+import { nextDayStart, useDbEvents, useInstanceDbIds, type AppDb } from "./data";
 
 // ───────────────────────────────────────────────────────────────────────────── today
-
-/** The first instant after `now` whose day (in the Settings time zone) differs from `today`. */
-function nextDayStart(today: string, now = Date.now()): number {
-  let lo = now;
-  let hi = now + 26 * 3_600_000;
-  if (zonedDay(hi) === today) return hi;
-  while (hi - lo > 1_000) {
-    const mid = Math.floor((lo + hi) / 2);
-    if (zonedDay(mid) === today) lo = mid;
-    else hi = mid;
-  }
-  return hi;
-}
 
 /**
  * Today ('YYYY-MM-DD' in the time zone chosen in Settings, as Rust's "today"). One timeout to the next midnight, no
  * interval: nothing wakes while the day stays the same. A machine waking from sleep re-checks when the window gets
- * focus.
+ * focus, and a new time zone in Settings re-reads the day at once.
  */
 export function useToday(): string {
   const [today, setToday] = useState(() => zonedDay());
+  const zone = useSettings((s) => s.vault?.timezone ?? null);
+  useEffect(() => {
+    const d = zonedDay();
+    if (d !== today) setToday(d);
+  }, [zone, today]);
   useEffect(() => {
     const ms = Math.max(1_000, nextDayStart(today) - Date.now() + 50);
     const t = window.setTimeout(() => setToday(zonedDay()), ms);

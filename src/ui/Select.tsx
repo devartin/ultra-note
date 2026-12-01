@@ -42,7 +42,7 @@ export interface SelectProps<V extends string = string> {
 }
 
 /**
- * Select (docs/DESIGN.md §6.2): the trigger is a full-width secondary slab (latched while open); the list is glass-1 with
+ * Select (docs/DESIGN.md §6.2): the trigger is a full-width secondary slab (latched while open); the list is layer-1 with
  * origin-aware open, a gliding highlight plate and a drawn check; matches the trigger width (min 200);
  * typeahead filtering above 8 options; optional "Create '…'" row. Keyboard: ↑↓ ↵ Esc, type to filter.
  */

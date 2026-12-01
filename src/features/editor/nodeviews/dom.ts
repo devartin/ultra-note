@@ -14,10 +14,13 @@ import { formatDate, formatDayLabel, formatTime, toDate } from '@/lib/dates';
 import { format as dfmt, isSameDay } from 'date-fns';
 import { glyphSvg } from '@/ui/icons/domGlyph';
 import { glyphName } from '@/ui/icons/Icon';
+import { motionMs } from '@/ui/motion/register';
+import { css as motionCss } from '@/ui/motion/tokens';
+import { isReducedMotion } from '@/ui/motion/useReducedEffects';
 import { isToggleLike } from '../lib/blockTypes';
 import { allBlocks, infoAt, makeContainer } from '../lib/blocks';
 import { cachedAsset, loadAsset, pickFiles, uploadBlob } from '../lib/assets';
-import { editorContext, prefersReducedMotion } from '../lib/context';
+import { editorContext } from '../lib/context';
 import { domIcon, el } from '../lib/domIcons';
 import { pageInfo, subscribePageInfo } from '../lib/pageInfo';
 import { openOverlay, rectOf } from '../menus/overlay';
@@ -38,7 +41,41 @@ function editable(editor: Editor): boolean {
 
 // ───────────────────────────────────────────────────────────────────────────── blockContainer
 
-function syncContainer(dom: HTMLElement, node: PMNode) {
+/**
+ * A toggle opening or closing (1.0 brief §4: 160ms height + opacity, register sectionExpand). The children stay laid out
+ * and clipped while `data-toggling` is set (editor.css), and the group's height and opacity animate with WAAPI, which
+ * changes no DOM attribute ProseMirror would read back. Interrupting starts from where the last animation was.
+ */
+const toggling = new WeakMap<HTMLElement, Animation>();
+function animateToggle(dom: HTMLElement, collapsing: boolean) {
+  if (isReducedMotion() || !dom.isConnected) return;
+  const group = dom.querySelector<HTMLElement>(':scope > .emp-group');
+  if (!group) return;
+  const prev = toggling.get(dom);
+  const from = prev ? group.getBoundingClientRect().height : null;
+  prev?.cancel();
+  dom.setAttribute('data-toggling', '');
+  const full = group.scrollHeight;
+  const start = from ?? (collapsing ? full : 0);
+  const end = collapsing ? 0 : full;
+  const a = group.animate(
+    [
+      { height: `${start}px`, opacity: collapsing ? 1 : 0 },
+      { height: `${end}px`, opacity: collapsing ? 0 : 1 },
+    ],
+    { duration: motionMs('sectionExpand'), easing: motionCss.easeOut },
+  );
+  toggling.set(dom, a);
+  const done = () => {
+    if (toggling.get(dom) !== a) return;
+    toggling.delete(dom);
+    dom.removeAttribute('data-toggling');
+  };
+  a.onfinish = done;
+  a.oncancel = done;
+}
+
+function syncContainer(dom: HTMLElement, node: PMNode, animate = false) {
   const c = node.firstChild;
   const set = (k: string, v: string | null | undefined) => {
     if (v == null) dom.removeAttribute(k);
@@ -52,7 +89,10 @@ function syncContainer(dom: HTMLElement, node: PMNode) {
   set('dir', node.attrs.dir && node.attrs.dir !== 'auto' ? node.attrs.dir : 'auto');
   const toggle = isToggleLike(c ?? null);
   set('data-toggle', toggle ? '' : null);
+  const wasCollapsed = dom.hasAttribute('data-collapsed');
   set('data-collapsed', toggle && c?.attrs.collapsed ? '' : null);
+  const isCollapsed = dom.hasAttribute('data-collapsed');
+  if (animate && toggle && wasCollapsed !== isCollapsed) animateToggle(dom, isCollapsed);
   set('data-children', node.childCount > 1 ? '' : null);
   set('data-empty-toggle', toggle && !c?.attrs.collapsed && node.childCount < 2 ? '' : null);
   set('data-checked', c?.type.name === 'todoItem' && c.attrs.checked ? '' : null);
@@ -70,7 +110,7 @@ export const containerView: NodeViewRenderer = ({ node }) => {
     update(next) {
       if (next.type !== current.type) return false;
       current = next;
-      syncContainer(dom, next);
+      syncContainer(dom, next, true);
       return true;
     },
     ignoreMutation(m) {
@@ -588,7 +628,9 @@ export function flashBlockEl(target: HTMLElement | null): void {
 export function scrollToBlock(view: EditorView, blockId: string, opts: { flash?: boolean } = {}): boolean {
   const target = view.dom.querySelector<HTMLElement>(`.emp-block[data-id="${CSS.escape(blockId)}"]`);
   if (!target) return false;
-  target.scrollIntoView({ block: 'center', behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+  // A programmatic jump (TOC, backlinks, search) scrolls at once (brief §4: scrolling is instant); the block then holds
+  // its highlight and fades it out (editor.css .emp-flash).
+  target.scrollIntoView({ block: 'center', behavior: 'auto' });
   if (opts.flash !== false) flashBlockEl(target);
   return true;
 }

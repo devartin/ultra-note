@@ -249,6 +249,7 @@
 .la-bcard-bars { display: flex; align-items: flex-end; gap: 4px; height: 34px; }
 .la-bcard-bars span { flex: 1; height: 100%; border-radius: 4px 4px 0 0; background: color-mix(in oklab, var(--app) 70%, transparent); transform-origin: 50% 100%; transform: scaleY(var(--h)); }
 .la-bcard-bars span:nth-child(3n) { background: var(--bg-surface-3); }
+/* motion: lifeAppBuild */
 .la-bcard[data-filled] .la-bcard-bars span { animation: la-a-grow 480ms var(--spring-settle) both; }
 .la-bcard-sheetgrid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 2px; }
 .la-bcard-sheetgrid span { height: 9px; border-radius: var(--radius-xs); background: var(--bg-surface-2); }

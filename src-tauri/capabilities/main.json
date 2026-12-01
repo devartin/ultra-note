@@ -284,7 +284,8 @@
     "allow-reminder-delete",
     "allow-reminder-snooze",
     "allow-job-list",
-    "allow-job-cancel"
+    "allow-job-cancel",
+    "allow-finance-glance"
   ],
   "windows": [
     "main"

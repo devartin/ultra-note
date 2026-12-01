@@ -1,8 +1,12 @@
 /**
- * Lock screen (§6.3, §9.9, §9.10). Full-window aurora with grain; no app content is mounted. A 360px card with the
+ * Lock screen (§6.3, §9.9, §9.10). A plain full-window stage; no app content is mounted. A 360px card with the
  * workspace avatar, an xl password field, "Unlock" (xl, full width) and "Use recovery key". Wrong password shakes the
  * card; Caps Lock shows a chip; backoff shows a live countdown inside the disabled button; the KDF shows a shimmer.
  * On success the vault store flips to unlocked and boot.ts enters the shell (App animates the hand-off).
+ *
+ * Motion (register vaultUnlock, C3, brief §4 "signature"): the AppMark drops in and the form rises with it (no
+ * stagger); on success the mark presses and opens while the card fades and grows 2% (no blur) and the stage fades, all
+ * done within 440ms. Reduced motion: no travel, ≤ 80ms opacity only.
  */
 import { ArrowLeft, KeyRound, Lock } from "lucide-react";
 import { AnimatePresence, m, useAnimationControls, useIsPresent } from "motion/react";
@@ -13,6 +17,7 @@ import { WindowControls } from "@/features/shell/WindowControls";
 import { useVault } from "@/stores/vault";
 import { Button } from "@/ui/Button";
 import { shake } from "@/ui/motion/presets";
+import { REDUCED_FADE_MS } from "@/ui/motion/register";
 import { ease, spring } from "@/ui/motion/tokens";
 import { useReducedMotionPref } from "@/ui/motion/useReducedEffects";
 import { AppMark } from "./AppMark";
@@ -54,12 +59,23 @@ function friendlyUnlockError(e: unknown): string {
   return /^[a-z]/.test(msg) ? msg.charAt(0).toUpperCase() + msg.slice(1) : msg;
 }
 
+/**
+ * Seconds left in a lockout. Wakes once per displayed second (at the moment the shown number changes) and stops at
+ * zero: no 4 Hz interval, nothing left running after the wait ends.
+ */
 function useCountdown(untilMs: number): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (untilMs <= Date.now()) return;
-    const t = window.setInterval(() => setNow(Date.now()), 250);
-    return () => window.clearInterval(t);
+    let t = 0;
+    const tick = () => {
+      const n = Date.now();
+      setNow(n);
+      if (n >= untilMs) return;
+      t = window.setTimeout(tick, ((untilMs - n) % 1000 || 1000) + 5);
+    };
+    tick();
+    return () => window.clearTimeout(t);
   }, [untilMs]);
   return Math.max(0, Math.ceil((untilMs - now) / 1000));
 }
@@ -70,11 +86,11 @@ function fmtWait(s: number): string {
   return `${m}:${String(s % 60).padStart(2, "0")}`;
 }
 
-/** A row of the lock card rising into place after the slabs land (S2: the password well rises +160ms). */
+/** A row of the lock card rising into place with the others once the mark lands (no per-row stagger). */
 function rise(reduced: boolean, scaleFrom = 1) {
   return {
     hidden: reduced ? { opacity: 0 } : { opacity: 0, y: 8, scale: scaleFrom },
-    show: { opacity: 1, y: 0, scale: 1, transition: reduced ? { duration: 0.12 } : { ...spring.settle, opacity: { duration: 0.24, ease: ease.out } } },
+    show: { opacity: 1, y: 0, scale: 1, transition: reduced ? { duration: REDUCED_FADE_MS / 1000 } : { ...spring.settle, opacity: { duration: 0.2, ease: ease.out } } },
   };
 }
 
@@ -147,8 +163,9 @@ export default function LockScreen() {
       className="emp-stage emp-vault-stage"
       onScroll={(e) => e.currentTarget.scrollLeft && (e.currentTarget.scrollLeft = 0)}
       initial={{ opacity: 0 }}
-      animate={{ opacity: 1, transition: { duration: 0.24 } }}
-      exit={{ opacity: 0, transition: reduced ? { duration: 0.14 } : { duration: 0.52, delay: 0.3, ease: ease.out } }}
+      animate={{ opacity: 1, transition: { duration: 0.2 } }}
+      // motion: vaultUnlock (the stage leaves 200–440ms after success)
+      exit={{ opacity: 0, transition: reduced ? { duration: REDUCED_FADE_MS / 1000 } : { duration: 0.24, delay: 0.2, ease: ease.out } }}
       style={{ pointerEvents: present ? undefined : "none" }}
     >
       <span className="emp-stage-light" aria-hidden />
@@ -159,9 +176,10 @@ export default function LockScreen() {
         data-wide={mode === "recovery" ? "" : undefined}
         layout={!reduced}
         transition={spring.gentle}
-        initial={{ opacity: 0, scale: reduced ? 1 : 0.97, y: reduced ? 0 : 10 }}
-        animate={{ opacity: 1, scale: 1, y: 0, transition: { ...spring.settle, opacity: { duration: 0.3, ease: ease.out } } }}
-        exit={reduced ? { opacity: 0, transition: { duration: 0.12 } } : { opacity: 0, scale: 1.035, y: -6, filter: "blur(6px)", transition: { duration: 0.42, delay: 0.24, ease: ease.out } }}
+        initial={{ opacity: 0, scale: reduced ? 1 : 0.98, y: reduced ? 0 : 8 }}
+        animate={{ opacity: 1, scale: 1, y: 0, transition: { ...spring.settle, opacity: { duration: 0.2, ease: ease.out } } }}
+        // motion: vaultUnlock (the card fades and grows 2% from 120 to 360ms; no blur)
+        exit={reduced ? { opacity: 0, transition: { duration: REDUCED_FADE_MS / 1000 } } : { opacity: 0, scale: 1.02, transition: { duration: 0.24, delay: 0.12, ease: ease.out } }}
         role="dialog"
         aria-modal="true"
         aria-labelledby="lock-title"
@@ -175,7 +193,8 @@ export default function LockScreen() {
                 className="flex flex-col items-center"
                 variants={{
                   hidden: { opacity: 0, x: 0 },
-                  show: { opacity: 1, x: 0, transition: { duration: 0.2, ease: ease.out, staggerChildren: reduced ? 0 : 0.05, delayChildren: reduced || markStage !== "drop" ? 0 : 0.34 } },
+                  // motion: vaultUnlock (the rows rise together once the mark has dropped)
+                  show: { opacity: 1, x: 0, transition: { duration: 0.2, ease: ease.out, delayChildren: reduced || markStage !== "drop" ? 0 : 0.24 } },
                   leave: { opacity: 0, x: reduced ? 0 : -12, transition: { duration: 0.12, ease: ease.in } },
                 }}
                 initial="hidden"

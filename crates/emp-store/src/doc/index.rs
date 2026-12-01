@@ -24,7 +24,7 @@ pub struct BlockInfo {
 }
 
 /// One outgoing link.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct OutLink {
     /// Target page.
     pub target: String,
@@ -299,7 +299,7 @@ pub fn changed_chars(old: &str, new: &str) -> usize {
 }
 
 /// The backlink index.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct LinkIndex {
     outgoing: HashMap<String, Vec<OutLink>>,
     incoming: HashMap<String, BTreeSet<String>>,

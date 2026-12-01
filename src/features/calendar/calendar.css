@@ -2,11 +2,12 @@
    grain or grooves, no staggered arrivals. Month cells are at least 112px tall (SPEC §5; six rows fit at 1280×820, and
    a month shows only the weeks it needs); today is an accent circle; chips are 20px at radius 4, and a span that goes
    on from an earlier day is a thin bar; the week's now-line is a 1px loss line. Transform / opacity only. */
-.cal-page { display: flex; flex-direction: column; height: calc(100vh - 44px); min-height: 520px; padding: 14px 24px 12px 32px; }
+.cal-page { display: flex; flex-direction: column; height: calc(100vh - 44px); min-height: 520px; padding: 14px var(--page-gutter) 12px; }
 .cal-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 12px; min-width: 0; }
 .cal-title-wrap { position: relative; display: grid; min-width: 0; }
 .cal-title-wrap > * { grid-area: 1 / 1; }
-.cal-title { font-size: calc(24rem / 14); line-height: 32px; font-weight: 700; letter-spacing: -0.02em; color: var(--text-primary); white-space: nowrap; }
+/* the page title every screen shares (tokens.css page anatomy, VIS-04) */
+.cal-title { font-size: var(--page-title-size); line-height: var(--page-title-leading); font-weight: var(--page-title-weight); letter-spacing: var(--page-title-tracking); color: var(--text-primary); white-space: nowrap; }
 .cal-nav { display: flex; align-items: center; gap: 2px; padding-bottom: 2px; }
 .cal-body { display: grid; grid-template-columns: minmax(0, 1fr) 272px; gap: 18px; flex: 1; min-height: 0; }
 /* a narrower rail on mid-size windows leaves the month's cells room for titles */
@@ -22,7 +23,7 @@
 .cal-rail-label { font-size: calc(12rem / 14); font-weight: 500; color: var(--text-tertiary); margin-bottom: 4px; }
 .cal-src { display: flex; align-items: center; gap: 10px; min-height: 30px; padding: 0 6px; margin: 0 -6px; border-radius: 6px; font-size: calc(13rem / 14); color: var(--text-primary); cursor: pointer; transition: background-color var(--dur-fast) var(--ease-out); }
 .cal-src:hover { background: var(--state-hover); }
-.cal-src:active .cal-src-box { transform: scale(0.92); }
+.cal-src:active .cal-src-box { transform: scale(var(--press-scale)); }
 .cal-src:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 /* the source box: the calendar's colour when shown, an empty outline when hidden */
 .cal-src-box { width: 16px; height: 16px; border-radius: 4px; flex: none; display: flex; align-items: center; justify-content: center; color: var(--accent-contrast); background: var(--c); border: 1px solid var(--c); transition: transform var(--dur-fast) var(--ease-out); }
@@ -39,7 +40,8 @@
 .cal-cell:nth-child(7n) { border-right: 0; }
 .cal-cell:hover { background: var(--state-hover); }
 .cal-cell[data-over] { background: var(--accent-soft); box-shadow: var(--shadow-none); outline: 1.5px solid var(--ring); outline-offset: -2px; }
-.cal-cell.is-weekend { background: var(--bg-surface-2); }
+/* weekends recede by a 2% shade in every theme (VIS-13: a surface tint read as highlighted in dark) */
+.cal-cell.is-weekend { background: color-mix(in oklab, var(--bg-canvas), black 2%); }
 .cal-cell.is-weekend:hover { background: var(--state-hover); }
 .cal-cell.is-out .cal-daynum { color: var(--text-disabled); }
 .cal-cell-head { display: flex; flex: none; align-items: center; justify-content: space-between; height: 24px; }
@@ -48,7 +50,7 @@
 .cal-add { width: 22px; height: 22px; border-radius: 6px; color: var(--text-tertiary); opacity: 0; font-size: 15px; line-height: 1; transition: opacity var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out); }
 .cal-cell:hover .cal-add, .cal-add:focus-visible { opacity: 1; }
 .cal-add:hover { background: var(--state-active); color: var(--text-primary); }
-.cal-add:active { transform: scale(0.92); }
+.cal-add:active { transform: scale(var(--press-scale)); }
 .cal-cell-list { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 
 /* event chips: all-day = a tinted bar; timed = a coloured dot and the title, the time at the right (it wraps out of
@@ -64,7 +66,7 @@
 .cal-chip.is-timed > * { height: 20px; }
 .cal-chip-main { display: flex; flex: 0 1 auto; align-items: center; gap: 4px; min-width: 0; }
 .cal-chip.is-timed:hover { background: var(--state-active); }
-.cal-chip:active { transform: scale(0.98); }
+.cal-chip:active { transform: scale(var(--press-scale)); }
 .cal-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 .cal-chip-dot { width: 6px; height: 6px; border-radius: 999px; flex: none; background: var(--c-fg); }
 .cal-chip-time { display: flex; align-items: center; flex: none; margin-left: auto; color: var(--text-tertiary); font-weight: 500; font-size: 11px; }
@@ -105,7 +107,7 @@
 /* timed blocks: a tinted card with a colour spine */
 .cal-block { position: absolute; padding: 3px 6px 3px 8px; border-radius: 6px; overflow: hidden; text-align: left; font-size: 11.5px; line-height: 1.3; color: var(--text-primary); background: var(--c-bg); border-left: 3px solid var(--c-fg); transition: opacity var(--dur-fast) var(--ease-out), filter var(--dur-fast) var(--ease-out); }
 .cal-block:hover { z-index: 2; filter: brightness(0.97); }
-.cal-block:active { transform: scale(0.985); }
+.cal-block:active { transform: scale(var(--press-scale)); }
 .cal-block:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 /* now-line: 1px loss line + a 6px dot */
 .cal-now { position: absolute; left: -4px; right: 0; height: 1px; background: var(--loss); z-index: 3; pointer-events: none; }

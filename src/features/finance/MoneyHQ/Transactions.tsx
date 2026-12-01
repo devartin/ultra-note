@@ -172,7 +172,8 @@ export default function Transactions() {
     if (!el) return;
     el.setAttribute("data-glide", "");
     window.clearTimeout(glideTimer.current);
-    glideTimer.current = window.setTimeout(() => el.removeAttribute("data-glide"), 360);
+    // The rows glide for 200ms (finance.css .fh-txn-virt[data-glide]); drop the attribute just after.
+    glideTimer.current = window.setTimeout(() => el.removeAttribute("data-glide"), 240);
   };
   const virt = useVirtualizer({ count: rows.length, getScrollElement: () => scrollRef.current, estimateSize: () => 52, overscan: 8 });
   const lastIndex = virt.getVirtualItems().at(-1)?.index ?? 0;

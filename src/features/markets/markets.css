@@ -16,7 +16,7 @@
 .mk-watch-rows { position: relative; max-height: 640px; overflow: auto; padding: 0 8px 8px; }
 .mk-watch-rows > div { position: relative; z-index: 1; }
 .mk-row { position: relative; display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 6px 8px 6px 10px; border-radius: 6px; cursor: default; transition: background-color 120ms var(--ease-out); }
-.mk-row:hover:not(.is-selected) { background: var(--ghost-hover); transition-duration: 0ms; }
+.mk-row:hover:not(.is-selected) { background: var(--ghost-hover); transition-duration: var(--dur-hover); }
 .mk-row:active:not(.is-selected) { background: var(--ghost-press); }
 .mk-row:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 /* fallback when the glide plate isn't mounted */
@@ -63,7 +63,7 @@
 .mk-range i { position: absolute; top: 50%; width: 2px; height: 12px; margin: -6px 0 0 -1px; border-radius: 0; background: var(--text-primary); }
 
 .mk-position { display: flex; flex-direction: column; gap: 2px; width: 100%; margin-top: 12px; padding: 12px 0; border-top: 1px solid var(--border); text-align: left; background: transparent; transition: background-color 120ms var(--ease-out); }
-.mk-position:hover { background: var(--ghost-hover); transition-duration: 0ms; }
+.mk-position:hover { background: var(--ghost-hover); transition-duration: var(--dur-hover); }
 .mk-position:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 
 /* Doc watchlist block */

@@ -9,6 +9,7 @@ import { spring } from '@/ui/motion/tokens';
 import { useDbView } from '../context';
 import { useController } from '../ViewController';
 import { Card } from './Card';
+import { EmptyRows } from './EmptyRows';
 
 const MIN: Record<string, number> = { s: 168, m: 232, l: 312 };
 const MIN_INLINE: Record<string, number> = { s: 132, m: 172, l: 240 };
@@ -44,8 +45,8 @@ export function GalleryView() {
       <div className="edb-gallery" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${(inline ? MIN_INLINE : MIN)[card.size]}px, 1fr))` }}>
         {loaded.map((row, i) =>
           row ? (
-            <m.div key={row.id} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.gentle, delay: Math.min(i, 12) * 0.02 }}>
-              <Card row={row} titleProp={titleProp} props={props} allProps={schema.properties} card={card} variant="gallery" onOpen={() => openRow(row.id)} />
+            <m.div key={row.id} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={spring.gentle}>
+              <Card row={row} titleProp={titleProp} props={props} allProps={schema.properties} card={card} variant="gallery" onOpen={() => openRow(row.id)} onToggle={readOnly ? undefined : (p, v) => void controller.updateCells(row.id, { [p.id]: { t: 'check', v } })} />
             </m.div>
           ) : (
             <div key={'sk' + i} className="edb-card is-gallery is-skeleton">
@@ -66,7 +67,7 @@ export function GalleryView() {
         ) : null}
       </div>
       {loaded.length < snap.total ? <div ref={sentinel} className="edb-col-more">Loading more…</div> : null}
-      {snap.ready && snap.total === 0 && view.filter ? <div className="edb-table-empty">No rows match these filters.</div> : null}
+      {snap.ready && snap.total === 0 && view.filter ? <EmptyRows filtered what="cards" /> : null}
     </div>
   );
 }

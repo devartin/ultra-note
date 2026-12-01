@@ -10,7 +10,8 @@ import type { JobEvent } from "@/backend/types";
 import { cn } from "@/lib/cn";
 import { Button } from "@/ui/Button";
 import { Progress } from "@/ui/Progress";
-import { ease } from "@/ui/motion/tokens";
+import { motionSeconds } from "@/ui/motion/register";
+import { ease, spring } from "@/ui/motion/tokens";
 
 export type JobPhase = "idle" | "running" | "done" | "error" | "cancelled";
 
@@ -68,9 +69,9 @@ export function JobProgress({ state, onCancel, title, className, doneLabel = "Do
         <span className="st-job-mark" aria-hidden>
           <AnimatePresence initial={false} mode="wait">
             {done ? (
-              <m.span key="ok" className="st-job-ok" initial={{ scale: 0.6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={{ type: "spring", stiffness: 400, damping: 22 }}>
+              <m.span key="ok" className="st-job-ok" initial={{ scale: 0.9, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={spring.pop}>
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round">
-                  <m.path d="M5 12.5l4.5 4.5L19 7.5" initial={{ pathLength: 0 }} animate={{ pathLength: 1 }} transition={{ duration: 0.28, ease: ease.out }} />
+                  <m.path d="M5 12.5l4.5 4.5L19 7.5" initial={{ pathLength: 0 }} animate={{ pathLength: 1 }} transition={{ duration: motionSeconds("checkboxTick"), ease: ease.out }} />
                 </svg>
               </m.span>
             ) : state.phase === "error" ? (

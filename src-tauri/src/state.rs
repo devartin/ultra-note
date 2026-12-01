@@ -230,7 +230,14 @@ pub struct AppState {
     locking: AtomicBool,
     started: Instant,
     ready_marks: Mutex<Option<Value>>,
+    /// An unencrypted vault was opened at start and its device unlock has not finished yet (it runs after the
+    /// window is created: [`AppState::finish_boot_unlock`]). Commands wait for it ([`AppState::store_opt`]).
+    boot_pending: AtomicBool,
+    boot_done: (parking_lot::Mutex<bool>, parking_lot::Condvar),
 }
+
+/// Longest a command waits for the start-up device unlock (it normally takes a few milliseconds).
+const BOOT_WAIT: Duration = Duration::from_secs(10);
 
 /// Clears [`AppState::unlock_busy`] on drop.
 pub struct UnlockGuard<'a>(&'a AtomicBool);
@@ -269,10 +276,49 @@ impl AppState {
             locking: AtomicBool::new(false),
             started: Instant::now(),
             ready_marks: Mutex::new(None),
+            boot_pending: AtomicBool::new(false),
+            boot_done: (parking_lot::Mutex::new(false), parking_lot::Condvar::new()),
             paths,
         };
         state.open_current_vault();
         Ok(state)
+    }
+
+    /// Unlocks the unencrypted vault opened at start with the device key, after the window exists (3c perf P2-9:
+    /// the window no longer waits for the keychain, the unlock and the jobs it starts). Commands that need the
+    /// vault wait for this ([`AppState::store_opt`]). Safe to call when there is nothing to do.
+    pub fn finish_boot_unlock(&self) {
+        if !self.boot_pending.load(Ordering::SeqCst) {
+            return;
+        }
+        let store = self.store.read().clone();
+        let unlocked = store.as_ref().map(|s| (s.clone(), s.unlock_device()));
+        self.boot_pending.store(false, Ordering::SeqCst);
+        {
+            let mut done = self.boot_done.0.lock();
+            *done = true;
+            self.boot_done.1.notify_all();
+        }
+        match unlocked {
+            Some((store, Ok(_))) => self.after_unlock(&store),
+            Some((_, Err(e))) => tracing::error!(code = e.code(), "device unlock failed"),
+            None => {}
+        }
+    }
+
+    /// Waits (briefly) for [`AppState::finish_boot_unlock`] when it is still running.
+    fn wait_boot(&self) {
+        if !self.boot_pending.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut done = self.boot_done.0.lock();
+        let deadline = Instant::now() + BOOT_WAIT;
+        while !*done && self.boot_pending.load(Ordering::SeqCst) {
+            if self.boot_done.1.wait_until(&mut done, deadline).timed_out() {
+                tracing::warn!("start-up unlock is taking long");
+                break;
+            }
+        }
     }
 
     /// Store options for vaults opened by this app.
@@ -311,15 +357,11 @@ impl AppState {
                     *self.auto_lock.lock() = al;
                 }
                 let encrypted = store.is_encrypted().unwrap_or(true);
-                *self.store.write() = Some(store.clone());
+                *self.store.write() = Some(store);
                 if !encrypted {
-                    // Unencrypted vaults open with the device key; there is no lock screen for them.
-                    match store.unlock_device() {
-                        Ok(_) => self.after_unlock(&store),
-                        Err(e) => {
-                            tracing::error!(code = e.code(), "device unlock failed");
-                        }
-                    }
+                    // Unencrypted vaults open with the device key (there is no lock screen for them), once the
+                    // window exists: see `finish_boot_unlock`.
+                    self.boot_pending.store(true, Ordering::SeqCst);
                 }
             }
             Err(e) => tracing::error!(code = e.code(), "opening the vault failed"),
@@ -352,6 +394,13 @@ impl AppState {
     /// The open vault (locked or unlocked), if one exists.
     #[must_use]
     pub fn store_opt(&self) -> Option<Store> {
+        self.wait_boot();
+        self.store.read().clone()
+    }
+
+    /// The open vault without waiting for the start-up unlock (the window's theme before that unlock runs).
+    #[must_use]
+    pub fn store_at_start(&self) -> Option<Store> {
         self.store.read().clone()
     }
 

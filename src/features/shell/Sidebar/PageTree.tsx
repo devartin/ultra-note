@@ -9,7 +9,7 @@
  */
 import { observeElementRect, useVirtualizer } from "@tanstack/react-virtual";
 import { ChevronRight, Ellipsis, Plus } from "lucide-react";
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { navigate, routePageId, useRoute, type AppRoute } from "@/app/router";
 import { preloadRoute } from "@/app/routes";
 import type { Id, PageMeta } from "@/backend/types";
@@ -18,6 +18,7 @@ import { useUi } from "@/stores/ui";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/ui/ContextMenu";
 import { Menu, MenuContent, MenuTrigger } from "@/ui/Menu";
 import { Tooltip } from "@/ui/Tooltip";
+import { armPageMorph } from "@/ui/motion/pageMorph";
 import { useRootAttr } from "@/ui/motion/useReducedEffects";
 import { PageIcon } from "../PageIcon";
 import { PageContextItems, PageMenuItems, pageActions, routeForPage, type PageAction } from "../PageMenu";
@@ -63,7 +64,12 @@ export function PageTree({ section, label, apps, scrollEl, renameId, onRenameDon
   const rowH = density === "compact" ? 24 : 28;
   const route = useRoute();
   const currentId = route.t === "app" ? ([...apps.hubs].find(([, h]) => h.instanceId === route.instanceId)?.[0] ?? null) : routePageId(route);
-  const listRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const [listEl, setListEl] = useState<HTMLDivElement | null>(null);
+  const attachList = useCallback((el: HTMLDivElement | null) => {
+    listRef.current = el;
+    setListEl(el);
+  }, []);
   const [margin, setMargin] = useState(0);
   const [focusId, setFocusId] = useState<Id | null>(null);
   const [renaming, setRenaming] = useState<Id | null>(null);
@@ -74,43 +80,34 @@ export function PageTree({ section, label, apps, scrollEl, renameId, onRenameDon
     if (renameId) setRenaming(renameId);
   }, [renameId]);
 
-  // Offset of the list inside the scroll container (sections above it change height). The scroll container is a
-  // parent, so its ref may attach after this layout effect runs: retry on the next frame until it exists.
-  useLayoutEffect(() => {
-    let ro: ResizeObserver | null = null;
-    let raf = 0;
-    const setup = () => {
-      const list = listRef.current;
-      const sc = scrollEl();
-      if (!list || !sc) {
-        raf = requestAnimationFrame(setup);
-        return;
+  // Offset of the list inside the scroll container (sections above it change height). Measured in a passive effect:
+  // it runs after the whole commit, when the parent's scroll-container ref is attached too (a layout effect here runs
+  // before it, children first). The list element arrives through a callback ref, so a section that gains its first
+  // row is measured when that row mounts. Nothing polls: an empty section schedules no frames (1.0 brief §4/§5).
+  useEffect(() => {
+    const list = listEl;
+    const sc = scrollEl();
+    if (!list || !sc) return;
+    // Layout offsets, not rects: a section above may be mid-collapse, and a rect read would bake its transition into
+    // the virtualiser's scroll margin.
+    const measure = () => {
+      let top = 0;
+      let el: HTMLElement | null = list;
+      while (el && el !== sc) {
+        top += el.offsetTop;
+        const parent = el.offsetParent as HTMLElement | null;
+        if (!parent || !sc.contains(parent)) break;
+        el = parent;
       }
-      // Layout offsets, not rects: a section above may be mid-collapse, and a rect read would bake its transition
-      // into the virtualiser's scroll margin.
-      const measure = () => {
-        let top = 0;
-        let el: HTMLElement | null = list;
-        while (el && el !== sc) {
-          top += el.offsetTop;
-          const parent = el.offsetParent as HTMLElement | null;
-          if (!parent || !sc.contains(parent)) break;
-          el = parent;
-        }
-        if (el !== sc) top = list.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop;
-        setMargin((m) => (Math.abs(m - top) > 0.5 ? top : m));
-      };
-      measure();
-      ro = new ResizeObserver(measure);
-      ro.observe(sc);
-      if (sc.firstElementChild) ro.observe(sc.firstElementChild);
+      if (el !== sc) top = list.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop;
+      setMargin((m) => (Math.abs(m - top) > 0.5 ? top : m));
     };
-    setup();
-    return () => {
-      cancelAnimationFrame(raf);
-      ro?.disconnect();
-    };
-  }, [scrollEl]);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(sc);
+    if (sc.firstElementChild) ro.observe(sc.firstElementChild);
+    return () => ro.disconnect();
+  }, [scrollEl, listEl]);
 
   const virtualizer = useVirtualizer({
     count: rows.length,
@@ -208,7 +205,7 @@ export function PageTree({ section, label, apps, scrollEl, renameId, onRenameDon
     <ContextMenu onOpenChange={(o) => !o && setCtxId(null)}>
       <ContextMenuTrigger asChild disabled={!!renaming}>
         <div
-          ref={listRef}
+          ref={attachList}
           role="tree"
           aria-label={label}
           className="relative"
@@ -333,7 +330,11 @@ const TreeItem = memo(function TreeItem({ row, selected, tabbable, renaming, dra
   const open = (e: MouseEvent) => {
     if (renaming) return;
     if (e.shiftKey || e.metaKey || e.ctrlKey) useUi.getState().openPeek(route);
-    else navigate(route);
+    else {
+      // A document opened with the pointer: its icon and title fly from this row to the page header (brief §4).
+      if (!hub && !selected && meta.kind === "doc") armPageMorph(e.currentTarget as HTMLElement, meta.id);
+      navigate(route);
+    }
   };
 
   const addChild = async (e: MouseEvent) => {

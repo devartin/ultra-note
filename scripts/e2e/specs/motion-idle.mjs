@@ -1,0 +1,118 @@
+// Idle gate (1.0 brief §4 "No idle loops: nothing animates when nothing changes", §5 "no idle CPU"; CRT-11) on the
+// desktop app: after a screen settles, 3s without input must schedule no animation frames, no sub-second timers and no
+// infinite animations. Screens: Home, a document, a database, a spreadsheet (also after Ctrl+C, the copy marquee),
+// Money, Calendar, the Settings dialog, and the lock screen of an encrypted workspace.
+// The counters come from scripts/gates/idle-probe.mjs (installed before each screen mounts); CPU of the app and its
+// web process is reported alongside (not asserted: the machine is shared).
+import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
+import { ui } from '../lib/ui.mjs';
+import { waitBoot, onboardPlain, onboardEncrypted, endSession, waitHome, holdDevReloads } from '../lib/flows.mjs';
+import { installIdleProbe, idleWindow, formatIdle } from '../../gates/idle-probe.mjs';
+
+export const name = 'motion-idle';
+
+export default async function run({ shots }) {
+  const port = Number(process.env.E2E_PORT || 6010);
+  const problems = [];
+  const report = [];
+  const verbose = !!process.env.E2E_VERBOSE;
+
+  const check = async (s, label) => {
+    const r = await idleWindow(s, { ms: 3000, settleMs: 1200 });
+    const line = formatIdle(label, r);
+    report.push(line);
+    if (verbose) console.log(`  ${line}`);
+    if (r.raf > 0) problems.push(`${label}: ${r.raf} animation frames in 3s idle\n${line}`);
+    if (r.subSecondTimers > 0) problems.push(`${label}: ${r.subSecondTimers} sub-second timers in 3s idle\n${line}`);
+    if (r.infinite.length) problems.push(`${label}: ${r.infinite.length} infinite animations while idle\n${line}`);
+  };
+
+  // ── Plain workspace: every screen but the lock screen.
+  {
+    const s = await desktopSession({ port, nativePort: port + 1 });
+    const u = ui(s, { shotsDir: shots, prefix: name });
+    try {
+      await waitBoot(s, u);
+      await onboardPlain(s, u, { apps: ['Money'] });
+      await installIdleProbe(s);
+      const go = async (hash) => {
+        await s.exec('location.hash=arguments[0]', [hash]);
+        await sleep(400);
+      };
+      // Home (via another route, so Home mounts after the probe is installed).
+      await go('#/calendar');
+      await go('#/home');
+      await waitHome(s);
+      await check(s, 'Home');
+      // A document.
+      await u.click('Getting Started', { within: 'aside.emp-sidebar' });
+      await u.waitText('Getting Started');
+      await check(s, 'Document');
+      // A database: the Tasks app's own database.
+      await u.click('Tasks', { within: 'aside.emp-sidebar' });
+      await u.waitText('Open database', 15000);
+      await u.click('Open database');
+      await sleep(1500);
+      if (!(await s.exec(`return !!document.querySelector('.edb-table, .edb-board, .edb-list')`))) problems.push('the Tasks database did not open');
+      await check(s, 'Database');
+      // A spreadsheet: a new one from the sidebar.
+      await go('#/home');
+      await waitHome(s);
+      await u.click('New spreadsheet');
+      await sleep(2500);
+      const sheet = await s.exec(`return !!document.querySelector('.emp-sheet-page canvas, .emp-sheet-scroll')`);
+      if (!sheet) problems.push('the new spreadsheet did not open');
+      else {
+        await check(s, 'Spreadsheet');
+        // The copy marquee must not keep a frame loop going (CRT-01).
+        await s.exec(`(document.querySelector('.emp-sheet-scroll')||document.body).focus()`);
+        await s.chord([KEY.ctrl], 'c');
+        await sleep(300);
+        await check(s, 'Spreadsheet after Ctrl+C');
+        await s.keys(KEY.escape);
+      }
+      // Money.
+      await u.click('Money', { within: 'aside.emp-sidebar' });
+      await u.waitText('Overview', 15000);
+      await check(s, 'Money');
+      // Calendar.
+      await go('#/calendar');
+      await check(s, 'Calendar');
+      // Settings (a dialog over the page).
+      await go('#/settings/general');
+      await u.waitText('Settings', 15000);
+      await check(s, 'Settings');
+      await s.keys(KEY.escape);
+      await u.shot('plain-end');
+      const errs = await u.errors();
+      problems.push(...errs.map((e) => `console: ${e}`));
+    } finally {
+      await endSession(s);
+    }
+  }
+
+  // ── Encrypted workspace: the lock screen.
+  {
+    const s = await desktopSession({ port, nativePort: port + 1 });
+    const u = ui(s, { shotsDir: shots, prefix: name });
+    try {
+      await waitBoot(s, u);
+      await onboardEncrypted(s, u, { apps: [], tasks: false });
+      await s.chord([KEY.ctrl, KEY.shift], 'l');
+      const t0 = Date.now();
+      while (Date.now() - t0 < 20000) {
+        if (await s.exec(`return /Enter your password to unlock/.test(document.body.innerText)`).catch(() => false)) break;
+        await sleep(300);
+      }
+      await holdDevReloads(s);
+      await installIdleProbe(s);
+      await check(s, 'Lock screen');
+      await u.shot('lock');
+    } finally {
+      await endSession(s);
+    }
+  }
+
+  if (verbose && !problems.length) console.log(report.join('\n'));
+  return problems;
+}

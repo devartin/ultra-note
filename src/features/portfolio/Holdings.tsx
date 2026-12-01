@@ -29,7 +29,8 @@ export default function Holdings({ instanceId, summary: s }: { instanceId: Id; s
   // opening/closing lots: the rows below glide (translate FLIP); the lots fade and rise — no height animation
   const bodyRef = useFlip<HTMLTableSectionElement>(open);
   if (!s) return <Skeleton height={420} radius={10} />;
-  const totalCost = s.holdings.reduce((a, h) => a + num(h.costBasis.amount), 0);
+  // Summed in Rust in decimals (3c perf P2-13).
+  const totalCost = num(s.totalCost?.amount);
   return (
     <div className="flex flex-col gap-4">
     <Section title="All holdings" subtitle={<>Cost basis <Sensitive>{fmtWhole(totalCost)}</Sensitive>{num(s.cash?.amount) > 0 ? <> · <Sensitive>{fmtWhole(s.cash!.amount)}</Sensitive> cash in the accounts (sales and dividends not reinvested)</> : null} · lots matched first-in, first-out</>} pad={false}>

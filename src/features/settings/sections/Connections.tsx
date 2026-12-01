@@ -8,7 +8,7 @@
 import { FileSpreadsheet, FileText, KeyRound, RefreshCw, Send, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "@/backend";
-import type { GoogleAccount, GoogleCalendarInfo, ProviderInfo, SecretInfo } from "@/backend/types";
+import type { GoogleAccount, GoogleCalendarInfo, GoogleFeature, ProviderInfo, SecretInfo } from "@/backend/types";
 import { GoogleExportPicker } from "@/features/integrations/GoogleExport";
 import { GoogleImportDialog } from "@/features/integrations/GoogleImport";
 import { GoogleSetupSheet } from "@/features/integrations/GoogleSetupSheet";
@@ -42,8 +42,12 @@ function marketLine(list: ProviderInfo[] | null): string {
   return usable.some((p) => p.needsKey) ? `Prices come from ${joined}.` : `Prices come from ${joined}. Free, no key needed.`;
 }
 
+/** Connect Google opens as a step in place of this section (VIS-12), never as a second dialog on Settings. */
+type SetupStep = { feature: GoogleFeature; changeClient: boolean };
+
 export function ConnectionsSection() {
   const [rev, setRev] = useState(0);
+  const [setup, setSetup] = useState<SetupStep | null>(null);
   const { status, refresh } = useGoogleStatus(true);
   const [providers, setProviders] = useState<ProviderInfo[] | null>(null);
   const moreOpen = useSettingsUi((s) => !!s.more.connections);
@@ -58,12 +62,29 @@ export function ConnectionsSection() {
     setRev((r) => r + 1);
   };
 
+  if (setup) {
+    return (
+      <GoogleSetupSheet
+        inline
+        backLabel="Connections"
+        open
+        onOpenChange={(o) => {
+          if (o) return;
+          setSetup(null);
+          changed();
+        }}
+        feature={setup.feature}
+        changeClient={setup.changeClient}
+      />
+    );
+  }
+
   return (
     <div>
       <SectionHeader title="Connections" description="Optional. They work only while Ultranote is unlocked, and keys are stored encrypted." />
 
       <Group>
-        <GoogleRow status={status} onChanged={changed} />
+        <GoogleRow status={status} onChanged={changed} onSetup={setSetup} />
         {(status?.kept ?? []).map((k) => (
           <KeptEventsRow key={k.accountId} kept={k} onChanged={changed} />
         ))}
@@ -71,7 +92,7 @@ export function ConnectionsSection() {
         <Row id="market-data" label="Market data" description={marketLine(providers)}>
           <Button
             size="sm"
-            variant="ghost"
+            variant="secondary"
             onClick={() => {
               useSettingsUi.getState().setMore("connections", true);
               // Once More options has opened, bring the sources into view.
@@ -91,7 +112,7 @@ export function ConnectionsSection() {
       </Group>
 
       <MoreOptions section="connections">
-        <GoogleMore status={status} onChanged={changed} />
+        <GoogleMore status={status} onSetup={setSetup} />
         <Group id="market-providers" title="Market data sources" description="Free sources work without a key. A free Finnhub or Tiingo key adds live stock prices, search and dividends.">
           <Block>
             <ProvidersPanel compact onChange={() => setRev((r) => r + 1)} />
@@ -104,8 +125,7 @@ export function ConnectionsSection() {
 }
 
 /** Connect, connected as <email>, reconnect, disconnect. */
-function GoogleRow({ status, onChanged }: { status: ReturnType<typeof useGoogleStatus>["status"]; onChanged: () => void }) {
-  const [connectOpen, setConnectOpen] = useState(false);
+function GoogleRow({ status, onChanged, onSetup }: { status: ReturnType<typeof useGoogleStatus>["status"]; onChanged: () => void; onSetup: (s: SetupStep) => void }) {
   const [disconnecting, setDisconnecting] = useState<GoogleAccount | null>(null);
   if (!status) {
     return (
@@ -115,6 +135,8 @@ function GoogleRow({ status, onChanged }: { status: ReturnType<typeof useGoogleS
     );
   }
   const account = primaryAccount(status);
+  // A reconnect asks again for what the account already allows, nothing new.
+  const connect = () => onSetup({ feature: grantedFeature(account), changeClient: false });
   let description: string;
   let actions;
   if (account && !status.clientConfigured) {
@@ -122,7 +144,7 @@ function GoogleRow({ status, onChanged }: { status: ReturnType<typeof useGoogleS
     description = `Signed in as ${account.email || "your Google account"}, but Google’s sign-in client was deleted, so Ultranote can’t reach Google. Add the client again to keep using it.`;
     actions = (
       <>
-        <Button size="sm" variant="secondary" onClick={() => setConnectOpen(true)}>
+        <Button size="sm" variant="secondary" onClick={connect}>
           Add client…
         </Button>
         <Button size="sm" variant="ghost" onClick={() => setDisconnecting(account)}>
@@ -136,11 +158,11 @@ function GoogleRow({ status, onChanged }: { status: ReturnType<typeof useGoogleS
     actions = (
       <>
         {account.status !== "ok" ? (
-          <Button size="sm" variant="secondary" onClick={() => setConnectOpen(true)}>
+          <Button size="sm" variant="secondary" onClick={connect}>
             Reconnect
           </Button>
         ) : null}
-        <Button size="sm" variant="ghost" onClick={() => setDisconnecting(account)}>
+        <Button size="sm" variant={account.status !== "ok" ? "ghost" : "secondary"} onClick={() => setDisconnecting(account)}>
           Disconnect…
         </Button>
       </>
@@ -148,7 +170,7 @@ function GoogleRow({ status, onChanged }: { status: ReturnType<typeof useGoogleS
   } else {
     description = status.clientConfigured ? "Your Google client is saved. Connect to sign in with your Google account." : "See your Google Calendar next to your tasks, and bring Google Docs and Sheets in and out of Ultranote.";
     actions = (
-      <Button size="sm" variant="secondary" onClick={() => setConnectOpen(true)}>
+      <Button size="sm" variant="secondary" onClick={connect}>
         {status.clientConfigured ? "Connect" : "Connect Google…"}
       </Button>
     );
@@ -158,15 +180,6 @@ function GoogleRow({ status, onChanged }: { status: ReturnType<typeof useGoogleS
       <Row id="google" label="Google" description={description}>
         <div className="flex items-center gap-2">{actions}</div>
       </Row>
-      <GoogleSetupSheet
-        open={connectOpen}
-        onOpenChange={(o) => {
-          setConnectOpen(o);
-          if (!o) onChanged();
-        }}
-        // A reconnect asks again for what the account already allows, nothing new.
-        feature={grantedFeature(account)}
-      />
       <DisconnectDialog account={disconnecting} onClose={() => setDisconnecting(null)} onDone={onChanged} />
     </>
   );
@@ -256,7 +269,7 @@ function DocsSheetsRow() {
           <Button size="sm" variant="secondary" icon={FileSpreadsheet} onClick={() => open("sheet")}>
             Import a spreadsheet
           </Button>
-          <Button size="sm" variant="ghost" icon={Send} onClick={() => setSendOpen(true)}>
+          <Button size="sm" variant="secondary" icon={Send} onClick={() => setSendOpen(true)}>
             Send to Google…
           </Button>
         </div>
@@ -272,7 +285,7 @@ function KeptEventsRow({ kept, onChanged }: { kept: { accountId: string; email: 
   const [confirm, setConfirm] = useState(false);
   return (
     <Row id="google-kept" label="Saved Google Calendar events" description={`From ${kept.email || "a Google account you disconnected"}. They show in Calendar but no longer update. Connect this Google account again to update them.`}>
-      <Button size="sm" variant="ghost" onClick={() => setConfirm(true)}>
+      <Button size="sm" variant="secondary" onClick={() => setConfirm(true)}>
         Delete…
       </Button>
       <AlertDialog
@@ -301,27 +314,17 @@ function KeptEventsRow({ kept, onChanged }: { kept: { accountId: string; email: 
 }
 
 /** More options: the Google client and the calendars to show. */
-function GoogleMore({ status, onChanged }: { status: ReturnType<typeof useGoogleStatus>["status"]; onChanged: () => void }) {
-  const [clientOpen, setClientOpen] = useState(false);
+function GoogleMore({ status, onSetup }: { status: ReturnType<typeof useGoogleStatus>["status"]; onSetup: (s: SetupStep) => void }) {
   const account = primaryAccount(status);
   if (!status || (!status.clientConfigured && !account)) return null;
   return (
     <Group id="google-more" title="Google">
       <Row id="google-client" label="Google client" description="The OAuth client from your Google Cloud account that Ultranote signs in with.">
-        <Button size="sm" variant="ghost" onClick={() => setClientOpen(true)}>
+        <Button size="sm" variant="secondary" onClick={() => onSetup({ feature: grantedFeature(account), changeClient: true })}>
           Change client…
         </Button>
       </Row>
       {account && account.status === "ok" && hasScope(account, "calendar") ? <Calendars account={account} /> : null}
-      <GoogleSetupSheet
-        open={clientOpen}
-        changeClient
-        onOpenChange={(o) => {
-          setClientOpen(o);
-          if (!o) onChanged();
-        }}
-        feature={grantedFeature(account)}
-      />
     </Group>
   );
 }
@@ -374,7 +377,7 @@ function Calendars({ account }: { account: GoogleAccount }) {
           cals.map((c) => <Checkbox key={c.id} checked={c.selected} onCheckedChange={(v) => void toggle(c.id, v)} label={c.summary} description={c.primary ? "Your main calendar" : undefined} />)
         )}
         <div>
-          <Button size="sm" variant="ghost" icon={RefreshCw} loading={syncing} onClick={() => void syncNow()}>
+          <Button size="sm" variant="secondary" icon={RefreshCw} loading={syncing} onClick={() => void syncNow()}>
             Sync now
           </Button>
         </div>

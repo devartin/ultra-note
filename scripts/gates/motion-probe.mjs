@@ -13,7 +13,20 @@
 
 const ARM = `
 const [sel, read, ms, pick, startNow] = arguments;
-const S = (window.__empMotion = { t0: null, frames: [], done: false });
+const S = (window.__empMotion = { t0: null, frames: [], anims: [], done: false });
+const seen = new WeakSet();
+/** Animations running on the element or its subtree (CSS transitions / animations, WAAPI, motion's native ones). */
+const grab = (el) => {
+  if (!el.getAnimations) return;
+  for (const a of el.getAnimations({ subtree: true })) {
+    if (seen.has(a)) continue;
+    seen.add(a);
+    const t = a.effect && a.effect.getTiming ? a.effect.getTiming() : {};
+    const kf = a.effect && a.effect.getKeyframes ? a.effect.getKeyframes() : [];
+    const props = a.transitionProperty || a.animationName || [...new Set(kf.flatMap((k) => Object.keys(k).filter((x) => !['offset', 'easing', 'composite', 'computedOffset'].includes(x))))].join(',');
+    S.anims.push({ kind: a.constructor.name, prop: props, duration: typeof t.duration === 'number' ? Math.round(t.duration) : null, delay: Math.round(t.delay || 0), iterations: t.iterations === Infinity ? 'infinite' : t.iterations, at: S.t0 === null ? null : Math.round(performance.now() - S.t0) });
+  }
+};
 const value = (el) => {
   const cs = getComputedStyle(el);
   if (read === 'opacity') {
@@ -42,6 +55,7 @@ const tick = () => {
   const all = document.querySelectorAll(sel);
   const el = pick === 'last' ? all[all.length - 1] : all[0];
   S.frames.push([Math.round(now - S.t0), el ? 1 : 0, el ? value(el) : null]);
+  if (el) grab(el);
   if (now - S.t0 < ms) requestAnimationFrame(tick);
   else S.done = true;
 };
@@ -73,6 +87,14 @@ export async function collectSamples(s, maxWait = 5000) {
     await new Promise((res) => setTimeout(res, 50));
   }
   return s.exec('return (window.__empMotion&&window.__empMotion.frames)||[]');
+}
+
+/**
+ * The animations the last sampler saw on its element (and subtree) while sampling: { kind, prop, duration, delay,
+ * iterations, at } — `duration` is the animation's own timing in ms, independent of how late the first frame painted.
+ */
+export function collectAnimations(s) {
+  return s.exec('return (window.__empMotion&&window.__empMotion.anims)||[]');
 }
 
 const same = (a, b) => (typeof a === 'number' && typeof b === 'number' ? Math.abs(a - b) < 0.002 : a === b);

@@ -128,6 +128,7 @@ export function BuildStage({ appId, title, items, progress, label, done, error, 
     const dx = origin.left - to.left;
     const dy = origin.top - to.top;
     const easing = getComputedStyle(document.documentElement).getPropertyValue("--spring-settle").trim() || "cubic-bezier(.16,1,.3,1)";
+    // motion: lifeAppBuild
     el.animate([{ transform: `translate(${dx}px, ${dy}px) scale(${s})`, transformOrigin: "0 0" }, { transform: "translate(0,0) scale(1)", transformOrigin: "0 0" }], { duration: 560, easing });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -171,7 +172,8 @@ export function BuildStage({ appId, title, items, progress, label, done, error, 
         }
       }}
     >
-      <m.div className="la-stage-veil glass-3" initial={{ opacity: 0 }} animate={{ opacity: 1, transition: { duration: reduced ? 0.12 : 0.32, ease: [0.2, 0, 0, 1] } }} />
+      {/* motion: lifeAppBuild */}
+      <m.div className="la-stage-veil glass-3" initial={{ opacity: 0 }} animate={{ opacity: 1, transition: { duration: reduced ? 0.08 : 0.32, ease: [0.2, 0, 0, 1] } }} />
       <div className="la-stage-inner">
         <m.header className="la-stage-head panel" initial={reduced ? { opacity: 0 } : { opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0, transition: { ...spring.settle, delay: 0.06 } }}>
           <span ref={flyRef} className="relative inline-flex flex-none">
@@ -180,6 +182,7 @@ export function BuildStage({ appId, title, items, progress, label, done, error, 
               {ready ? (
                 <m.span key="ok" className="la-stage-check" initial={reduced ? { opacity: 0 } : { scale: 0, opacity: 0 }} animate={{ scale: 1, opacity: 1, transition: spring.pop }}>
                   <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden>
+                    {/* motion: lifeAppBuild */}
                     <m.path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" initial={{ pathLength: reduced ? 1 : 0 }} animate={{ pathLength: 1 }} transition={{ duration: 0.26, delay: 0.12, ease: [0.2, 0, 0, 1] }} />
                   </svg>
                 </m.span>
@@ -208,6 +211,7 @@ export function BuildStage({ appId, title, items, progress, label, done, error, 
             </Button>
           )}
           <div className="la-groove" aria-hidden>
+            {/* motion: lifeAppBuild */}
             <m.i initial={false} animate={{ scaleX: pct }} transition={reduced ? { duration: 0 } : { duration: 0.32, ease: [0.2, 0, 0, 1] }} style={{ originX: 0 }} />
           </div>
         </m.header>
@@ -252,7 +256,7 @@ function BuildCard({ item, shown, filled, reduced, more }: { item: GenerationPla
       data-filled={filled ? "" : undefined}
       initial={false}
       animate={shown ? { opacity: 1, y: 0, scale: 1 } : reduced ? { opacity: 0 } : { opacity: 0, y: -18, scale: 0.96 }}
-      transition={shown ? (reduced ? { duration: 0.14 } : { ...spring.settle, opacity: { duration: 0.18 } }) : { duration: 0 }}
+      transition={shown ? (reduced ? { duration: 0.08 } : { ...spring.settle, opacity: { duration: 0.18 } }) : { duration: 0 }}
       aria-hidden={!shown}
     >
       <div className="la-bcard-layer la-bcard-wire" aria-hidden>

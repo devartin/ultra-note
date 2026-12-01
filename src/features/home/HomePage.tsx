@@ -2,15 +2,17 @@
  * Home = the day (PROGRAMME-v3 K4; Flow r2 §2.3; 1.0 brief §2.6). One 720px column in a fixed order, no containers:
  *
  *   the date (H1, no greeting) · all-day items · Today's note
- *   [new workspace] the recovery-key reminder, Start here, the apps building in the background
+ *   [encrypted, key not saved] the recovery-key reminder
  *   one capture field (plain text is a task; t / n / −12.50 prefixes keep working, capture.ts)
- *   [new workspace] Getting started: a short self-ticking checklist that can be hidden
  *   Agenda       today's events, with a now line
- *   To do        starred, overdue and due-today tasks, then unchecked to-dos of today's note; the habits line
+ *   To do        starred, overdue and due-today tasks, then unchecked to-dos of today's note; the habits line.
+ *                With Tasks and nothing due, one quiet "Nothing due today" line
  *   Money        Money's one-line glance plus at most one alert (only with the Money app)
+ *   [new workspace] Getting started: one compact block after the day (VIS-08) with the Start here shortcuts, the
+ *                apps building in the background, and a short self-ticking checklist; it can be hidden
  *   Recent       six pages
  *
- * Empty sections are omitted. Not customisable by design. j/k (or ↓/↑) move through the rows from the moment Home
+ * Other empty sections are omitted. Not customisable by design. j/k (or ↓/↑) move through the rows from the moment Home
  * opens, x ticks the focused to-do, Enter or Space opens it. Home's first render never pulls in the editor.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
@@ -28,7 +30,7 @@ import { PageIcon } from "@/features/shell/PageIcon";
 import { optionId, read, write } from "@/features/lifeapps/cells";
 import { useAppDatabases, useRows, useStableNow, type AppDb } from "@/features/lifeapps/data";
 import { CaptureField } from "./CaptureField";
-import { GettingStarted, RecoveryReminder, SetupProgress, StartHere, useFirstRun } from "./firstRun";
+import { GettingStartedBlock, RecoveryReminder, useFirstRun } from "./firstRun";
 import { useAppInstance, useHabitsToday, useMoneyGlance, useNoteTodos, useRecentPages, useTodayEvents, useTodayNoteMeta } from "./data";
 import "./home.css";
 
@@ -264,7 +266,8 @@ function Todo({ today, noteId, lifeos }: { today: string; noteId: Id | null; lif
     }));
   const all = [...tasks, ...noteItems];
   const habitLine = habits ?? null;
-  if (!all.length && !habitLine) return null;
+  // With Tasks set up the section stays, so the day says plainly that nothing is due (VIS-07).
+  if (!all.length && !habitLine && !instanceId) return null;
   // A long list would push Money below the fold: the first rows show, the rest open in place.
   const over = all.length - TODO_FIRST;
   const hidden = all_ || over <= 1 ? 0 : over;
@@ -272,9 +275,14 @@ function Todo({ today, noteId, lifeos }: { today: string; noteId: Id | null; lif
   return (
     <Section title="To do" link={instanceId ? { label: "Tasks", go: () => navigate({ t: "app", instanceId }) } : undefined}>
       <ul className="hm-list">
+        {!all.length ? (
+          <li className="hm-row hm-empty-line" data-home-empty="">
+            Nothing due today
+          </li>
+        ) : null}
         {shown.map((t) => (
           <li key={t.key} className={cn("hm-row hm-todo", t.checked && "is-done")}>
-            <Checkbox checked={t.checked} onCheckedChange={t.toggle} aria-label={t.checked ? `Mark “${t.title}” not done` : `Complete “${t.title}”`} />
+            <Checkbox shape="round" checked={t.checked} onCheckedChange={t.toggle} aria-label={t.checked ? `Mark “${t.title}” not done` : `Complete “${t.title}”`} />
             <button type="button" data-home-item="" data-toggle="" className="hm-row-title hm-todo-title" onClick={t.open} aria-keyshortcuts="x">
               {t.title}
             </button>
@@ -307,7 +315,15 @@ function Todo({ today, noteId, lifeos }: { today: string; noteId: Id | null; lif
 
 function MoneyLine({ today }: { today: string }) {
   const g = useMoneyGlance(today);
-  if (g === null) return <Loading />;
+  // Not part of Home's settle (3c perf M2): while the glance loads, the section keeps its place with an empty line.
+  if (g === null)
+    return (
+      <Section title="Money">
+        <p className="hm-money invisible" aria-hidden>
+          &nbsp;
+        </p>
+      </Section>
+    );
   if (!g) return null;
   // Whole units in a sentence (DESIGN §6.2: summaries drop cents); <Amount> is tabular and masked under Hide numbers.
   const money = (n: number, className?: string) => <Amount value={{ amount: String(Math.round(Math.abs(n))), currency: g.currency }} noCents className={className} />;
@@ -454,15 +470,14 @@ export default function HomePage() {
           </button>
         </p>
       </header>
+      {/* The day first (VIS-08): capture, agenda, to do and money, then one compact Getting started block. */}
       <div ref={bodyRef} className="hm-body" data-settled={settled ? "" : undefined}>
         <RecoveryReminder />
-        {first ? <StartHere state={first} set={setFirst} /> : <Loading />}
-        <SetupProgress />
         <CaptureField />
-        {first ? <GettingStarted state={first} set={setFirst} /> : null}
         {events && lifeos.items !== null ? <Agenda events={events} now={now} taskIds={lifeos.ids} /> : <Loading />}
         <Todo today={today} noteId={note?.id ?? null} lifeos={lifeos} />
         <MoneyLine today={today} />
+        {first ? <GettingStartedBlock state={first} set={setFirst} /> : <Loading />}
         <Recent />
       </div>
     </div>

@@ -473,6 +473,10 @@ pub(crate) struct IndexState {
     pub progress: f64,
     /// Pages saved while the index was building (re-indexed when the build finishes).
     pub dirty: HashSet<String>,
+    /// [`SearchIndex::generation`] when the index was last saved or loaded as a snapshot (`None`: never).
+    pub saved_generation: Option<u64>,
+    /// This session's index was resumed from the previous session's snapshot.
+    pub resumed: bool,
 }
 
 /// Per-page edit accounting for automatic versions (§7.8).
@@ -1293,6 +1297,10 @@ impl Store {
         if self.is_unlocked() {
             // Getting Started "Lock with ⌘⇧L": the last write before the keys go.
             self.tour_tick_quiet("lock");
+            // The search index for the next unlock (sealed like every other record; see search/service.rs).
+            if let Some(s) = self.inner.session.read().clone() {
+                self.search_save_snapshot(&s);
+            }
         }
         let _g = self.inner.keyops.lock();
         let session = self.inner.session.write().take();

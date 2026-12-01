@@ -12,8 +12,26 @@ export interface FuzzyResult {
   ranges: [number, number][];
 }
 
-export function fold(s: string): string {
+function foldRaw(s: string): string {
   return s.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase();
+}
+
+/**
+ * Folded strings by original (1.0 brief §5 "palette title folding cached"): the palette matches every page title on
+ * every keystroke, and folding (NFKD, accent strip, lower case) was most of that cost — 2–3 ms per keystroke at
+ * 5,000 titles uncached, ~0.1–0.3 ms cached. Bounded: cleared when it grows past the limit (titles change rarely).
+ */
+const folded = new Map<string, string>();
+const FOLD_CACHE_MAX = 20_000;
+
+export function fold(s: string): string {
+  let f = folded.get(s);
+  if (f === undefined) {
+    f = foldRaw(s);
+    if (folded.size >= FOLD_CACHE_MAX) folded.clear();
+    folded.set(s, f);
+  }
+  return f;
 }
 
 const isWordStart = (text: string, i: number): boolean => {

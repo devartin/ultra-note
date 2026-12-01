@@ -196,6 +196,7 @@ export function AppMark({ size = 64, variant = "tile", animate = false, delay = 
         key={k}
         initial={{ opacity: 0, y: -12 * unit }}
         animate={{ opacity: 1, y: 0 }}
+        // motion: vaultUnlock (the mark's layers land one after another: the signature's own build)
         transition={{ duration: T.drawIn, ease: ease.out, delay: delay + k * T.drawStagger }}
       >
         {body}

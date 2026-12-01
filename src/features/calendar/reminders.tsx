@@ -155,14 +155,26 @@ export function useReminders(): { list: Reminder[] | null; reload: () => void } 
     reload();
     const off = listen("reminder:due", () => reload());
     window.addEventListener(REMINDERS_CHANGED, reload);
-    // Labels like "in 5 min" and the due/upcoming split move with the clock.
-    const t = window.setInterval(reload, 60_000);
+    const onVisible = () => document.visibilityState !== "hidden" && reload();
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       off();
       window.removeEventListener(REMINDERS_CHANGED, reload);
-      window.clearInterval(t);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [reload]);
+  // Labels like "in 5 min" move with the clock: refresh at the next minute while a reminder is within the hour, at
+  // the next hour while one is within the day, and not at all otherwise or while the window is hidden (3c perf M5:
+  // this used to reload every minute for as long as the Calendar was open). `reminder:due` covers the due split.
+  useEffect(() => {
+    if (!list || document.visibilityState === "hidden") return;
+    const now = Date.now();
+    const next = list.reduce((m, r) => (!r.fired && r.fireAt > now ? Math.min(m, r.fireAt - now) : m), Number.POSITIVE_INFINITY);
+    const wait = next <= 3_600_000 ? 60_000 - (now % 60_000) : next <= 86_400_000 ? 3_600_000 - (now % 3_600_000) : null;
+    if (wait === null) return;
+    const t = window.setTimeout(reload, wait + 50);
+    return () => window.clearTimeout(t);
+  }, [list, reload]);
   return { list, reload };
 }
 

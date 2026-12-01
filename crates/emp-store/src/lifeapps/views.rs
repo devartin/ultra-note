@@ -370,14 +370,6 @@ pub(crate) fn day_in(v: &DateValue, tz: Tz) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(v.start.get(..10)?, "%Y-%m-%d").ok()
 }
 
-/// A date cell's day in `tz` (computed dates: their own date).
-fn date_in(d: &DbData, r: &RowData, prop: &str, tz: Tz) -> Option<NaiveDate> {
-    match d.date_value(r, prop) {
-        Some(v) => day_in(v, tz),
-        None => d.date(r, prop),
-    }
-}
-
 fn ms_of(v: &DateValue, tz: Tz) -> Option<i64> {
     instant(v, tz).map(|t| t.timestamp_millis())
 }
@@ -439,7 +431,7 @@ fn tasks_today(d: &MetricData, today: NaiveDate) -> LifeOsToday {
             .entry(st.unwrap_or("none").to_owned())
             .or_default() += 1;
         if st == Some("done") {
-            if date_in(t, r, completed_p, tz).is_some_and(|c| c >= week_from) {
+            if t.date(r, completed_p).is_some_and(|c| c >= week_from) {
                 let area = t
                     .rel_ids(r, area_p)
                     .first()
@@ -528,7 +520,7 @@ fn tasks_today(d: &MetricData, today: NaiveDate) -> LifeOsToday {
         let p = pick(n, "daily.date", "date");
         n.rows
             .iter()
-            .find(|r| date_in(n, r, p, tz) == Some(today))
+            .find(|r| n.date(r, p) == Some(today))
             .map(|r| r.id.clone())
     });
     out

@@ -75,7 +75,7 @@ pub fn system_background(theme: tauri::Theme) -> tauri::window::Color {
 fn boot_theme(app: &tauri::App) -> String {
     let state = app.state::<AppState>();
     state
-        .store_opt()
+        .store_at_start()
         .and_then(|s| s.device_settings().ok())
         .unwrap_or_else(|| state.pending_device_settings_resolved())
         .theme
@@ -191,6 +191,8 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
                 state
                     .activity
                     .focus_changed(focused, std::time::Instant::now());
+                // A blur limit starts (or stops) counting: the ticker recomputes its next deadline.
+                background::wake();
                 if focused {
                     background::on_focus_regained(&app);
                 } else {
@@ -250,8 +252,21 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let state = AppState::new(app.handle(), data_dir)?;
     app.manage(state);
     create_main_window(app)?;
+    // The window exists first; an unencrypted vault is unlocked after it (3c perf P2-9). App upkeep starts after
+    // that unlock, as before, so a plain launch does not rebuild Money's figures while Home loads.
+    let handle = app.handle().clone();
+    if let Err(e) = std::thread::Builder::new()
+        .name("emp-boot-unlock".into())
+        .spawn(move || {
+            handle.state::<AppState>().finish_boot_unlock();
+            commands::lifeapp::start_upkeep(&handle);
+        })
+    {
+        tracing::error!(error = %e, "start-up unlock thread did not start");
+        app.state::<AppState>().finish_boot_unlock();
+        commands::lifeapp::start_upkeep(app.handle());
+    }
     background::start(app.handle().clone());
-    commands::lifeapp::start_upkeep(app.handle());
     system_events::start(app.handle());
     // The window starts hidden and is shown by `app_ready`; show it anyway if the frontend never reports ready.
     let handle = app.handle().clone();

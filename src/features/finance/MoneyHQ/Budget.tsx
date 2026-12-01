@@ -13,7 +13,7 @@ import { Amount } from "@/ui/Amount";
 import { Button } from "@/ui/Button";
 import { MoneyField } from "@/ui/MoneyField";
 import { BudgetProgress } from "@/ui/Progress";
-import { RollingNumber } from "@/ui/motion/RollingNumber";
+import { markUserEdit, RollingNumber } from "@/ui/motion/RollingNumber";
 import { spring } from "@/ui/motion/tokens";
 import { Skeleton } from "@/ui/Skeleton";
 import { Tooltip } from "@/ui/Tooltip";
@@ -54,14 +54,18 @@ export default function Budget() {
 
   const tba = num(bm.data?.toBeAssigned);
   const activity = budgetActivity(bm.data?.categories, (id) => l.cat.get(id)?.group);
-  const totals = rows.flatMap(([, cs]) => cs).reduce((a, c) => ({ assigned: a.assigned + c.assigned, spent: a.spent - c.activity, available: a.available + c.available }), { assigned: 0, spent: 0, available: 0 });
+  // Summed in Rust in decimals (3c perf P2-13); the screen only formats them.
+  const totals = { assigned: num(bm.data?.totals?.assigned), spent: num(bm.data?.totals?.spent), available: num(bm.data?.totals?.available) };
+  const groupTotals = new Map((bm.data?.groups ?? []).map((g) => [g.group, { assigned: num(g.assigned), activity: num(g.activity), available: num(g.available) }]));
   const isPast = month < todayIso().slice(0, 7);
   const pace = isPast ? 1 : month > todayIso().slice(0, 7) ? 0 : Number(todayIso().slice(8, 10)) / new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).getDate();
 
   const assign = async (categoryId: string, amount: string) => {
+    markUserEdit(); // the person's own edit: Available and To assign roll (brief §4)
     bm.set((prev) => (prev ? patchLocal(prev, categoryId, amount) : prev));
     try {
       const res = await api.finance.budgetAssign({ instanceId, month, categoryId, amount });
+      markUserEdit();
       bm.set((prev) => (prev ? { ...prev, toBeAssigned: res.toBeAssigned, categories: prev.categories.map((c) => (c.categoryId === categoryId ? { ...c, available: res.available } : c)) } : prev));
       reloadOverview();
       if (Number(amount) > 0) checklistEvent("budget.assigned");
@@ -182,7 +186,7 @@ export default function Budget() {
             ))
           : rows.map(([group, cs]) => {
               const open = !collapsed.has(group);
-              const g = cs.reduce((a, c) => ({ assigned: a.assigned + c.assigned, activity: a.activity + c.activity, available: a.available + c.available }), { assigned: 0, activity: 0, available: 0 });
+              const g = groupTotals.get(group) ?? { assigned: 0, activity: 0, available: 0 };
               const savings = isSavingGroup(group);
               return (
                 <div key={group}>

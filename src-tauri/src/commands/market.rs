@@ -709,6 +709,15 @@ pub async fn market_subscribe(webview: Webview, req: SubscribeReq) -> ApiResult<
     let handle_app = app.clone();
     let handle = tauri::async_runtime::spawn(async move {
         loop {
+            // Nothing is fetched while the window is minimised or hidden (3c perf M4); the frontend also pauses its
+            // subscription while the page is hidden and resubscribes (an immediate fetch) when it is shown.
+            if !window_showing(&handle_app) {
+                if handle_app.state::<AppState>().session_quiet().is_err() {
+                    break;
+                }
+                tokio::time::sleep(SUBSCRIPTION_INTERVAL).await;
+                continue;
+            }
             let app2 = handle_app.clone();
             let ctx = blocking(move || {
                 let state = app2.state::<AppState>();
@@ -719,20 +728,25 @@ pub async fn market_subscribe(webview: Webview, req: SubscribeReq) -> ApiResult<
             .await;
             let Ok((r, lists)) = ctx else { break };
             let quotes = quotes_for(&r, &keys).await;
-            if !quotes.is_empty() {
-                let state = handle_app.state::<AppState>();
-                for a in evaluate_alerts(&lists, &quotes) {
-                    state.events.emit(crate::events::MARKET_ALERT, a);
-                }
-                if channel.send(quotes).is_err() {
-                    break;
-                }
+            let state = handle_app.state::<AppState>();
+            for a in evaluate_alerts(&lists, &quotes) {
+                state.events.emit(crate::events::MARKET_ALERT, a);
+            }
+            // An empty push (offline) still tells a closed webview apart: the loop then ends.
+            if channel.send(quotes).is_err() {
+                break;
             }
             tokio::time::sleep(SUBSCRIPTION_INTERVAL).await;
         }
     });
     SUBS.lock().insert(sub_id.clone(), handle);
     Ok(SubDto { sub_id })
+}
+
+/// Whether the main window is on screen (visible and not minimised). Unknown states count as showing.
+fn window_showing(app: &AppHandle) -> bool {
+    app.get_webview_window(crate::events::MAIN_WINDOW)
+        .is_none_or(|w| w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false))
 }
 
 /// Stops every live quote subscription (on lock: they must not outlive the session).

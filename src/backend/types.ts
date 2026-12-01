@@ -1126,6 +1126,10 @@ export interface BudgetMonth {
   leftSpent?: string;
   /** Savings share of income, 0–1 (pay yourself first). */
   savingsShare?: number;
+  /** Totals of the spending lines (every category outside income groups), summed by the backend in decimals. */
+  totals?: { assigned: string; spent: string; available: string };
+  /** The same per category group, in category order. */
+  groups?: { group: string; assigned: string; activity: string; available: string }[];
 }
 
 export interface ImportMapping {
@@ -1302,6 +1306,8 @@ export interface PortfolioSummary {
   cash?: Money;
   /** Money put in, net of money taken out (deposits, and buys paid from outside the accounts), as of today. */
   contributed?: Money;
+  /** The holdings' cost basis, summed by the backend in decimals. */
+  totalCost?: Money;
   holdings: Holding[];
   allocation: AllocationRow[];
   asOf: Ts;
@@ -1764,6 +1770,9 @@ export interface FinanceLedger {
   /** The latest top-level transactions (newest first). */
   recent: LedgerTxn[];
   counts: { txns: number; toReview: number | null; uncategorized: number };
+  /** Recurring and goal totals summed by the backend in decimals (goals: each capped at its target; a goal linked
+   *  to an account counts that account's balance). */
+  totals?: { monthlyOut: string; monthlyIn: string; subscriptionsYear: string; goalsTarget: string; goalsSaved: string };
 }
 
 export type FinanceTxnFilter = 'all' | 'review' | 'uncategorized' | 'transfers' | 'income';

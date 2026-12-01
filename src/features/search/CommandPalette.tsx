@@ -376,7 +376,7 @@ export default function CommandPalette() {
                     e.preventDefault();
                     next.focus();
                   }}
-                  className="cmdk-panel glass-2"
+                  className="cmdk-panel layer-2"
                   style={grow ? { transformOrigin: `${grow.ox}px ${grow.oy}px` } : undefined}
                   // Opened by keyboard (no origin) the palette is C0: present at its first frame, gone at once. Opened
                   // by pointer it is C2 (register palette): .98 → 1 + fade over 180ms, towards the control that opened

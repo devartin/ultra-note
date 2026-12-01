@@ -293,7 +293,7 @@ export function Result({ est, loading, unsure, compact, scrubbing, live }: { est
             <Badge tone="outline" icon={Calculator}>Estimate</Badge>
             {est.stale ? <Badge tone="warning">Rules may be out of date</Badge> : null}
           </div>
-          <m.div key={flips} className="tx-big tabular" data-sensitive="" initial={false} animate={flips && !reduced ? { scale: [1, 1.04, 1] } : undefined} transition={{ duration: 0.42, ease: [0.2, 0, 0, 1] }} style={{ originX: 0 }}>
+          <m.div key={flips} className="tx-big tabular" data-sensitive="" initial={false} animate={flips && !reduced ? { scale: [1, 1.02, 1] } : undefined} transition={{ duration: 0.24, ease: [0.2, 0, 0, 1] }} style={{ originX: 0 }}>
             {est.range || unsure ? <span className="tx-approx">≈</span> : null}
             {/* The figure discloses its own working (N-MO3): AGI, deduction, taxable income and the engine's lines. */}
             <Figure id="tax.due" block inputs={taxWorking(est)}>

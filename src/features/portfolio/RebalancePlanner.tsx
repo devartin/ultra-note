@@ -182,11 +182,11 @@ export default function RebalancePlanner({ instanceId, summary: s }: { instanceI
             </thead>
             <tbody>
               <AnimatePresence initial={false}>
-                {plan.trades.map((x, i) => {
+                {plan.trades.map((x) => {
                   const k = `${x.accountId}|${x.symbol}|${x.side}`;
                   const acct = book.accounts.get(x.accountId);
                   return (
-                    <m.tr key={k} initial={{ opacity: 0, y: 4 }} animate={{ opacity: done.has(k) ? 0.45 : 1, y: 0 }} transition={{ duration: 0.2, delay: Math.min(0.2, i * 0.016) }} className="pf-trade" data-done={done.has(k) ? "" : undefined}>
+                    <m.tr key={k} initial={{ opacity: 0, y: 4 }} animate={{ opacity: done.has(k) ? 0.45 : 1, y: 0 }} transition={{ duration: 0.2 }} className="pf-trade" data-done={done.has(k) ? "" : undefined}>
                       <td>
                         <Checkbox celebrate checked={done.has(k)} onCheckedChange={() => setDone((d) => { const n = new Set(d); if (n.has(k)) n.delete(k); else n.add(k); return n; })} aria-label="Done" />
                       </td>

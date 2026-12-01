@@ -6,10 +6,11 @@
  * Layout animations are disabled above 300 visible cards.
  */
 import { animate, AnimatePresence, m, useMotionValue, useReducedMotion } from 'motion/react';
-import { ChevronsLeft, ChevronsRight, EyeOff, MoreHorizontal, Plus } from 'lucide-react';
+import { ChevronsLeft, ChevronsRight, Columns3, EyeOff, MoreHorizontal, Plus } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Id, Property, RowDTO } from '@/backend/types';
 import { cn } from '@/lib/cn';
+import { EmptyState } from '@/ui/EmptyState';
 import { IconButton } from '@/ui/IconButton';
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/ui/Menu';
 import { Tag } from '@/ui/Tag';
@@ -170,7 +171,11 @@ export function BoardView() {
   };
 
   if (!gp) {
-    return <div className="edb-empty-view">Group the board by a select, status or checkbox property. Open Group in the toolbar to choose one.</div>;
+    return (
+      <div className="edb-empty-rows">
+        <EmptyState icon={Columns3} title="Choose how to group the board" body="Pick a select, status or checkbox property under Group in the toolbar, and each of its values becomes a column." />
+      </div>
+    );
   }
 
   const dragRow = drag ? snap.rows.get(drag.id) : undefined;
@@ -197,6 +202,7 @@ export function BoardView() {
               setEditTitle(null);
               if (t.trim()) void controller.updateCells(rowId, { [titleProp.id]: { t: 'text', v: rt(t.trim()) } }, { undo: false });
             }}
+            onToggle={readOnly ? undefined : (rowId, p, v) => void controller.updateCells(rowId, { [p.id]: { t: 'check', v } })}
             onOpen={(id) => openRow(id)}
             onDragStart={startDrag}
             onNew={() => void newCard(g)}
@@ -250,6 +256,7 @@ interface ColumnProps {
   readOnly: boolean;
   editTitle: Id | null;
   onTitle: (id: Id, t: string) => void;
+  onToggle?: (id: Id, prop: Property, value: boolean) => void;
   onOpen: (id: Id) => void;
   onDragStart: (e: React.PointerEvent<HTMLDivElement>, row: RowDTO, from: string) => void;
   onNew: () => void;
@@ -258,7 +265,7 @@ interface ColumnProps {
   onHide: () => void;
 }
 
-function Column({ g, ids, rows, gpName, layoutOn, drag, titleProp, cardProps, allProps, card, readOnly, editTitle, onTitle, onOpen, onDragStart, onNew, onMore, onCollapse, onHide }: ColumnProps) {
+function Column({ g, ids, rows, gpName, layoutOn, drag, titleProp, cardProps, allProps, card, readOnly, editTitle, onTitle, onToggle, onOpen, onDragStart, onNew, onMore, onCollapse, onHide }: ColumnProps) {
   const sentinel = useRef<HTMLDivElement>(null);
   const hasMore = g.ids.length < g.count;
   useEffect(() => {
@@ -310,6 +317,7 @@ function Column({ g, ids, rows, gpName, layoutOn, drag, titleProp, cardProps, al
                 onPointerDown={(e) => onDragStart(e, row, g.key)}
                 editTitle={editTitle === id}
                 onTitle={(t) => onTitle(id, t)}
+                onToggle={onToggle ? (p, v) => onToggle(id, p, v) : undefined}
               />
             </m.div>
           );

@@ -113,7 +113,7 @@ export function SecuritySection() {
                 View and confirm
               </Button>
             ) : null}
-            <Button size="sm" variant="ghost" onClick={() => setDialog("regen")}>
+            <Button size="sm" variant={status.recoveryConfirmed ? "secondary" : "ghost"} onClick={() => setDialog("regen")}>
               Create a new key…
             </Button>
           </Row>

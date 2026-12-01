@@ -2,12 +2,16 @@
  * Row card shared by Board and Gallery (§5.10 board card: radius 10, padding 10, gap 6): optional preview
  * (cover image from a files property, the row's first image, or a snippet of its page content), icon + title and
  * the view's visible properties as compact chips. Sizes S/M/L.
+ * VIS-10: the first checkbox property is the card's own round check, before the title (tick it in place); other
+ * checkboxes show only when ticked, with their name; values that are not self-describing (numbers, dates, text) carry
+ * a small tertiary property name, so "1250" reads "Budget 1250".
  */
-import { FileText } from 'lucide-react';
+import { Check, FileText } from 'lucide-react';
 import { memo, useEffect, useState, type CSSProperties, type ReactNode, type Ref } from 'react';
 import { api } from '@/backend';
 import type { CardSettings, Id, Property, RowDTO } from '@/backend/types';
 import { cn } from '@/lib/cn';
+import { Checkbox } from '@/ui/Checkbox';
 import { cellFor } from '../engine/filter';
 import { isEmptyCell, plainText } from '../engine/values';
 import { AssetThumb, CellView, RowIcon } from '../properties/CellView';
@@ -93,9 +97,14 @@ export interface CardProps {
   onPointerDown?: (e: React.PointerEvent<HTMLDivElement>) => void;
   editTitle?: boolean;
   onTitle?: (t: string) => void;
+  /** Tick the card's check (its first checkbox property) in place; without it the check only shows the value. */
+  onToggle?: (prop: Property, value: boolean) => void;
 }
 
-function CardImpl({ row, titleProp, props, allProps, card, variant, onOpen, className, style, ref, dragging, onPointerDown, editTitle, onTitle }: CardProps) {
+/** Chips whose value describes itself (a tag, a rating, an id); every other value is shown with its property name. */
+const SELF_DESCRIBING = new Set(['select', 'status', 'multi_select', 'rating', 'unique_id', 'ticker', 'files', 'checkbox']);
+
+function CardImpl({ row, titleProp, props, allProps, card, variant, onOpen, className, style, ref, dragging, onPointerDown, editTitle, onTitle, onToggle }: CardProps) {
   const preview = card.preview;
   const fileProp = preview !== 'none' && preview !== 'cover' && preview !== 'content' ? preview : undefined;
   const wantContent = preview === 'content' || preview === 'cover';
@@ -105,10 +114,13 @@ function CardImpl({ row, titleProp, props, allProps, card, variant, onOpen, clas
   const title = titleCell?.t === 'text' ? plainText(titleCell.v) : '';
   // Inline chips (tags, status, ratings) flow together first; full-width lines (dates, text, numbers) follow.
   const INLINE = new Set(['select', 'status', 'multi_select', 'checkbox', 'rating', 'unique_id', 'ticker', 'files']);
+  const check = props.find((p) => p.type === 'checkbox' && p.id !== titleProp.id);
+  const checked = !!check && cellFor(row, check.id)?.t === 'check' && (cellFor(row, check.id) as { v?: boolean }).v === true;
   const chips = props
-    .filter((p) => p.id !== titleProp.id)
+    .filter((p) => p.id !== titleProp.id && p.id !== check?.id)
     .map((p) => ({ p, c: cellFor(row, p.type === 'created_time' ? '$created' : p.type === 'updated_time' ? '$updated' : p.id) }))
-    .filter(({ p, c }) => !isEmptyCell(c) || p.type === 'checkbox')
+    // empty values and unticked checkboxes say nothing on a card
+    .filter(({ p, c }) => !isEmptyCell(c) && (p.type !== 'checkbox' || (c?.t === 'check' && c.v === true)))
     .sort((a, b) => Number(!INLINE.has(a.p.type)) - Number(!INLINE.has(b.p.type)));
   const showPreview = preview !== 'none' && (image || (preview === 'content' && content?.lines.length) || variant === 'gallery');
   const [draft, setDraft] = useState(title);
@@ -151,6 +163,17 @@ function CardImpl({ row, titleProp, props, allProps, card, variant, onOpen, clas
       ) : null}
       <div className="edb-card-body">
         <div className="edb-card-title">
+          {check ? (
+            <span className="edb-card-check" onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+              <Checkbox
+                shape="round"
+                checked={checked}
+                disabled={!onToggle}
+                onCheckedChange={(v) => onToggle?.(check, v)}
+                aria-label={`${check.name}: ${title || 'Untitled'}`}
+              />
+            </span>
+          ) : null}
           <RowIcon icon={row.icon} size={15} />
           {editTitle ? (
             <input
@@ -176,7 +199,9 @@ function CardImpl({ row, titleProp, props, allProps, card, variant, onOpen, clas
           <div className="edb-card-props">
             {chips.map(({ p, c }) => (
               <div key={p.id} className="edb-card-prop" data-type={p.type} title={p.name}>
-                <CellView prop={p} cell={c} variant="card" readOnly />
+                {p.type === 'checkbox' ? <Check size={12} strokeWidth={2.25} aria-hidden /> : null}
+                {!SELF_DESCRIBING.has(p.type) || p.type === 'checkbox' ? <span className="edb-card-prop-name">{p.name}</span> : null}
+                {p.type === 'checkbox' ? null : <CellView prop={p} cell={c} variant="card" readOnly />}
               </div>
             ))}
           </div>

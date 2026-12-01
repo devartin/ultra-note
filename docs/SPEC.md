@@ -2976,6 +2976,14 @@ job_list({}) → { jobId:Id; kind:string; done:number; total:number; startedAt:T
 job_cancel({ jobId:Id }) → void
 ```
 
+**Performance (1.0, 3c).** Money's one line on Home, from a snapshot stored with the vault after each computation, so
+Home's first render never builds a cold ledger; `fresh` builds (or reuses) the ledger and refreshes the snapshot.
+Amounts are decimal strings; `stale` says the snapshot is older than the data or from another day.
+
+```ts
+finance_glance({ instanceId:Id; fresh?:boolean }) → { currency:string; month:string; left?:string; toReview:number; reviewKind:'review'|'categorise'; lastImportAt?:Ts; alert?:{ kind:'over'|'bill'; name:string; amount:string; due?:string }; stale:boolean }
+```
+
 **Normative list.** The commands named above are the complete `ALL_COMMANDS` list. `build.rs` and the isolation hook read it from `src-tauri/src/commands/mod.rs::ALL_COMMANDS`. A unit test checks that this list, the capability file and `contract.ts` all match.
 
 ### 11.4 Events (Rust → webview)
@@ -2987,7 +2995,7 @@ job_cancel({ jobId:Id }) → void
 | `vault:autolock-soon` | `{ secondsLeft:number }` | Drives the 60 s ring countdown |
 | `tree:changed` | `{ workspaceId, upserted:PageMeta[], removed:Id[] }` | Updates the sidebar |
 | `page:changed` | `{ id, metaRev?, docRev? }` | Keeps multiple views coherent |
-| `db:changed` | `{ databaseId, dataRev, schemaRev, rowIds?:Id[] }` | Invalidates view windows |
+| `db:changed` | `{ databaseId, dataRev, schemaRev, rowIds?:Id[], dependent?:true }` | Invalidates view windows. One per database per write batch (merged over ≤ 80 ms); `dependent`: only a database it reads through a relation changed |
 | `sheet:changed` | `{ workbookId, sheetId, rects:Rect[] }` | External data arrived |
 | `search:ready` | `{ docs:number }` | |
 | `file:dropped` | `{ grants:FileGrant[]; x:number; y:number }` | Drag-and-drop |

@@ -4,8 +4,9 @@
  *   <span style={vtStyle(vt.pageIcon(page.id))}>…</span>         on BOTH the source row and the destination header
  *   withViewTransition(() => navigate({ t: "page", id }), { waitFor: vt.pageIcon(page.id) })   wraps the DOM update
  *
- * Falls back to calling `update` directly where the API is missing or motion is reduced (the route crossfade runs).
- * Group timing (380ms, morph spring) lives in material.css.
+ * Falls back to calling `update` directly where the API is missing or motion is reduced (the route fade runs).
+ * Group timing (register reorder/morph, 220ms ease-out) lives in material.css. WebKitGTK — the Linux desktop — never
+ * runs View Transitions; the sidebar → header morph there is motion/pageMorph.ts (a FLIP with ghosts).
  */
 import type { CSSProperties } from "react";
 import { flushSync } from "react-dom";

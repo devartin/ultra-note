@@ -4,8 +4,8 @@
  * contrast, readable font, letter spacing and celebrations. Every change applies at once on this device (device
  * settings) or in this workspace (page defaults, writing behaviour) and persists in Rust.
  */
-import { Check, PartyPopper } from "lucide-react";
-import { useRef } from "react";
+import { Check } from "lucide-react";
+import { useRef, type CSSProperties } from "react";
 import type { Accent, DeviceSettings, PageFont, ThemeSetting, VaultSettings } from "@/backend/types";
 import { cn } from "@/lib/cn";
 import { useSettings } from "@/stores/settings";
@@ -23,12 +23,6 @@ const THEMES: { id: ThemeSetting; name: string }[] = [
   { id: "system", name: "Match system" },
 ];
 
-/** Flat swatches for the theme previews (no gradients, brief §4 sweep). */
-const PALETTE = {
-  light: { win: "#F4F4F6", canvas: "#FFFFFF", ink: "rgba(24,24,27,.8)", faint: "rgba(24,24,27,.1)", line: "rgba(24,24,27,.12)" },
-  dark: { win: "#0B0B0E", canvas: "#17171B", ink: "rgba(237,237,240,.85)", faint: "rgba(255,255,255,.1)", line: "rgba(255,255,255,.14)" },
-  midnight: { win: "#000000", canvas: "#08080A", ink: "rgba(237,237,240,.85)", faint: "rgba(255,255,255,.1)", line: "rgba(255,255,255,.14)" },
-} as const;
 
 export const ACCENTS: { id: Accent; name: string; light: string; dark: string }[] = [
   { id: "graphite", name: "Graphite", light: "#18181B", dark: "#EDEDF0" },
@@ -53,20 +47,25 @@ const NUMBER_SCHEMES: { id: DeviceSettings["numberColors"]; name: string; note: 
   { id: "mono", name: "Monochrome", note: "Signs and arrows only" },
 ];
 
-function Mini({ p, accent }: { p: (typeof PALETTE)[keyof typeof PALETTE]; accent: string }) {
+/**
+ * A tiny window drawn from the theme's real tokens (VIS-11): `data-theme-preview` scopes that theme's neutrals
+ * (tokens.css) to this element, so each card shows its theme whatever theme the app is in. Only the accent comes from
+ * the swatch table, because accents are set on the root.
+ */
+function Mini({ theme, accent }: { theme: "light" | "dark" | "midnight"; accent: string }) {
   return (
-    <span className="st-mini" style={{ background: p.win }} aria-hidden>
+    <span className="st-mini" data-theme-preview={theme} style={{ "--mini-accent": accent } as CSSProperties} aria-hidden>
       <span className="st-mini-side">
-        <i style={{ background: p.ink, width: "60%" }} />
-        <i style={{ background: accent, width: "72%" }} />
-        <i style={{ background: p.faint, width: "54%" }} />
-        <i style={{ background: p.faint, width: "66%" }} />
+        <i className="is-ink" />
+        <i className="is-accent" />
+        <i />
+        <i />
       </span>
-      <span className="st-mini-canvas" style={{ background: p.canvas, borderColor: p.line }}>
-        <i style={{ background: p.ink, width: "52%", height: 5 }} />
-        <i style={{ background: p.faint, width: "86%" }} />
-        <i style={{ background: p.faint, width: "74%" }} />
-        <i style={{ background: accent, width: "28%", height: 6 }} />
+      <span className="st-mini-canvas">
+        <i className="is-ink" />
+        <i />
+        <i />
+        <i className="is-accent" />
       </span>
     </span>
   );
@@ -79,13 +78,13 @@ function ThemeCard({ id, name, selected, accent, onPick }: { id: ThemeSetting; n
       <span className="st-theme-preview">
         {id === "system" ? (
           <span className="st-theme-split">
-            <Mini p={PALETTE.light} accent={a.light} />
+            <Mini theme="light" accent={a.light} />
             <span className="st-theme-split-dark">
-              <Mini p={PALETTE.dark} accent={a.dark} />
+              <Mini theme="dark" accent={a.dark} />
             </span>
           </span>
         ) : (
-          <Mini p={PALETTE[id]} accent={id === "light" ? a.light : a.dark} />
+          <Mini theme={id} accent={id === "light" ? a.light : a.dark} />
         )}
         {selected ? (
           <span className="st-theme-check">
@@ -235,8 +234,8 @@ export function AppearanceSection() {
           <Row id="letter-spacing" label="Wider letter spacing" description="More space between letters and words.">
             <Switch checked={device.letterSpacing} onCheckedChange={(v) => set({ letterSpacing: v })} aria-label="Wider letter spacing" />
           </Row>
-          <Row id="celebrations" label="Celebrations" description="A small burst when you finish a checklist or reach a goal. Never with reduced motion.">
-            <Button ref={partyRef} size="sm" variant="ghost" icon={PartyPopper} disabled={!vault.celebrations} onClick={() => partyRef.current && celebrate(partyRef.current)}>
+          <Row id="celebrations" label="Celebrations" description="A quiet check mark when you finish a checklist or reach a goal.">
+            <Button ref={partyRef} size="sm" variant="ghost" icon={Check} disabled={!vault.celebrations} onClick={() => partyRef.current && celebrate(partyRef.current)}>
               Preview
             </Button>
             <Switch

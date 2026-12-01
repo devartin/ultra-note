@@ -6,14 +6,13 @@
 /* ───────────────────────────────────────────────────────────── page layout */
 
 .emp-page {
-  --page-pad: 96px;
-  --page-measure: 720px;
+  /* the reading column and gutter every page shares (tokens.css page anatomy, VIS-04) */
+  --page-pad: var(--page-gutter);
+  --page-measure: var(--page-reading);
   position: relative;
   min-height: 100%;
   background: var(--bg-canvas);
 }
-@media (max-width: 1279px) { .emp-page { --page-pad: 48px; } }
-@media (max-width: 899px) { .emp-page { --page-pad: 24px; } }
 
 .emp-page-column {
   box-sizing: content-box;
@@ -114,7 +113,7 @@
   transition: background var(--dur-hover-out) var(--ease-out);
 }
 .emp-page-head .emp-page-icon:not([data-glyph]) { width: 86px; height: 86px; margin-left: -4px; }
-.emp-page-head .emp-page-icon:hover:not(:disabled) { background: var(--state-hover); transition-duration: 0ms; }
+.emp-page-head .emp-page-icon:hover:not(:disabled) { background: var(--state-hover); transition-duration: var(--dur-hover); }
 /* Over a cover the icon sits straight on the image, like Notion: no canvas tile behind it. */
 .emp-page-head[data-has-cover] .emp-page-icon { margin-top: -26px; background: transparent; }
 .emp-page-head[data-has-cover] .emp-page-icon:not([data-glyph]) { margin-top: -43px; }
@@ -163,16 +162,17 @@
   overflow: hidden;
   background: transparent;
   color: var(--text-primary);
-  font: 700 calc(40rem / 14) / calc(48 / 40) var(--font-ui);
-  letter-spacing: -0.02em;
+  /* the one page title (tokens.css page anatomy, VIS-04) */
+  font: var(--page-title-weight) var(--page-title-size) / var(--page-title-leading) var(--font-ui);
+  letter-spacing: var(--page-title-tracking);
   caret-color: var(--text-primary);
   overflow-wrap: anywhere;
 }
 .emp-title::placeholder { color: var(--text-disabled); }
 .emp-page-head .emp-page-icon:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 .emp-page[data-font="serif"] .emp-title { font-family: var(--font-serif-page); font-weight: 600; letter-spacing: -0.012em; }
-.emp-page[data-font="mono"] .emp-title { font-family: var(--font-mono-code); font-weight: 600; letter-spacing: -0.03em; font-size: calc(34rem / 14); }
-.emp-page[data-small-text] .emp-title { font-size: calc(34rem / 14); }
+.emp-page[data-font="mono"] .emp-title { font-family: var(--font-mono-code); font-weight: 600; letter-spacing: -0.03em; font-size: calc(26rem / 14); }
+.emp-page[data-small-text] .emp-title { font-size: calc(26rem / 14); }
 .emp-page-body { margin-top: 18px; }
 
 /* Saved indicator */
@@ -210,7 +210,7 @@
   transition: background 120ms var(--ease-out), border-color 120ms var(--ease-out), color 120ms var(--ease-out);
 }
 .emp-backlinks-pill:hover { background: var(--state-hover); border-color: var(--border); color: var(--text-primary); }
-.emp-backlinks-chev { transition: transform var(--dur-base) var(--ease-out); color: var(--text-tertiary); }
+.emp-backlinks-chev { transition: transform var(--dur-caret) var(--ease-out); color: var(--text-tertiary); }
 .emp-backlinks-pill.is-open .emp-backlinks-chev { transform: rotate(90deg); }
 .emp-backlinks-list { list-style: none; margin: 6px 0 0; padding: 0; overflow: hidden; }
 .emp-backlink {
@@ -417,7 +417,8 @@
 .emp-group .emp-group > .emp-block > .emp-numbered::before { content: counter(emp-num, lower-alpha) "."; }
 .emp-group .emp-group .emp-group > .emp-block > .emp-numbered::before { content: counter(emp-num, lower-roman) "."; }
 
-/* To-do: the kit checkbox (ink fill, 120ms tick) and a 150ms strike-through while the text fades to tertiary */
+/* To-do: the kit checkbox (ink fill, 160ms tick) and a strike-through drawn left to right in 160ms across every line
+   while the text fades to tertiary (brief §4; register checkboxTick / strikeThrough). Instant under reduced motion. */
 .emp-todo { display: flex; align-items: flex-start; gap: 8px; }
 .emp-todo .emp-check {
   margin-top: calc((var(--prose-lh) * 1em - 16px) / 2);
@@ -428,13 +429,13 @@
 .emp-todo .emp-check:hover { background: var(--state-hover); }
 .emp-todo-text { flex: 1; min-width: 0; }
 .emp-todo-inline {
-  text-decoration-line: line-through;
-  text-decoration-color: transparent;
-  text-decoration-thickness: 1px;
-  transition: text-decoration-color 150ms var(--ease-out), color 150ms var(--ease-out);
+  background-image: linear-gradient(currentColor, currentColor);
+  background-repeat: no-repeat;
+  background-position: 0 58%;
+  background-size: 0 1px;
+  transition: background-size var(--dur-strike) var(--ease-out), color var(--dur-strike) var(--ease-out);
 }
-.emp-todo[data-checked="true"] .emp-todo-inline { color: var(--text-tertiary); text-decoration-color: currentColor; }
-:root[data-motion="reduced"] .emp-todo-inline { transition: none; }
+.emp-todo[data-checked="true"] .emp-todo-inline { color: var(--text-tertiary); background-size: 100% 1px; }
 
 /* Toggles (§4.2): chevron 0→90° over 160ms; children height+opacity (animated in the node view) */
 .emp-toggle-row { display: flex; align-items: flex-start; gap: 2px; }
@@ -456,11 +457,14 @@
   cursor: pointer;
   transition: background 120ms var(--ease-out), color 120ms var(--ease-out);
 }
-.emp-chevron svg { transform: rotate(90deg); transition: transform 160ms var(--ease-out); }
+.emp-chevron svg { transform: rotate(90deg); transition: transform var(--dur-caret) var(--ease-out); }
 .emp-chevron:hover { background: var(--state-hover); color: var(--text-primary); }
 .emp-block[data-collapsed] > :first-child .emp-chevron svg,
 .emp-block[data-collapsed] > .emp-h .emp-chevron svg { transform: rotate(0deg); }
-.emp-block[data-collapsed] > .emp-group { display: none; }
+/* Collapsed toggles hide their children; while a toggle opens or closes (nodeviews/dom.ts animateToggle: 160ms height
+   + opacity, register sectionExpand) the children stay laid out and clipped. */
+.emp-block[data-collapsed]:not([data-toggling]) > .emp-group { display: none; }
+.emp-block[data-toggling] > .emp-group { overflow: hidden; }
 .emp-block[data-toggle] > .emp-group { padding-left: var(--indent); }
 .emp-h .emp-chevron { height: 1.3em; margin-top: 0.03em; }
 .emp-h .emp-chevron svg { width: 0.75em; height: 0.75em; }
@@ -478,7 +482,6 @@
 }
 .emp-block[data-empty-toggle] > .emp-h { flex-wrap: wrap; }
 .emp-block[data-empty-toggle] > .emp-h::after { flex-basis: 100%; font-size: var(--prose-size); line-height: var(--prose-lh); }
-:root[data-motion="reduced"] .emp-chevron svg { transition: none; }
 
 /* Quote (§6.1): 3px bar in text-primary, padding-left 14, 18/28 */
 .emp-block[data-type="quote"] { border-left: 3px solid var(--text-primary); padding-left: 14px; margin-block: 6px; }
@@ -1116,9 +1119,10 @@
   z-index: 0;
 }
 .emp-block-selected .emp-block-selected::after { display: none; }
-.emp-block.emp-flash::after { background: var(--text-selection); animation: emp-flash 600ms var(--ease-out) forwards; }
+/* After a jump (TOC, backlink, search) the block holds its highlight for 600ms, then fades out over 240ms. Under reduced
+   motion the highlight holds and then goes at once (the global clamp zeroes the duration, the delay stays). */
+.emp-block.emp-flash::after { background: var(--text-selection); animation: emp-flash 240ms var(--ease-out) 600ms both; } /* motion: blockFlash */
 @keyframes emp-flash { from { opacity: 1; } to { opacity: 0; } }
-:root[data-motion="reduced"] .emp-block.emp-flash::after { animation-duration: 150ms; }
 .emp-block[data-type="callout"].emp-block-selected::after { inset: 0; border-radius: 10px; }
 .ProseMirror-selectednode.emp-divider { background: var(--text-selection); border-radius: var(--radius-xs); }
 .emp-prose .ProseMirror-selectednode { outline: none; }
@@ -1399,6 +1403,10 @@
 /* Conflict sheet */
 .emp-conflict { display: flex; gap: 14px; align-items: flex-start; color: var(--text-secondary); font: 400 14px/20px var(--font-ui); }
 .emp-conflict-icon { flex: none; width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--radius-lg); background: var(--warning-soft); color: var(--warning-text); }
+
+/* Misc */
+.emp-spin { animation: emp-spin 700ms linear infinite; }
+@keyframes emp-spin { to { transform: rotate(360deg); } }
 
 /* Large documents (§4.4) */
 .emp-prose[data-many-blocks] > .emp-group > .emp-block { content-visibility: auto; contain-intrinsic-size: auto 2.5em; }

@@ -13,6 +13,7 @@ import { notify } from '@/stores/toasts';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '@/ui/ContextMenu';
 import { IconButton } from '@/ui/IconButton';
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuTrigger } from '@/ui/Menu';
+import { TabSlider } from '@/ui/TabSlider';
 import type { IconComponent } from '@/ui/Button';
 import { useSchemas } from './store';
 
@@ -206,7 +207,6 @@ export function ViewTabs({ schema, activeId, onSelect, readOnly, compact }: View
                 <span className="emp-tab-hover" />
                 {activeHidden ? hidden.find((v) => v.id === activeId)?.name : `${hidden.length} more`}
                 <ChevronDown size={12} aria-hidden />
-                {activeHidden ? <span className="emp-tab-indicator" /> : null}
               </button>
             </MenuTrigger>
             <MenuContent width={220}>
@@ -219,6 +219,8 @@ export function ViewTabs({ schema, activeId, onSelect, readOnly, compact }: View
           </Menu>
         ) : null}
       </>
+      {/* One underline that slides to the active view (brief §4: 140ms). */}
+      <TabSlider active={activeId} />
       {!readOnly ? (
         <Menu>
           <MenuTrigger asChild>
@@ -241,7 +243,7 @@ export function ViewTabs({ schema, activeId, onSelect, readOnly, compact }: View
   );
 }
 
-function TabButton({ v, active, renaming, readOnly, compact, onSelect, onRename, onStartRename, onDuplicate, onDelete }: { v: View; active: boolean; renaming: boolean; readOnly?: boolean; compact?: boolean; onSelect: () => void; onRename: (n: string) => void; onStartRename: () => void; onDuplicate: () => void; onDelete?: () => void }) {
+function TabButton({ v, active, renaming, readOnly, onSelect, onRename, onStartRename, onDuplicate, onDelete }: { v: View; active: boolean; renaming: boolean; readOnly?: boolean; compact?: boolean; onSelect: () => void; onRename: (n: string) => void; onStartRename: () => void; onDuplicate: () => void; onDelete?: () => void }) {
   const I = LAYOUT_ICON[v.layout];
   const input = useRef<HTMLInputElement>(null);
   const tab = useRef<HTMLButtonElement>(null);
@@ -287,7 +289,6 @@ function TabButton({ v, active, renaming, readOnly, compact, onSelect, onRename,
       ) : (
         <span className="truncate">{v.name}</span>
       )}
-      {active ? compact ? <span className="emp-tab-indicator" /> : <span className="emp-tab-indicator" /> : null}
     </button>
   );
   if (readOnly) return btn;

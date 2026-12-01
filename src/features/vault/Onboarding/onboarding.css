@@ -72,9 +72,13 @@
 .onb-cards {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-rows: 1fr;
   gap: 8px;
   margin-top: 14px;
 }
+/* VIS-13: "Notes and documents" (always included) takes the first row, so the six choices sit in two even rows of
+   three with no card left alone on a third row; every row is the same height. */
+.onb-cards:not(.is-two) > .onb-card:first-child { grid-column: 1 / -1; }
 .onb-cards.is-two {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   margin-top: 24px;
@@ -90,9 +94,11 @@
   align-content: start;
   min-width: 0;
   min-height: 0;
-  padding: 11px 26px 11px 12px;
+  padding: 11px 12px;
   transition: transform 100ms ease-out;
 }
+/* only the title line makes room for the tick in the corner; the description runs the full width */
+.onb-cards .onb-card .emp-choice-title { padding-right: 18px; }
 .onb-cards .onb-card .emp-choice-icon {
   grid-row: 1 / span 2;
   align-self: start;

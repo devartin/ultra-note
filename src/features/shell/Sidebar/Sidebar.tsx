@@ -819,7 +819,7 @@ function SidebarFooter() {
     <footer className="emp-sb-footer">
       <div className="emp-sb-foot-row">
         <NavRow icon={Trash2} label="Trash" route={{ t: "trash" }} className="emp-sb-foot-link" />
-        <button type="button" className="emp-sb-row emp-sb-foot-link" onClick={() => runCommand("settings.open")}>
+        <button type="button" className="emp-sb-row emp-sb-foot-link" onClick={() => runCommand("settings.open")} onPointerEnter={() => preloadRoute({ t: "settings", section: "general" })}>
           <span className="ico">
             <Settings aria-hidden />
           </span>

@@ -26,7 +26,7 @@ import { Toaster } from "@/ui/Toast";
 import { TooltipProvider } from "@/ui/Tooltip";
 import { setCelebrationsEnabled } from "@/ui/motion/Celebrate";
 import { MotionProvider } from "@/ui/motion/MotionProvider";
-import { REGISTER, motionSeconds } from "@/ui/motion/register";
+import { motionSeconds } from "@/ui/motion/register";
 import { ease } from "@/ui/motion/tokens";
 import { useReducedMotionPref } from "@/ui/motion/useReducedEffects";
 import { currentRoute } from "./router";
@@ -143,14 +143,18 @@ function useViewportKnown(): boolean {
   return known;
 }
 
+/** The shell's fade-in after an unlock (part of the vaultUnlock signature, overlapping the lock screen's exit). */
+const UNLOCK_SHELL_FADE_S = 0.2;
+
 function ShellPhase({ from }: { from: AppPhase }) {
   const reduced = useReducedMotionPref();
   const sized = useViewportKnown();
   const fromOnboarding = from === "onboarding";
   const fromLock = from === "lock";
   const animated = fromOnboarding || fromLock;
-  // Unlock: the shell is the moment's exit (opacity only, ≤ 200ms); first run ends on an ordinary crossfade.
-  const dur = fromLock ? (reduced ? motionSeconds("vaultUnlock", true) : REGISTER.vaultUnlock.out / 1000) : motionSeconds("dialog", reduced) || 0.12;
+  // Unlock: the shell fades in (opacity only, 200ms) while the lock screen leaves; first run ends on an ordinary 180ms
+  // crossfade. Reduced motion: instant (unlock keeps its ≤ 80ms signature fade).
+  const dur = fromLock ? (reduced ? motionSeconds("vaultUnlock", true) : UNLOCK_SHELL_FADE_S) : motionSeconds("dialog", reduced);
   const ref = useRef<HTMLDivElement>(null);
   return (
     <m.div

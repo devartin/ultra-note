@@ -8,6 +8,7 @@ import { useSyncExternalStore } from 'react';
 import { api, listen, type Unlisten } from '@/backend';
 import type { CellStyle, CondFormatRule, PackedCells, Rect, SheetMeta } from '@/backend/types';
 import { notify } from '@/stores/toasts';
+import { markUserEdit } from '@/ui/motion/RollingNumber';
 import { Axis } from './axis';
 import { cellKey, cellName, colName, keyCol, MAX_COLS, MAX_ROWS, normRect, parseCell, rectContains, rectName, rectsIntersect } from './engine/addr';
 import { tokenize } from './engine/lexer';
@@ -953,6 +954,8 @@ export class GridController {
   async commitEdit(move: 'down' | 'up' | 'right' | 'left' | null, opts: { fillSelection?: boolean; tab?: boolean } = {}): Promise<boolean> {
     const e = this.edit;
     if (!e) return true;
+    // The person's own edit: the status bar sum / average roll when the recompute lands (brief §4, RollingNumber).
+    markUserEdit();
     let text = e.text;
     // Auto-close parentheses like Excel does.
     if (text.startsWith('=')) {

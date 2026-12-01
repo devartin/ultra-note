@@ -21,9 +21,11 @@ export interface QuickFieldProps {
   inputRef?: Ref<HTMLInputElement>;
   /** Extra controls after the field (e.g. how often a habit repeats). */
   aside?: ReactNode;
+  /** Tab (without Shift): return `true` when it was used (e.g. to complete a name); focus then stays in the field. */
+  onTab?: () => boolean;
 }
 
-export function QuickField({ value, onChange, onSubmit, placeholder, label, busy, help, ready, id, inputRef, aside }: QuickFieldProps) {
+export function QuickField({ value, onChange, onSubmit, placeholder, label, busy, help, ready, id, inputRef, aside, onTab }: QuickFieldProps) {
   return (
     <div className="lo-field">
       <div className="lo-field-row">
@@ -46,6 +48,8 @@ export function QuickField({ value, onChange, onSubmit, placeholder, label, busy
             } else if (e.key === "Escape" && value) {
               e.preventDefault();
               onChange("");
+            } else if (e.key === "Tab" && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && onTab?.()) {
+              e.preventDefault();
             }
           }}
         />

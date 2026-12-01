@@ -115,6 +115,8 @@ export interface Ledger {
   counts: FinanceLedger["counts"];
   recurring: RecurringRow[];
   goals: GoalRow[];
+  /** Recurring and goal totals summed in Rust (decimal strings; absent while loading). */
+  totals: FinanceLedger["totals"];
   acct: Map<Id, Account>;
   cat: Map<Id, Category>;
   loading: boolean;
@@ -291,6 +293,7 @@ export function useLedger(instanceId: Id): Ledger {
       counts: d?.view.counts ?? { txns: 0, toReview: null, uncategorized: 0 },
       recurring: d?.recurring ?? [],
       goals: d?.goals ?? [],
+      totals: d?.view.totals,
       acct: d?.acct ?? new Map(),
       cat: d?.cat ?? new Map(),
       loading: state.loading && !d,

@@ -14,7 +14,7 @@ import { Button } from "@/ui/Button";
 import { Dialog } from "@/ui/Dialog";
 import { Input } from "@/ui/Input";
 import { MoneyField } from "@/ui/MoneyField";
-import { RollingNumber } from "@/ui/motion/RollingNumber";
+import { markUserEdit, RollingNumber } from "@/ui/motion/RollingNumber";
 import { spring } from "@/ui/motion/tokens";
 import { Sensitive } from "@/ui/Sensitive";
 import { Skeleton } from "@/ui/Skeleton";
@@ -37,8 +37,9 @@ export default function Goals() {
       ),
     [l.goals.map((g) => `${g.id}:${g.target}:${saved(g)}:${g.date}`).join("|")],
   );
-  const totalTarget = l.goals.reduce((a, g) => a + g.target, 0);
-  const totalSaved = l.goals.reduce((a, g) => a + Math.min(g.target, saved(g)), 0);
+  // Summed in Rust in decimals (3c perf P2-13).
+  const totalTarget = num(l.totals?.goalsTarget);
+  const totalSaved = num(l.totals?.goalsSaved);
   const monthly = (plans.data ?? []).reduce((a, p) => a + (p ? num(p.monthlyRequired) : 0), 0);
 
   if (l.loading) return <Skeleton height={360} radius={10} />;
@@ -131,6 +132,7 @@ function GoalCard({ g, saved: s, plan }: { g: GoalRow; saved: number; plan: Plan
     try {
       const next = amountStr(s + amt);
       await api.finance.goalUpsert({ instanceId, id: g.id, saved: next });
+      markUserEdit(); // the person's own edit: saved, total and percent roll (brief §4)
       setMoment((n) => n + 1);
       setAdding(false);
       setAmount(null);

@@ -632,6 +632,8 @@ pub struct SummaryDto {
     cash: MoneyDto,
     /// Money put in, net of money taken out (deposits, and buys paid from outside the accounts), as of today.
     contributed: MoneyDto,
+    /// The holdings' cost basis, summed here in decimals (3c perf P2-13).
+    total_cost: MoneyDto,
     holdings: Vec<HoldingDto>,
     allocation: Vec<Value>,
     as_of: i64,
@@ -704,6 +706,7 @@ pub fn summarize(
         fees_per_year: MoneyDto::of(v.fees_per_year, cur),
         cash: MoneyDto::of(cash, cur),
         contributed: MoneyDto::of(contributed, cur),
+        total_cost: MoneyDto::of(v.total_basis, cur),
         holdings: v
             .holdings
             .iter()

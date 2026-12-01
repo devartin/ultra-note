@@ -1,13 +1,14 @@
 /**
  * Mock-only twins of the Rust read models (crates/emp-store/src/lifeapps/views.rs): `lifeos_today`, `lifeos_lists`
- * and `habits_view`. Same shapes, same rules (Home's to-do order, list progress, habit heat codes); streaks come from
- * the mock's own streak maths (engine/habitMath), which is also what writes the mock's habit streak columns.
+ * and `habits_view`. Same shapes, same rules (Home's to-do order, list progress, habit heat codes); streaks and 30-day
+ * rates come from engine/habitMath `habitColumns`, the twin of Rust's `metrics::habit_column_at` (it also writes the
+ * mock's habit streak columns).
  */
 import type { HabitLogStatus, HabitScheduleKey, HabitsView, HabitTimeKey, HabitTypeKey, HabitView, Id, LifeOsList, LifeOsToday, LifeOsTodo, Property, RowDTO } from '@/backend/types';
 import type { MockCtx } from '@/backend/mock/ctx';
 import type { DbApi } from '@/backend/mock/commands/db';
 import { dayOf, keyOf, read } from '../cells';
-import { addDays, isExpected, streakStats, type GraceMode, type HabitDef } from '../engine/habitMath';
+import { addDays, habitColumns, isExpected, type HabitColumnsInput, type HabitDef } from '../engine/habitMath';
 import type { InstanceRecord } from './env';
 
 const TASK_KEYS = ['inbox', 'next', 'scheduled', 'waiting', 'someday', 'done'] as const;
@@ -156,15 +157,21 @@ export function habitsView(ctx: MockCtx, db: DbApi, inst: InstanceRecord, today:
   const log = byRole(ctx, db, inst, 'log.date');
   out.habitsDatabaseId = h.id;
   out.logDatabaseId = log?.id ?? null;
-  const grace = String(inst.answers.grace ?? 'never_miss_twice') as GraceMode;
+  const grace = String(inst.answers.grace ?? 'never_miss_twice');
   // habit → day → best check-in
   type Day = { status: HabitLogStatus; rowId: Id; value: number | null };
   const days = new Map<Id, Map<string, Day>>();
   const month = today.slice(0, 7);
+  const logOf = new Map<Id, { date: string; status: string }[]>();
   for (const r of log?.rows ?? []) {
     const d = day10(read.date(r, log?.p('log.date'))?.start);
     if (!d) continue;
     const st = (keyOf(read.opt(r, log?.p('log.status')), LOG) ?? 'done') as HabitLogStatus;
+    for (const hid of read.rel(r, log?.p('log.habit'))) {
+      const all = logOf.get(hid) ?? [];
+      all.push({ date: d, status: st });
+      logOf.set(hid, all);
+    }
     if ((st === 'done' || st === 'partial') && d.startsWith(month)) out.monthCheckins += 1;
     for (const hid of read.rel(r, log?.p('log.habit'))) {
       const m = days.get(hid) ?? new Map<string, Day>();
@@ -179,19 +186,23 @@ export function habitsView(ctx: MockCtx, db: DbApi, inst: InstanceRecord, today:
       const schedule = (keyOf(read.opt(r, h.p('habit.schedule')), SCHEDULES) ?? 'daily') as HabitScheduleKey;
       const everyN = read.num(r, h.p('habit.every_n'));
       // Its start date, moved back to its first check-in when the log goes back further (as Rust's habit_started);
-      // "every N days" keeps its anchor.
-      const set = day10(read.date(r, h.p('habit.started'))?.start) ?? new Date(r.createdAt).toISOString().slice(0, 10);
+      // "every N days" keeps its anchor (Rust: the Started date, else today).
+      const startedCell = day10(read.date(r, h.p('habit.started'))?.start) ?? null;
+      const set = startedCell ?? new Date(r.createdAt).toISOString().slice(0, 10);
       const first = [...(days.get(r.id)?.keys() ?? [])].reduce((a, d) => (d < a ? d : a), set);
+      const perWeekCell = read.num(r, h.p('habit.per_week'));
       const def: HabitDef = {
         id: r.id,
         name: read.text(r, h.p('habit.name')),
         schedule,
         ...(everyN ? { everyN } : {}),
-        perWeek: Math.min(7, Math.max(1, read.num(r, h.p('habit.per_week')) ?? 3)),
+        perWeek: Math.trunc(Math.min(7, Math.max(1, perWeekCell ?? 3))),
         active: true,
-        started: schedule === 'every_n_days' ? set : first,
+        started: schedule === 'every_n_days' ? startedCell ?? today : first,
       };
-      return { r, def };
+      // What Rust's streak columns read (metrics::habit_column_at): the cells as stored.
+      const cols: HabitColumnsInput = { schedule, perWeek: perWeekCell, everyN, started: startedCell };
+      return { r, def, cols };
     });
   const got = (id: Id, d: string) => {
     const e = days.get(id)?.get(d);
@@ -233,10 +244,10 @@ export function habitsView(ctx: MockCtx, db: DbApi, inst: InstanceRecord, today:
       if (started) out.weekly.push({ week: start, pct: e ? Math.round((g / e) * 1000) / 10 : 0 });
     }
   }
-  for (const { r, def } of defs) {
+  for (const { r, def, cols } of defs) {
     const m = days.get(def.id) ?? new Map<string, Day>();
-    const entries = [...m.entries()].map(([date, e]) => ({ habitId: def.id, date, status: e.status, value: e.value }));
-    const s = streakStats(def, entries, today, grace);
+    // Every check-in of the habit (not only the best one of each day): the rate's start date reads them all.
+    const s = habitColumns(cols, logOf.get(def.id) ?? [], today, grace);
     // Weekly targets: an unchecked day is a miss only in a finished week that fell short of the target.
     const weekly = def.schedule === 'x_per_week';
     const perWeek = new Map<string, number>();
