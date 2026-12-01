@@ -341,7 +341,7 @@ pub struct PropertyDeleteReq {
     also_dual: Option<bool>,
 }
 
-/// `db_property_delete({ id, alsoDual? }) → void` (soft: restorable from Trash).
+/// `db_property_delete({ id, alsoDual? }) → void` (soft-deleted in the store; the app offers no restore).
 #[tauri::command]
 pub async fn db_property_delete(app: AppHandle, req: PropertyDeleteReq) -> ApiResult<()> {
     validate::id("id", &req.id)?;

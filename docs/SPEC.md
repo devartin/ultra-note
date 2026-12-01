@@ -2766,8 +2766,10 @@ asset_import_url({ workspaceId:Id; url:string }) → AssetDTO   // remote image 
 
 #### Search
 ```ts
-interface SearchHit { id:Id; kind:'page'|'row'|'database'|'sheet'|'block'|'asset'; title:string; icon?:Icon; path:string[];
-  snippet?:{ text:string; ranges:[number,number][] }; blockId?:string; score:number; updatedAt:Ts }
+interface SearchHit { id:Id; kind:'page'|'row'|'database'|'sheet'|'block'|'asset'|'event'; title:string; icon?:Icon; path:string[];
+  snippet?:{ text:string; ranges:[number,number][] }; blockId?:string; score:number; updatedAt:Ts; start?:string }
+  // 1.0: 'event' = an imported or Google Calendar event: id `ev:<calendarId>|<eventId>`, path = [calendar name],
+  // start = when it (or a series' next instance) starts; location and notes give the snippet.
 search_query({ q:string; filters?:{ in?:Id; type?:SearchHit['kind'][]; db?:Id; edited?:{ from?:Ts; to?:Ts } }; limit:number; reqId:number })
   → { reqId:number; hits:SearchHit[]; indexReady:boolean; tookMs:number }      // also parses in:/type:/db:/edited: operators inside q
 search_status({}) → { ready:boolean; docs:number; building:boolean; progress?:number }
@@ -2861,6 +2863,7 @@ finance_reconcile({ instanceId:Id; accountId:Id; asOf:string; commit:boolean }) 
 finance_goal_upsert({ instanceId:Id; id?:Id; name?:string; target?:string; date?:string|null; kind?:'emergency'|'sinking'|'savings'; saved?:string }) → { id:Id }
 finance_budget_assign_many({ instanceId:Id; month:string; items:{ categoryId:Id; amount:string }[] }) → { toBeAssigned:string; categories:{ categoryId:Id; available:string }[] }
 finance_account_create({ instanceId:Id; name:string; type:string; opening?:string; institution?:string; apr?:number; limit?:string; minPayment?:string; onBudget?:boolean }) → { id:Id }
+finance_txns_delete({ instanceId:Id; ids:Id[] }) → { ids:Id[] }   // 1.0: deletes a split with its parts; returns every row deleted (for db_rows_restore)
 ```
 
 #### Portfolio and tax
@@ -2877,6 +2880,8 @@ portfolio_dividends({ instanceId:Id; year:number }) → { month:string; paid:str
 portfolio_realized({ instanceId:Id; year:number }) → { lots:{ symbol:SymbolKey; acquired:string; sold:string; qty:string; proceeds:string; basis:string; gain:string; term:'short'|'long' }[]; totals:{ short:string; long:string } }
 portfolio_book({ instanceId:Id }) → PortfolioBook      // accounts, securities, open lots, income, latest transactions
 portfolio_trade({ instanceId:Id; date:string; type:'buy'|'sell'|'dividend'|'interest'|'reinvest'|'fee'; symbol?:string; name?:string; assetClass?:string; accountId?:Id; qty?:string; price?:string; amount?:string; fees?:string }) → { id:Id; accountId:Id; securityId:Id|null }
+portfolio_trade_delete({ instanceId:Id; id:Id }) → void   // 1.0: refused when a later sale or withdrawal would lose its shares or cash
+portfolio_account_create({ instanceId:Id; name:string; type:string }) → { id:Id }   // 1.0: an investment account (taxable, ira, roth_ira, 401k, 403b, hsa, 529, …)
 tax_packs({}) → { id:string; name:string; year:number; tier:'estimator'|'organizer'|'custom'; version:string; verifiedOn:string; stale:boolean }[]
 tax_estimate(TaxInput) → TaxEstimate          // §15.6
 tax_quarterly_plan({ packId:string; year:number; method:'safe_harbor'|'current_90'|'even_split'; estimate:TaxEstimate; priorYearTax?:string; priorYearAgi?:string; paid:{ date:string; amount:string }[] })
@@ -2926,6 +2931,9 @@ gdocs_export({ accountId:Id; pageId:Id; onEvent }) (job) ⇒ { fileId:string; we
 gsheets_import({ accountId:Id; url:string; workspaceId:Id; parentId:Id|null; asDatabase:boolean; onEvent }) (job) ⇒ { page:PageMeta; warnings:string[] }
 gsheets_export({ accountId:Id; source:{ workbookId:Id } | { databaseId:Id; viewId?:Id }; onEvent }) (job) ⇒ { fileId:string; webViewLink:string }
 ics_export({ source:{ databaseId:Id; dateProp:Id } | { pageIds:Id[] }; grantId:Id }) → { events:number }
+ics_calendar_list({}) → { id:Id; name:string; color:string; events:number; importedAt:Ts }[]   // 1.0: calendars imported from .ics files (their events' calendarId)
+ics_calendar_rename({ id:Id; name:string }) → void   // 1.0
+ics_calendar_remove({ id:Id }) → void   // 1.0: deletes the imported calendar and its events
 ```
 
 #### Reminders and jobs

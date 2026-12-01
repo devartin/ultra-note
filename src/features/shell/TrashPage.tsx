@@ -2,7 +2,8 @@
  * Trash (§11.3 trash_list / page_restore / page_purge / trash_empty). Deleted pages grouped by when they were
  * deleted, with their original location; restore (back to the original parent, or the top level if it's gone),
  * delete forever (confirmed), and Empty trash (job with progress). Pages are purged after the retention window.
- * Ruled, not boxed: one 36px row per page, and rows leave the list at once (C0).
+ * Ruled, not boxed: one row per page, and rows leave the list at once (C0). Restore and Delete forever are always
+ * visible (1.0: nothing hides behind hover), with the page's origin and age next to the title.
  */
 import { Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -17,7 +18,6 @@ import { useWorkspace } from "@/stores/workspace";
 import { AlertDialog } from "@/ui/AlertDialog";
 import { Button } from "@/ui/Button";
 import { EmptyState } from "@/ui/EmptyState";
-import { IconButton } from "@/ui/IconButton";
 import { SearchField } from "@/ui/SearchField";
 import { PageIcon } from "./PageIcon";
 import "./shell.css";
@@ -133,7 +133,7 @@ export default function TrashPage() {
           <h1 className="text-h1 text-primary">Trash</h1>
           <p className="mt-1 text-body-sm text-secondary">Pages here are deleted forever after {retention} days.</p>
         </div>
-        <Button variant="ghost" disabled={!count || emptying !== null} loading={emptying !== null} onClick={() => setConfirm({ kind: "all" })}>
+        <Button variant="destructive-ghost" icon={Trash2} disabled={!count || emptying !== null} loading={emptying !== null} onClick={() => setConfirm({ kind: "all" })}>
           Empty trash
         </Button>
       </div>
@@ -163,20 +163,24 @@ export default function TrashPage() {
                     const from = parent ? parent.title || "Untitled" : p.parentId ? "a deleted page" : "Pages";
                     const when = formatRelative(p.deletedAt ?? now);
                     return (
-                      <li key={p.id} className="emp-trash-row" tabIndex={0} aria-label={`${p.title || "Untitled"}, deleted ${when}, from ${from}`}>
+                      <li key={p.id} className="emp-trash-row" aria-label={`${p.title || "Untitled"}, deleted ${when}, from ${from}`}>
                         <span className="emp-trash-glyph">
                           <PageIcon icon={p.icon} kind={p.kind} size={16} />
                         </span>
-                        <span className="min-w-0 flex-1 truncate text-body text-primary">{p.title || "Untitled"}</span>
-                        <span className="emp-trash-meta">
-                          {p.hasChildren ? "With sub-pages · " : ""}
-                          {from} · {when}
+                        <span className="flex min-w-0 flex-1 flex-col py-1.5">
+                          <span className="truncate text-body text-primary">{p.title || "Untitled"}</span>
+                          <span className="truncate text-caption text-tertiary">
+                            {p.hasChildren ? "With sub-pages · " : ""}
+                            From {from} · deleted {when}
+                          </span>
                         </span>
-                        <span className="actions">
-                          <Button size="sm" variant="ghost" onClick={() => restore(p)}>
+                        <span className="flex flex-none items-center gap-1">
+                          <Button size="sm" variant="secondary" onClick={() => restore(p)} aria-label={`Restore “${p.title || "Untitled"}”`}>
                             Restore
                           </Button>
-                          <IconButton size="sm" variant="destructive-ghost" icon={Trash2} label="Delete forever" onClick={() => setConfirm({ kind: "one", meta: p })} />
+                          <Button size="sm" variant="destructive-ghost" icon={Trash2} onClick={() => setConfirm({ kind: "one", meta: p })} aria-label={`Delete “${p.title || "Untitled"}” forever`}>
+                            Delete forever
+                          </Button>
                         </span>
                       </li>
                     );

@@ -8,6 +8,7 @@
 //! * [`legacy_import::import_legacy`]: `.xls` and `.ods` values (and xls formulas) through calamine.
 //! * [`csv`]: delimiter and encoding sniffing, streaming import, export with formula-injection protection.
 
+pub(crate) mod biff;
 pub mod csv;
 pub mod legacy_import;
 pub mod xlsx_export;

@@ -2,7 +2,8 @@
  * Top-bar page controls (§6.1): Favorite, the Export menu (print / PDF, Markdown, CSV, XLSX — HTML is P1) and the `…` page
  * menu (page actions plus display options: font, small text, full width, lock page).
  */
-import { Download, Ellipsis, FileJson, FileSpreadsheet, FileText, LockKeyhole, Printer, Share, Star, Table } from "lucide-react";
+import "@/features/editor/print.css";
+import { Ellipsis, FileJson, FileSpreadsheet, FileText, LockKeyhole, Printer, Share, Star, Table } from "lucide-react";
 import { useState } from "react";
 import { api, hasCode, type JobHandle } from "@/backend";
 import type { FileFilter, PageMeta } from "@/backend/types";
@@ -59,6 +60,38 @@ async function exportWith(
   }
 }
 
+/**
+ * Opens the system print dialog for the current page ("Save as PDF" / "Print to File" is how a page becomes a PDF).
+ * The main route's view is marked as the print root (editor/print.css leaves the app chrome out), and the document
+ * title is the page's while the dialog is up, so the job and the PDF are named after the page.
+ */
+function printPage(meta: PageMeta) {
+  for (const el of document.querySelectorAll("[data-print-root]")) el.removeAttribute("data-print-root");
+  document.querySelector("main .emp-route, .emp-route")?.setAttribute("data-print-root", "");
+  const appTitle = document.title;
+  document.title = meta.title.trim() || "Untitled";
+  let blurred = false;
+  let restored = false;
+  const onBlur = () => void (blurred = true);
+  const onFocus = () => void (blurred && window.setTimeout(restore, 1500));
+  function restore() {
+    if (restored) return;
+    restored = true;
+    document.title = appTitle;
+    window.removeEventListener("blur", onBlur);
+    window.removeEventListener("focus", onFocus);
+    window.removeEventListener("afterprint", restore);
+  }
+  window.addEventListener("blur", onBlur);
+  window.addEventListener("focus", onFocus);
+  window.addEventListener("afterprint", restore);
+  window.setTimeout(restore, 120_000);
+  void api.page.print().catch((e) => {
+    restore();
+    notify.fromError(e, "Couldn't open the print dialog");
+  });
+}
+
 export function ExportMenu({ meta }: { meta: PageMeta }) {
   const [open, setOpen] = useState(false);
   const isDb = meta.kind === "database";
@@ -75,7 +108,7 @@ export function ExportMenu({ meta }: { meta: PageMeta }) {
       <MenuContent align="end" width={240}>
         <MenuLabel>Export</MenuLabel>
         {/* The system print dialog: "Save as PDF" / "Print to file" is how a page becomes a PDF. */}
-        <MenuItem icon={Printer} onSelect={() => window.setTimeout(() => void api.page.print().catch((e) => notify.fromError(e, "Couldn't open the print dialog")), 80)}>
+        <MenuItem icon={Printer} onSelect={() => window.setTimeout(() => printPage(meta), 80)}>
           Print or save as PDF…
         </MenuItem>
         {!isSheet ? (
@@ -91,7 +124,7 @@ export function ExportMenu({ meta }: { meta: PageMeta }) {
               )
             }
           >
-            {manyFiles ? "Markdown (.zip)" : "Markdown"}
+            {isDb ? "Markdown (.zip)" : meta.hasChildren ? "Markdown with sub-pages (.zip)" : "Markdown"}
           </MenuItem>
         ) : null}
         {!isSheet && !isDb ? (
@@ -159,23 +192,6 @@ export function ExportMenu({ meta }: { meta: PageMeta }) {
               CSV
             </MenuItem>
           </>
-        ) : null}
-        <MenuSeparator />
-        {meta.hasChildren ? (
-          <MenuItem
-            icon={Download}
-            onSelect={() =>
-              void exportWith(
-                meta,
-                "zip",
-                ZIP,
-                (grantId) => api.export.pages({ pageIds: [meta.id], format: "markdown", includeChildren: true, includeAssets: true, grantId }),
-                (r) => `Page and sub-pages (${(r as { files?: number }).files ?? 1} files)`,
-              )
-            }
-          >
-            Page and sub-pages (.zip)…
-          </MenuItem>
         ) : null}
       </MenuContent>
     </Menu>

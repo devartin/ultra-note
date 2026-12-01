@@ -1,17 +1,20 @@
 /**
- * Calendar (§6.4 "Today", §17.1 Calendar read, §17.3 ICS): month / week / agenda views over the local merge of Google
- * calendars, imported ICS files and database dates (Life OS blocks and due dates, tax deadlines), plus your own Events
- * database. Create events, import / export .ics, choose which sources to show, and connect Google.
+ * Calendar (§6.4 "Today", §17.1 Calendar read, §17.3 ICS): month / week / agenda views over `calendar_events`, the
+ * backend's merge of Google calendars, imported .ics calendars and dated database rows (task blocks and due dates,
+ * tax deadlines, and your own Events database). Each event appears once: the page never adds rows of its own.
+ * Create, edit, move (drag) and delete your events; add a task; set reminders; import / export .ics; rename or
+ * remove imported calendars; choose which calendars to show; connect Google. Times follow the 12/24-hour setting.
  * Month cells ≥ 112px; today is a 22px accent circle; event chips are 20px at radius 4 (§5.11).
  */
-import { CalendarPlus, Check, ChevronLeft, ChevronRight, Download, Ellipsis, Link2, MapPin, RefreshCw, Trash2, Upload } from "lucide-react";
+import { CalendarPlus, Check, ChevronLeft, ChevronRight, Download, Ellipsis, Link2, MapPin, Pencil, RefreshCw, Trash2, Upload } from "lucide-react";
 import { AnimatePresence, m, useMotionValue, type HTMLMotionProps, type MotionValue } from "motion/react";
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, errorMessage, listen } from "@/backend";
-import type { CalendarEvent, GoogleCalendarInfo, Id, Route } from "@/backend/types";
+import type { CalendarEvent, GoogleCalendarInfo, Id, LocalCalendar, Reminder, Route } from "@/backend/types";
 import { cn } from "@/lib/cn";
 import { formatTime, getWeekStart, monthGrid } from "@/lib/dates";
+import { useSettings } from "@/stores/settings";
 import { notify } from "@/stores/toasts";
 import { useUi } from "@/stores/ui";
 import { useTree } from "@/stores/tree";
@@ -19,6 +22,7 @@ import { useWorkspace } from "@/stores/workspace";
 import { Badge } from "@/ui/Badge";
 import { Button } from "@/ui/Button";
 import { Calendar as MiniCalendar } from "@/ui/DatePicker";
+import { AlertDialog } from "@/ui/AlertDialog";
 import { Dialog } from "@/ui/Dialog";
 import { IconButton } from "@/ui/IconButton";
 import { Input } from "@/ui/Input";
@@ -31,7 +35,9 @@ import { Textarea } from "@/ui/Textarea";
 import { spring } from "@/ui/motion/tokens";
 import { useReducedMotionPref } from "@/ui/motion/useReducedEffects";
 import { GoogleSetupSheet } from "@/features/integrations/GoogleSetupSheet";
-import { localDay, read, write } from "@/features/lifeapps/cells";
+import { localDay, write } from "@/features/lifeapps/cells";
+import { onCalendarFocus, takeCalendarFocus, type CalendarFocus } from "./focus";
+import { RemindMe, ReminderList, useReminders } from "./reminders";
 import "./calendar.css";
 
 type View = "month" | "week" | "agenda";
@@ -66,40 +72,21 @@ function sourceKey(e: CalendarEvent): string {
 
 // ───────────────────────────────────────────────────────────────────────────── data
 
-function useCalendarData(from: Date, to: Date, prefs: CalPrefs) {
+function useCalendarData(from: Date, to: Date) {
   const [events, setEvents] = useState<CalendarEvent[] | null>(null);
   const seq = useRef(0);
+  // `calendar_events` already holds your Events database (and every other dated source): adding its rows here too
+  // showed each event twice (EE-07).
   const load = useCallback(async () => {
     const n = ++seq.current;
     try {
-      const base = await api.calendar.events({ from: dayOf(from), to: dayOf(to) });
-      let mine: CalendarEvent[] = [];
-      if (prefs.eventsDb) {
-        try {
-          const [schema, res] = await Promise.all([api.db.getSchema({ id: prefs.eventsDb }), api.db.query({ databaseId: prefs.eventsDb, window: { offset: 0, limit: 500 }, reqId: n })]);
-          const date = schema.properties.find((p) => p.type === "date");
-          const title = schema.properties.find((p) => p.id === schema.database.primaryPropId);
-          const loc = schema.properties.find((p) => p.name === "Location");
-          const notes = schema.properties.find((p) => p.name === "Notes");
-          if (date && !("notModified" in res)) {
-            for (const r of res.rows) {
-              const d = read.date(r, date);
-              if (!d) continue;
-              const end = d.end ?? d.start;
-              if (end.slice(0, 10) < dayOf(from) || d.start.slice(0, 10) > dayOf(to)) continue;
-              mine.push({ id: r.id, source: "db", calendarId: prefs.eventsDb, title: read.text(r, title) || "Untitled event", start: d.start, end, allDay: !d.time, color: "gray", recurring: false, location: read.text(r, loc) || undefined, description: read.text(r, notes) || undefined, link: { t: "row", id: r.id } });
-            }
-          }
-        } catch {
-          mine = [];
-        }
-      }
-      if (n === seq.current) setEvents([...base, ...mine]);
+      const list = await api.calendar.events({ from: dayOf(from), to: dayOf(to) });
+      if (n === seq.current) setEvents(list);
     } catch {
       if (n === seq.current) setEvents((e) => e ?? []);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dayOf(from), dayOf(to), prefs.eventsDb]);
+  }, [dayOf(from), dayOf(to)]);
   useEffect(() => {
     void load();
     let t: ReturnType<typeof setTimeout> | null = null;
@@ -253,7 +240,7 @@ function DragGhost({ st, x, y }: { st: DragState; x: MotionValue<number>; y: Mot
   const e = st.e;
   const when =
     st.target?.minutes !== undefined
-      ? new Date(2026, 0, 1, Math.floor(st.target.minutes / 60), st.target.minutes % 60).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
+      ? formatTime(new Date(2026, 0, 1, Math.floor(st.target.minutes / 60), st.target.minutes % 60))
       : st.target
         ? parseDay(st.target.day).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })
         : null;
@@ -275,19 +262,22 @@ function chipStyle(color: string): React.CSSProperties {
   return { ["--c-bg" as string]: `var(--block-${color}-bg, var(--bg-surface-2))`, ["--c-fg" as string]: `var(--block-${color}-text, var(--text-primary))` };
 }
 
-function EventDetails({ e, calName, onDelete, onClose }: { e: CalendarEvent; calName: string; onDelete?: () => void; onClose: () => void }) {
+function EventDetails({ e, calName, onDelete, onEdit, onClose, reminders }: { e: CalendarEvent; calName: string; onDelete?: () => void; onEdit?: () => void; onClose: () => void; reminders: Reminder[] | null }) {
   const when = e.allDay
     ? daysOf(e).length > 1
       ? `${parseDay(e.start).toLocaleDateString(undefined, { month: "short", day: "numeric" })} – ${parseDay(e.end).toLocaleDateString(undefined, { month: "short", day: "numeric" })}`
       : parseDay(e.start).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })
     : `${new Date(e.start).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })} · ${formatTime(e.start)} – ${formatTime(e.end)}`;
+  const isTask = e.source === "db" && e.color === "blue";
+  const row = e.link?.t === "row" ? e.link.id : null;
   return (
-    <div className="flex flex-col gap-3">
+    <div className="cal-details flex flex-col gap-3">
       <div className="flex items-start gap-2.5">
         <span className="mt-1.5 h-2.5 w-2.5 flex-none rounded-[3px]" style={{ background: `var(--block-${e.color}-text, var(--accent-solid))` }} />
-        <div className="min-w-0 flex-1">
+        {/* Focus lands here when the details open, never on Delete (EE-26). */}
+        <div className="min-w-0 flex-1 outline-none" tabIndex={-1} data-autofocus="">
           <div className="text-title text-primary">{e.title}</div>
-          <div className="text-body-sm text-secondary">{when}</div>
+          <div className="text-body-sm text-secondary tabular">{when}</div>
         </div>
       </div>
       {e.location ? (
@@ -296,17 +286,26 @@ function EventDetails({ e, calName, onDelete, onClose }: { e: CalendarEvent; cal
           {e.location}
         </div>
       ) : null}
-      {e.description ? <p className="whitespace-pre-wrap text-body-sm text-secondary">{e.description}</p> : null}
+      {e.description && e.description !== "Due" ? <p className="whitespace-pre-wrap text-body-sm text-secondary">{e.description}</p> : null}
       <div className="flex items-center gap-2">
         <Badge tone="outline">{calName}</Badge>
+        {e.description === "Due" ? <Badge tone="neutral">Due</Badge> : null}
         {e.recurring ? <Badge tone="neutral">Repeats</Badge> : null}
         {e.source === "google" ? <span className="text-caption text-tertiary">Read-only from Google</span> : null}
+        {e.source === "ics" ? <span className="text-caption text-tertiary">Imported, read-only</span> : null}
       </div>
+      {row ? <RemindMe target={{ kind: "row", id: row, title: e.title, start: e.start, allDay: e.allDay }} reminders={reminders} className="self-start" /> : null}
       {e.link || onDelete ? (
-        <div className="flex justify-end gap-2 border-t border-subtle pt-3">
+        <div className="flex items-center gap-2 border-t border-subtle pt-3">
           {onDelete ? (
             <Button size="sm" variant="destructive-ghost" icon={Trash2} onClick={onDelete}>
               Delete
+            </Button>
+          ) : null}
+          <span className="flex-1" />
+          {onEdit ? (
+            <Button size="sm" variant="ghost" icon={Pencil} onClick={onEdit}>
+              Edit
             </Button>
           ) : null}
           {e.link ? (
@@ -318,7 +317,7 @@ function EventDetails({ e, calName, onDelete, onClose }: { e: CalendarEvent; cal
                 useUi.getState().openPeek(e.link as Route);
               }}
             >
-              {e.description === "Due" ? "Open task" : "Open"}
+              {isTask && !onEdit ? "Open task" : "Open"}
             </Button>
           ) : null}
         </div>
@@ -338,16 +337,21 @@ interface Draft {
   location: string;
   notes: string;
   target: "events" | "task";
+  /** Editing this row of the Events database (else a new event). */
+  rowId?: Id;
+  /** Extra days of a multi-day all-day event being edited (kept when it stays all day: a new date moves it). */
+  spanDays?: number;
 }
 
 function NewEventDialog({ open, onOpenChange, draft, setDraft, onSave, hasLifeOs }: { open: boolean; onOpenChange: (o: boolean) => void; draft: Draft; setDraft: (d: Draft) => void; onSave: () => Promise<void>; hasLifeOs: boolean }) {
   const [busy, setBusy] = useState(false);
-  const valid = draft.title.trim() && (draft.allDay || draft.end > draft.start);
+  const valid = draft.title.trim() && /^\d{4}-\d{2}-\d{2}$/.test(draft.day) && (draft.allDay || draft.end > draft.start);
+  const editing = !!draft.rowId;
   return (
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
-      title="New event"
+      title={editing ? "Edit event" : draft.target === "task" ? "New task" : "New event"}
       size="md"
       footer={
         <>
@@ -367,7 +371,7 @@ function NewEventDialog({ open, onOpenChange, draft, setDraft, onSave, hasLifeOs
               }
             }}
           >
-            Add event
+            {editing ? "Save" : draft.target === "task" ? "Add task" : "Add event"}
           </Button>
         </>
       }
@@ -405,14 +409,14 @@ function NewEventDialog({ open, onOpenChange, draft, setDraft, onSave, hasLifeOs
         <m.div layout="position" transition={spring.layout} className="flex flex-col gap-4">
         <Input label="Location" icon={MapPin} value={draft.location} onChange={(e) => setDraft({ ...draft, location: e.currentTarget.value })} />
         <Textarea label="Notes" value={draft.notes} onChange={(e) => setDraft({ ...draft, notes: e.currentTarget.value })} minRows={2} maxRows={6} />
-        {hasLifeOs ? (
+        {hasLifeOs && !editing ? (
           <Select<Draft["target"]>
             label="Add to"
             value={draft.target}
             onValueChange={(t) => setDraft({ ...draft, target: t })}
             options={[
               { value: "events", label: "Events", description: "Your calendar in Ultranote" },
-              { value: "task", label: "Life OS task", description: "A scheduled block on your task list" },
+              { value: "task", label: "Tasks", description: "A task scheduled for this time" },
             ]}
           />
         ) : null}
@@ -432,22 +436,33 @@ export default function CalendarPage() {
   const [cursor, setCursor] = useState(() => new Date());
   const [dir, setDir] = useState(0);
   const [prefs, setPrefs] = useState<CalPrefs>({});
-  const [prefsLoaded, setPrefsLoaded] = useState(false);
   const [google, setGoogle] = useState<{ connected: boolean; email?: string; accountId?: Id; cals: GoogleCalendarInfo[] }>({ connected: false, cals: [] });
   const [setupOpen, setSetupOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
   const [draft, setDraft] = useState<Draft>({ title: "", day: localDay(), allDay: false, start: "10:00", end: "11:00", location: "", notes: "", target: "events" });
   const [open, setOpen] = useState<{ e: CalendarEvent; el: HTMLElement } | null>(null);
+  const [locals, setLocals] = useState<LocalCalendar[]>([]);
+  const [renaming, setRenaming] = useState<{ id: Id; name: string } | null>(null);
+  const [removing, setRemoving] = useState<LocalCalendar | null>(null);
+  const { list: reminders } = useReminders();
+  const byId = useTree((s) => s.byId);
   const ws0 = getWeekStart();
   const today = localDay();
+
+  const loadLocals = useCallback(() => {
+    api.ics
+      .calendarList()
+      .then(setLocals)
+      .catch(() => setLocals([]));
+  }, []);
+  useEffect(() => loadLocals(), [loadLocals]);
 
   useEffect(() => {
     api.kv
       .get({ ns: "ui.calendar", key: "prefs" })
       .then((v) => setPrefs((v as CalPrefs | null) ?? {}))
-      .catch(() => undefined)
-      .finally(() => setPrefsLoaded(true));
+      .catch(() => undefined);
   }, []);
   const savePrefs = (p: CalPrefs) => {
     setPrefs(p);
@@ -478,7 +493,7 @@ export default function CalendarPage() {
     const d = Array.from({ length: 45 }, (_, i) => addDays(cursor, i));
     return { from: d[0], to: d[44], days: d };
   }, [view, cursor, ws0]);
-  const { events, reload, patch } = useCalendarData(from, to, prefsLoaded ? prefs : {});
+  const { events, reload, patch } = useCalendarData(from, to);
   const hidden = new Set(prefs.hidden ?? []);
   const visible = (events ?? []).filter((e) => !hidden.has(sourceKey(e)));
   const byDay = useMemo(() => {
@@ -489,12 +504,52 @@ export default function CalendarPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [events, prefs.hidden]);
 
+  // Calendars are named after their source: the Google calendar, the imported file's calendar (EE-10), or the database.
   const calName = (e: CalendarEvent) => {
-    if (e.source === "google") return google.cals.find((c) => c.id === e.calendarId)?.summary ?? "Google";
-    if (e.source === "ics") return e.calendarId.replace(/^ics:/, "") || "Imported";
+    if (e.source === "google") return google.cals.find((c) => c.id === e.calendarId)?.summary ?? "Google Calendar";
+    if (e.source === "ics") return locals.find((c) => c.id === e.calendarId)?.name ?? "Imported calendar";
     if (e.calendarId === prefs.eventsDb) return "Events";
-    return e.color === "yellow" ? "Tax deadlines" : "Life OS tasks";
+    return byId.get(e.calendarId)?.title || (e.color === "yellow" ? "Deadlines" : "Tasks");
   };
+
+  // "Show on the calendar" from search: open that day (month view) and the event's details once it is on screen.
+  const [focus, setFocus] = useState<CalendarFocus | null>(() => takeCalendarFocus());
+  useEffect(
+    () =>
+      onCalendarFocus(() => {
+        const f = takeCalendarFocus();
+        if (f) setFocus(f);
+      }),
+    [],
+  );
+  useEffect(() => {
+    if (!focus) return;
+    const d = parseDay(focus.day);
+    if (view === "week" || view === "agenda") setView("month");
+    setDir(0);
+    setCursor(d);
+  }, [focus]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!focus || !events) return;
+    if (!focus.eventId) {
+      setFocus(null);
+      return;
+    }
+    const ev = events.find((x) => x.id === focus.eventId);
+    if (!ev) return;
+    const t = window.setTimeout(() => {
+      const el = document.querySelector<HTMLElement>(`[data-event-id="${CSS.escape(ev.id)}"]`);
+      if (el) {
+        el.scrollIntoView({ block: "nearest" });
+        setOpen({ e: ev, el });
+        setFocus(null);
+      } else if (view !== "agenda") {
+        // A full day hides it behind "+N more": the agenda (from that day) lists everything.
+        setView("agenda");
+      } else setFocus(null);
+    }, 260);
+    return () => window.clearTimeout(t);
+  }, [focus, events, view]);
 
   const step = (n: number) => {
     setDir(n);
@@ -504,6 +559,27 @@ export default function CalendarPage() {
 
   const startNew = (day: string, start?: string) => {
     setDraft({ title: "", day, allDay: !start, start: start ?? "10:00", end: start ? `${pad(Math.min(23, Number(start.slice(0, 2)) + 1))}:${start.slice(3)}` : "11:00", location: "", notes: "", target: "events" });
+    setNewOpen(true);
+  };
+  const hhmm = (iso: string) => {
+    const d = new Date(iso);
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+  const startEdit = (e: CalendarEvent) => {
+    if (e.link?.t !== "row") return;
+    setOpen(null);
+    setDraft({
+      title: e.title,
+      day: e.allDay ? e.start.slice(0, 10) : dayOf(new Date(e.start)),
+      spanDays: e.allDay ? daysOf(e).length - 1 : 0,
+      allDay: e.allDay,
+      start: e.allDay ? "10:00" : hhmm(e.start),
+      end: e.allDay ? "11:00" : hhmm(e.end),
+      location: e.location ?? "",
+      notes: e.description ?? "",
+      target: "events",
+      rowId: e.link.id,
+    });
     setNewOpen(true);
   };
 
@@ -525,7 +601,13 @@ export default function CalendarPage() {
 
   const save = async () => {
     try {
-      const dateVal = draft.allDay ? write.date(draft.day) : write.date(new Date(`${draft.day}T${draft.start}`).toISOString(), new Date(`${draft.day}T${draft.end}`).toISOString(), true);
+      // An edited multi-day event keeps its length when it stays all day (a new first day moves the whole range).
+      const lastDay = draft.spanDays ? dayOf(addDays(parseDay(draft.day), draft.spanDays)) : null;
+      const dateVal = draft.allDay
+        ? lastDay
+          ? write.date(draft.day, lastDay)
+          : write.date(draft.day)
+        : write.date(new Date(`${draft.day}T${draft.start}`).toISOString(), new Date(`${draft.day}T${draft.end}`).toISOString(), true);
       if (draft.target === "task" && lifeos) {
         let schema = null;
         for (const p of useTree.getState().byId.values()) {
@@ -536,16 +618,30 @@ export default function CalendarPage() {
             break;
           }
         }
-        if (!schema) throw new Error("Life OS Tasks database not found");
+        if (!schema) throw new Error("Open Tasks once to finish setting it up, then try again");
         const tasksPage = { id: schema.database.id };
-        const role = (r: string) => schema.properties.find((p) => p.role === r);
+        const role = (r: string) => schema.properties.find((p) => p.id === schema.database.roles?.[r]) ?? schema.properties.find((p) => p.role === r);
         const status = role("task.status");
         const sched = role("task.scheduled");
         const values: Record<Id, ReturnType<typeof write.text>> = { [schema.database.primaryPropId]: write.text(draft.title.trim()) };
         if (sched) values[sched.id] = dateVal;
-        const scheduledOpt = ((status?.config.options as { id: Id; name: string }[]) ?? []).find((o) => o.name === "Scheduled")?.id;
-        if (status && scheduledOpt) values[status.id] = write.status(scheduledOpt);
+        // Option ids are the manifest keys (1.0); older names still match by name.
+        const opts = (status?.config.options as { id: Id; name: string }[]) ?? [];
+        const scheduledOpt = (opts.find((o) => o.id === "scheduled") ?? opts.find((o) => o.name === "Scheduled"))?.id;
+        if (status && scheduledOpt) values[status.id] = status.type === "select" ? write.select(scheduledOpt) : write.status(scheduledOpt);
+        const notes = role("task.notes");
+        if (notes && draft.notes.trim()) values[notes.id] = write.text(draft.notes.trim());
         await api.db.rowCreate({ databaseId: tasksPage.id, values });
+      } else if (draft.rowId && prefs.eventsDb) {
+        const schema = await api.db.getSchema({ id: prefs.eventsDb });
+        const date = schema.properties.find((p) => p.type === "date");
+        const loc = schema.properties.find((p) => p.name === "Location");
+        const notes = schema.properties.find((p) => p.name === "Notes");
+        const values: Record<Id, ReturnType<typeof write.text> | null> = { [schema.database.primaryPropId]: write.text(draft.title.trim()) };
+        if (date) values[date.id] = dateVal;
+        if (loc) values[loc.id] = draft.location.trim() ? write.text(draft.location.trim()) : null;
+        if (notes) values[notes.id] = draft.notes.trim() ? write.text(draft.notes.trim()) : null;
+        await api.db.rowsUpdate({ updates: [{ id: draft.rowId, values }] });
       } else {
         const id = await ensureEventsDb();
         const schema = await api.db.getSchema({ id });
@@ -559,10 +655,11 @@ export default function CalendarPage() {
         await api.db.rowCreate({ databaseId: id, values });
       }
       setNewOpen(false);
-      notify.success("Event added", { description: `${draft.title.trim()} · ${parseDay(draft.day).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}` });
+      const day = parseDay(draft.day).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+      notify.success(draft.rowId ? "Event saved" : draft.target === "task" && lifeos ? "Task added" : "Event added", { description: `${draft.title.trim()} · ${day}` });
       void reload();
     } catch (e) {
-      notify.error("Couldn’t add the event", { description: errorMessage(e) });
+      notify.error(draft.rowId ? "Couldn’t save the event" : "Couldn’t add the event", { description: errorMessage(e) });
     }
   };
 
@@ -573,6 +670,7 @@ export default function CalendarPage() {
       const job = await api.import.ics({ grantId: grant.grantId, target: "calendar" });
       const res = await job.result;
       notify.success(`Imported ${res.events.toLocaleString()} ${res.events === 1 ? "event" : "events"}`, { description: grant.displayName });
+      loadLocals();
       void reload();
     } catch (e) {
       notify.fromError(e, "Couldn’t import the calendar");
@@ -673,10 +771,12 @@ export default function CalendarPage() {
   );
   const drag = useEventDrag(canDrag, (e, t) => void moveEvent(e, t));
 
-  // Source list for the rail
+  // Source list for the rail: Google calendars, every imported calendar (even with nothing in view, so it can be
+  // renamed or removed), then the databases that have events in view.
   const sources = useMemo(() => {
-    const list: { key: string; label: string; color: string }[] = [];
+    const list: { key: string; label: string; color: string; local?: LocalCalendar }[] = [];
     for (const c of google.cals.filter((x) => x.selected)) list.push({ key: `google:${c.id}`, label: c.summary, color: c.color });
+    for (const c of locals) list.push({ key: `ics:${c.id}`, label: c.name, color: c.color, local: c });
     const seen = new Set(list.map((l) => l.key));
     for (const e of events ?? []) {
       const k = sourceKey(e);
@@ -686,7 +786,33 @@ export default function CalendarPage() {
     }
     return list;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [google.cals, events, prefs.eventsDb]);
+  }, [google.cals, events, prefs.eventsDb, locals, byId]);
+
+  const renameLocal = async () => {
+    if (!renaming) return;
+    const name = renaming.name.trim();
+    if (!name) return;
+    try {
+      await api.ics.calendarRename({ id: renaming.id, name });
+      setRenaming(null);
+      loadLocals();
+      notify.success("Calendar renamed");
+    } catch (e) {
+      notify.fromError(e, "Couldn’t rename the calendar");
+    }
+  };
+  const removeLocal = async (c: LocalCalendar) => {
+    try {
+      await api.ics.calendarRemove({ id: c.id });
+      setRemoving(null);
+      if (open?.e.calendarId === c.id) setOpen(null);
+      loadLocals();
+      void reload();
+      notify.info(`Removed “${c.name}”`, { description: "Its events are no longer on your calendar." });
+    } catch (e) {
+      notify.fromError(e, "Couldn’t remove the calendar");
+    }
+  };
 
   // Period steps slide with direction (±24px); a view switch is lateral by tab order (±16px) with a slight scale.
   const slide: Pick<HTMLMotionProps<"div">, "initial" | "animate" | "exit"> = reduced
@@ -753,7 +879,7 @@ export default function CalendarPage() {
               ) : view === "week" ? (
                 <WeekView days={days} today={today} byDay={byDay} onSlot={(d, t) => startNew(d, t)} onOpen={(e, el) => setOpen({ e, el })} />
               ) : (
-                <AgendaView days={days} today={today} byDay={byDay} loading={!events} onOpen={(e, el) => setOpen({ e, el })} calName={calName} />
+                <AgendaView days={days} today={today} byDay={byDay} loading={!events} onOpen={(e, el) => setOpen({ e, el })} calName={calName} reminders={reminders} />
               )}
             </m.div>
           </AnimatePresence>
@@ -765,22 +891,39 @@ export default function CalendarPage() {
           <div className="mt-5 flex flex-col gap-1">
             <span className="cal-rail-label">Calendars</span>
             {sources.map((s) => (
-              <button
-                key={s.key}
-                type="button"
-                role="checkbox"
-                aria-checked={!hidden.has(s.key)}
-                className="cal-src w-full text-left"
-                onClick={() => savePrefs({ ...prefs, hidden: hidden.has(s.key) ? (prefs.hidden ?? []).filter((k) => k !== s.key) : [...(prefs.hidden ?? []), s.key] })}
-              >
-                <span className={cn("cal-src-box", hidden.has(s.key) && "is-off")} style={{ ["--c" as string]: `var(--block-${s.color}-text, var(--accent-solid))` }}>
-                  {!hidden.has(s.key) ? <Check size={11} strokeWidth={3.2} aria-hidden /> : null}
-                </span>
-                <span className="min-w-0 flex-1 truncate">{s.label}</span>
-              </button>
+              <div key={s.key} className="cal-src-row">
+                <button
+                  type="button"
+                  role="checkbox"
+                  aria-checked={!hidden.has(s.key)}
+                  className="cal-src w-full text-left"
+                  onClick={() => savePrefs({ ...prefs, hidden: hidden.has(s.key) ? (prefs.hidden ?? []).filter((k) => k !== s.key) : [...(prefs.hidden ?? []), s.key] })}
+                >
+                  <span className={cn("cal-src-box", hidden.has(s.key) && "is-off")} style={{ ["--c" as string]: `var(--block-${s.color}-text, var(--accent-solid))` }}>
+                    {!hidden.has(s.key) ? <Check size={11} strokeWidth={3.2} aria-hidden /> : null}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate">{s.label}</span>
+                </button>
+                {s.local ? (
+                  <Menu>
+                    <MenuTrigger asChild>
+                      <IconButton icon={Ellipsis} label={`${s.label} options`} size="xs" className="cal-src-more" />
+                    </MenuTrigger>
+                    <MenuContent align="end" width={200}>
+                      <MenuItem icon={Pencil} onSelect={() => setRenaming({ id: s.local!.id, name: s.local!.name })}>
+                        Rename…
+                      </MenuItem>
+                      <MenuItem icon={Trash2} destructive onSelect={() => setRemoving(s.local!)}>
+                        Remove calendar…
+                      </MenuItem>
+                    </MenuContent>
+                  </Menu>
+                ) : null}
+              </div>
             ))}
             {!sources.length ? <p className="text-caption text-tertiary">No calendars yet.</p> : null}
           </div>
+          <ReminderList reminders={reminders} className="mt-5" />
           <div className="cal-google">
             {google.connected ? (
               <>
@@ -801,11 +944,65 @@ export default function CalendarPage() {
       </div>
       <Popover open={!!open} onOpenChange={(o) => !o && setOpen(null)}>
         {open ? <PopoverAnchor virtualRef={{ current: open.el }} /> : null}
-        <PopoverContent side="right" align="start" className="w-[320px]">
-          {open ? <EventDetails e={open.e} calName={calName(open.e)} onClose={() => setOpen(null)} onDelete={open.e.calendarId === prefs.eventsDb ? () => void deleteEvent(open.e) : undefined} /> : null}
+        <PopoverContent
+          side="right"
+          align="start"
+          className="w-[320px]"
+          onOpenAutoFocus={(ev) => {
+            ev.preventDefault();
+            (ev.target as HTMLElement | null)?.querySelector<HTMLElement>("[data-autofocus]")?.focus({ preventScroll: true });
+          }}
+        >
+          {open ? (
+            <EventDetails
+              e={open.e}
+              calName={calName(open.e)}
+              reminders={reminders}
+              onClose={() => setOpen(null)}
+              onDelete={open.e.calendarId === prefs.eventsDb ? () => void deleteEvent(open.e) : undefined}
+              onEdit={open.e.calendarId === prefs.eventsDb && open.e.link?.t === "row" ? () => startEdit(open.e) : undefined}
+            />
+          ) : null}
         </PopoverContent>
       </Popover>
       <NewEventDialog open={newOpen} onOpenChange={setNewOpen} draft={draft} setDraft={setDraft} onSave={save} hasLifeOs={!!lifeos} />
+      <Dialog
+        open={!!renaming}
+        onOpenChange={(o) => !o && setRenaming(null)}
+        title="Rename calendar"
+        size="sm"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setRenaming(null)}>
+              Cancel
+            </Button>
+            <Button variant="primary" disabled={!renaming?.name.trim()} onClick={renameLocal}>
+              Rename
+            </Button>
+          </>
+        }
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void renameLocal();
+          }}
+        >
+          <Input label="Name" value={renaming?.name ?? ""} onChange={(e) => {
+              const name = e.currentTarget.value;
+              setRenaming((r) => (r ? { ...r, name } : r));
+            }} autoFocus maxLength={1024} />
+        </form>
+      </Dialog>
+      <AlertDialog
+        open={!!removing}
+        onOpenChange={(o) => !o && setRemoving(null)}
+        tone="danger"
+        title={`Remove “${removing?.name ?? ""}”?`}
+        description="Its events leave your calendar. The file you imported it from is not touched, so you can import it again."
+        confirmLabel="Remove calendar"
+        onConfirm={() => (removing ? removeLocal(removing) : undefined)}
+      />
       <GoogleSetupSheet open={setupOpen} onOpenChange={setSetupOpen} feature="calendar" />
     </div>
   );
@@ -813,19 +1010,19 @@ export default function CalendarPage() {
 
 // ───────────────────────────────────────────────────────────────────────────── views
 
-/** "9:30", "14" / "2p" — compact enough for 96px cells. */
-function shortTime(iso: string): string {
+/** "14:00" with the 24-hour clock (EE-26), else "2p" / "9:30a" — compact enough for 96px cells. */
+export function shortTime(iso: string, clock: 12 | 24): string {
   const d = new Date(iso);
   const h = d.getHours();
   const mm = d.getMinutes();
-  const twelve = new Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions().hour12 !== false;
-  if (!twelve) return `${h}${mm ? `:${String(mm).padStart(2, "0")}` : ""}`;
+  if (clock === 24) return `${String(h).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
   const hh = ((h + 11) % 12) + 1;
   return `${hh}${mm ? `:${String(mm).padStart(2, "0")}` : ""}${h < 12 ? "a" : "p"}`;
 }
 
 function Chip({ e, onOpen, continued, day, mode = "month" }: { e: CalendarEvent; onOpen: (e: CalendarEvent, el: HTMLElement) => void; continued?: boolean; day: string; mode?: "month" | "week" }) {
   const drag = useDrag();
+  const clock = useSettings((st) => st.vault?.clock ?? 12);
   const key = `${e.id}@${day}`;
   const can = !!drag?.canDrag(e) && !continued;
   return (
@@ -833,6 +1030,7 @@ function Chip({ e, onOpen, continued, day, mode = "month" }: { e: CalendarEvent;
       type="button"
       className={cn("cal-chip", e.allDay ? "is-allday" : "is-timed", continued && "is-cont")}
       style={chipStyle(e.color)}
+      data-event-id={e.id}
       data-draggable={can ? "" : undefined}
       data-dragging={drag?.dragging === key ? "" : undefined}
       data-landed={drag?.landed === e.id ? "" : undefined}
@@ -845,7 +1043,7 @@ function Chip({ e, onOpen, continued, day, mode = "month" }: { e: CalendarEvent;
       title={e.title}
     >
       {!e.allDay ? <span className="cal-chip-dot" /> : null}
-      {!e.allDay ? <span className="cal-chip-time tabular">{shortTime(e.start)}</span> : null}
+      {!e.allDay ? <span className="cal-chip-time tabular">{shortTime(e.start, clock)}</span> : null}
       <span className="truncate">{e.title}</span>
     </button>
   );
@@ -853,8 +1051,24 @@ function Chip({ e, onOpen, continued, day, mode = "month" }: { e: CalendarEvent;
 
 function MonthView({ days, cursor, today, byDay, loading, onDay, onOpen, onMore }: { days: Date[]; cursor: Date; today: string; byDay: Map<string, CalendarEvent[]>; loading: boolean; onDay: (d: string) => void; onOpen: (e: CalendarEvent, el: HTMLElement) => void; onMore: (d: string) => void }) {
   const month = cursor.getMonth();
-  const MAX = 3;
   const drag = useDrag();
+  // As many chips as a cell fits (rows share the height): the "+N more" line always shows whole.
+  const cellsRef = useRef<HTMLDivElement>(null);
+  const [max, setMax] = useState(3);
+  useLayoutEffect(() => {
+    const el = cellsRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const fit = () => {
+      const rowH = el.clientHeight / 6;
+      // cell padding 14 + head 24 + "+N more" 20; a chip is 20px plus a 2px gap
+      setMax(Math.max(1, Math.min(4, Math.floor((rowH - 14 - 24 - 20) / 22))));
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const MAX = max;
   return (
     <div className="cal-month" role="grid" aria-label="Month">
       <div className="cal-dow" role="row">
@@ -862,7 +1076,7 @@ function MonthView({ days, cursor, today, byDay, loading, onDay, onOpen, onMore 
           <span key={d.getDay()} role="columnheader">{d.toLocaleDateString(undefined, { weekday: "short" })}</span>
         ))}
       </div>
-      <div className="cal-cells">
+      <div className="cal-cells" ref={cellsRef}>
         {days.map((d) => {
           const key = dayOf(d);
           const list = byDay.get(key) ?? [];
@@ -964,9 +1178,14 @@ function WeekView({ days, today, byDay, onSlot, onOpen }: { days: Date[]; today:
       </div>
       <div ref={ref} className="cal-week-scroll">
         <div className="cal-week-grid" style={{ height: (H1 - H0) * HPX }}>
+          <div className="cal-hourlines" aria-hidden>
+            {Array.from({ length: H1 - H0 }, (_, i) => (
+              <span key={i} />
+            ))}
+          </div>
           <div className="cal-hours">
             {Array.from({ length: H1 - H0 }, (_, i) => (
-              <span key={i} style={{ top: i * HPX }}>{i === 0 ? "" : new Date(2026, 0, 1, H0 + i).toLocaleTimeString(undefined, { hour: "numeric" })}</span>
+              <span key={i} style={{ top: i * HPX }}>{i === 0 ? "" : formatTime(new Date(2026, 0, 1, H0 + i))}</span>
             ))}
           </div>
           {days.map((d) => {
@@ -995,6 +1214,7 @@ function WeekView({ days, today, byDay, onSlot, onOpen }: { days: Date[]; today:
                       type="button"
                       key={e.id}
                       className="cal-block"
+                      data-event-id={e.id}
                       data-draggable={can ? "" : undefined}
                       data-dragging={drag?.dragging === dkey ? "" : undefined}
                       data-landed={drag?.landed === e.id ? "" : undefined}
@@ -1021,12 +1241,15 @@ function WeekView({ days, today, byDay, onSlot, onOpen }: { days: Date[]; today:
   );
 }
 
-function AgendaView({ days, today, byDay, loading, onOpen, calName }: { days: Date[]; today: string; byDay: Map<string, CalendarEvent[]>; loading: boolean; onOpen: (e: CalendarEvent, el: HTMLElement) => void; calName: (e: CalendarEvent) => string }) {
+function AgendaView({ days, today, byDay, loading, onOpen, calName, reminders }: { days: Date[]; today: string; byDay: Map<string, CalendarEvent[]>; loading: boolean; onOpen: (e: CalendarEvent, el: HTMLElement) => void; calName: (e: CalendarEvent) => string; reminders: Reminder[] | null }) {
   const withEvents = days.filter((d) => (byDay.get(dayOf(d)) ?? []).length);
+  // Below 1100px the rail (and its reminders) is hidden; the agenda shows them instead.
+  const rems = <ReminderList reminders={reminders} className="cal-agenda-rems" />;
   if (loading) return <div className="cal-agenda"><p className="p-8 text-center text-body-sm text-tertiary">Loading…</p></div>;
-  if (!withEvents.length) return <div className="cal-agenda"><p className="p-10 text-center text-body-sm text-tertiary">Nothing scheduled in the next six weeks.</p></div>;
+  if (!withEvents.length) return <div className="cal-agenda">{rems}<p className="p-10 text-center text-body-sm text-tertiary">Nothing scheduled in the next six weeks.</p></div>;
   return (
     <div className="cal-agenda">
+      {rems}
       {withEvents.map((d, i) => {
         const k = dayOf(d);
         return (
@@ -1038,7 +1261,7 @@ function AgendaView({ days, today, byDay, loading, onOpen, calName }: { days: Da
             <ul className="flex min-w-0 flex-1 flex-col">
               {(byDay.get(k) ?? []).map((e) => (
                 <li key={`${e.id}-${k}`}>
-                  <button type="button" className="cal-agenda-row" onClick={(ev) => onOpen(e, ev.currentTarget)}>
+                  <button type="button" className="cal-agenda-row" data-event-id={e.id} onClick={(ev) => onOpen(e, ev.currentTarget)}>
                     <span className="w-[120px] flex-none text-body-sm tabular text-secondary">{e.allDay ? "All day" : `${formatTime(e.start)} – ${formatTime(e.end)}`}</span>
                     <span className="h-2.5 w-2.5 flex-none rounded-[3px]" style={{ background: `var(--block-${e.color}-text, var(--accent-solid))` }} />
                     <span className="min-w-0 flex-1 truncate text-body-sm font-medium text-primary">{e.title}</span>

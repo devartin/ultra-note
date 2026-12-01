@@ -353,7 +353,11 @@ export function wireBackendEvents(): () => void {
     'net:activity': (e) => useUi.getState().pulseNet(e.connector, e.host),
     'open-external:confirm': (e) => useUi.getState().pushOpenExternal(e),
     'file:dropped': (e) => useUi.getState().setDroppedFiles(e),
-    'reminder:due': (e) => void notify.info('Reminder', { description: e.text, duration: 8000 }),
+    // Reminders (1.0): a toast with Open and Snooze, from the Calendar's reminders module (loaded when one fires).
+    'reminder:due': (e) =>
+      void import('@/features/calendar/reminders')
+        .then((m) => m.showReminder(e))
+        .catch(() => notify.info('Reminder', { description: e.text, duration: 8000 })),
     'market:alert': (e) =>
       void notify.info(`${e.symbol.split(':')[0]} ${e.kind === 'above' ? 'rose above' : e.kind === 'below' ? 'fell below' : 'moved past'} your alert`, {
         description: `Now ${e.price.toLocaleString(undefined, { maximumFractionDigits: 2 })}`,

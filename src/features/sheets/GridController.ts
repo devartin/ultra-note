@@ -280,7 +280,7 @@ export class GridController {
     if (this.sheetId !== sheetId || this.disposed) return;
     this.cols.setMany(colStrip.colWidths);
     this.rows.setMany(rowStrip.rowHeights);
-    this.cf = (colStrip as typeof colStrip & { rules?: CondFormatRule[] }).rules ?? [];
+    this.cf = colStrip.rules ?? [];
     this.updateCounts();
     this.ensureTiles();
     void this.refreshActive();
@@ -508,7 +508,7 @@ export class GridController {
       // Merges that touch the tile are authoritative from this response.
       for (const [k, m] of this.merges) if (rectsIntersect(m, rect)) this.merges.delete(k);
       for (const m of res.merges) this.merges.set(`${m.r0}:${m.c0}`, m);
-      const rules = (res as typeof res & { rules?: CondFormatRule[] }).rules;
+      const rules = res.rules;
       if (rules) this.cf = rules;
       t.state = 'ready';
       let unknownStyle = false;

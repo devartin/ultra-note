@@ -7,7 +7,7 @@ import type { Id, SearchFilters, SearchHit, SearchHitKind } from '../../types';
 import type { MockCtx, PageRecord, SearchCandidate, SearchProvider, SearchService } from '../ctx';
 import { walkBlocks } from './doc';
 
-const KINDS: SearchHitKind[] = ['page', 'row', 'database', 'sheet', 'block', 'asset'];
+const KINDS: SearchHitKind[] = ['page', 'row', 'database', 'sheet', 'block', 'asset', 'event'];
 const DAY = 86_400_000;
 
 export function fold(s: string): string {
@@ -233,6 +233,8 @@ export function createSearchEngine(ctx: MockCtx): SearchEngine {
         if (filters.edited?.to && c.updatedAt > filters.edited.to) continue;
 
         const recency = 1 + 0.3 * Math.exp(-(now - c.updatedAt) / (14 * DAY));
+        // Events match by their words only, as in Rust (no listing every event for an empty query).
+        if (c.kind === 'event' && !terms.length) continue;
         if (!terms.length) {
           out.push({ ...c, score: recency, matchedBody: false });
           continue;
@@ -276,6 +278,7 @@ export function createSearchEngine(ctx: MockCtx): SearchEngine {
         };
         if (c.icon) hit.icon = c.icon;
         if (c.blockId) hit.blockId = c.blockId;
+        if (c.start) hit.start = c.start;
         if (terms.length && c.text) {
           const block = c.kind === 'page' ? findBlock(c.id, terms) : undefined;
           const sn = makeSnippet(block?.text ?? c.text, terms);

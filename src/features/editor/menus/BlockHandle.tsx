@@ -11,7 +11,7 @@ import { Tooltip } from '@/ui/Tooltip';
 import { isMac } from '@/lib/platform';
 import { blockLabel } from '../lib/blockTypes';
 import { findBlockById, makeContainer, topLevelOnly, type BlockInfo } from '../lib/blocks';
-import { selectedBlockIds, selectedBlocks, setBlockSelection } from '../extensions/blockSelection';
+import { blockSelectionKey, selectedBlockIds, selectedBlocks, setBlockSelection } from '../extensions/blockSelection';
 import { suggestKey } from '../extensions/suggest';
 import { BlockDrag } from './dnd';
 import { BlockMenu } from './BlockMenu';
@@ -191,6 +191,9 @@ export function BlockHandle({ editor, root }: { editor: Editor; root: HTMLElemen
     const tr = editor.state.tr.insert(at, makeContainer(schema, schema.nodes.paragraph.create(null, schema.text('/'))));
     tr.setSelection(TextSelection.create(tr.doc, at + 3));
     tr.setMeta(suggestKey, { open: { kind: 'slash', from: at + 2, triggerLen: 1 } });
+    // The new block is where typing goes: a block selection left from the block menu (Duplicate selects the copies)
+    // would otherwise survive and the next keystroke would replace the selected blocks.
+    tr.setMeta(blockSelectionKey, { clear: true });
     editor.view.dispatch(tr.scrollIntoView());
     editor.view.focus();
   };
