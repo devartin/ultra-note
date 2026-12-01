@@ -2872,14 +2872,16 @@ portfolio_rebuild({ instanceId:Id; onEvent }) (job) ⇒ { lots:number; realizedE
 portfolio_summary({ instanceId:Id }) → { totalValue:Money; dayChange:Money; dayChangePct:number; unrealized:Money; unrealizedPct:number;
   xirrYtd?:number; xirrAll?:number; divTtm:Money; divFwd12m:Money; maxDrift:number; feesPerYear:Money;
   holdings:{ symbol:SymbolKey; name:string; qty:string; price:number|null; value:Money; costBasis:Money; gain:Money; gainPct:number; weight:number; dayPct?:number; stale:boolean; assetClass:string }[];
-  allocation:{ assetClass:string; current:number; target:number; drift:number; status:'ok'|'outside_band' }[]; asOf:Ts }
+  allocation:{ assetClass:string; current:number; target:number; drift:number; status:'ok'|'outside_band' }[]; asOf:Ts;
+  cash?:Money }   // 1.0: uninvested cash held in investment accounts (counted in totalValue)
 portfolio_performance({ instanceId:Id; range:'1m'|'3m'|'ytd'|'1y'|'5y'|'all'; benchmark?:SymbolKey }) → { t:number[]; value:number[]; contributions:number[]; twr:number[]; benchmark?:number[]; xirr?:number }
 portfolio_rebalance_plan({ instanceId:Id; newCash:string; allowTaxableSells:boolean; minTrade:string; fractional:boolean; cashAccountId?:Id })
-  → { trades:{ accountId:Id; symbol:SymbolKey; side:'buy'|'sell'; qty:string; amount:string; estRealizedGain?:string }[]; after:{ assetClass:string; pct:number }[]; estRealizedGain:string }
+  → { trades:{ accountId:Id; symbol:SymbolKey; side:'buy'|'sell'; qty:string; amount:string; estRealizedGain?:string }[]; after:{ assetClass:string; pct:number }[]; estRealizedGain:string;
+     stillOutside?:string[]; cashLeft?:string; notes?:string[] }   // 1.0: classes still outside band, new cash left uninvested, plain-language notes
 portfolio_dividends({ instanceId:Id; year:number }) → { month:string; paid:string; projected:string }[]
 portfolio_realized({ instanceId:Id; year:number }) → { lots:{ symbol:SymbolKey; acquired:string; sold:string; qty:string; proceeds:string; basis:string; gain:string; term:'short'|'long' }[]; totals:{ short:string; long:string } }
 portfolio_book({ instanceId:Id }) → PortfolioBook      // accounts, securities, open lots, income, latest transactions
-portfolio_trade({ instanceId:Id; date:string; type:'buy'|'sell'|'dividend'|'interest'|'reinvest'|'fee'; symbol?:string; name?:string; assetClass?:string; accountId?:Id; qty?:string; price?:string; amount?:string; fees?:string }) → { id:Id; accountId:Id; securityId:Id|null }
+portfolio_trade({ instanceId:Id; date:string; type:'buy'|'sell'|'dividend'|'interest'|'reinvest'|'fee'|'deposit'|'withdraw'; symbol?:string; name?:string; assetClass?:string; accountId?:Id; qty?:string; price?:string; amount?:string; fees?:string }) → { id:Id; accountId:Id; securityId:Id|null }
 portfolio_trade_delete({ instanceId:Id; id:Id }) → void   // 1.0: refused when a later sale or withdrawal would lose its shares or cash
 portfolio_account_create({ instanceId:Id; name:string; type:string }) → { id:Id }   // 1.0: an investment account (taxable, ira, roth_ira, 401k, 403b, hsa, 529, …)
 tax_packs({}) → { id:string; name:string; year:number; tier:'estimator'|'organizer'|'custom'; version:string; verifiedOn:string; stale:boolean }[]
