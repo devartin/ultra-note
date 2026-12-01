@@ -878,13 +878,14 @@
 .emp-column { flex: 1 1 0; min-width: 0; }
 .emp-column > .emp-group { padding: 0; }
 /* An empty column shows its outline and a hint, so a newly inserted column layout is visible (read-only pages stay plain). */
-.ProseMirror[contenteditable="true"] .emp-column:has(> .emp-group > .emp-block:only-child > .emp-p:not(:has(:not(br)))) {
+/* (An empty paragraph holds only ProseMirror's trailing break; :has() cannot nest, so match that break.) */
+.ProseMirror[contenteditable="true"] .emp-column:has(> .emp-group > .emp-block:only-child > .emp-p > br.ProseMirror-trailingBreak:only-child) {
   min-height: 34px; outline: 1px dashed var(--border-field-hover); outline-offset: 4px; border-radius: 6px;
 }
-.ProseMirror[contenteditable="true"] .emp-column > .emp-group > .emp-block:only-child > .emp-p:not(.is-empty):not(:has(:not(br)))::before {
+.ProseMirror[contenteditable="true"] .emp-column > .emp-group > .emp-block:only-child > .emp-p:not(.is-empty):has(> br.ProseMirror-trailingBreak:only-child)::before {
   content: "Empty column"; position: absolute; left: 2px; top: 3px; color: var(--text-disabled); pointer-events: none;
 }
-.ProseMirror[contenteditable="true"] .emp-column > .emp-group > .emp-block:only-child > .emp-p:not(:has(:not(br))) { position: relative; }
+.ProseMirror[contenteditable="true"] .emp-column > .emp-group > .emp-block:only-child > .emp-p:has(> br.ProseMirror-trailingBreak:only-child) { position: relative; }
 
 /* Embeds (React node views) */
 .emp-embed { margin-block: 6px; border-radius: var(--radius-lg); }
@@ -1395,6 +1396,10 @@
 .emp-link-field input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--text-primary); font: 400 13px/20px var(--font-ui); }
 .emp-link-error { color: var(--loss-text); font: 400 12px/16px var(--font-ui); }
 .emp-link-actions { display: flex; align-items: center; gap: 4px; }
+.emp-link-card { display: flex; flex-direction: column; gap: 6px; width: max-content; min-width: 220px; max-width: 360px; }
+.emp-link-card-dest { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 2px 4px; font: 400 13px/20px var(--font-ui); }
+.emp-link-card-host { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); font-weight: 500; }
+.emp-link-card-path { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-tertiary); }
 .emp-date-pop { width: 296px; gap: 8px; }
 .emp-date-nl { height: 32px; padding: 0 10px; border: 1px solid var(--border-field); border-radius: var(--radius-sm); outline: 0; background: var(--bg-canvas); color: var(--text-primary); font: 400 13px/1 var(--font-ui); }
 .emp-date-nl:focus { outline: 2px solid var(--ring); outline-offset: 1px; }

@@ -297,7 +297,13 @@ pub fn run() {
                 .with_state_flags(StateFlags::all() & !StateFlags::VISIBLE)
                 .build(),
         )
-        .plugin(tauri_plugin_opener::init())
+        // Links leave the app only through `open_external` (confirm prompt, remembered hosts); the plugin's own
+        // click handler would open ⌘/Ctrl-clicked and target=_blank links without asking (ED-08).
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard_manager::init())

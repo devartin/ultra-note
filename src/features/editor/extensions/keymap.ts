@@ -2,7 +2,7 @@
  * Keyboard semantics (§7.3, §8.7 Formatting/Blocks): Enter/Backspace/Delete on nested blocks, Tab/⇧Tab, ⌘↵,
  * ⌘⇧↑/↓, ⌘D, ⌘⌥0–9, ⌘⌥T, ⌘A, ⌘⇧E, ⌘K (link), ⌘⌥H (last colour), ↑/↓ across atom blocks, tables and code.
  */
-import { Extension, type Editor } from '@tiptap/core';
+import { Extension, getMarkRange, type Editor } from '@tiptap/core';
 import { NodeSelection, Plugin, PluginKey, Selection, TextSelection } from '@tiptap/pm/state';
 import { api } from '@/backend';
 import { navigate } from '@/app/router';
@@ -316,16 +316,28 @@ export function openLinkPopover(editor: Editor): boolean {
 }
 
 /** Printable keys typed in the editor never reach app-level single-key shortcuts (e.g. `?` → cheat sheet). */
-const ContainTyping = new Plugin({
+const containTyping = (editor: Editor) => new Plugin({
   key: new PluginKey('empContainTyping'),
   props: {
-    /** ⌘/Ctrl-click follows a link (a plain click does in read-only pages). */
+    /**
+     * ⌘/Ctrl-click follows a link (a plain click does in read-only pages). A plain click in an editable page places the
+     * caret as usual and shows the link card (address, Open, Edit, Remove), so a link is never a dead end (ED-08).
+     */
     handleClick(view, pos, event) {
       const mod = event.metaKey || event.ctrlKey;
-      if (!mod && view.editable) return false;
       const $pos = view.state.doc.resolve(pos);
-      const link = $pos.marks().find((m) => m.type.name === 'link') ?? $pos.nodeAfter?.marks.find((m) => m.type.name === 'link');
+      const linkType = view.state.schema.marks.link;
+      const link = $pos.marks().find((m) => m.type === linkType) ?? $pos.nodeAfter?.marks.find((m) => m.type === linkType);
       if (!link?.attrs.href) return false;
+      if (!mod && view.editable) {
+        const range = getMarkRange($pos, linkType, link.attrs) ?? getMarkRange(view.state.doc.resolve(pos + 1), linkType, link.attrs);
+        const anchor = event.target instanceof Element ? event.target.closest('a') : null;
+        if (range && anchor) {
+          const r = anchor.getBoundingClientRect();
+          openOverlay({ kind: 'linkCard', editorId: editor.instanceId, pos: range.from, to: range.to, rect: { x: r.left, y: r.top, width: r.width, height: r.height }, data: { href: String(link.attrs.href) } });
+        }
+        return false;
+      }
       event.preventDefault();
       openHref(String(link.attrs.href));
       return true;
@@ -333,6 +345,14 @@ const ContainTyping = new Plugin({
     handleDOMEvents: {
       keydown(_view, e) {
         if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) e.stopPropagation();
+        return false;
+      },
+      /**
+       * Links are opened by the handler above (through the confirm prompt). The click itself must not reach the
+       * webview's own link handling, which would open the address without asking.
+       */
+      click(_view, e) {
+        if (e.target instanceof Element && e.target.closest('a[href]')) e.preventDefault();
         return false;
       },
     },
@@ -343,7 +363,7 @@ export const BlockKeymap = Extension.create({
   name: 'empKeymap',
   priority: 800,
   addProseMirrorPlugins() {
-    return [ContainTyping];
+    return [containTyping(this.editor)];
   },
   addKeyboardShortcuts() {
     const e = this.editor;

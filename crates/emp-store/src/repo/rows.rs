@@ -82,18 +82,109 @@ fn read_row(codec: &Codec, r: &rusqlite::Row<'_>) -> Result<(RowRec, String, Opt
 }
 
 /// Live rows of a database in manual order. Damaged rows are skipped (the integrity check reports them).
+/// A row as stored, before its payload is decrypted and parsed.
+struct RawRow {
+    id: String,
+    sort_key: String,
+    created_at: i64,
+    updated_at: i64,
+    rev: i64,
+    enc: i64,
+    payload: Vec<u8>,
+    has_body: bool,
+}
+
+impl RawRow {
+    /// The decoded row; `None` for a damaged one (skipped, as the integrity check reports it).
+    fn decode(self, codec: &Codec) -> Result<Option<RowRec>> {
+        match codec.decode(&row_loc(&self.id, self.rev), self.enc, &self.payload) {
+            Ok(payload) => Ok(Some(RowRec {
+                payload,
+                id: self.id,
+                sort_key: self.sort_key,
+                created_at: self.created_at,
+                updated_at: self.updated_at,
+                rev: self.rev,
+                has_body: self.has_body,
+            })),
+            Err(StoreError::Damaged { .. }) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// Rows from which decoding is split across threads: below this one thread is quicker than starting more.
+const PARALLEL_DECODE_MIN: usize = 2_000;
+
+/// Every live row of a database in manual order. Reading from SQLite is sequential; decrypting and parsing the
+/// payloads (most of the cold cost at 20k rows: Money's transactions after unlock or a write) is spread over the
+/// available cores, keeping the order.
 pub(crate) fn load_rows(conn: &Connection, codec: &Codec, db_id: &str) -> Result<Vec<RowRec>> {
     let mut st = conn.prepare_cached(&format!(
         "SELECT {ROW_COLS} FROM db_rows r WHERE r.database_id = ?1 AND r.deleted_at IS NULL ORDER BY r.sort_key, r.id"
     ))?;
     let mut q = st.query([db_id])?;
-    let mut out = Vec::new();
+    let mut raw = Vec::new();
     while let Some(r) = q.next()? {
-        match read_row(codec, r) {
-            Ok((row, _, _)) => out.push(row),
-            Err(StoreError::Damaged { .. }) => {}
-            Err(e) => return Err(e),
+        raw.push(RawRow {
+            id: r.get(0)?,
+            sort_key: r.get(1)?,
+            created_at: r.get(2)?,
+            updated_at: r.get(3)?,
+            rev: r.get(4)?,
+            enc: r.get(5)?,
+            payload: r.get(6)?,
+            has_body: r.get(7)?,
+        });
+    }
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(8);
+    if raw.len() < PARALLEL_DECODE_MIN || threads < 2 {
+        let mut out = Vec::with_capacity(raw.len());
+        for r in raw {
+            if let Some(row) = r.decode(codec)? {
+                out.push(row);
+            }
         }
+        return Ok(out);
+    }
+    let per = raw.len().div_ceil(threads);
+    let mut chunks: Vec<Vec<RawRow>> = Vec::with_capacity(threads);
+    let mut rest = raw.into_iter();
+    loop {
+        let c: Vec<RawRow> = rest.by_ref().take(per).collect();
+        if c.is_empty() {
+            break;
+        }
+        chunks.push(c);
+    }
+    let parts: Vec<Result<Vec<RowRec>>> = std::thread::scope(|sc| {
+        let handles: Vec<_> = chunks
+            .into_iter()
+            .map(|c| {
+                sc.spawn(move || {
+                    let mut out = Vec::with_capacity(c.len());
+                    for r in c {
+                        if let Some(row) = r.decode(codec)? {
+                            out.push(row);
+                        }
+                    }
+                    Ok(out)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| Err(StoreError::Internal("row decode thread".into())))
+            })
+            .collect()
+    });
+    let mut out = Vec::new();
+    for p in parts {
+        out.extend(p?);
     }
     Ok(out)
 }

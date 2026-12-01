@@ -1,6 +1,7 @@
 /** Capture grammar (Flow r2 §2.7 table): prefix-only, reference date Thu 2026-11-26. */
 import { describe, expect, test } from "vitest";
-import { parseAmount, parseCapture, toRrule } from "./capture";
+import { matchName, parseAmount, parseCapture, resolveTaskTag, toRrule } from "./capture";
+import { parseTypedDate } from "./dayFirst";
 
 const REF = new Date(2026, 10, 26, 15, 30);
 const day = (d: Date | undefined) => (d ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}` : undefined);
@@ -168,5 +169,65 @@ describe("parseCapture", () => {
     if (pm?.kind !== "task") throw new Error(String(pm?.kind));
     expect(pm.due?.getHours()).toBe(17);
     expect(toRrule({ freq: "monthly", interval: 2 })).toBe("FREQ=MONTHLY;INTERVAL=2");
+  });
+
+  // Review r2: ordinary words stay words.
+  test("lengths and dotted numbers that are not dates or durations", () => {
+    const cable = parseCapture("t buy 3 m cable", REF);
+    if (cable?.kind !== "task") throw new Error(String(cable?.kind));
+    expect(cable.title).toBe("buy 3 m cable");
+    expect(cable.minutes).toBeUndefined();
+    const read = parseCapture("t read 45m", REF);
+    if (read?.kind !== "task") throw new Error(String(read?.kind));
+    expect([read.title, read.minutes]).toEqual(["read", 45]);
+    const hours = parseCapture("t sleep 2 hours", REF);
+    if (hours?.kind !== "task") throw new Error(String(hours?.kind));
+    expect(hours.minutes).toBe(120);
+    const section = parseCapture("t review section 3.2.", REF);
+    if (section?.kind !== "task") throw new Error(String(section?.kind));
+    expect([section.title, section.due]).toEqual(["review section 3.2.", undefined]);
+    const bad = parseCapture("t pay 31.02.", REF);
+    if (bad?.kind !== "task") throw new Error(String(bad?.kind));
+    expect(bad.title).toBe("pay 31.02.");
+    expect(bad.due).toBeUndefined();
+    const real = parseCapture("t visit 3.2.", REF);
+    if (real?.kind !== "task") throw new Error(String(real?.kind));
+    expect([real.title, day(real.due)]).toEqual(["visit", "2027-02-03"]);
+  });
+
+  test("money dates follow the day/month order", () => {
+    const dm = parseCapture("−4 bagel 3/12", REF, { dayFirst: true });
+    if (dm?.kind !== "money") throw new Error(String(dm?.kind));
+    expect([dm.payee, day(dm.date)]).toEqual(["bagel", "2026-12-03"]);
+    const cat = parseCapture("spent 4 bagel yesterday #dining", REF, { money: true });
+    if (cat?.kind !== "money") throw new Error(String(cat?.kind));
+    expect([cat.payee, cat.category, day(cat.date)]).toEqual(["bagel", "dining", "2026-11-25"]);
+  });
+});
+
+describe("tags and categories", () => {
+  const cats = [{ name: "Dining out" }, { name: "Groceries" }, { name: "Home" }, { name: "Home office" }];
+  test("a #category names a category by its name or the start of one", () => {
+    expect(matchName(cats, "dining")?.name).toBe("Dining out");
+    expect(matchName(cats, "Groceries")?.name).toBe("Groceries");
+    expect(matchName(cats, "home")?.name).toBe("Home");
+    expect(matchName(cats, "out")?.name).toBe("Dining out");
+    expect(matchName(cats, "ho")).toBeNull();
+    expect(matchName(cats, "travel")).toBeNull();
+  });
+  test("a task #tag names a context, an area or a list", () => {
+    const t = {
+      contexts: [{ id: "home", name: "@home" }, { id: "calls", name: "@calls" }],
+      areas: [{ id: "a1", name: "Work" }, { id: "a2", name: "Health" }],
+      lists: [{ id: "l1", name: "Website relaunch" }],
+    };
+    expect(resolveTaskTag(t, "home")).toEqual({ kind: "context", id: "home", name: "@home" });
+    expect(resolveTaskTag(t, "work")).toEqual({ kind: "area", id: "a1", name: "Work" });
+    expect(resolveTaskTag(t, "website")).toEqual({ kind: "list", id: "l1", name: "Website relaunch" });
+    expect(resolveTaskTag(t, "zzz")).toBeNull();
+  });
+  test("the '@' date mode reads the day first where the region does", () => {
+    expect(day(parseTypedDate("3/12", REF, { dayFirst: true }) ?? undefined)).toBe("2026-12-03");
+    expect(day(parseTypedDate("3/12", REF, { dayFirst: false }) ?? undefined)).toBe("2027-03-12");
   });
 });

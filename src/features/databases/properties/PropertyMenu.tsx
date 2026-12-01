@@ -187,6 +187,7 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
                       value={name}
                       autoFocus
                       disabled={readOnly}
+                      onFocus={(e) => e.currentTarget.select()}
                       onChange={(e) => setName(e.target.value)}
                       onBlur={() => void rename()}
                       onKeyDown={(e) => {

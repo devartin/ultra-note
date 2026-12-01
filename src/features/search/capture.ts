@@ -9,9 +9,11 @@
  * capture row first and the page second, so the page is one ↓ away and typing without the prefix finds it directly.
  *
  *   t …  / task …        a task (parseNatural: dates, "every monday", "30 min", !high/med/low, #tag) → Tasks (a real
- *                        task: due date, repeat rule, estimate, priority), else a to-do in today's note
+ *                        task: due date, repeat rule, estimate, priority; a #tag sets the Context, Area or List of
+ *                        that name, and one that names none stays in the title), else a to-do in today's note
  *   n …  / note …        a paragraph appended to today's note
- *   −12.50 coffee        an expense (+250 refund is income); optional trailing date word and #category → Money
+ *   −12.50 coffee        an expense (+250 refund is income); optional trailing date word and #category (matched to
+ *                        Money's categories by name or the start of one: #dining is "Dining out") → Money
  *   spent 12.50 coffee   the same expense, written as a verb (only with a number after "spent")
  *
  * Amounts read either decimal mark (EE-15): "7,50" and "7.50" are both 7.50, "1.234,50" and "1,234.50" are 1234.50,
@@ -20,7 +22,6 @@
  *
  * `parseCapture` is pure (table-driven tests in capture.test.ts); `commitCapture` writes through existing commands.
  */
-import { parseDate } from "chrono-node";
 import { api } from "@/backend";
 import type { CellValue, DbSchema, Id, TipTapDoc, TipTapNode } from "@/backend/types";
 import { getFormatLocale } from "@/lib/format";
@@ -30,6 +31,7 @@ import { selectBaseCurrency, useSettings } from "@/stores/settings";
 import { useTree } from "@/stores/tree";
 import { useWorkspace } from "@/stores/workspace";
 import { formatTime } from "@/lib/dates";
+import { parseTypedDate, regionDayFirst } from "./dayFirst";
 
 export type Capture =
   | { kind: "task"; title: string; due?: Date; hasTime: boolean; priority?: Priority; tags: string[]; recurrence?: Recurrence; minutes?: number }
@@ -60,18 +62,7 @@ export function regionDecimal(): "." | "," {
   }
 }
 
-/** Whether the region writes the day before the month (the date format setting wins when it says so). */
-export function regionDayFirst(): boolean {
-  const f = useSettings.getState().vault?.dateFormat;
-  if (f === "dmy") return true;
-  if (f === "mdy") return false;
-  try {
-    const parts = new Intl.DateTimeFormat(getFormatLocale(), { day: "numeric", month: "numeric" }).formatToParts(new Date(2026, 11, 25));
-    return parts.findIndex((p) => p.type === "day") < parts.findIndex((p) => p.type === "month");
-  } catch {
-    return false;
-  }
-}
+export { regionDayFirst };
 
 /**
  * A typed amount as a decimal string ("7,50" → "7.50", "1.234,5" → "1234.5"), or null. With both marks the last one is
@@ -106,7 +97,7 @@ export function parseAmount(raw: string, decimal: "." | "," = regionDecimal()): 
 }
 
 /** Splits "12.50 coffee yesterday #dining" into an amount, a payee, a date word and a category. */
-function parseMoneyRest(sign: 1 | -1, rest: string, ref: Date): Capture {
+function parseMoneyRest(sign: 1 | -1, rest: string, ref: Date, dayFirst?: boolean): Capture {
   const text = rest.trim();
   if (!text) return { kind: "error", target: "money", message: "Type an amount, then who it was paid to", text };
   const m = /^([\d.,]+)(?:\s+(.*))?$/s.exec(text);
@@ -123,7 +114,7 @@ function parseMoneyRest(sign: 1 | -1, rest: string, ref: Date): Capture {
   const words = payee.trim().split(/\s+/).filter(Boolean);
   for (let n = Math.min(3, words.length - 1); n >= 1; n--) {
     const tail = words.slice(-n).join(" ");
-    const d = parseDate(tail, ref, { forwardDate: false });
+    const d = parseTypedDate(tail, ref, { forwardDate: false, dayFirst });
     if (d) {
       date = localNoon(d);
       words.splice(-n, n);
@@ -161,12 +152,12 @@ export function parseCapture(input: string, ref: Date = new Date(), opts: { plai
     return text ? { kind: "note", text } : { kind: "error", target: "note", message: "Type the note after n", text };
   }
   m = opts.plain && !opts.money ? null : SPENT.exec(s);
-  if (m) return parseMoneyRest(-1, m[1], ref);
+  if (m) return parseMoneyRest(-1, m[1], ref, opts.dayFirst);
   m = (opts.plain ? MONEY_PLAIN : MONEY).exec(s);
   if (m) {
     // "-" alone, or "- coffee": a money capture that can't be read (never a page search).
     const sign = m[1] === "+" ? 1 : -1;
-    return parseMoneyRest(sign, m[2], ref);
+    return parseMoneyRest(sign, m[2], ref, opts.dayFirst);
   }
   if (opts.plain) {
     const title = s.trim();
@@ -283,18 +274,133 @@ async function removeBlock(pageId: Id, id: string): Promise<void> {
 
 // ── writers
 
+// ── #tags on tasks and #categories on money
+
+const norm = (v: string) => v.toLowerCase().replace(/^[@#]/, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+/**
+ * The item a typed `#tag` names: the same name, else the one name that starts with it, else the one with a word that
+ * starts with it ("#dining" → "Dining out", "#home" → "@home"). Null when nothing (or more than one) matches.
+ */
+export function matchName<T extends { name: string }>(items: readonly T[], tag: string): T | null {
+  const t = norm(tag);
+  if (!t) return null;
+  const tiers: ((n: string) => boolean)[] = [(n) => n === t, (n) => n.startsWith(t), (n) => n.split(" ").some((w) => w.startsWith(t))];
+  for (const test of tiers) {
+    const hits = items.filter((i) => test(norm(i.name)));
+    if (hits.length === 1) return hits[0];
+    if (hits.length > 1) return null;
+  }
+  return null;
+}
+
+/** What a task's #tags can name in Tasks: its contexts, areas and lists. */
+export interface TaskTags {
+  contexts: { id: Id; name: string }[];
+  areas: { id: Id; name: string }[];
+  lists: { id: Id; name: string }[];
+}
+
+export type TagHit = { kind: "context" | "area" | "list"; id: Id; name: string };
+
+/** The Context, Area or List a tag names (contexts first: they are what #tags are for). */
+export function resolveTaskTag(t: TaskTags, tag: string): TagHit | null {
+  const c = matchName(t.contexts, tag);
+  if (c) return { kind: "context", ...c };
+  const a = matchName(t.areas, tag);
+  if (a) return { kind: "area", ...a };
+  const l = matchName(t.lists, tag);
+  return l ? { kind: "list", ...l } : null;
+}
+
+const titleOf = (s: DbSchema, values: Record<Id, CellValue>) => {
+  const v = values[s.database.primaryPropId];
+  return v && v.t === "text" ? v.v.map((x) => x.text).join("").trim() : "";
+};
+
+async function rowsNamed(databaseId: string): Promise<{ id: Id; name: string }[]> {
+  if (!databaseId) return [];
+  const s = await api.db.getSchema({ id: databaseId }).catch(() => null);
+  if (!s) return [];
+  const res = await api.db.query({ databaseId, window: { offset: 0, limit: 500 }, reqId: 0 }).catch(() => null);
+  if (!res || "notModified" in res) return [];
+  return res.rows.map((r) => ({ id: r.id, name: titleOf(s, r.values) })).filter((r) => r.name);
+}
+
+async function readTaskTags(s: DbSchema): Promise<TaskTags> {
+  const ctx = prop(s, "task.context");
+  const contexts = ((ctx?.config.options as { id: Id; name: string }[] | undefined) ?? []).map((o) => ({ id: o.id, name: o.name }));
+  const target = (role: string) => String(prop(s, role)?.config.targetDatabaseId ?? "");
+  const [areas, lists] = await Promise.all([rowsNamed(target("task.area")), rowsNamed(target("task.project"))]);
+  return { contexts, areas, lists };
+}
+
+/** Tasks' contexts, areas and lists, for the capture preview. Never rejects: null without Tasks. */
+export async function loadTaskTags(): Promise<TaskTags | null> {
+  try {
+    const lifeos = instance("life-os");
+    const s = lifeos ? await dbWithRole(lifeos.id, "task.status") : null;
+    seen.taskTags = s ? await readTaskTags(s) : null;
+    return seen.taskTags;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The last contexts, areas, lists and Money categories read (each palette or capture field load refreshes them), so a
+ * preview whose caller passes none (Home's capture field) can still say what a #tag sets. Warmed on first need.
+ */
+const seen: { taskTags: TaskTags | null; categories: { id: Id; name: string }[] | null; loading: Promise<unknown> | null } = {
+  taskTags: null,
+  categories: null,
+  loading: null,
+};
+function warm(load: () => Promise<unknown>): void {
+  seen.loading ??= load().finally(() => {
+    seen.loading = null;
+  });
+}
+
+const TAG_KIND = { context: "Context", area: "Area", list: "List" } as const;
+
+/** "Context @home", "Area Work", or "#xyz in the title" (a tag that names nothing stays in the title). */
+export function describeTag(hit: TagHit | null, tag: string): string {
+  return hit ? `${TAG_KIND[hit.kind]} ${hit.name}` : `#${tag} in the title`;
+}
+
 async function commitTask(c: Extract<Capture, { kind: "task" }>, view: (r: { t: "row"; id: Id } | { t: "page"; id: Id; blockId?: string }) => void): Promise<Committed> {
   const lifeos = instance("life-os");
   const s = lifeos ? await dbWithRole(lifeos.id, "task.status") : null;
   if (!s) {
-    // Without Life OS a task is an unchecked to-do in today's note, with its date written out.
-    const label = c.due ? `${c.title} (${shortDay(c.due)}${c.recurrence ? `, ${describeRecurrence(c.recurrence).toLowerCase()}` : ""})` : c.title;
+    // Without the Tasks app a task is an unchecked to-do in today's note, with its date written out (and its #tags kept).
+    const named = [c.title, ...c.tags.map((t) => `#${t}`)].join(" ");
+    const label = c.due ? `${named} (${shortDay(c.due)}${c.recurrence ? `, ${describeRecurrence(c.recurrence).toLowerCase()}` : ""})` : named;
     const at = await appendToTodayNote({ type: "todoItem", attrs: { checked: false }, content: [{ type: "text", text: label }] });
     return { title: "Added to today’s note", detail: c.due ? shortDay(c.due) : undefined, view: () => view({ t: "page", id: at.pageId, blockId: at.blockId }), undo: () => removeBlock(at.pageId, at.blockId) };
   }
   const values: Record<Id, CellValue> = {};
+  // #tags set the Context, Area or List they name; one that names none stays in the title, so nothing typed is lost.
+  const hits: TagHit[] = [];
+  const kept: string[] = [];
+  if (c.tags.length) {
+    const tags = await readTaskTags(s);
+    for (const t of c.tags) {
+      const h = resolveTaskTag(tags, t);
+      if (h) hits.push(h);
+      else kept.push(`#${t}`);
+    }
+  }
   const title = prop(s, "task.title") ?? s.properties.find((p) => p.id === s.database.primaryPropId);
-  if (title) values[title.id] = text(c.title);
+  if (title) values[title.id] = text([c.title, ...kept].join(" "));
+  const ctxProp = prop(s, "task.context");
+  const ctxIds = [...new Set(hits.filter((h) => h.kind === "context").map((h) => h.id))];
+  if (ctxProp && ctxIds.length) values[ctxProp.id] = { t: "multi", v: ctxIds };
+  for (const [kind, role] of [["area", "task.area"], ["list", "task.project"]] as const) {
+    const p = prop(s, role);
+    const h = hits.find((x) => x.kind === kind);
+    if (p && h) values[p.id] = { t: "relation", v: [h.id] };
+  }
   const status = prop(s, "task.status");
   const st = c.due ? option(s, "task.status", "next", "Next") : option(s, "task.status", "inbox", "Inbox");
   if (status && st) values[status.id] = { t: status.type === "select" ? "select" : "status", v: st };
@@ -316,9 +422,10 @@ async function commitTask(c: Extract<Capture, { kind: "task" }>, view: (r: { t: 
   const rec = prop(s, "task.recurrence");
   if (rec && c.recurrence) values[rec.id] = { t: "recurrence", v: { rrule: toRrule(c.recurrence), dtstart: dayIso(c.due ?? new Date()), mode: "schedule" } };
   const row = await api.db.rowCreate({ databaseId: s.database.id, values });
+  const detail = [c.due ? shortDay(c.due) : "", ...hits.map((h) => describeTag(h, h.name))].filter(Boolean).join(" · ");
   return {
     title: "Added to Tasks",
-    detail: c.due ? shortDay(c.due) : undefined,
+    detail: detail || undefined,
     view: () => view({ t: "row", id: row.id }),
     undo: async () => {
       await api.db.rowsDelete({ ids: [row.id] });
@@ -344,7 +451,9 @@ export interface MoneyTarget {
  */
 export async function loadMoneyTarget(): Promise<MoneyTarget | null> {
   try {
-    return await readMoneyTarget();
+    const t = await readMoneyTarget();
+    seen.categories = t?.categories ?? null;
+    return t;
   } catch {
     return null;
   }
@@ -390,7 +499,7 @@ async function commitMoney(c: Extract<Capture, { kind: "money" }>, accountId: Id
   if (!acct) throw new Error("Add an account in Money first");
   const s = t.txns;
   const r = s.database.roles;
-  const cat = c.category ? t.categories.find((x) => x.name.toLowerCase() === c.category!.toLowerCase()) : undefined;
+  const cat = c.category ? matchName(t.categories, c.category) : null;
   const values: Record<Id, CellValue> = {
     [s.database.primaryPropId]: text(c.payee),
     [r["txn.date"]]: { t: "date", v: { start: dayIso(c.date), time: false } },
@@ -408,7 +517,8 @@ async function commitMoney(c: Extract<Capture, { kind: "money" }>, accountId: Id
   void api.kv.set({ ...LAST_ACCOUNT, value: acct.id }).catch(() => undefined);
   return {
     title: "Added to Money",
-    detail: acct.name,
+    // A #category that names none of Money's categories is said, not silently dropped.
+    detail: [acct.name, cat ? cat.name : c.category ? `no category “${c.category}”` : ""].filter(Boolean).join(" · "),
     view: () => view({ t: "row", id: row.id }),
     undo: async () => {
       await api.db.rowsDelete({ ids: [row.id] });
@@ -428,7 +538,10 @@ export async function commitCapture(
 }
 
 /** One-line description of what Enter will do, for the capture row and the Home field. */
-export function describeCapture(c: Capture, ctx: { lifeOs: boolean; money: boolean; account?: string | null }): { title: string; meta: string[] } {
+export function describeCapture(
+  c: Capture,
+  ctx: { lifeOs: boolean; money: boolean; account?: string | null; categories?: { id: Id; name: string }[]; taskTags?: TaskTags | null },
+): { title: string; meta: string[] } {
   if (c.kind === "error") return { title: c.message, meta: [] };
   if (c.kind === "task") {
     const meta: string[] = [];
@@ -436,7 +549,10 @@ export function describeCapture(c: Capture, ctx: { lifeOs: boolean; money: boole
     if (c.recurrence) meta.push(describeRecurrence(c.recurrence));
     if (c.minutes) meta.push(`${c.minutes} min`);
     if (c.priority) meta.push(`!${c.priority}`);
-    for (const t of c.tags) meta.push(`#${t}`);
+    // With Tasks' contexts, areas and lists loaded: what each tag will set (or that it stays in the title).
+    const tags = ctx.taskTags ?? seen.taskTags;
+    if (c.tags.length && ctx.lifeOs && !tags) warm(loadTaskTags);
+    for (const t of c.tags) meta.push(ctx.lifeOs && tags ? describeTag(resolveTaskTag(tags, t), t) : `#${t}`);
     meta.push(ctx.lifeOs ? "Tasks" : "Today’s note");
     return { title: `Task: ${c.title}`, meta };
   }
@@ -445,7 +561,11 @@ export function describeCapture(c: Capture, ctx: { lifeOs: boolean; money: boole
   // Formatted the region's way ("−12,50 €" in Germany), not always in English (EE-15).
   const amt = formatMoney({ amount: c.amount.replace(/^-/, ""), currency: selectBaseCurrency(useSettings.getState()) });
   const meta = [shortDay(c.date)];
-  if (c.category) meta.push(`#${c.category}`);
+  if (c.category) {
+    const cats = ctx.categories ?? seen.categories;
+    const cat = cats ? matchName(cats, c.category) : null;
+    meta.push(cat ? cat.name : cats ? `No category “${c.category}”` : `#${c.category}`);
+  }
   meta.push(ctx.money ? (ctx.account ?? "No account") : "Money isn’t set up");
   return { title: `${n < 0 ? "−" : "+"}${amt} ${c.payee}`, meta };
 }

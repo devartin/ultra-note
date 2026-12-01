@@ -10,7 +10,8 @@ import { api } from '@/backend';
 import type { DateValue, Icon } from '@/backend/types';
 import { navigate } from '@/app/router';
 import { formatBytes } from '@/lib/format';
-import { formatDateValue } from '@/lib/dates';
+import { formatDate, formatDayLabel, formatTime, toDate } from '@/lib/dates';
+import { format as dfmt, isSameDay } from 'date-fns';
 import { glyphSvg } from '@/ui/icons/domGlyph';
 import { glyphName } from '@/ui/icons/Icon';
 import { isToggleLike } from '../lib/blockTypes';
@@ -856,10 +857,27 @@ export const columnListView: NodeViewRenderer = ({ node, editor, getPos }) => {
 
 // ───────────────────────────────────────────────────────────────────────────── inline: mention, emoji, maths
 
+/**
+ * A date mention as written in a page: "Today", "Tomorrow", "Yesterday" stay relative; any other day keeps its date
+ * ("Thu, Dec 3, 3 PM", not "Thursday 3 PM", ED-29), so the text still reads right next week.
+ */
+function mentionDateText(d: DateValue): string {
+  const day = (v: string) => {
+    const label = formatDayLabel(v);
+    if (label === 'Today' || label === 'Tomorrow' || label === 'Yesterday') return label;
+    const x = toDate(v);
+    return `${dfmt(x, 'EEE')}, ${formatDate(x)}`;
+  };
+  const one = (v: string) => (d.time ? `${day(v)}, ${formatTime(v)}` : day(v));
+  if (!d.end) return one(d.start);
+  const sameDay = d.time && isSameDay(toDate(d.start), toDate(d.end));
+  return `${one(d.start)} → ${sameDay ? formatTime(d.end) : one(d.end)}`;
+}
+
 function mentionLabel(node: PMNode): { text: string; kind: 'page' | 'date' | 'missing' | 'loading'; icon?: Icon } {
   if (node.attrs.kind === 'date') {
     const d = node.attrs.date as DateValue | null;
-    return { text: d?.start ? formatDateValue(d) : 'Date', kind: 'date' };
+    return { text: d?.start ? mentionDateText(d) : 'Date', kind: 'date' };
   }
   const meta = pageInfo(node.attrs.pageId as string | null);
   if (meta === undefined) return { text: '…', kind: 'loading' };

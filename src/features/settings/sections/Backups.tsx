@@ -212,7 +212,7 @@ export function BackupsSection() {
             aria-label="How many backups to keep"
           />
         </Row>
-        <Row id="backup-now" label="Back up now" description={latest ? `Latest ${formatRelative(latest.at)} · ${formatBytes(latest.bytes)} · ${snapshots?.length ?? 0} kept` : "No backups yet."}>
+        <Row id="backup-now" label="Last backup" description={latest ? `${formatRelative(latest.at).replace(/^\w/, (c) => c.toUpperCase())} · ${formatBytes(latest.bytes)} · ${snapshots?.length ?? 0} kept` : "No backups yet."}>
           <Button size="sm" variant="secondary" icon={Archive} loading={snapJob.state.phase === "running"} onClick={() => void snapshotNow()}>
             Back up now
           </Button>
@@ -386,10 +386,10 @@ function SnapshotRow({ sn, latest, onRestore }: { sn: SnapshotInfo; latest: bool
 // ───────────────────────────────────────────────────────────────────────────── other workspaces
 
 function vaultLabel(v: VaultDirInfo): string {
-  if (v.restoredAt) return `Restored ${formatDate(v.restoredAt)}, ${formatTime(v.restoredAt)}`;
+  if (v.restoredAt) return `Restored from a backup ${formatDate(v.restoredAt)}, ${formatTime(v.restoredAt)}`;
   if (v.createdDay) {
     const [y, m, d] = v.createdDay.split("-").map(Number);
-    return `Created ${formatDate(new Date(y, m - 1, d).getTime())}`;
+    return `Workspace created ${formatDate(new Date(y, m - 1, d).getTime())}`;
   }
   return "Workspace";
 }

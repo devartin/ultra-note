@@ -3,7 +3,7 @@
  * Interactive shortcuts that don't need an editor (checkbox toggle, rating click) are handled here via `onChange`.
  */
 import { AlertCircle, ArrowUpRight, Check, Lock, Paperclip, Repeat, Star, Heart, Image as ImageIcon } from 'lucide-react';
-import { memo, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { memo, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { api } from '@/backend';
 import type { AssetDTO, CellValue, Icon, Property, RichText } from '@/backend/types';
 import { isMac } from '@/lib/platform';
@@ -14,7 +14,8 @@ import { Checkbox } from '@/ui/Checkbox';
 import { Sensitive } from '@/ui/Sensitive';
 import { Tag } from '@/ui/Tag';
 import { loadAsset, cachedAsset } from '@/features/editor/lib/assets';
-import { describeRRule, formatCell, numberConfig, tickerLabel } from '../engine/format';
+import { describeRRule, formatCell, formatMoneyValue, formulaCurrency, numberConfig, tickerLabel } from '../engine/format';
+import { DbViewContext } from '../context';
 import { familyOf } from '../engine/schema';
 import { isEmptyCell, optionById, optionsOf, plainText, type SelectOption } from '../engine/values';
 import { relationCache } from '../store';
@@ -238,6 +239,7 @@ function NumberView({ prop, n, text }: { prop: Property; n: number; text: string
 }
 
 function ComputedView({ prop, cell, variant }: { prop: Property; cell: Extract<CellValue, { t: 'computed' }>; variant: CellVariant }) {
+  const props = useContext(DbViewContext)?.schema.properties;
   const v = cell.v;
   if (!v) return null;
   if (v.kind === 'error')
@@ -249,7 +251,9 @@ function ComputedView({ prop, cell, variant }: { prop: Property; cell: Extract<C
   if (v.kind === 'bool') return <span className="edb-bool" data-on={v.value ? '' : undefined}>{v.value ? <Check size={12} strokeWidth={3} aria-hidden /> : null}</span>;
   if (v.kind === 'number' || v.kind === 'money') {
     if (prop.type === 'rollup' && /pct_/.test(String(prop.config.fn ?? '')) && typeof v.value === 'number') return <ProgressView value={v.value} display="bar" />;
-    return <Sensitive align="end" className="tabular-nums">{v.display}</Sensitive>;
+    // A formula over money stays money (DB-26: prop("Price") * 2 shows $39.98, not 39.98).
+    const cur = v.kind === 'number' && typeof v.value === 'number' && props ? formulaCurrency(prop, props) : null;
+    return <Sensitive align="end" className="tabular-nums">{cur ? formatMoneyValue(v.value as number, cur) : v.display}</Sensitive>;
   }
   if (v.kind === 'list' && Array.isArray(v.value)) {
     return (

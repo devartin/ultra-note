@@ -5,7 +5,7 @@
  */
 import type { Editor } from '@tiptap/core';
 import { TextSelection } from '@tiptap/pm/state';
-import { AtSign, Check, ExternalLink, Link2, Sheet as SheetIcon, Table2, Trash2, X, Database } from 'lucide-react';
+import { ArrowRight, AtSign, Check, ExternalLink, FileText, Link2, Pencil, Sheet as SheetIcon, Table2, Trash2, X, Database } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '@/backend';
 import type { CellValue, DateValue } from '@/backend/types';
@@ -22,7 +22,8 @@ import { Switch } from '@/ui/Switch';
 import { editorContext } from '../lib/context';
 import { renderKatex } from '../lib/katex';
 import { LANGUAGES, resolveLanguage } from '../lib/languages';
-import { normaliseHref } from '../lib/links';
+import { normaliseHref, parseInternalHref } from '../lib/links';
+import { shortcutLabel } from '@/lib/platform';
 import { fuzzy } from '../lib/fuzzy';
 import { openHref } from '../extensions/keymap';
 import { findBlockById, currentBlock } from '../lib/blocks';
@@ -53,6 +54,8 @@ export function OverlayHost({ editor }: { editor: Editor }) {
       return <DateOverlay key={req.pos} editor={editor} req={req} onDone={done} />;
     case 'link':
       return <LinkOverlay key={`${req.pos}:${req.to}`} editor={editor} req={req} onDone={done} />;
+    case 'linkCard':
+      return <LinkCard key={`${req.pos}:${req.to}`} editor={editor} req={req} onDone={close} />;
     case 'pastePrompt':
       return <PastePrompt key={req.pos} editor={editor} req={req} onDone={close} />;
     default:
@@ -352,7 +355,7 @@ function LinkOverlay({ editor, req, onDone }: { editor: Editor; req: OverlayRequ
         <input
           autoFocus
           value={value}
-          placeholder="Paste a link, or emp://page/…"
+          placeholder="Paste a link"
           spellCheck={false}
           onChange={(e) => {
             setValue(e.target.value);
@@ -393,6 +396,87 @@ function LinkOverlay({ editor, req, onDone }: { editor: Editor; req: OverlayRequ
         <Button size="xs" variant="primary" kbd="enter" onClick={apply}>
           {req.data?.href ? 'Save' : 'Link'}
         </Button>
+      </div>
+    </Floating>
+  );
+}
+
+/**
+ * Link card (ED-08): a plain click on a link shows where it goes with Open, Edit and Remove. It does not take focus, so
+ * typing carries on in the page (and closes the card); ⌘/Ctrl-click still opens a link directly.
+ */
+function LinkCard({ editor, req, onDone }: { editor: Editor; req: OverlayRequest; onDone: () => void }) {
+  const href = String(req.data?.href ?? '');
+  const internal = parseInternalHref(href);
+  const page = useTree((s) => (internal ? s.byId.get(internal.pageId) : undefined));
+  const from = req.pos;
+  const to = req.to ?? req.pos;
+  useEffect(() => {
+    const dom = editor.view.dom;
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') e.preventDefault();
+      onDone();
+    };
+    const sel = () => {
+      const { from: a, to: b } = editor.state.selection;
+      if (a < from || b > to) onDone();
+    };
+    dom.addEventListener('keydown', key);
+    editor.on('selectionUpdate', sel);
+    return () => {
+      dom.removeEventListener('keydown', key);
+      editor.off('selectionUpdate', sel);
+    };
+  }, [editor, from, to, onDone]);
+  let label = href;
+  let detail = '';
+  if (internal) {
+    label = page ? page.title || 'Untitled' : 'A page that no longer exists';
+  } else if (href.startsWith('mailto:')) {
+    label = href.slice(7);
+  } else {
+    try {
+      const u = new URL(href);
+      label = u.host.replace(/^www\./, '');
+      detail = (u.pathname.length > 1 ? u.pathname : '') + u.search;
+    } catch {
+      /* show raw */
+    }
+  }
+  const edit = () => {
+    const rect = req.rect;
+    onDone();
+    useOverlay.getState().open({ kind: 'link', editorId: editor.instanceId, pos: from, to, rect, data: { href } });
+  };
+  return (
+    <Floating open anchor={req.rect} onClose={onDone} placement="bottom-start" className="emp-popover-card emp-link-card" role="dialog" ariaLabel="Link" zIndex={45}>
+      <div className="emp-link-card-dest" title={href}>
+        {internal ? <FileText size={14} className="text-tertiary" aria-hidden /> : <Link2 size={14} className="text-tertiary" aria-hidden />}
+        <span className="emp-link-card-host">{label}</span>
+        {detail ? <span className="emp-link-card-path">{detail}</span> : null}
+      </div>
+      <div className="emp-link-actions">
+        <Button size="xs" variant="ghost" icon={internal ? ArrowRight : ExternalLink} disabled={!!internal && !page} onClick={() => { onDone(); openHref(href); }} tooltip={`${shortcutLabel('mod')}+click a link to open it directly`}>
+          Open
+        </Button>
+        {editor.isEditable ? (
+          <>
+            <Button size="xs" variant="ghost" icon={Pencil} onClick={edit}>
+              Edit
+            </Button>
+            <Button
+              size="xs"
+              variant="ghost"
+              icon={X}
+              onClick={() => {
+                editor.view.dispatch(editor.state.tr.removeMark(from, to, editor.state.schema.marks.link));
+                onDone();
+              }}
+            >
+              Remove
+            </Button>
+          </>
+        ) : null}
       </div>
     </Floating>
   );

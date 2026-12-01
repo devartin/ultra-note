@@ -4,8 +4,10 @@ mod common;
 
 use common::{T0, contains, env};
 use emp_store::life::scheduler::Scheduler;
+use emp_store::query::model::{
+    CellValue, DateValue, DbCreate, PropType, PropertySpec, RowCreate, RowUpdate,
+};
 use emp_store::repo::reminders::{ReminderTarget, ReminderUpsert};
-use emp_store::query::model::{CellValue, DateValue, DbCreate, PropType, PropertySpec, RowCreate, RowUpdate};
 use emp_store::repo::sync_links::SyncLink;
 use serde_json::json;
 
@@ -84,7 +86,11 @@ fn reminders_follow_their_row_and_respect_trash() {
         .unwrap();
     let list = e.store.reminder_list(T0, T0 + 30 * DAY).unwrap();
     assert_eq!(list[0].fire_at, start + 2 * DAY - HOUR);
-    assert!(list[0].text.starts_with("Alpha moved · "), "{}", list[0].text);
+    assert!(
+        list[0].text.starts_with("Alpha moved · "),
+        "{}",
+        list[0].text
+    );
     // Moving it earlier makes it due sooner (the scheduler sees the new time).
     e.store
         .db_rows_update(vec![RowUpdate {
@@ -112,18 +118,36 @@ fn reminders_follow_their_row_and_respect_trash() {
             anchor: None,
         })
         .unwrap();
-    e.store.db_rows_delete(std::slice::from_ref(&row.id)).unwrap();
-    assert!(e.store.reminder_list(T0 - DAY, T0 + DAY).unwrap().is_empty());
+    e.store
+        .db_rows_delete(std::slice::from_ref(&row.id))
+        .unwrap();
+    assert!(
+        e.store
+            .reminder_list(T0 - DAY, T0 + DAY)
+            .unwrap()
+            .is_empty()
+    );
     e.advance(120_000);
     assert!(sched.tick().unwrap().is_empty());
-    e.store.db_rows_restore(std::slice::from_ref(&row.id)).unwrap();
+    e.store
+        .db_rows_restore(std::slice::from_ref(&row.id))
+        .unwrap();
     let fired = sched.tick().unwrap();
     assert_eq!(fired.len(), 1);
     assert_eq!(fired[0].reminder.id, plain);
     // Deleted for good: its reminders go.
-    e.store.db_rows_delete(std::slice::from_ref(&row.id)).unwrap();
-    e.store.db_rows_purge(std::slice::from_ref(&row.id)).unwrap();
-    assert!(e.store.reminder_list(T0 - DAY, T0 + DAY).unwrap().is_empty());
+    e.store
+        .db_rows_delete(std::slice::from_ref(&row.id))
+        .unwrap();
+    e.store
+        .db_rows_purge(std::slice::from_ref(&row.id))
+        .unwrap();
+    assert!(
+        e.store
+            .reminder_list(T0 - DAY, T0 + DAY)
+            .unwrap()
+            .is_empty()
+    );
     assert!(e.store.reminder_delete(&plain).is_err());
 
     // A page in Trash: its reminder neither lists nor fires.
@@ -142,7 +166,12 @@ fn reminders_follow_their_row_and_respect_trash() {
     e.store.page_delete(std::slice::from_ref(&page)).unwrap();
     e.advance(5_000);
     assert!(sched.tick().unwrap().is_empty());
-    assert!(e.store.reminder_list(T0 - DAY, T0 + DAY).unwrap().is_empty());
+    assert!(
+        e.store
+            .reminder_list(T0 - DAY, T0 + DAY)
+            .unwrap()
+            .is_empty()
+    );
 
     // An event reminder (imported calendar) takes the event id; removing the calendar's UIDs deletes it.
     let ev = e
@@ -160,7 +189,9 @@ fn reminders_follow_their_row_and_respect_trash() {
     assert_eq!(e.store.reminder_list(T0, T0 + 3 * DAY).unwrap().len(), 1);
     let n = e
         .store
-        .reminders_delete_for_events(&std::collections::BTreeSet::from(["standup@example.com".to_owned()]))
+        .reminders_delete_for_events(&std::collections::BTreeSet::from([
+            "standup@example.com".to_owned()
+        ]))
         .unwrap();
     assert_eq!(n, 1);
     // Undo of a removal brings it back under the same id.

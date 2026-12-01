@@ -10,6 +10,7 @@ import type { Id, Rev, TipTapDoc } from '@/backend/types';
 import { registerFlush } from '@/app/boot';
 import { requestIdle } from '@/lib/idle';
 import { useEditorStatus, type SaveState } from './status';
+import { installCloseFlush } from './closeFlush';
 
 const IDLE_MS = 400;
 const MAX_MS = 2000;
@@ -191,6 +192,7 @@ export function existingSaver(editor: Editor): DocSaver | undefined {
 export function useDocSave(saver: DocSaver | null): SaverSnapshot | null {
   useEffect(() => {
     if (!saver) return;
+    installCloseFlush();
     const offFlush = registerFlush(() => saver.flush());
     const vis = () => {
       if (document.visibilityState === 'hidden') void saver.flush();

@@ -114,7 +114,7 @@ export function CaptureField({ autoFocus = false }: { autoFocus?: boolean }) {
           </>
         ) : (
           <span className="hm-capture-hint">
-            Press <Kbd keys="enter" size="xs" /> to add it to {where}. “n idea” adds a note{hasMoney ? ", “−12.50 coffee” an expense" : ""}.
+            Press <Kbd keys="enter" size="xs" /> to add it to {where}. Start with “n ” for a note instead{hasMoney ? ", or an amount (“−12.50 coffee”) for an expense" : ""}.
           </span>
         )}
       </p>

@@ -194,7 +194,15 @@ export function FormulaEditor({ open, onOpenChange, databaseId, properties, expr
               </span>
             ) : res?.ok ? (
               <span className="flex items-center gap-1.5 text-secondary">
-                <CheckCircle2 size={14} className="text-gain-text" aria-hidden /> Returns <b className="text-primary font-medium">{KIND_LABEL[res.type ?? 'text'] ?? res.type}</b>
+                <CheckCircle2 size={14} className="text-gain-text" aria-hidden />{' '}
+                {/* A result whose kind depends on the row ("any") gets no label rather than jargon (DB-29). */}
+                {KIND_LABEL[res.type ?? 'text'] ? (
+                  <>
+                    Returns <b className="text-primary font-medium">{KIND_LABEL[res.type ?? 'text']}</b>
+                  </>
+                ) : (
+                  'The formula works'
+                )}
                 {checking ? <span className="text-tertiary"> · checking…</span> : null}
               </span>
             ) : (

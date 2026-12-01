@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { api, listen } from "@/backend";
 import type { CalendarEvent, FinanceOverview, Id, PageMeta, TipTapDoc, TipTapNode } from "@/backend/types";
+import { zonedDay } from "@/lib/dates";
 import { useTree } from "@/stores/tree";
 import { useWorkspace } from "@/stores/workspace";
 import { localDay, optionId } from "@/features/lifeapps/cells";
@@ -229,7 +230,8 @@ export function useMoneyGlance(today: string): MoneyGlance | null | undefined {
           .query({ databaseId: txns.id, override: { filter: { prop: source.id, op: "eq", value: imported }, sorts: [{ prop: "$created", dir: "desc" }] }, window: { offset: 0, limit: 1 }, reqId: n })
           .then((r) => {
             if ("notModified" in r || !r.rows[0]) return null;
-            return localDay(new Date(r.rows[0].createdAt));
+            // The day it was imported in the time zone "today" uses (Settings › General).
+            return zonedDay(new Date(r.rows[0].createdAt));
           })
       : Promise.resolve(null);
     Promise.all([count, last])

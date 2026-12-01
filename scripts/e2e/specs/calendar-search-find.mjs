@@ -1,5 +1,5 @@
 // Capture, search, the palette and Trash on the real desktop app (1.0 lane calendar-search; audit EE-03, EE-04,
-// EE-15, EE-23, EE-24, EE-25, EE-28):
+// EE-15, EE-23, EE-24, EE-25, EE-28, and the r2 review):
 //   - Home's capture field with Tasks and Money installed: plain text and "t …" become real tasks in Tasks (due date,
 //     weekly repeat from "every friday", estimate from "30 min"); "n …" lands in today's note; "-12.50 coffee" and
 //     "-7,50 tea" become transactions of exactly −12.50 and −7.50 (the preview says −$7.50).
@@ -8,6 +8,9 @@
 //   - Palette prefixes: > commands, # databases, @ dates, = calculator, $ quotes (offline says so), ? shortcuts.
 //   - Trash: Restore and Delete forever are visible without hovering; restore, delete forever and Empty trash work
 //     and confirm first.
+//   - r2: #tags set a task's Area / Context (an unknown one stays in the title), #dining files an expense under
+//     "Dining out", "3 m cable" and "section 3.2." stay words; a palette reminder on a row names the row; a page's
+//     reminder is silent while the page is in Trash and fires after Restore; "@3/12" is 3 December day-first.
 // Run: DISPLAY=:99 node scripts/e2e/run.mjs calendar-search-find
 //   E2E_PORT (default 4810; the native driver uses E2E_PORT+1) and ULTRANOTE_BIN override the defaults.
 import { mkdtempSync } from 'node:fs';
@@ -164,6 +167,30 @@ export default async function run({ shots } = {}) {
     check(coffee && coffee['txn.cleared'] === 'uncleared', `coffee cleared status ${JSON.stringify(coffee?.['txn.cleared'])}`);
     await u.shot('home-after-capture');
 
+    // ── #tags and #categories are applied or kept, never dropped; lengths and numbered parts stay words (review r2)
+    const tagPreview = await palette(s, 't send report !high #work #calls #zzz');
+    check(tagPreview.some((l) => /Area Work/.test(l) && /Context @calls/.test(l) && /#zzz in the title/.test(l)), `#tag preview in the palette: ${JSON.stringify(tagPreview)}`);
+    await closePalette(s);
+    await capture(s, 't send report !high #work #calls #zzz', problems);
+    await capture(s, 't buy 3 m cable', problems);
+    await capture(s, 't review section 3.2.', problems);
+    const tagged = await rowsByRole(s, 'task.status');
+    const report = tagged.find((t) => t.title.startsWith('send report'));
+    check(
+      report && report.title === 'send report #zzz' && report['task.priority'] === 'p1' && report['task.area']?.length === 1 && JSON.stringify(report['task.context']) === '["calls"]',
+      `"#work #calls #zzz" task: ${JSON.stringify(report)}`,
+    );
+    const cable = tagged.find((t) => t.title.startsWith('buy 3'));
+    check(cable && cable.title === 'buy 3 m cable' && !cable['task.estimate'] && !cable['task.due'], `"buy 3 m cable": ${JSON.stringify(cable)}`);
+    const section = tagged.find((t) => t.title.startsWith('review section'));
+    check(section && section.title === 'review section 3.2.' && !section['task.due'], `"review section 3.2.": ${JSON.stringify(section)}`);
+    const bagelPreview = await capture(s, 'spent 4 bagel yesterday #dining', problems);
+    check(/Dining out/.test(bagelPreview), `"#dining" preview on Home: ${bagelPreview}`);
+    const bagel = (await rowsByRole(s, 'txn.amount')).find((t) => t.title === 'bagel');
+    check(bagel && Number(bagel['txn.amount']) === -4 && bagel['txn.category']?.length === 1, `"#dining" expense: ${JSON.stringify(bagel)}`);
+    const nothingPreview = await capture(s, 'spent 3 gum #nosuchcat', problems);
+    check(/No category “nosuchcat”/.test(nothingPreview), `an unknown #category is not said in the preview: ${nothingPreview}`);
+
     // ── plain search finds a page and a row (EE-25), fast
     const ws = (await call(s, 'workspace_list', {}))[0].id;
     await call(s, 'page_create', { workspaceId: ws, parentId: null, kind: 'doc', title: 'Lisbon itinerary' });
@@ -195,8 +222,37 @@ export default async function run({ shots } = {}) {
     await u.waitText('Reminder set', 8000).catch(() => check(false, 'no "Reminder set" after choosing In 1 hour'));
     const rems = await call(s, 'reminder_list', { from: Date.now(), to: Date.now() + 2 * 3600e3 });
     check(rems.some((x) => x.targetId === lisbonPage.id && x.targetKind === 'page' && /Lisbon itinerary/.test(x.text)), `page reminder: ${JSON.stringify(rems)}`);
+    // Its text names the date, not "Today"/"Tomorrow" (which would be wrong on the day it fires).
+    check(rems.every((x) => !/Today|Tomorrow/.test(x.text)), `reminder text with a relative day: ${JSON.stringify(rems.map((x) => x.text))}`);
     await closePalette(s);
+    // ... and on a database row: the row's title, not "This row" (review r2)
+    const dentistRow = (await rowsByRole(s, 'task.status')).length ? (await call(s, 'search_query', { q: 'dentist', limit: 5, reqId: 2 })).hits.find((h) => h.kind === 'row') : null;
+    if (dentistRow) {
+      await u.route(`#/row/${dentistRow.id}`);
+      await sleep(1200);
+      await palette(s, 'remind');
+      await s.exec(`[...document.querySelectorAll('.cmdk-item')].find(i=>i.innerText.includes('Remind me about this')).click()`);
+      await sleep(500);
+      await s.exec(`[...document.querySelectorAll('.cmdk-item')].find(i=>i.innerText.includes('In 1 hour')).click()`);
+      await u.waitText('Reminder set', 8000).catch(() => check(false, 'no "Reminder set" on a row'));
+      await u.shot('row-remind');
+      const allRems = await call(s, 'reminder_list', { from: Date.now(), to: Date.now() + 2 * 3600e3 });
+      const rowRems = allRems.filter((x) => x.targetId === dentistRow.id);
+      check(rowRems.length === 1 && rowRems[0].text === 'call the dentist', `row reminder text: ${JSON.stringify(rowRems)} (all: ${JSON.stringify(allRems.map((x) => [x.targetKind, x.text]))}, row ${dentistRow.id} ${dentistRow.title}, at ${await s.exec('return location.hash')})`);
+      await closePalette(s);
+    } else check(false, 'search found no "call the dentist" row for the row reminder');
+    // A page in Trash: its reminder neither lists nor fires; Restore brings it back (review r2).
+    const soon = await call(s, 'page_create', { workspaceId: ws, parentId: null, kind: 'doc', title: 'Quarterly plan' });
+    await call(s, 'reminder_upsert', { fireAt: Date.now() + 4000, targetKind: 'page', targetId: soon.meta.id, text: 'Quarterly plan · review' });
+    await call(s, 'page_delete', { ids: [soon.meta.id] });
+    const listed = await call(s, 'reminder_list', { from: Date.now() - 864e5, to: Date.now() + 864e5 });
+    check(!listed.some((x) => x.targetId === soon.meta.id), 'a reminder of a page in Trash is still listed');
     await s.exec('location.hash="#/home"');
+    await sleep(16000); // the scheduler checks every 10 s
+    check(!(await u.has('Quarterly plan · review')), 'the reminder of a page in Trash fired');
+    await call(s, 'page_restore', { ids: [soon.meta.id] });
+    const back = await waitFor(async () => ((await u.has('Quarterly plan · review')) ? true : null), 30000, 'the restored page reminder').catch(() => false);
+    check(back === true, 'the reminder did not fire after its page was restored');
     await sleep(500);
 
     // ── quick find (Ctrl+P) lists pages
@@ -245,13 +301,19 @@ export default async function run({ shots } = {}) {
     await closePalette(s);
 
     // ── Trash (EE-28)
+    await u.shot('before-trash');
     const a = (await call(s, 'page_create', { workspaceId: ws, parentId: null, kind: 'doc', title: 'Old plan' })).meta;
     const b = (await call(s, 'page_create', { workspaceId: ws, parentId: null, kind: 'doc', title: 'Draft notes' })).meta;
     const c = (await call(s, 'page_create', { workspaceId: ws, parentId: null, kind: 'doc', title: 'Scratch' })).meta;
     await call(s, 'page_delete', { ids: [a.id, b.id, c.id] });
     const t0 = Date.now();
     await u.route('#/trash');
-    await u.waitText('Old plan');
+    await u.waitText('Old plan').catch(async (e) => {
+      const t1 = Date.now();
+      const tl = await call(s, 'trash_list', { workspaceId: ws }).catch((x) => `ERR ${x.message}`);
+      problems.push(`Trash did not list the deleted pages; trash_list then took ${Date.now() - t1} ms: ${JSON.stringify(tl).slice(0, 300)}; hash ${await s.exec('return location.hash')}; errors ${JSON.stringify(await u.errors()).slice(0, 600)}`);
+      throw e;
+    });
     const trashMs = Date.now() - t0;
     check(trashMs < 1500, `Trash took ${trashMs} ms to list its pages`);
     await sleep(500);
@@ -296,6 +358,10 @@ export default async function run({ shots } = {}) {
     check(/1\.234,50/.test(de), `German preview of -1234.5: ${de}`);
     const laptop = (await rowsByRole(s, 'txn.amount')).find((t) => t.title === 'laptop');
     check(laptop && Number(laptop['txn.amount']) === -1234.5, `German amount ${JSON.stringify(laptop?.['txn.amount'])}`);
+    // ... and the "@" date mode reads the day first, as capture does (review r2): 3/12 is 3 December.
+    const dm = await palette(s, '@3/12');
+    check(dm.some((l) => /Daily note/.test(l) && /Dez|Dec/.test(l) && /\b3\b/.test(l)) && !dm.some((l) => /Mär|Mar/.test(l)), `"@3/12" with a day-first region: ${JSON.stringify(dm)}`);
+    await closePalette(s);
 
     const errs = await u.errors();
     check(!errs.length, `console errors: ${JSON.stringify(errs).slice(0, 800)}`);

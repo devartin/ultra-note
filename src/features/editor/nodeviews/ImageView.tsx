@@ -7,7 +7,7 @@ import type { NodeViewProps } from '@tiptap/react';
 import { NodeSelection } from '@tiptap/pm/state';
 import { AlignCenter, AlignLeft, AlignRight, ArrowUpRight, Globe, ImagePlus, Link2, Loader2, RefreshCw, Upload } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { api } from '@/backend';
+import { api, hasCode } from '@/backend';
 import type { AssetDTO } from '@/backend/types';
 import { cn } from '@/lib/cn';
 import { notify } from '@/stores/toasts';
@@ -107,7 +107,9 @@ export default function ImageView({ node, updateAttributes, editor, getPos, sele
       updateAttributes({ assetId: a.id, pendingUrl: null });
       setLinkMode(false);
     } catch (e) {
-      notify.fromError(e, "Couldn't load that image");
+      // Network failures carry resolver text ("DNS lookup failed: …"); say what to do instead (ED-24).
+      if (hasCode(e, 'NETWORK')) notify.error("Couldn't load that image", { description: 'Ultranote couldn’t reach that address. Check the link and your connection, or upload the image instead.' });
+      else notify.fromError(e, "Couldn't load that image");
     } finally {
       setBusy(false);
     }

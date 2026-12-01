@@ -9,7 +9,6 @@
   }
   html,
   body { background: #fff !important; color: #18181b !important; }
-  [data-print-hide],
   .emp-toaster,
   .emp-tip,
   .emp-scrim { display: none !important; }

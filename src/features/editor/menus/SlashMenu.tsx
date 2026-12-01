@@ -11,6 +11,8 @@ import { ArrowLeft, CornerDownLeft, Database, FileText, Search } from 'lucide-re
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { api } from '@/backend';
 import type { Icon as PageIconT, SearchHit } from '@/backend/types';
+import { useTree } from '@/stores/tree';
+import { editorContext } from '../lib/context';
 import { cn } from '@/lib/cn';
 import { GlideHighlight } from '@/ui/GlideHighlight';
 import { Kbd } from '@/ui/Kbd';
@@ -163,7 +165,11 @@ export function SlashMenu({ editor, state }: { editor: Editor; state: SuggestSta
         }));
     }
     if (sub === 'linkedDb' || sub === 'moveTo') {
-      return hits.map((h) => ({
+      // "Move to" never offers this page or a template (ED-29).
+      const here = editorContext(editor).ownerId;
+      const byId = useTree.getState().byId;
+      const list = sub === 'moveTo' ? hits.filter((h) => h.id !== here && !byId.get(h.id)?.flags.template) : hits;
+      return list.map((h) => ({
         key: h.id,
         title: h.title || 'Untitled',
         description: h.path.length ? h.path.join(' / ') : undefined,

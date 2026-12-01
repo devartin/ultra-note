@@ -12,7 +12,6 @@
  * Highlighting a Theme/Accent/Density option previews it live; Esc restores.
  */
 import * as RD from "@radix-ui/react-dialog";
-import { parseDate } from "chrono-node";
 import { Command } from "cmdk";
 import {
   ArrowRight, Calculator, CalendarDays, Check, ChevronLeft, CornerDownLeft, Database, FilePlus, FileSearch, Hash, Keyboard,
@@ -28,7 +27,7 @@ import { api, latestRequest } from "@/backend";
 import type { Id, PageMeta, Quote, SearchHit } from "@/backend/types";
 import { identity } from "@/features/lifeapps/identity";
 import { PageIcon } from "@/features/shell/PageIcon";
-import { SECTIONS, SETTING_ENTRIES } from "@/features/settings/meta";
+import { SECTIONS, SETTING_ENTRIES, settingAvailable } from "@/features/settings/meta";
 import { Sparkline } from "@/charts/Sparkline";
 import { cn } from "@/lib/cn";
 import { formatDate, formatTime, isoDay } from "@/lib/dates";
@@ -49,8 +48,9 @@ import { useReducedMotionPref } from "@/ui/motion/useReducedEffects";
 import { calc, calcSync, isCurrencyQuery, type CalcResult } from "./calc";
 import { fuzzy, fuzzyAny } from "./fuzzy";
 import { commandIcon } from "./icons";
-import type { MoneyTarget } from "./capture";
+import type { MoneyTarget, TaskTags } from "./capture";
 import { takeHeldKeys } from "./keyBuffer";
+import { parseTypedDate } from "./dayFirst";
 import { NESTED, remindLabel, type NestedPage, type NestedId } from "./nested";
 import { takePaletteOrigin } from "./origin";
 import type { Place } from "./places";
@@ -466,6 +466,17 @@ function Palette({ initialScope, initialQuery, onClose, escRef }: { initialScope
       live = false;
     };
   }, [wantsMoney, moneyTarget, hasMoney, extras]);
+  // A task's #tags: Tasks' contexts, areas and lists, so the preview says what each one sets.
+  const [taskTags, setTaskTags] = useState<TaskTags | null>(null);
+  const wantsTags = capture?.kind === "task" && capture.tags.length > 0;
+  useEffect(() => {
+    if (!wantsTags || taskTags || !hasLifeOs || !extras) return;
+    let live = true;
+    void extras.loadTaskTags().then((t) => live && setTaskTags(t));
+    return () => {
+      live = false;
+    };
+  }, [wantsTags, taskTags, hasLifeOs, extras]);
 
   const wantContent = !nested && (scope === "all" || scope === "pages" || scope === "tags") && q.trim().length > 0;
   const content = useContentHits(q, wantContent, scope === "tags" ? ["database", "row"] : undefined);
@@ -533,8 +544,9 @@ function Palette({ initialScope, initialQuery, onClose, escRef }: { initialScope
         group: "Events",
         title: h.title || "Untitled event",
         ranges: fuzzy(query, h.title || "")?.ranges,
-        // When and which calendar say more about an event than a line of its notes.
+        // When and which calendar first; the matched words of its place or notes below (not a repeat of the title).
         subtitle: [when, h.path.join(" / ")].filter(Boolean).join(" · ") || undefined,
+        snippet: h.snippet && h.snippet.text.trim() !== (h.title || "").trim() ? h.snippet : undefined,
         icon: (
           <IconTile>
             <CalendarDays size={16} strokeWidth={1.75} />
@@ -718,7 +730,7 @@ function Palette({ initialScope, initialQuery, onClose, escRef }: { initialScope
             const r: AppRoute = { t: "app", instanceId: inst.id };
             out.push({
               id: `app:${inst.id}`,
-              group: "Life apps",
+              group: "Apps",
               title: root?.title || idn.name,
               icon: (
                 <IconTile>
@@ -735,7 +747,7 @@ function Palette({ initialScope, initialQuery, onClose, escRef }: { initialScope
         // one ↓ away (Flow r2 §2.7: prefix grammar, capture row first, the page second).
         let captureRow: Item | null = null;
         if (capture && extras) {
-          const d = extras.describeCapture(capture, { lifeOs: hasLifeOs, money: hasMoney, account: account?.name });
+          const d = extras.describeCapture(capture, { lifeOs: hasLifeOs, money: hasMoney, account: account?.name, categories: moneyTarget?.categories, taskTags });
           const failed = capture.kind === "error";
           captureRow = {
             id: "capture:row",
@@ -751,7 +763,7 @@ function Palette({ initialScope, initialQuery, onClose, escRef }: { initialScope
             stay: failed && !(capture.target === "money" && hasMoney),
             run: () => {
               if (capture.kind !== "error") return finish(() => void extras.runCapture(capture, account?.id));
-              // A money line that can't be read opens Money HQ's transactions, where the full form lives.
+              // A money line that can't be read opens Money's transactions, where the full form lives.
               const money = lifeapps.find((a) => a.appId === "money-hq" && !a.detached);
               if (capture.target === "money" && money) finish(() => navigate({ t: "app", instanceId: money.id, tab: "transactions" }));
             },
@@ -820,7 +832,15 @@ function Palette({ initialScope, initialQuery, onClose, escRef }: { initialScope
         groupsOut.push({ score: verbFirst ? 1.72 : cmdTop * 0.95, items: cmdItems });
         const settings = [
           ...SECTIONS.map((s) => ({ key: s.id, title: s.title, path: "Settings", kw: s.keywords, icon: s.icon, section: s.id as string })),
-          ...SETTING_ENTRIES.map((e) => ({ key: e.id, title: e.title, path: `Settings / ${SECTIONS.find((s) => s.id === e.section)?.title ?? ""}`, kw: e.keywords ?? [], icon: SECTIONS.find((s) => s.id === e.section)?.icon, section: `${e.section}:${e.id}` })),
+          ...SETTING_ENTRIES.map((e) => ({
+            key: e.id,
+            title: e.title,
+            // Rows that only exist once encryption is on still match, but say so (they land on the Encryption row).
+            path: `Settings / ${SECTIONS.find((s) => s.id === e.section)?.title ?? ""}${settingAvailable(e, encrypted) ? "" : " · comes with encryption"}`,
+            kw: e.keywords ?? [],
+            icon: SECTIONS.find((s) => s.id === e.section)?.icon,
+            section: `${e.section}:${e.id}`,
+          })),
         ]
           .map((s) => ({ s, r: fuzzyAny(query, s.title, s.kw) }))
           .filter((x) => x.r && x.r.match > 0.4)
@@ -913,7 +933,8 @@ function Palette({ initialScope, initialQuery, onClose, escRef }: { initialScope
         const base = new Date();
         const picks: { label: string; date: Date }[] = [];
         if (query) {
-          const d = parseDate(query, base, { forwardDate: true });
+          // Day/month order as in capture ("3/12" is 3 December where the day comes first).
+          const d = parseTypedDate(query, base);
           if (d) picks.push({ label: query, date: d });
         }
         if (!query || !picks.length) {
@@ -1076,7 +1097,7 @@ function Palette({ initialScope, initialQuery, onClose, escRef }: { initialScope
     return out;
     // `now` is captured per render on purpose; ranking only needs minute precision.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, effectiveScope, nested, byId, recents, favorites, frequency, commands, lifeapps, content.hits, quotes, calcState.result, encrypted, route, pageItem, rowItem, eventItem, commandItem, nestedEntry, openRoute, finish, capture, hasLifeOs, hasMoney, account, moneyTarget, extras]);
+  }, [q, effectiveScope, nested, byId, recents, favorites, frequency, commands, lifeapps, content.hits, quotes, calcState.result, encrypted, route, pageItem, rowItem, eventItem, commandItem, nestedEntry, openRoute, finish, capture, hasLifeOs, hasMoney, account, moneyTarget, taskTags, extras]);
 
   // A new query (or scope / nested level) always selects the first result, so ↵ runs the best match. Otherwise
   // (async content hits arriving, live updates) keep the current selection while it is still listed.

@@ -22,8 +22,9 @@ use crate::doc::schema::{container, normalize, regenerate_ids};
 use crate::doc::walk::{find_block, remove_blocks};
 use crate::model::sort_key::key_between;
 use crate::model::{
-    Backlink, Breadcrumb, Icon, OutlineItem, PageCreate, PageCreated, PageGet, PageKind, PageMeta,
-    PageMetaPatch, PagePayload, TemplateInfo, TipTapDoc, TipTapNode, ids::new_id, validate_title,
+    Backlink, Breadcrumb, Icon, OutlineItem, PageCreate, PageCreated, PageFont, PageGet, PageKind,
+    PageMeta, PageMetaPatch, PagePayload, TemplateInfo, TipTapDoc, TipTapNode, ids::new_id,
+    validate_title,
 };
 use crate::repo::docs::{insert_or_replace_doc, load_doc};
 use crate::vault::{Session, StoreEvent};
@@ -561,6 +562,12 @@ impl Store {
 
     /// `page_create` (any kind; the IPC handler restricts `kind` to `doc` / `dashboard`).
     pub fn page_create(&self, req: PageCreate) -> Result<PageCreated> {
+        self.page_create_inner(req, true)
+    }
+
+    /// [`Self::page_create`]; `tick` is false for pages the app makes on the user's behalf (daily notes and their
+    /// Journal), which must not tick Getting Started's "Create a page".
+    fn page_create_inner(&self, req: PageCreate, tick: bool) -> Result<PageCreated> {
         let title = req.title.clone().unwrap_or_default();
         validate_title(&title)?;
         if req.flags.as_ref().and_then(|f| f.project) == Some(true) && req.kind != PageKind::Doc {
@@ -626,6 +633,16 @@ impl Store {
             let id = new_id();
             let mut payload = PagePayload::new(&title);
             payload.icon.clone_from(&req.icon);
+            // A new document starts with the workspace's page defaults (Settings → Appearance: font, full width,
+            // small text; EE-14), as in the browser backend. Only values that differ from the plain default are set.
+            if req.kind == PageKind::Doc
+                && let Some(ws) = crate::repo::workspaces::load_ws(tx, codec, &req.workspace_id)?
+            {
+                let d = &ws.payload.defaults;
+                payload.flags.font = (d.font != PageFont::Sans).then_some(d.font);
+                payload.flags.full_width = d.full_width.then_some(true);
+                payload.flags.small_text = d.small_text.then_some(true);
+            }
             if let Some(f) = &req.flags {
                 payload.flags.apply(f);
             }
@@ -658,7 +675,9 @@ impl Store {
             upserted.push(pm);
         }
         self.tree_changed(&meta.workspace_id, upserted, Vec::new());
-        self.tour_tick_quiet("create_page");
+        if tick {
+            self.tour_tick_quiet("create_page");
+        }
         Ok(PageCreated { meta, doc_rev })
     }
 
@@ -1281,7 +1300,7 @@ impl Store {
             None => {
                 let mut req = PageCreate::new(&ws.id, None, PageKind::Doc, "Journal");
                 req.icon = Some(lucide_icon("notebook"));
-                let f = self.page_create(req)?.meta;
+                let f = self.page_create_inner(req, false)?.meta;
                 self.set_template_key(&f.id, Some("daily:root"))?;
                 f.id
             }
@@ -1295,7 +1314,7 @@ impl Store {
             "calendar"
         }));
         req.doc = Some(daily_note_doc()?);
-        let created = self.page_create(req)?.meta;
+        let created = self.page_create_inner(req, false)?.meta;
         // Newest first: go before the newest note that is older than this one (the mock's `beforeId`).
         let mut older: Vec<_> = notes
             .into_iter()

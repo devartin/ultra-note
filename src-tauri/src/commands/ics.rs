@@ -324,7 +324,10 @@ pub fn remove_local_calendar(store: &Store, id: &str) -> ApiResult<bool> {
     store.kv_set_any(CAL_NS, INDEX_KEY, json!(index), None)?;
     super::search::reindex_calendar_events(store);
     if let Err(e) = store.reminders_delete_for_events(&uids) {
-        tracing::warn!(code = e.code(), "reminders of a removed calendar were not deleted");
+        tracing::warn!(
+            code = e.code(),
+            "reminders of a removed calendar were not deleted"
+        );
     }
     Ok(true)
 }

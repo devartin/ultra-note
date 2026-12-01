@@ -2502,7 +2502,7 @@ app_check_update({}) → { available:boolean; current:string; version?:string; n
 app_install_update({ onEvent }) (job) ⇒ void
 open_external({ url:string }) → void                                                     // §9.13: https|http(warn)|mailto; emits open-external:confirm unless host remembered
 open_external_confirm({ requestId:Id; allow:boolean; rememberHost:boolean }) → void
-file_pick({ purpose:'import'|'attach'|'restore'|'image'; filters:{ name:string; extensions:string[] }[]; multiple:boolean }) → FileGrant[]
+file_pick({ purpose:'import'|'attach'|'restore'|'image'; filters:{ name:string; extensions:string[] }[]; multiple:boolean; folder?:boolean /* 1.0: imports only, picks a folder */ }) → FileGrant[]
 file_save_grant({ purpose:'export'|'backup'; suggestedName:string; filters:{ name:string; extensions:string[] }[] }) → FileGrant | null
 network_activity({ limit:number }) → { at:Ts; connector:string; method:string; host:string; path:string; status:number; bytes:number }[]
 network_set_offline({ offline:boolean }) → { offline:boolean }

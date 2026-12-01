@@ -77,6 +77,44 @@ fn rr_day(w: Weekday) -> &'static str {
     }
 }
 
+/// Words a dotted number after is a numbered part, not a date ("section 3.2.", "page 4.1.").
+const NUMBERED: [&str; 34] = [
+    "section",
+    "sections",
+    "chapter",
+    "chapters",
+    "ch",
+    "step",
+    "steps",
+    "page",
+    "pages",
+    "p",
+    "pp",
+    "part",
+    "parts",
+    "item",
+    "items",
+    "version",
+    "versions",
+    "ver",
+    "v",
+    "no",
+    "nr",
+    "number",
+    "figure",
+    "fig",
+    "table",
+    "clause",
+    "rule",
+    "rules",
+    "point",
+    "paragraph",
+    "para",
+    "art",
+    "sec",
+    "§",
+];
+
 fn month(s: &str) -> Option<u32> {
     let s = s.trim_end_matches(['.', ',']);
     const NAMES: [&str; 12] = [
@@ -300,7 +338,9 @@ pub fn parse_with(input: &str, now: NaiveDateTime, opts: ParseOptions) -> Parsed
                 i += take(1, &mut used);
                 continue;
             }
+            // Written apart, the unit is a word ("30 min", "2 hours"): "3 m cable" is three metres, not 3 minutes.
             if let (Ok(k), Some(u)) = (t.parse::<u32>(), next)
+                && !matches!(u.trim_end_matches([',', '.']), "m" | "h")
                 && let Some(m) = duration_minutes(&format!("{k}{}", u.trim_end_matches([',', '.'])))
             {
                 out.duration_minutes.get_or_insert(m);
@@ -483,9 +523,10 @@ pub fn parse_with(input: &str, now: NaiveDateTime, opts: ParseOptions) -> Parsed
             i += take(1, &mut used);
             continue;
         }
-        // Dotted dates are day first everywhere: "25.12.", "25.12.2026".
+        // Dotted dates are day first everywhere: "25.12.", "25.12.2026" (not a numbered part: "section 3.2.").
         if let Some(body) = t.strip_suffix('.').or(Some(t))
             && body.contains('.')
+            && !prev.is_some_and(|p| NUMBERED.contains(&p.trim_end_matches('.')))
             && (t.ends_with('.') || body.matches('.').count() == 2)
         {
             let parts: Vec<&str> = body.split('.').collect();
@@ -673,6 +714,16 @@ mod tests {
         assert_eq!((p.date, p.text.as_str()), (d("2026-12-25"), "buy gifts"));
         assert_eq!(parse("25.12.2027", now()).date, d("2027-12-25"));
         assert_eq!(parse("version 1.2", now()).date, None);
+        // Ordinary words stay words (review r2).
+        let p = parse("review section 3.2.", now());
+        assert_eq!((p.date, p.text.as_str()), (None, "review section 3.2."));
+        let p = parse("buy 3 m cable", now());
+        assert_eq!(
+            (p.duration_minutes, p.text.as_str()),
+            (None, "buy 3 m cable")
+        );
+        assert_eq!(parse("pay 31.02.", now()).date, None);
+        assert_eq!(parse("visit 3.2.", now()).date, d("2027-02-03"));
         let p = parse("stretch tomorrow 30 min", now());
         assert_eq!(
             (p.date, p.duration_minutes, p.text.as_str()),

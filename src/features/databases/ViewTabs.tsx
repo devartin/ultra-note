@@ -228,11 +228,12 @@ export function ViewTabs({ schema, activeId, onSelect, readOnly, compact }: View
 function TabButton({ v, active, renaming, readOnly, compact, onSelect, onRename, onStartRename, onDuplicate, onDelete }: { v: View; active: boolean; renaming: boolean; readOnly?: boolean; compact?: boolean; onSelect: () => void; onRename: (n: string) => void; onStartRename: () => void; onDuplicate: () => void; onDelete?: () => void }) {
   const I = LAYOUT_ICON[v.layout];
   const input = useRef<HTMLInputElement>(null);
+  const tab = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (renaming) requestAnimationFrame(() => input.current?.select());
   }, [renaming]);
   const btn = (
-    <button type="button" role="tab" aria-selected={active} data-state={active ? 'active' : undefined} className={cn('emp-tab edb-tab', active && 'is-active')} onClick={onSelect} onDoubleClick={onStartRename}>
+    <button ref={tab} type="button" role="tab" aria-selected={active} data-state={active ? 'active' : undefined} className={cn('emp-tab edb-tab', active && 'is-active')} onClick={onSelect} onDoubleClick={onStartRename}>
       <span className="emp-tab-hover" />
       <I aria-hidden />
       {renaming ? (
@@ -247,7 +248,14 @@ function TabButton({ v, active, renaming, readOnly, compact, onSelect, onRename,
             if (e.key === 'Enter') onRename((e.target as HTMLInputElement).value);
             if (e.key === 'Escape') onRename(v.name);
           }}
-          onBlur={(e) => onRename(e.target.value)}
+          onBlur={(e) => {
+            // The context menu hands focus back to the tab as it closes (DB-24); that is not the user leaving the field.
+            if (e.relatedTarget && e.relatedTarget === tab.current) {
+              requestAnimationFrame(() => input.current?.focus());
+              return;
+            }
+            onRename(e.target.value);
+          }}
           aria-label="View name"
         />
       ) : (
@@ -261,7 +269,7 @@ function TabButton({ v, active, renaming, readOnly, compact, onSelect, onRename,
     <ContextMenu>
       <ContextMenuTrigger asChild>{btn}</ContextMenuTrigger>
       <ContextMenuContent width={200}>
-        {/* The menu hands focus back to the tab as it closes; start renaming after that, or the field blurs at once. */}
+        {/* The menu hands focus back to the tab as it closes; the field keeps focus through that (see its onBlur). */}
         <ContextMenuItem icon={Pencil} onSelect={() => setTimeout(onStartRename, 30)}>
           Rename
         </ContextMenuItem>

@@ -437,27 +437,27 @@ impl Store {
                     TargetState::Live => {}
                 }
                 let mut text = r.p.base.text.clone();
-                if let Some(a) = r.p.anchor.clone() {
-                    if let Some((title, date)) = row_now(c, &s.codec, &r.p.base.target_id, &a.prop)? {
-                        if let Some(d) = date.as_ref().filter(|d| d.start != a.at)
-                            && follow
-                            && !r.fired
-                        {
-                            let at = shifted(r.fire_at, &a.at, &d.start, ctx.tz).unwrap_or(r.fire_at);
-                            r.fire_at = at;
-                            r.p.anchor = Some(Anchor {
-                                prop: a.prop.clone(),
-                                at: d.start.clone(),
-                            });
-                            fixes.push(Fix::Move {
-                                id: r.id.clone(),
-                                rev: r.rev,
-                                fire_at: at,
-                                p: r.p.clone(),
-                            });
-                        }
-                        text = anchored_text(&title, &r.p.base.text, date.as_ref(), &ctx);
+                if let Some(a) = r.p.anchor.clone()
+                    && let Some((title, date)) = row_now(c, &s.codec, &r.p.base.target_id, &a.prop)?
+                {
+                    if let Some(d) = date.as_ref().filter(|d| d.start != a.at)
+                        && follow
+                        && !r.fired
+                    {
+                        let at = shifted(r.fire_at, &a.at, &d.start, ctx.tz).unwrap_or(r.fire_at);
+                        r.fire_at = at;
+                        r.p.anchor = Some(Anchor {
+                            prop: a.prop.clone(),
+                            at: d.start.clone(),
+                        });
+                        fixes.push(Fix::Move {
+                            id: r.id.clone(),
+                            rev: r.rev,
+                            fire_at: at,
+                            p: r.p.clone(),
+                        });
                     }
+                    text = anchored_text(&title, &r.p.base.text, date.as_ref(), &ctx);
                 }
                 out.push(Reminder {
                     recurring: rec_ids.contains(&r.id),
@@ -675,14 +675,8 @@ impl Store {
             return Ok(0);
         }
         let s = self.session()?;
-        let recs = self.read(|c| {
-            query(
-                c,
-                &s.codec,
-                &format!("SELECT {COLS} FROM reminders"),
-                [],
-            )
-        })?;
+        let recs =
+            self.read(|c| query(c, &s.codec, &format!("SELECT {COLS} FROM reminders"), []))?;
         let gone: Vec<String> = recs
             .into_iter()
             .filter(|r| {
@@ -795,7 +789,12 @@ mod tests {
         // 1 hour before Dec 3 10:00 UTC, moved to Dec 5 10:00 UTC.
         let fire = ms("2026-12-03T09:00:00Z");
         assert_eq!(
-            shifted(fire, "2026-12-03T10:00:00.000Z", "2026-12-05T10:00:00.000Z", tz),
+            shifted(
+                fire,
+                "2026-12-03T10:00:00.000Z",
+                "2026-12-05T10:00:00.000Z",
+                tz
+            ),
             Some(ms("2026-12-05T09:00:00Z"))
         );
         // Moved earlier by 30 minutes.
@@ -822,7 +821,12 @@ mod tests {
         );
         // All-day to timed: whole days.
         assert_eq!(
-            shifted(ms("2026-12-03T14:00:00Z"), "2026-12-03", "2026-12-04T20:00:00Z", tz),
+            shifted(
+                ms("2026-12-03T14:00:00Z"),
+                "2026-12-03",
+                "2026-12-04T20:00:00Z",
+                tz
+            ),
             Some(ms("2026-12-04T14:00:00Z"))
         );
         assert_eq!(shifted(1, "nope", "2026-12-04", tz), None);
@@ -842,7 +846,10 @@ mod tests {
             time: true,
             tz: None,
         };
-        assert_eq!(when_text(&timed, &vs, tz, now).unwrap(), "Sat, Dec 5, 10:00");
+        assert_eq!(
+            when_text(&timed, &vs, tz, now).unwrap(),
+            "Sat, Dec 5, 10:00"
+        );
         vs.clock = 12;
         assert_eq!(
             when_text(&timed, &vs, tz, now).unwrap(),
@@ -881,14 +888,21 @@ mod tests {
         assert_eq!(plain.text, "Alpha");
         let back: Stored = serde_json::from_value(json).unwrap();
         assert_eq!(back, s);
-        let old: Stored = serde_json::from_value(serde_json::json!({"v":1,"targetKind":"page","targetId":"x","text":"t"})).unwrap();
+        let old: Stored = serde_json::from_value(
+            serde_json::json!({"v":1,"targetKind":"page","targetId":"x","text":"t"}),
+        )
+        .unwrap();
         assert!(old.anchor.is_none());
     }
 
     #[test]
     fn same_start_compares_moments() {
         let tz = chrono_tz::UTC;
-        assert!(same_start("2026-12-03T10:00:00Z", "2026-12-03T10:00:00.000Z", tz));
+        assert!(same_start(
+            "2026-12-03T10:00:00Z",
+            "2026-12-03T10:00:00.000Z",
+            tz
+        ));
         assert!(same_start("2026-12-03", "2026-12-03", tz));
         assert!(!same_start("2026-12-03", "2026-12-03T10:00:00Z", tz));
     }

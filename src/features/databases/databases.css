@@ -54,6 +54,11 @@
   display: flex; align-items: center; gap: 8px; flex: none; min-width: 0;
   margin: 0 var(--pad-x); min-height: 40px;
   border-bottom: 1px solid var(--border-subtle);
+  container: edb-bar / inline-size;
+}
+/* Toolbar buttons show their names when there is room; a narrow database (inline, side by side) keeps icons only. */
+@container edb-bar (max-width: 760px) {
+  .edb-tool:not(.is-active) .edb-tool-label { display: none; }
 }
 .edb-tabs { display: flex; align-items: stretch; min-width: 0; flex: 1 1 0; gap: 2px; height: 40px; }
 .edb-tabs.is-compact { height: 36px; }

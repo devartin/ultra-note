@@ -109,10 +109,25 @@ export function insertDateMention(editor: Editor, date: DateValue): void {
 }
 
 /** Inline / full-page databases (slash "Table view" … "Database full page"). */
+const LAYOUT_TITLES: Record<Layout, string> = { table: 'Table', board: 'Board', list: 'List', calendar: 'Calendar', gallery: 'Gallery', chart: 'Chart' };
+
+/** `base`, or `base 2`, `base 3` … when a live page under the same parent already has that title. */
+function uniqueChildTitle(parentId: Id | null, base: string): string {
+  const taken = new Set<string>();
+  for (const m of useTree.getState().byId.values()) if (m.parentId === parentId && !m.deletedAt) taken.add(m.title);
+  if (!taken.has(base)) return base;
+  let n = 2;
+  while (taken.has(`${base} ${n}`)) n++;
+  return `${base} ${n}`;
+}
+
 export async function insertDatabase(editor: Editor, layout: Layout, opts: { fullPage?: boolean } = {}): Promise<void> {
   const ctx = editorContext(editor);
   try {
-    const res = await api.db.create({ workspaceId: ctx.workspaceId, parentId: ctx.parentPageId, title: '', inline: !opts.fullPage });
+    // An inline database is named after its layout ("Board", "Board 2" …) so pickers and search can tell this page's
+    // databases apart (ED-N07); a full-page database starts untitled with its title focused.
+    const title = opts.fullPage ? '' : uniqueChildTitle(ctx.parentPageId, LAYOUT_TITLES[layout]);
+    const res = await api.db.create({ workspaceId: ctx.workspaceId, parentId: ctx.parentPageId, title, inline: !opts.fullPage });
     useTree.getState().upsert([res.page]);
     rememberPage(res.page);
     if (opts.fullPage) {
@@ -122,7 +137,7 @@ export async function insertDatabase(editor: Editor, layout: Layout, opts: { ful
     }
     let viewId: Id | null = res.schema.views[0]?.id ?? null;
     if (layout !== 'table') {
-      const name = layout[0].toUpperCase() + layout.slice(1);
+      const name = LAYOUT_TITLES[layout];
       if (viewId) {
         const v = await api.db.viewUpdate({ id: viewId, patch: { layout, name } }).catch(() => null);
         viewId = v?.id ?? viewId;
@@ -144,7 +159,7 @@ export function insertLinkedDatabase(editor: Editor, databaseId: Id, viewId: Id 
 export async function insertSpreadsheet(editor: Editor): Promise<void> {
   const ctx = editorContext(editor);
   try {
-    const res = await api.sheet.workbookCreate({ workspaceId: ctx.workspaceId, parentId: ctx.parentPageId, title: 'Untitled spreadsheet' });
+    const res = await api.sheet.workbookCreate({ workspaceId: ctx.workspaceId, parentId: ctx.parentPageId, title: uniqueChildTitle(ctx.parentPageId, 'Spreadsheet') });
     useTree.getState().upsert([res.page]);
     rememberPage(res.page);
     insertAtom(editor, 'sheetEmbed', { workbookId: res.page.id, sheetId: res.sheets[0]?.id ?? null, range: '' }, 'after');
@@ -165,6 +180,23 @@ export async function moveBlocksToPage(editor: Editor, blocks: BlockInfo[], targ
     const onlyEmpty = existing.length === 1 && existing[0].content?.[0]?.type === 'paragraph' && !existing[0].content?.[0]?.content?.length;
     group.content = [...(onlyEmpty ? [] : existing), ...json];
     await api.page.saveDoc({ ownerId: targetId, ownerKind: 'page', doc: doc as TipTapDoc, baseRev: target.docRev });
+    // This page's own inline databases go with their blocks (otherwise leaving this page would trash them).
+    const ownerId = editorContext(editor).ownerId;
+    const dbIds: Id[] = [];
+    for (const b of blocks) {
+      b.node.descendants((n) => {
+        if (n.type.name === 'databaseView' && !n.attrs.linked && typeof n.attrs.databaseId === 'string') dbIds.push(n.attrs.databaseId);
+        return true;
+      });
+    }
+    const tree = useTree.getState();
+    for (const id of dbIds) {
+      const m = tree.byId.get(id);
+      if (m?.flags.inline && m.parentId === ownerId) {
+        const moved = await api.page.move({ id, parentId: targetId }).catch(() => null);
+        if (moved) tree.upsert([moved]);
+      }
+    }
     deleteBlocks(editor.state, dispatchOf(editor), blocks);
     const title = target.meta.title || 'Untitled';
     notify.success(`Moved to ${title}`, { action: { label: 'Open', onClick: () => navigate({ t: 'page', id: targetId }) } });
