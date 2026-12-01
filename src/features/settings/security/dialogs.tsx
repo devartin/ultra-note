@@ -67,11 +67,14 @@ function GeneratePassphrase({ onGenerate }: { onGenerate: (p: string) => void })
           }
         }}
       >
-        Generate passphrase
+        Suggest one
       </Button>
       {last ? (
         <span className="st-passphrase-out">
-          <code className="st-mono">{last.p}</code> · about {Math.round(last.bits)} bits. Write it down before you continue.
+          <code className="st-mono" data-sensitive="">
+            {last.p}
+          </code>{" "}
+          Write it down or keep it in a password manager before you continue.
         </span>
       ) : (
         <span className="st-hint">Five random words are easy to remember and very hard to guess.</span>

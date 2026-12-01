@@ -8,6 +8,9 @@
 //   - Export (.ics, native save dialog) keeps LOCATION and DESCRIPTION (EE-09); importing a calendar file (native open
 //     dialog) shows its real name (EE-10), its all-day event covers one day (EE-11), rename and remove work.
 //   - Delete with Undo.
+//   - r2: month cells ≥ 112px with readable titles; a reminder set relative to an event follows it when it is dragged
+//     in Month (time and text); a task due at a time shows one time in Agenda; an imported event offers Remind me and
+//     removing its calendar removes that reminder; deleting an event silences its reminders until Undo.
 // Run: DISPLAY=:99 node scripts/e2e/run.mjs calendar-search-calendar
 //   E2E_PORT (default 4800; the native driver uses E2E_PORT+1) and ULTRANOTE_BIN override the defaults. Use a private
 //   D-Bus (dbus-run-session, or your own bus) so another running copy's single-instance lock can't swallow the launch.
@@ -182,6 +185,15 @@ export default async function run({ shots } = {}) {
     const monthAgain = await chips(s, '.cal-chip', 'Dentist');
     check(monthAgain.length === 1, `Month shows Dentist ${monthAgain.length}× (want 1): ${JSON.stringify(monthAgain)}`);
     check(month[0]?.includes('14:00'), `chip time is not 24-hour: ${JSON.stringify(month)}`);
+    const tip = await s.exec(`return [...document.querySelectorAll('.cal-chip')].find(e=>e.innerText.includes('Dentist'))?.title||''`);
+    check(tip === '14:00 Dentist', `the chip's tooltip (time and title) reads ${JSON.stringify(tip)}`);
+    // Month cells are at least 112px tall (SPEC §5) and a chip's title gets the room (review r2: "09:00 St…").
+    const layout = await s.exec(
+      `const cells=[...document.querySelectorAll('.cal-cell')];const c=[...document.querySelectorAll('.cal-chip')].find(e=>e.innerText.includes('Dentist'));` +
+        `const t=c&&c.querySelector('.cal-chip-main .truncate');return {minH:Math.min(...cells.map(e=>e.getBoundingClientRect().height)),rows:cells.length/7,titleW:t?t.clientWidth:0,whole:t?t.scrollWidth<=t.clientWidth+1:false,win:[innerWidth,innerHeight]}`,
+    );
+    check(layout.minH >= 111.5, `month cells are ${layout.minH}px tall (want ≥ 112): ${JSON.stringify(layout)}`);
+    check(layout.whole || layout.titleW >= 55, `the month chip's title is cut to ${layout.titleW}px: ${JSON.stringify(layout)}`);
     await u.shot('month');
 
     // details: focus away from Delete, location and notes shown
@@ -253,6 +265,37 @@ export default async function run({ shots } = {}) {
     const rail = await s.exec(`return document.querySelector('.cal-rail .cal-rems')?.innerText||''`);
     check(/Dentist visit/.test(rail), `the rail does not list the reminder: ${rail}`);
 
+    // ── the reminder follows its event: drag it a day later in Month, and the reminder moves and names the new day
+    // (review r2: it stayed at the old time with the old date)
+    const remsBefore = await call(s, 'reminder_list', { from: Date.now() - 864e5, to: Date.now() + 30 * 864e5 });
+    const anchored = remsBefore.find((x) => x.targetId === dv[0]?.link?.id && x.anchor);
+    check(!!anchored, `the Remind me reminder is not anchored to the event: ${JSON.stringify(remsBefore)}`);
+    const t2 = new Date(today.getFullYear(), today.getMonth(), today.getDate() + (today.getDay() === 6 ? -1 : 1) + 1);
+    const inGrid = await s.exec(`return !!document.querySelector('.cal-cell[data-day="'+arguments[0]+'"]')`, [isoDay(t2)]);
+    const target2 = inGrid ? t2 : new Date(t2.getFullYear(), t2.getMonth(), t2.getDate() - 2);
+    const moved2 = await s.exec(
+      `const b=[...document.querySelectorAll('.cal-chip')].find(e=>e.innerText.includes('Dentist visit'));const cell=document.querySelector('.cal-cell[data-day="'+arguments[0]+'"]');if(!b||!cell)return 'missing';` +
+        `const r=b.getBoundingClientRect();const c=cell.getBoundingClientRect();const x0=r.left+r.width/2,y0=r.top+r.height/2;const x1=c.left+c.width/2,y1=c.top+c.height/2;` +
+        `const opt=(x,y)=>({bubbles:true,cancelable:true,pointerId:9,button:0,buttons:1,clientX:x,clientY:y,isPrimary:true,pointerType:'mouse'});` +
+        `b.dispatchEvent(new PointerEvent('pointerdown',opt(x0,y0)));for(let i=1;i<=8;i++)window.dispatchEvent(new PointerEvent('pointermove',opt(x0+(x1-x0)*i/8,y0+(y1-y0)*i/8)));` +
+        `window.dispatchEvent(new PointerEvent('pointerup',opt(x1,y1)));return 'ok'`,
+      [isoDay(target2)],
+    );
+    check(moved2 === 'ok', `month drag setup: ${moved2}`);
+    await u.waitText('Moved “Dentist visit”', 8000).catch(() => check(false, 'no "Moved" toast after dragging in Month'));
+    await sleep(1200);
+    const remsAfter = await call(s, 'reminder_list', { from: Date.now() - 864e5, to: Date.now() + 30 * 864e5 });
+    const followed = remsAfter.find((x) => x.id === anchored?.id);
+    const days = Math.round((target2 - new Date(target.slice(0, 4), Number(target.slice(5, 7)) - 1, Number(target.slice(8, 10)))) / 864e5);
+    const mon = target2.toLocaleDateString('en-US', { month: 'short' });
+    check(
+      followed && anchored && Math.abs(followed.fireAt - (anchored.fireAt + days * 864e5)) < 2 * 3600e3 && followed.text.includes(`${mon} ${target2.getDate()}, 14:00`),
+      `after moving the event ${days} day(s) the reminder is ${JSON.stringify(followed)} (was ${JSON.stringify(anchored)})`,
+    );
+    await sleep(600);
+    const rail2 = await s.exec(`return document.querySelector('.cal-rail .cal-rems')?.innerText||''`);
+    check(rail2.includes(`${mon} ${target2.getDate()}, 14:00`), `the rail still shows the old date: ${rail2}`);
+
     // ── a reminder due now fires as a toast (Rust scheduler, every 10 s) and a native notification (D-Bus Notify)
     const row = dv[0]?.link?.id;
     const monLog = join(work, 'dbus-monitor.log');
@@ -314,6 +357,22 @@ export default async function run({ shots } = {}) {
       check(found && found.status === 'scheduled' && found.scheduled?.time && new Date(found.scheduled.start).getHours() === 16, `calendar task: ${JSON.stringify(found)}`);
     }
 
+    // ── Agenda: a task due at a time has no end, so it shows one time, not "17:00 – 17:00" (review r2)
+    await s.chord([KEY.ctrl], 'k');
+    await waitFor(async () => ((await s.exec(`return !!document.querySelector('.cmdk-input')`)) ? true : null), 5000, 'the palette');
+    await s.type(await s.find('.cmdk-input'), 't walk the dog at 5');
+    await sleep(900);
+    await s.keys(KEY.enter);
+    await u.waitText('Added to Tasks', 8000).catch(() => check(false, 'the palette did not add "walk the dog"'));
+    await sleep(600);
+    await u.click('Agenda', { selector: '[role=radio],button' });
+    await sleep(1200);
+    const walk = await chips(s, '.cal-agenda-row', 'walk the dog');
+    check(walk.length === 1 && /^17:00 walk the dog/.test(walk[0]) && !/17:00 – 17:00/.test(walk[0]), `Agenda row of a task due at 17:00: ${JSON.stringify(walk)}`);
+    check(!/(\d\d:\d\d) – \1\b/.test(await s.exec(`return document.querySelector('.cal-agenda')?.innerText||''`)), 'Agenda shows a zero-length range');
+    await u.click('Month', { selector: '[role=radio],button' });
+    await sleep(900);
+
     // ── export (.ics) keeps location and notes (EE-09)
     const out = join(work, 'my-events.ics');
     await nativeClick(s, 'button[aria-label="Calendar menu"]');
@@ -373,10 +432,21 @@ export default async function run({ shots } = {}) {
     const cals = await call(s, 'ics_calendar_list', {});
     check(cals.length === 1 && cals[0].name === 'Work team', `after rename: ${JSON.stringify(cals)}`);
     check(await s.exec(`return [...document.querySelectorAll('.cal-rail .cal-src')].some(e=>e.innerText.trim()==='Work team')`), 'the rail does not show the new name');
-    // the imported event's details name the calendar, not an id
+    // the imported event's details name the calendar, not an id, and offer Remind me (review r2)
     await s.exec(`[...document.querySelectorAll('.cal-chip')].find(e=>e.innerText.includes('All-day offsite'))?.click()`);
     await sleep(600);
     check(await s.exec(`return (document.querySelector('.cal-details')?.innerText||'').includes('Work team')`), 'imported event details do not name its calendar');
+    const canRemind = await s.exec(`return !!document.querySelector('.cal-details [data-remind-me]')`);
+    check(canRemind, 'an imported event offers no Remind me');
+    if (canRemind) {
+      await nativeClick(s, '.cal-details [data-remind-me]');
+      await sleep(400);
+      const picked = await s.exec(`const m=[...document.querySelectorAll('[role=menuitem]')].find(e=>/^The day before|^On the day/.test(e.innerText.trim()));if(!m)return '';m.click();return m.innerText`);
+      check(!!picked, 'no "On the day" choice for an all-day imported event');
+      await u.waitText('Reminder set', 8000).catch(() => check(false, 'no "Reminder set" for the imported event'));
+      const evRem = (await call(s, 'reminder_list', { from: Date.now() - 864e5, to: Date.now() + 30 * 864e5 })).find((x) => x.targetKind === 'event');
+      check(evRem && /^All-day offsite · /.test(evRem.text) && !/Today|Tomorrow/.test(evRem.text), `imported event reminder: ${JSON.stringify(evRem)}`);
+    }
     await s.keys(KEY.escape);
     await sleep(300);
     // remove
@@ -389,6 +459,8 @@ export default async function run({ shots } = {}) {
     await sleep(800);
     check((await call(s, 'ics_calendar_list', {})).length === 0, 'the calendar is still listed after Remove');
     check(!(await u.has('All-day offsite')), 'imported events still show after Remove');
+    const leftover = (await call(s, 'reminder_list', { from: Date.now() - 864e5, to: Date.now() + 30 * 864e5 })).filter((x) => x.targetKind === 'event');
+    check(leftover.length === 0, `reminders of the removed calendar's events remain: ${JSON.stringify(leftover)}`);
 
     // ── delete with Undo
     await s.exec(`[...document.querySelectorAll('.cal-chip')].find(e=>e.innerText.includes('Dentist visit'))?.click()`);
@@ -397,9 +469,16 @@ export default async function run({ shots } = {}) {
     await u.waitText('Event deleted');
     await sleep(800);
     check((await chips(s, '.cal-chip', 'Dentist visit')).length === 0, 'the deleted event still shows');
+    // Its reminders go quiet with it (review r2: they stayed listed and fired for a deleted event).
+    const rowId = dv[0]?.link?.id;
+    const gone = (await call(s, 'reminder_list', { from: Date.now() - 864e5, to: Date.now() + 30 * 864e5 })).filter((x) => x.targetId === rowId);
+    check(gone.length === 0, `reminders of the deleted event are still listed: ${JSON.stringify(gone)}`);
+    check(!/Dentist visit/.test(await s.exec(`return document.querySelector('.cal-rail .cal-rems')?.innerText||''`)), 'the rail still lists the deleted event\'s reminder');
     await u.click('Undo');
     await sleep(1500);
     check((await chips(s, '.cal-chip', 'Dentist visit')).length === 1, 'Undo did not bring the event back once');
+    const backRems = (await call(s, 'reminder_list', { from: Date.now() - 864e5, to: Date.now() + 30 * 864e5 })).filter((x) => x.targetId === rowId);
+    check(backRems.length >= 1, 'Undo did not bring the event\'s reminders back');
 
     const errs = await u.errors();
     check(!errs.length, `console errors: ${JSON.stringify(errs).slice(0, 600)}`);

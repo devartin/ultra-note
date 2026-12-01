@@ -22,7 +22,7 @@ import { Segmented } from '@/ui/Segmented';
 import { Slider } from '@/ui/Slider';
 import { Switch } from '@/ui/Switch';
 import { pickFiles, uploadBlob } from '@/features/editor/lib/assets';
-import { describeRRule, formatMoneyValue, moneyCurrency, numberConfig, tickerLabel } from '../engine/format';
+import { describeRRule, formatDateCell, formatMoneyValue, moneyCurrency, numberConfig, tickerLabel } from '../engine/format';
 import { cellOptionIds, isReadOnlyType, parseDateString, plainText, rt } from '../engine/values';
 import { relationCache, useSchemas } from '../store';
 import { AssetThumb, openUrl } from './CellView';
@@ -50,10 +50,24 @@ export function editorKind(p: Property): 'overlay' | 'popover' | 'none' {
 
 // ───────────────────────────────────────────────────────────────────────────── host
 
-export function CellEditorPopover({ anchor, overlay, width, children, onOutside }: { anchor: DOMRect; overlay: boolean; width?: number; children: ReactNode; onOutside: () => void }) {
+/**
+ * Escape (DB-09): the editor inside handles it first (text editors save what was typed), then the popover closes with
+ * reason `'escape'` so the table can take focus back for its arrow keys. Radix's own Escape handling runs before the
+ * editor sees the key, so it only acts when focus is outside the editor.
+ */
+export function CellEditorPopover({ anchor, overlay, width, children, onOutside }: { anchor: DOMRect; overlay: boolean; width?: number; children: ReactNode; onOutside: (why: 'escape' | 'outside') => void }) {
   const ref = useMemo(() => ({ current: { getBoundingClientRect: () => anchor } }), [anchor]);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const mounted = useRef(true);
+  const escaped = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   return (
-    <RP.Root open onOpenChange={(o) => !o && onOutside()}>
+    <RP.Root open onOpenChange={(o) => !o && onOutside(escaped.current ? 'escape' : 'outside')}>
       <RP.Anchor virtualRef={ref as never} />
       <RP.Portal>
         <RP.Content
@@ -67,6 +81,16 @@ export function CellEditorPopover({ anchor, overlay, width, children, onOutside 
           style={{ minWidth: overlay ? Math.max(anchor.width, width ?? 0) : undefined, width: overlay ? undefined : width, zIndex: 70 }}
           onOpenAutoFocus={(e) => e.preventDefault()}
           onCloseAutoFocus={(e) => e.preventDefault()}
+          ref={contentRef}
+          onEscapeKeyDown={(e) => {
+            if (e.target instanceof Node && contentRef.current?.contains(e.target)) e.preventDefault();
+            else escaped.current = true;
+          }}
+          onKeyDownCapture={(e) => {
+            if (e.key !== 'Escape') return;
+            // An editor that doesn't close itself on Escape is closed here once its own handlers have run.
+            setTimeout(() => mounted.current && onOutside('escape'), 0);
+          }}
         >
           {children}
         </RP.Content>
@@ -432,7 +456,7 @@ export function DateEditor({ prop, cell, onCommit, onClose }: CellEditorProps) {
               else onClose('enter');
             } else if (e.key === 'Escape') onClose('escape');
           }}
-          placeholder={start ? (val?.time ? dfmt(start, 'MMM d, yyyy h:mm a') : dfmt(start, 'MMM d, yyyy')) + (end ? ' → ' + dfmt(end, val?.time ? 'MMM d h:mm a' : 'MMM d, yyyy') : '') : 'Type a date, such as “next fri” or “dec 3”'}
+          placeholder={val && start ? formatDateCell(val, prop) : 'Type a date, such as “next fri” or “dec 3”'}
           aria-label="Date"
         />
       </div>
@@ -723,7 +747,17 @@ function SecretEditor({ prop, row, cell, onCommit, onClose }: CellEditorProps) {
     }
   };
   return (
-    <div className="edb-pop-body" style={{ width: 300 }} onKeyDown={(e) => e.stopPropagation()}>
+    <div
+      className="edb-pop-body"
+      style={{ width: 300 }}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          onClose('escape');
+        }
+      }}
+    >
       <div className="flex items-center gap-2 text-body-sm">
         <Lock size={14} className="text-tertiary" aria-hidden />
         <span className="flex-1 font-mono slashed">{revealed ?? masked ?? 'Nothing stored'}</span>
@@ -758,7 +792,7 @@ function SecretEditor({ prop, row, cell, onCommit, onClose }: CellEditorProps) {
           onClose('enter');
         }}
       >
-        <input type="password" className="edb-input flex-1" value={value} onChange={(e) => setValue(e.target.value)} placeholder={masked ? 'Replace value' : 'Enter a value'} autoComplete="off" spellCheck={false} data-1p-ignore aria-label="Secret value" />
+        <input type="password" className="edb-input flex-1" autoFocus={!needAuth} value={value} onChange={(e) => setValue(e.target.value)} placeholder={masked ? 'Replace value' : 'Enter a value'} autoComplete="off" spellCheck={false} data-1p-ignore aria-label="Secret value" />
         <Button size="sm" type="submit" variant="primary" disabled={!value}>Save</Button>
       </form>
       <div className="edb-hint">{encrypted ? 'Stored encrypted. ' : ''}Kept out of search, exports and previews.</div>

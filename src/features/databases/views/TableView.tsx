@@ -117,6 +117,7 @@ function HeaderCell({ col, sticky, onOpen, onResize, onResizeEnd, onDragStart, d
     <div
       ref={ref}
       role="columnheader"
+      data-prop-id={col.prop.id}
       className={cn('edb-th', sticky && 'is-sticky', dragging && 'is-dragging', isRightAligned(col.prop) && 'is-num')}
       style={{ width: col.width, ...(sticky ? { left: GUTTER } : null) }}
       onPointerDown={(e) => {
@@ -785,7 +786,13 @@ export function TableView() {
         </div>
       ) : null}
       {editing && editingRow && editingProp ? (
-        <CellEditorPopover anchor={editing.rect} overlay={editorKind(editingProp) === 'overlay'} width={editingProp.type === 'title' || editingProp.type === 'text' ? Math.max(editing.rect.width, 260) : undefined} onOutside={() => setEditing(null)}>
+        <CellEditorPopover anchor={editing.rect} overlay={editorKind(editingProp) === 'overlay'} width={editingProp.type === 'title' || editingProp.type === 'text' ? Math.max(editing.rect.width, 260) : undefined}
+          onOutside={(why) => {
+            setEditing(null);
+            // Escape keeps the keyboard in the table (arrows, Enter, Space); a click elsewhere keeps its own focus.
+            if (why === 'escape') setTimeout(() => gridRef.current?.focus({ preventScroll: true }), 0);
+          }}
+        >
           <CellEditor
             databaseId={schema.database.id}
             prop={editingProp}
@@ -806,7 +813,23 @@ export function TableView() {
         </CellEditorPopover>
       ) : null}
       {menu ? <PropertyMenu schema={schema} view={view} prop={menu.prop} anchor={menu.el} open onOpenChange={(o) => !o && setMenu(null)} patchView={patchView} openFilter={ctx.openFilter} readOnly={readOnly} /> : null}
-      {adding ? <AddPropertyMenu schema={schema} view={view} patchView={patchView} anchor={adding} open onOpenChange={(o) => !o && setAdding(null)} /> : null}
+      {adding ? (
+        <AddPropertyMenu
+          schema={schema}
+          view={view}
+          patchView={patchView}
+          anchor={adding}
+          open
+          onOpenChange={(o) => !o && setAdding(null)}
+          // A new column opens its menu with the name selected, so it gets a real name rather than "Text" (DB-29).
+          onCreated={(p) =>
+            setTimeout(() => {
+              const el = gridRef.current?.querySelector<HTMLElement>(`[role=columnheader][data-prop-id="${p.id}"]`);
+              if (el) setMenu({ prop: p, el });
+            }, 120)
+          }
+        />
+      ) : null}
       <AnimatePresence>
         {selected.size ? (
           <m.div className="edb-bulk" initial={{ opacity: 0, y: 12, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1, transition: spring.ui }} exit={{ opacity: 0, y: 8, transition: transitions.menuOut }} role="toolbar" aria-label="Selected rows">

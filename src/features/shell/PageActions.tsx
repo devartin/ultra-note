@@ -165,7 +165,7 @@ export function ExportMenu({ meta }: { meta: PageMeta }) {
                 void exportWith(
                   meta,
                   "xlsx",
-                  { name: "Excel workbook", extensions: ["xlsx"] },
+                  { name: "Excel spreadsheet", extensions: ["xlsx"] },
                   (grantId) => api.db.export({ databaseId: meta.id, format: "xlsx", grantId }),
                   (r) => `${(r as { rows?: number }).rows ?? 0} rows`,
                 )
@@ -180,7 +180,7 @@ export function ExportMenu({ meta }: { meta: PageMeta }) {
             <MenuItem
               icon={FileSpreadsheet}
               onSelect={() =>
-                void exportWith(meta, "xlsx", { name: "Excel workbook", extensions: ["xlsx"] }, (grantId) => api.sheet.export({ workbookId: meta.id, format: "xlsx", grantId }), () => "Workbook")
+                void exportWith(meta, "xlsx", { name: "Excel spreadsheet", extensions: ["xlsx"] }, (grantId) => api.sheet.export({ workbookId: meta.id, format: "xlsx", grantId }), () => "Workbook")
               }
             >
               XLSX

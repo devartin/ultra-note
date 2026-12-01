@@ -4,7 +4,9 @@
  * "for 45m", plus tokens `#tag` and `!high|!med|!low`. 1.0 (EE-23): "every monday" also gives the first date;
  * day/month order follows the region (`dayFirst`: "1/12" is 1 December); dotted dates ("25.12.", "25.12.2026");
  * parts of the day ("tonight" 20:00, "tomorrow morning" 9:00); a bare "at 5" means 5 pm; and a bare length
- * ("30 min", "1h", "2 hours") is a duration.
+ * ("30 min", "1h", "2 hours") is a duration. Ordinary words stay words: a one-letter unit counts only written onto
+ * its number ("45m", not "3 m cable"), a dotted number after "section", "page", "step"… is not a date ("section
+ * 3.2."), and an impossible date ("31.02.") stays in the title.
  */
 import * as chrono from "chrono-node";
 import { endOfMonth } from "date-fns";
@@ -61,6 +63,8 @@ const PART_OF_DAY: [RegExp, number][] = [
   [/\b(?:morning)\b/i, 9],
 ];
 
+const BARE_UNIT = /^\d+(?:\.\d+)?\s*(?:s|secs?|m|mins?|h|hrs?|d|w|mo|y|yrs?)$/i;
+
 export function parseNatural(input: string, ref: Date = new Date(), opts: NlpOptions = {}): NlpResult {
   const spans: NlpSpan[] = [];
   const tags: string[] = [];
@@ -71,16 +75,17 @@ export function parseNatural(input: string, ref: Date = new Date(), opts: NlpOpt
   let end: Date | undefined;
   let hasTime = false;
 
-  const take = (re: RegExp, kind: NlpSpan["kind"], fn: (m: RegExpExecArray) => void) => {
+  /** Consumes each match of `re` as a `kind` span, unless `fn` returns false (the text then stays in the title). */
+  const take = (re: RegExp, kind: NlpSpan["kind"], fn: (m: RegExpExecArray) => boolean | void) => {
     re.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = re.exec(input))) {
+      if (fn(m) === false) continue;
       spans.push({ index: m.index, length: m[0].length, kind });
-      fn(m);
     }
   };
 
-  take(/(^|\s)#([\p{L}\p{N}_-]+)/gu, "tag", (m) => tags.push(m[2]));
+  take(/(^|\s)#([\p{L}\p{N}_-]+)/gu, "tag", (m) => void tags.push(m[2]));
   take(/(^|\s)!(high|med|medium|low)\b/gi, "priority", (m) => {
     const p = m[2].toLowerCase();
     priority = p === "medium" ? "med" : (p as Priority);
@@ -89,12 +94,14 @@ export function parseNatural(input: string, ref: Date = new Date(), opts: NlpOpt
     const n = parseFloat(m[1]);
     durationMinutes = Math.round(m[2].toLowerCase().startsWith("h") ? n * 60 : n);
   });
-  // A bare length ("30 min", "1h", "2 hours"), but not "in 30 min" (a time) or "every 2 hours".
+  // A bare length ("30 min", "1h", "2 hours"), but not "in 30 min" (a time) or "every 2 hours". A one-letter unit
+  // counts only written onto the number ("45m"): "3 m cable" is three metres of cable, not a 3-minute task.
   if (durationMinutes === undefined) {
-    take(/(?<!\b(?:in|every|for)\s+)(?<![\d.:])\b(\d+(?:\.\d+)?)\s*(m|min|mins|minutes|h|hr|hrs|hours)\b/gi, "duration", (m) => {
-      if (durationMinutes !== undefined) return;
+    take(/(?<!\b(?:in|every|for)\s+)(?<![\d.:])\b(\d+(?:\.\d+)?)(?:\s*(min|mins|minutes|hr|hrs|hours?)|(m|h))\b/gi, "duration", (m) => {
+      if (durationMinutes !== undefined) return false;
       const n = parseFloat(m[1]);
-      durationMinutes = Math.round(m[2].toLowerCase().startsWith("h") ? n * 60 : n);
+      const unit = (m[2] ?? m[3]).toLowerCase();
+      durationMinutes = Math.round(unit.startsWith("h") ? n * 60 : n);
     });
   }
   take(/\bevery\s+(?:(\d+)\s+)?(day|days|week|weeks|month|months|year|years|weekday|weekdays|mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b/gi, "recurrence", (m) => {
@@ -110,15 +117,16 @@ export function parseNatural(input: string, ref: Date = new Date(), opts: NlpOpt
   take(/\beom\b/gi, "date", () => {
     start = endOfMonth(ref);
   });
-  // Dotted day.month dates ("25.12.", "25.12.2026"): day first everywhere they are written.
+  // Dotted day.month dates ("25.12.", "25.12.2026"): day first everywhere they are written. Not a numbered part
+  // ("section 3.2.", "page 4.1.") and not an impossible date ("31.02."): those stay in the title.
   if (!start) {
-    take(/(?<![\d.])(\d{1,2})\.(\d{1,2})\.(?:(\d{4}|\d{2})\b)?(?![\d])/g, "date", (m) => {
-      if (start) return;
+    take(/(?<!\b(?:sections?|chapters?|ch|steps?|pages?|pp?|parts?|items?|versions?|ver|v|no|nr|numbers?|figures?|fig|tables?|clauses?|rules?|points?|paragraphs?|para|art|sec)\.?\s*)(?<![\d.§])(\d{1,2})\.(\d{1,2})\.(?:(\d{4}|\d{2})\b)?(?![\d])/gi, "date", (m) => {
+      if (start) return false;
       const day = Number(m[1]);
       const month = Number(m[2]) - 1;
       let year = m[3] ? Number(m[3].length === 2 ? `20${m[3]}` : m[3]) : ref.getFullYear();
       let d = new Date(year, month, day, 12);
-      if (d.getMonth() !== month || d.getDate() !== day) return;
+      if (d.getMonth() !== month || d.getDate() !== day) return false;
       if (!m[3] && d < new Date(ref.getFullYear(), ref.getMonth(), ref.getDate())) {
         year += 1;
         d = new Date(year, month, day, 12);
@@ -131,7 +139,8 @@ export function parseNatural(input: string, ref: Date = new Date(), opts: NlpOpt
     // Mask already-consumed spans so chrono doesn't re-read them.
     const masked = maskSpans(input, spans);
     const parser = opts.dayFirst ? chrono.en.GB : chrono;
-    const results = parser.parse(masked, ref, { forwardDate: true });
+    // A bare number with a unit letter ("3 m cable", "2 h") is not "3 minutes from now": only "in 3 m" is.
+    const results = parser.parse(masked, ref, { forwardDate: true }).filter((x) => !BARE_UNIT.test(x.text.trim()));
     const r = results[0];
     if (r) {
       start = r.start.date();

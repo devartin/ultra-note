@@ -493,8 +493,8 @@ export default function CalendarPage() {
   // Range for the current view
   const { from, to, days } = useMemo(() => {
     if (view === "month") {
-      const g = monthGrid(cursor, ws0);
-      return { from: g[0], to: g[41], days: g };
+      const g = monthWeeks(monthGrid(cursor, ws0), cursor.getMonth());
+      return { from: g[0], to: g[g.length - 1], days: g };
     }
     if (view === "week") {
       const start = addDays(cursor, -((cursor.getDay() - ws0 + 7) % 7));
@@ -510,7 +510,8 @@ export default function CalendarPage() {
   const byDay = useMemo(() => {
     const map = new Map<string, CalendarEvent[]>();
     for (const e of visible) for (const d of daysOf(e)) map.set(d, [...(map.get(d) ?? []), e]);
-    for (const list of map.values()) list.sort((a, b) => Number(b.allDay) - Number(a.allDay) || a.start.localeCompare(b.start));
+    // All-day first (longer spans on top, so their bars line up), then timed ones by time.
+    for (const list of map.values()) list.sort((a, b) => Number(b.allDay) - Number(a.allDay) || a.start.localeCompare(b.start) || b.end.localeCompare(a.end) || a.id.localeCompare(b.id));
     return map;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [events, prefs.hidden]);
@@ -837,6 +838,8 @@ export default function CalendarPage() {
       if (open?.e.calendarId === c.id) setOpen(null);
       loadLocals();
       void reload();
+      // Reminders on its events went with it.
+      remindersChanged();
       notify.info(`Removed “${c.name}”`, { description: "Its events are no longer on your calendar." });
     } catch (e) {
       notify.fromError(e, "Couldn’t remove the calendar");
@@ -1049,15 +1052,16 @@ export function shortTime(iso: string, clock: 12 | 24): string {
   return `${hh}${mm ? `:${String(mm).padStart(2, "0")}` : ""}${h < 12 ? "a" : "p"}`;
 }
 
-function Chip({ e, onOpen, continued, day, mode = "month" }: { e: CalendarEvent; onOpen: (e: CalendarEvent, el: HTMLElement) => void; continued?: boolean; day: string; mode?: "month" | "week" }) {
+function Chip({ e, onOpen, continued, bar, day, mode = "month" }: { e: CalendarEvent; onOpen: (e: CalendarEvent, el: HTMLElement) => void; continued?: boolean; bar?: boolean; day: string; mode?: "month" | "week" }) {
   const drag = useDrag();
   const clock = useSettings((st) => st.vault?.clock ?? 12);
   const key = `${e.id}@${day}`;
   const can = !!drag?.canDrag(e) && !continued;
+  const time = e.allDay ? "" : shortTime(e.start, clock);
   return (
     <button
       type="button"
-      className={cn("cal-chip", e.allDay ? "is-allday" : "is-timed", continued && "is-cont")}
+      className={cn("cal-chip", e.allDay ? "is-allday" : "is-timed", continued && "is-cont", bar && "is-bar")}
       style={chipStyle(e.color)}
       data-event-id={e.id}
       data-draggable={can ? "" : undefined}
@@ -1069,35 +1073,78 @@ function Chip({ e, onOpen, continued, day, mode = "month" }: { e: CalendarEvent;
         if (drag?.consumeClick()) return;
         onOpen(e, ev.currentTarget);
       }}
-      title={e.title}
+      title={time ? `${time} ${e.title}` : e.title}
+      aria-label={bar ? `${e.title}, continued` : undefined}
     >
-      {!e.allDay ? <span className="cal-chip-dot" /> : null}
-      {!e.allDay ? <span className="cal-chip-time tabular">{shortTime(e.start, clock)}</span> : null}
-      <span className="truncate">{e.title}</span>
+      {bar ? null : e.allDay ? (
+        <span className="truncate">{e.title}</span>
+      ) : (
+        <>
+          {/* Title first; the time sits at the right and steps aside (wraps out of sight) when the title needs the room.
+              Both stay in the tooltip. */}
+          <span className="cal-chip-main">
+            <span className="cal-chip-dot" />
+            <span className="truncate">{e.title}</span>
+          </span>
+          <span className="cal-chip-time tabular">{time}</span>
+        </>
+      )}
     </button>
   );
+}
+
+/** The weeks of a month grid that hold a day of the month (4–6), so the rows are as tall as they can be. */
+function monthWeeks(grid: Date[], month: number): Date[] {
+  const out: Date[] = [];
+  for (let w = 0; w * 7 < grid.length; w++) {
+    const week = grid.slice(w * 7, w * 7 + 7);
+    if (week.some((d) => d.getMonth() === month)) out.push(...week);
+  }
+  return out.length ? out : grid;
+}
+
+// Month cell budget (px): padding 6 + 8, head 24 and its 2px gap; a chip is 20 + 2, a continued span's bar 4 + 2, and
+// the "+N more" line 18 + 2. Cells are at least 112px tall (SPEC §5).
+const CELL_CHROME = 40;
+const CHIP_H = 22;
+const BAR_H = 6;
+const MORE_H = 20;
+
+/** How many of a cell's items fit, given which ones draw as bars. */
+function fitCount(bars: boolean[], budget: number): number {
+  const cost = (b: boolean) => (b ? BAR_H : CHIP_H);
+  if (bars.reduce((n, b) => n + cost(b), 0) <= budget) return bars.length;
+  let used = MORE_H;
+  let n = 0;
+  for (const b of bars) {
+    if (used + cost(b) > budget) break;
+    used += cost(b);
+    n++;
+  }
+  return n;
 }
 
 function MonthView({ days, cursor, today, byDay, loading, onDay, onOpen, onMore }: { days: Date[]; cursor: Date; today: string; byDay: Map<string, CalendarEvent[]>; loading: boolean; onDay: (d: string) => void; onOpen: (e: CalendarEvent, el: HTMLElement) => void; onMore: (d: string) => void }) {
   const month = cursor.getMonth();
   const drag = useDrag();
-  // As many chips as a cell fits (rows share the height): the "+N more" line always shows whole.
+  // As many chips as a cell fits (rows share the height, at least 112px): the "+N more" line always shows whole. A span
+  // that continues from an earlier day draws as a thin bar (its title shows on its first day and at each week's start),
+  // so long spans don't push the day's own events out of sight.
   const cellsRef = useRef<HTMLDivElement>(null);
-  const [max, setMax] = useState(3);
+  const [cellH, setCellH] = useState(112);
+  const rows = Math.max(1, Math.ceil(days.length / 7));
   useLayoutEffect(() => {
     const el = cellsRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const fit = () => {
-      const rowH = el.clientHeight / 6;
-      // cell padding 14 + head 24 + "+N more" 20; a chip is 20px plus a 2px gap
-      setMax(Math.max(1, Math.min(4, Math.floor((rowH - 14 - 24 - 20) / 22))));
+      setCellH(Math.max(112, Math.floor(el.clientHeight / rows)));
     };
     fit();
     const ro = new ResizeObserver(fit);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
-  const MAX = max;
+  }, [rows]);
+  const budget = cellH - CELL_CHROME;
   return (
     <div className="cal-month" role="grid" aria-label="Month">
       <div className="cal-dow" role="row">
@@ -1106,9 +1153,12 @@ function MonthView({ days, cursor, today, byDay, loading, onDay, onOpen, onMore 
         ))}
       </div>
       <div className="cal-cells" ref={cellsRef}>
-        {days.map((d) => {
+        {days.map((d, i) => {
           const key = dayOf(d);
           const list = byDay.get(key) ?? [];
+          const cont = list.map((e) => e.allDay && e.start.slice(0, 10) < key);
+          const bars = cont.map((c) => c && i % 7 !== 0);
+          const shown = fitCount(bars, budget);
           const out = d.getMonth() !== month;
           const isToday = key === today;
           return (
@@ -1118,10 +1168,10 @@ function MonthView({ days, cursor, today, byDay, loading, onDay, onOpen, onMore 
                 <button type="button" className="cal-add" aria-label={`New event on ${d.toDateString()}`} onClick={() => onDay(key)}>+</button>
               </div>
               <div className="cal-cell-list">
-                {loading ? null : list.slice(0, MAX).map((e) => <Chip key={`${e.id}-${key}`} e={e} day={key} onOpen={onOpen} continued={e.allDay && e.start.slice(0, 10) < key} />)}
-                {list.length > MAX ? (
+                {loading ? null : list.slice(0, shown).map((e, j) => <Chip key={`${e.id}-${key}`} e={e} day={key} onOpen={onOpen} continued={cont[j]} bar={bars[j]} />)}
+                {!loading && list.length > shown ? (
                   <button type="button" className="cal-more" onClick={() => onMore(key)}>
-                    +{list.length - MAX} more
+                    +{list.length - shown} more
                   </button>
                 ) : null}
               </div>

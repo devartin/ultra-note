@@ -17,7 +17,7 @@ export default function SheetEmbedView({ node, updateAttributes, editor }: NodeV
       <div className="emp-embed-empty">
         <Sheet size={18} className="text-tertiary" />
         <span className="emp-embed-empty-title">Embed a spreadsheet</span>
-        <span className="emp-embed-empty-sub">Show a live range from a workbook.</span>
+        <span className="emp-embed-empty-sub">Show a live range from a spreadsheet.</span>
         <span className="flex-1" />
         {editor.isEditable ? (
           <Button size="sm" variant="secondary" onClick={(e) => { setAnchor((e.currentTarget as HTMLElement).getBoundingClientRect()); setPicking(true); }}>

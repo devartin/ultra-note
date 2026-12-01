@@ -41,7 +41,8 @@ export interface Commands {
   app_install_update: J<Empty, void>;
   open_external: C<{ url: string }, void>;
   open_external_confirm: C<{ requestId: Id; allow: boolean; rememberHost: boolean }, void>;
-  file_pick: C<{ purpose: T.FilePickPurpose; filters: T.FileFilter[]; multiple: boolean }, T.FileGrant[]>;
+  // `folder` (1.0, imports only): the native folder dialog; the grant is for that folder (Markdown / Obsidian vault).
+  file_pick: C<{ purpose: T.FilePickPurpose; filters: T.FileFilter[]; multiple: boolean; folder?: boolean }, T.FileGrant[]>;
   file_save_grant: C<{ purpose: T.FileSavePurpose; suggestedName: string; filters: T.FileFilter[] }, T.FileGrant | null>;
   network_activity: C<{ limit: number }, T.NetworkLogEntry[]>;
   network_set_offline: C<{ offline: boolean }, { offline: boolean }>;

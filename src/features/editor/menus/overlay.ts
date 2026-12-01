@@ -10,6 +10,7 @@ export type OverlayKind =
   | 'mathInline'
   | 'date'
   | 'link'
+  | 'linkCard'
   | 'blockMenu'
   | 'tableMenu'
   | 'pastePrompt';

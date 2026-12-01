@@ -40,7 +40,7 @@ export const TYPE_META: Record<PropType, TypeMeta> = {
   ticker: { type: 'ticker', label: 'Ticker', family: 'text', description: 'A stock, fund or crypto symbol', creatable: true },
   recurrence: { type: 'recurrence', label: 'Repeat', family: 'other', description: 'Repeats on a schedule', creatable: true },
   secret: { type: 'secret', label: 'Secret', family: 'other', description: 'Encrypted, masked, re-auth to reveal', creatable: true },
-  computed: { type: 'computed', label: 'Computed', family: 'other', description: 'Maintained by a life app', creatable: false },
+  computed: { type: 'computed', label: 'Computed', family: 'other', description: 'Maintained by an app', creatable: false },
 };
 
 export const CREATE_ORDER: PropType[] = [
@@ -226,11 +226,11 @@ export function defaultConfig(type: PropType): Record<string, unknown> {
       return { options: [], sort: 'manual' };
     case 'status':
       return { options: DEFAULT_STATUS_OPTIONS.map((o) => ({ ...o })), sort: 'manual' };
+    // No format of their own: dates follow Settings (Region, Date format, Clock) until one is picked here.
     case 'date':
-      return { format: 'full', clock: 12 };
     case 'created_time':
     case 'updated_time':
-      return { format: 'full', clock: 12 };
+      return {};
     case 'unique_id':
       return { prefix: '' };
     case 'rating':

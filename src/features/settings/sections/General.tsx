@@ -161,7 +161,7 @@ export function GeneralSection() {
       <SectionHeader title="General" description="How Ultranote greets you, formats things and where it opens." />
 
       <Group>
-        <Row id="profile-name" label="Your name" description="Filled in where a template asks for your name (@name)." htmlFor="st-name">
+        <Row id="profile-name" label="Your name" description="Filled in wherever a template asks for your name." htmlFor="st-name">
           <Input id="st-name" size="sm" value={name} onChange={(e) => setName(e.currentTarget.value)} onBlur={() => commitName()} onKeyDown={(e) => e.key === "Enter" && (e.currentTarget as HTMLInputElement).blur()} placeholder="Your name" maxLength={80} wrapperClassName="w-[240px]" />
         </Row>
         <Row id="locale" label="Region" description={`${fixMinus(numberFormat({}, vault.locale).format(1234567.89))} · dates and times as people write them there.`}>

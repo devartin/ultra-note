@@ -654,3 +654,31 @@ fn markdown_export_writes_databases_as_csv_and_row_files() {
     assert!(first.contains("Spice must flow"));
     assert!(out.path().join("Reading list").join("Dune (2).md").exists());
 }
+
+#[test]
+fn daily_notes_do_not_tick_create_page() {
+    // Opening today's note (Home, Ctrl+Alt+D) makes the Journal and the note for the user; only a page they create
+    // ticks Getting Started's "Write a document".
+    let e = env_with(false, true);
+    let w = ws(&e);
+    e.store.daily_note_open("2026-11-26").unwrap();
+    e.store.daily_note_open("2026-11-27").unwrap();
+    let st = e.store.getting_started_state().unwrap().unwrap();
+    assert!(!st.done.iter().any(|d| d == "create_page"), "{:?}", st.done);
+    assert!(
+        e.store
+            .kv_get("ui.gettingStarted", "create_page")
+            .unwrap()
+            .is_none()
+    );
+    e.store
+        .page_create(emp_store::model::PageCreate::new(
+            &w,
+            None,
+            emp_store::model::PageKind::Doc,
+            "Mine",
+        ))
+        .unwrap();
+    let st = e.store.getting_started_state().unwrap().unwrap();
+    assert!(st.done.iter().any(|d| d == "create_page"));
+}

@@ -308,7 +308,7 @@ export function SourceSetup({ mode, initial, onDone, onCancel }: { mode: 'chart'
         <div className="emp-source-body">
           <button type="button" className={cn('emp-source-pick', sheetId && 'is-set')} onClick={(e) => setPicker({ kinds: ['sheet'], anchor: e.currentTarget.getBoundingClientRect() })}>
             <Sheet size={15} />
-            <span>{sheetId ? 'Workbook selected' : 'Choose a spreadsheet…'}</span>
+            <span>{sheetId ? 'Spreadsheet selected' : 'Choose a spreadsheet…'}</span>
           </button>
           <label className="emp-source-row">
             <span>Range</span>

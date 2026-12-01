@@ -1,14 +1,17 @@
 /**
  * ICS (§17.3): `ics_export` (database rows with a date, or pages; Location / Notes become LOCATION / DESCRIPTION) and
- * `import_ics` (VEVENT → an imported calendar or rows of a database, VTODO → Tasks when installed). Limits follow
- * §9.16 (5,000 events, 5 MiB). Imported calendars (1.0): `ics_calendar_list` / `_rename` / `_remove`, like Rust's
- * `cal.ics` index (named by X-WR-CALNAME, else the file name).
+ * `import_ics` (VEVENT → an imported calendar or rows of a database). Limits follow §9.16 (5,000 events, 5 MiB).
+ * Imported calendars (1.0): `ics_calendar_list` / `_rename` / `_remove`, like Rust's `cal.ics` index (named by
+ * X-WR-CALNAME, else the file name). As in Rust, `events` counts the file's events (a repeating series is one event,
+ * however many times it occurs), a database gets one row per event (a series at its first date), and VTODOs are not
+ * imported.
  */
 import { BackendError } from '../../errors';
-import type { Id, Property } from '../../types';
+import type { CellValue, Id, Property } from '../../types';
 import type { MockHandlers } from '../ctx';
 import type { DbApi } from './db';
 import { eventProps, ICS_COLORS, icsCalendars, icsEvents } from './calendar';
+import { reminders } from './reminder';
 import { expand, parseIcs, writeIcs, type IcsEvent } from '@/features/calendar/engine/ics';
 
 const MAX_BYTES = 5 * 1024 * 1024;
@@ -30,7 +33,13 @@ export const handlers: MockHandlers = {
   },
   ics_calendar_remove: (req, ctx) => {
     if (!icsCalendars(ctx).delete(req.id)) throw new BackendError('NOT_FOUND', 'calendar not found');
-    for (const e of icsEvents(ctx).filter((x) => x.calendarId === req.id)) icsEvents(ctx).delete(e.id);
+    const gone = new Set<string>();
+    for (const e of icsEvents(ctx).filter((x) => x.calendarId === req.id)) {
+      icsEvents(ctx).delete(e.id);
+      gone.add(e.id);
+    }
+    // Reminders on its events go with it (as in Rust).
+    for (const r of reminders(ctx).filter((x) => x.targetKind === 'event' && gone.has(x.targetId))) reminders(ctx).delete(r.id);
   },
 
   ics_export: (req, ctx) => {
@@ -97,8 +106,8 @@ export const handlers: MockHandlers = {
       for (const ev of parsed.events.filter((e) => e.kind === 'event')) {
         for (const occ of expand(ev, from, to)) {
           icsEvents(ctx).insert({ id: ctx.id(), uid: ev.uid, calendarId: calId, title: occ.title, start: occ.start, end: occ.end, allDay: occ.allDay, location: occ.location, description: occ.description, recurring: !!ev.rrule, importId });
-          n += 1;
         }
+        n += 1;
       }
     } else {
       if (!db) throw new BackendError('INTERNAL', 'Databases are not available');
@@ -106,33 +115,18 @@ export const handlers: MockHandlers = {
       const schema = db.schema(ctx, target);
       const date = schema.properties.find((p) => p.type === 'date');
       if (!date) throw new BackendError('INVALID', 'That database has no date property');
+      const props = eventProps(schema.properties);
       for (const ev of parsed.events.filter((e) => e.kind === 'event')) {
-        for (const occ of expand(ev, from, to)) {
-          db.createRow(ctx, target, { values: { [schema.database.primaryPropId]: { t: 'text', v: [{ text: occ.title }] }, [date.id]: { t: 'date', v: { start: occ.start, end: occ.end !== occ.start ? occ.end : undefined, time: !occ.allDay } } }, silent: true });
-          n += 1;
-        }
+        const values: Record<Id, CellValue> = {
+          [schema.database.primaryPropId]: { t: 'text', v: [{ text: ev.title }] },
+          [date.id]: { t: 'date', v: { start: ev.start, end: ev.end !== ev.start ? ev.end : undefined, time: !ev.allDay } },
+        };
+        if (props.location && ev.location) values[props.location.id] = { t: 'text', v: [{ text: ev.location }] };
+        if (props.notes && ev.description) values[props.notes.id] = { t: 'text', v: [{ text: ev.description }] };
+        db.createRow(ctx, target, { values, silent: true });
+        n += 1;
       }
       db.emitChanged(ctx, target);
-    }
-    // VTODO → Life OS tasks (when installed)
-    const todos = parsed.events.filter((e) => e.kind === 'todo');
-    if (todos.length && db) {
-      const api = ctx.services.get<{ byApp(appId: string): { keyMap: Record<string, Id> } | undefined }>('lifeapp.api');
-      const tasksId = api?.byApp('life-os')?.keyMap.tasks;
-      if (tasksId) {
-        const s = db.schema(ctx, tasksId);
-        const due = s.properties.find((p) => p.role === 'task.due');
-        const status = s.properties.find((p) => p.role === 'task.status');
-        const inbox = ((status?.config.options as { id: Id; name: string }[]) ?? []).find((o) => o.name === 'Inbox')?.id;
-        for (const t of todos) {
-          const values: Record<Id, import('../../types').CellValue> = { [s.database.primaryPropId]: { t: 'text', v: [{ text: t.title }] } };
-          if (due && t.start) values[due.id] = { t: 'date', v: { start: t.start.slice(0, 10), time: false } };
-          if (status && inbox) values[status.id] = { t: 'status', v: inbox };
-          db.createRow(ctx, tasksId, { values, silent: true });
-          n += 1;
-        }
-        db.emitChanged(ctx, tasksId);
-      }
     }
     ctx.progress(3, 3, 'Done');
     return { events: n };

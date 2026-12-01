@@ -424,6 +424,10 @@ pub struct FilePickReq {
     purpose: PickPurpose,
     filters: Vec<DialogFilter>,
     multiple: bool,
+    /// 1.0: choose a folder instead of files (imports only: a Markdown or Obsidian folder). `filters` and `multiple`
+    /// are ignored.
+    #[serde(default)]
+    folder: bool,
 }
 
 /// `file_pick` purposes.
@@ -451,22 +455,41 @@ impl From<PickPurpose> for GrantPurpose {
     }
 }
 
-/// `file_pick({ purpose, filters, multiple }) → FileGrant[]`: the native open dialog, run from Rust (§9.14).
+/// `file_pick({ purpose, filters, multiple, folder? }) → FileGrant[]`: the native open dialog, run from Rust (§9.14).
+/// With `folder` (imports only) it is the native folder dialog and the grant is for that folder (a Markdown or
+/// Obsidian vault: `import_detect` reports `markdown_folder`).
 #[tauri::command]
 pub async fn file_pick(app: AppHandle, req: FilePickReq) -> ApiResult<Vec<FileGrant>> {
     check_filters(&req.filters)?;
     let purpose = GrantPurpose::from(req.purpose);
+    if req.folder && !matches!(req.purpose, PickPurpose::Import) {
+        return Err(ApiError::invalid("folder", "only imports can use a folder"));
+    }
     // Restoring a backup is possible while locked (it opens a new vault); everything else needs a session.
     if !matches!(purpose, GrantPurpose::Restore) {
         app.state::<AppState>().session()?;
     }
     let handle = app.clone();
     blocking(move || {
-        let mut b = with_filters(handle.dialog().file(), &req.filters);
+        let mut b = if req.folder {
+            let b = handle
+                .dialog()
+                .file()
+                .set_title("Choose a folder to import");
+            // Start in the home folder: GTK would otherwise open "Recent", where a folder can't be picked.
+            match handle.path().home_dir() {
+                Ok(home) => b.set_directory(home),
+                Err(_) => b,
+            }
+        } else {
+            with_filters(handle.dialog().file(), &req.filters)
+        };
         if let Some(w) = handle.get_webview_window(MAIN_WINDOW) {
             b = b.set_parent(&w);
         }
-        let picked = if req.multiple {
+        let picked = if req.folder {
+            b.blocking_pick_folder().into_iter().collect()
+        } else if req.multiple {
             b.blocking_pick_files().unwrap_or_default()
         } else {
             b.blocking_pick_file().into_iter().collect()
@@ -476,7 +499,7 @@ pub async fn file_pick(app: AppHandle, req: FilePickReq) -> ApiResult<Vec<FileGr
         for fp in picked.into_iter().take(validate::MAX_LIST) {
             let Ok(path) = fp.into_path() else { continue };
             let path = grants::canonicalize_for(&path, GrantMode::Read)?;
-            if !path.is_file() {
+            if !picked_kind_ok(&path, req.folder) {
                 continue;
             }
             out.push(state.grants.issue(path, purpose, GrantMode::Read)?);
@@ -484,6 +507,15 @@ pub async fn file_pick(app: AppHandle, req: FilePickReq) -> ApiResult<Vec<FileGr
         Ok(out)
     })
     .await
+}
+
+/// A picked path is used only when it is what was asked for: a regular file, or a folder for a folder pick.
+fn picked_kind_ok(path: &std::path::Path, folder: bool) -> bool {
+    if folder {
+        path.is_dir()
+    } else {
+        path.is_file()
+    }
 }
 
 /// `file_save_grant` request.
@@ -723,5 +755,23 @@ mod tests {
             }))
             .is_err()
         );
+        assert!(!r.folder);
+        let f: FilePickReq = serde_json::from_value(serde_json::json!({
+            "purpose": "import", "filters": [], "multiple": false, "folder": true
+        }))
+        .unwrap();
+        assert!(f.folder && matches!(f.purpose, PickPurpose::Import));
+    }
+
+    #[test]
+    fn folder_picks_take_folders_and_file_picks_take_files() {
+        let dir = std::env::temp_dir();
+        let file = dir.join(format!("emp-pick-{}.md", std::process::id()));
+        std::fs::write(&file, "# x").unwrap();
+        assert!(picked_kind_ok(&dir, true));
+        assert!(!picked_kind_ok(&dir, false));
+        assert!(picked_kind_ok(&file, false));
+        assert!(!picked_kind_ok(&file, true));
+        std::fs::remove_file(&file).unwrap();
     }
 }

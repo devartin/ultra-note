@@ -140,7 +140,12 @@ export const handlers: MockHandlers = {
     }
     if (doc) doc = regenerateIds(doc, () => ctx.blockId());
     const ws = ctx.db.table<WorkspaceRecord>('workspaces').require(req.workspaceId, 'Workspace');
-    flags = { font: ws.defaults.font, fullWidth: ws.defaults.fullWidth, smallText: ws.defaults.smallText, ...flags };
+    // New documents start with the workspace's page defaults; only values that differ from the plain default are set
+    // (as Rust's page_create does).
+    if (req.kind === 'doc' && !req.templatePageId) {
+      const d = ws.defaults;
+      flags = { ...(d.font && d.font !== 'sans' ? { font: d.font } : {}), ...(d.fullWidth ? { fullWidth: true } : {}), ...(d.smallText ? { smallText: true } : {}), ...flags };
+    }
     if (req.kind !== 'doc' && req.kind !== 'dashboard') throw new BackendError('INVALID', 'Use db_create or sheet_workbook_create', { field: 'kind' });
     // Initial flags (brief §3), merged over the defaults like Rust's `PageFlags::apply`; only documents can be projects.
     if (req.flags) {

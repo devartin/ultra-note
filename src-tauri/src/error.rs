@@ -216,6 +216,13 @@ impl From<emp_store::StoreError> for ApiError {
                 "The database could not complete the operation".to_owned()
             }
             S::Internal(_) => return ApiError::internal("store"),
+            // Shown in toasts as is: the reason alone, as a sentence ("invalid request: …" is jargon; ED-24, DB-29).
+            S::Invalid { message, .. } => {
+                let mut c = message.chars();
+                c.next().map_or_else(String::new, |f| {
+                    f.to_uppercase().collect::<String>() + c.as_str()
+                })
+            }
             other => other.to_string(),
         };
         let mut out = ApiError::new(code, message);

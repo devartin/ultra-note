@@ -37,7 +37,7 @@ export function PagePicker({ open, anchor, title, kinds = ['page'], excludeId, o
         const recents = useWorkspace.getState().recents;
         const list = recents
           .map((r) => byId.get(r))
-          .filter((p): p is NonNullable<typeof p> => !!p && p.id !== excludeId && kinds.includes(p.kind === 'doc' ? 'page' : (p.kind as SearchHitKind)))
+          .filter((p): p is NonNullable<typeof p> => !!p && p.id !== excludeId && !p.flags.template && kinds.includes(p.kind === 'doc' ? 'page' : (p.kind as SearchHitKind)))
           .slice(0, 8)
           .map((p) => ({ id: p.id, kind: 'page' as const, title: p.title, icon: p.icon, path: [], score: 1, updatedAt: p.updatedAt }));
         if (list.length) {
@@ -47,7 +47,8 @@ export function PagePicker({ open, anchor, title, kinds = ['page'], excludeId, o
       }
       void api.search
         .query({ q, filters: { type: kinds }, limit: 12, reqId: id })
-        .then((res) => res.reqId === req.current && setHits(res.hits.filter((h) => h.id !== excludeId)))
+        // Templates are starting points, not places to put things.
+        .then((res) => res.reqId === req.current && setHits(res.hits.filter((h) => h.id !== excludeId && !useTree.getState().byId.get(h.id)?.flags.template)))
         .catch(() => setHits([]));
     }, 60);
     return () => clearTimeout(t);

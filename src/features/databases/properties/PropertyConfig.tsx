@@ -7,6 +7,7 @@ import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { api } from '@/backend';
 import type { BlockColor, DbSchema, Id, Property, PropType } from '@/backend/types';
+import { formatDate, formatTime } from '@/lib/dates';
 import { notify } from '@/stores/toasts';
 import { useTree } from '@/stores/tree';
 import { Button } from '@/ui/Button';
@@ -156,14 +157,40 @@ function OptionsConfig({ schema, prop, onConfig, draft }: PropertyConfigProps) {
   );
 }
 
+/** "As in Settings" (no format of its own, `null`) follows Region / Date format / Clock; the others pin this property. */
 function DateConfig({ prop, onConfig }: PropertyConfigProps) {
+  const fmt = typeof prop.config.format === 'string' && prop.config.format ? prop.config.format : 'auto';
+  const clock = prop.config.clock === 12 || prop.config.clock === 24 ? String(prop.config.clock) : 'auto';
+  const sample = new Date(2026, 10, 26, 15, 30).getTime();
   return (
     <>
       <Row label="Date format">
-        <Select size="sm" value={String(prop.config.format ?? 'full')} onValueChange={(v) => onConfig({ format: v })} options={[{ value: 'full', label: 'Nov 26, 2026' }, { value: 'mdy', label: '11/26/2026' }, { value: 'dmy', label: '26/11/2026' }, { value: 'ymd', label: '2026-11-26' }, { value: 'relative', label: 'Relative (Today, Tomorrow)' }]} />
+        <Select
+          size="sm"
+          value={fmt}
+          onValueChange={(v) => onConfig({ format: v === 'auto' ? null : v })}
+          options={[
+            { value: 'auto', label: `As in Settings (${formatDate(sample)})` },
+            { value: 'full', label: 'Nov 26, 2026' },
+            { value: 'mdy', label: '11/26/2026' },
+            { value: 'dmy', label: '26/11/2026' },
+            { value: 'ymd', label: '2026-11-26' },
+            { value: 'relative', label: 'Relative (Today, Tomorrow)' },
+          ]}
+        />
       </Row>
       <Row label="Time format">
-        <Segmented size="sm" value={String(prop.config.clock ?? 12)} onValueChange={(v) => onConfig({ clock: Number(v) })} options={[{ value: '12', label: '12-hour' }, { value: '24', label: '24-hour' }]} aria-label="Clock" />
+        <Segmented
+          size="sm"
+          value={clock}
+          onValueChange={(v) => onConfig({ clock: v === 'auto' ? null : Number(v) })}
+          options={[
+            { value: 'auto', label: `As in Settings (${formatTime(sample)})` },
+            { value: '12', label: '12-hour' },
+            { value: '24', label: '24-hour' },
+          ]}
+          aria-label="Clock"
+        />
       </Row>
     </>
   );
@@ -300,7 +327,7 @@ export function PropertyConfig(props: PropertyConfigProps) {
     case 'secret':
       return <div className="edb-hint">Values are encrypted in the secrets table. Only the last 4 characters are ever shown; revealing needs your password.</div>;
     case 'computed':
-      return <div className="edb-hint">Maintained by {String(prop.config.owner ?? 'a life app')}. Read-only.</div>;
+      return <div className="edb-hint">Maintained by {String(prop.config.owner ?? 'an app')}. Read-only.</div>;
     default:
       return <div className="edb-hint">{TYPE_META[prop.type as PropType]?.description}</div>;
   }

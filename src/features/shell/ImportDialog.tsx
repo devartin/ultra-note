@@ -22,6 +22,7 @@ import { notify } from "@/stores/toasts";
 import { useTree } from "@/stores/tree";
 import { useUi } from "@/stores/ui";
 import { useWorkspace } from "@/stores/workspace";
+import { identity } from "@/features/lifeapps/identity";
 import { Banner } from "@/ui/Banner";
 import { Button } from "@/ui/Button";
 import { Dialog } from "@/ui/Dialog";
@@ -340,13 +341,15 @@ export function ImportDialog() {
 function Ready({ grant, kind, onRun, onPickAgain, onClose }: { grant: FileGrant; kind: ImportKind; onRun: () => void; onPickAgain: () => void; onClose: () => void }) {
   const info = KIND[kind];
   const hasMoney = useWorkspace((s) => s.lifeapps.some((a) => a.appId === "money-hq" && !a.detached));
+  // The app's display name comes from the one identity map (1.0 brief §1), not a literal.
+  const money = identity("money-hq").name;
   if (kind === "ofx" || kind === "qfx" || kind === "qif") {
     return (
       <Redirect
         icon={Landmark}
         title="Bank statement"
-        body={hasMoney ? "Bank files go into Money: pick the account, then review each transaction." : "Bank files go into Money. Add the Money app first, then import this file there."}
-        action={hasMoney ? "Import the statement" : "Add an app for money"}
+        body={hasMoney ? `Bank files go into ${money}: pick the account, then review each transaction.` : `Bank files go into ${money}. Add the ${money} app first, then import this file there.`}
+        action={hasMoney ? "Import the statement" : `Add ${money}`}
         onAction={() => {
           onClose();
           openFinanceImport({ grantId: grant.grantId, displayName: grant.displayName });
@@ -377,7 +380,7 @@ function Ready({ grant, kind, onRun, onPickAgain, onClose }: { grant: FileGrant;
       </div>
       <p className="text-body-sm text-secondary">
         {info.note}
-        {kind === "csv" && hasMoney ? " A bank statement exported as CSV can go into Money instead." : null}
+        {kind === "csv" && hasMoney ? ` A bank statement exported as CSV can go into ${money} instead.` : null}
       </p>
       <div className="flex justify-end gap-2">
         <Button variant="ghost" onClick={onPickAgain}>
