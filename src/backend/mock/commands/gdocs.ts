@@ -1,11 +1,10 @@
-/** Google Docs import / export (§17.1): ID extraction, block mapping with warnings, Drive export links. */
+/** Google Docs import / export (§17.1), as Rust does them: link and permission checks first, plain errors, progress. */
 import { BackendError } from '../../errors';
-import type { MockHandlers } from '../ctx';
+import type { Id } from '../../types';
+import type { MockCtx, MockHandlers } from '../ctx';
 import { makeDoc } from '../lib/doc';
-import { G, gLog, requireAccount, requireOnline, SCOPES } from '@/features/integrations/mock/googleStore';
+import { gLog, requireFeature, requireLink, requireOnline } from '@/features/integrations/mock/googleStore';
 import { md } from '@/features/lifeapps/mock/content';
-
-const DOC_RE = /\/document\/d\/([a-zA-Z0-9_-]+)/;
 
 const SAMPLE = `# Q1 planning notes
 ## Goals
@@ -23,32 +22,38 @@ const SAMPLE = `# Q1 planning notes
 ---
 > Footnote: numbers are estimates from the November review.`;
 
+/** Rust `sync_links` (provider `gdocs`): "Export again" replaces the file exported before. */
+const links = (ctx: MockCtx) => ctx.db.table<{ id: Id; fileId: string }>('gdocs_links');
+
 export const handlers: MockHandlers = {
+  // Rust `gdocs_import`: link, account and permission are checked first; then the job reads and converts.
   gdocs_import: async (req, ctx) => {
+    requireLink(req.url, 'doc');
+    requireFeature(ctx, req.accountId, 'docs_import');
+    ctx.progress(0, 2, 'Reading the document from Google');
     requireOnline(ctx);
-    const m = DOC_RE.exec(req.url ?? '');
-    if (!m) throw new BackendError('INVALID', 'Paste a Google Docs link — it contains /document/d/…', { field: 'url' });
-    requireAccount(ctx, req.accountId, SCOPES.docs_import[0]);
-    ctx.progress(1, 3, 'Fetching the document');
-    gLog(ctx, 'GET', 'docs.googleapis.com', '/v1/documents/{documentId}', 200, 48_200);
+    gLog(ctx, 'GET', 'docs.googleapis.com', '/v1/documents/{id}', 200, 48_200);
     await ctx.sleep(500, ctx.signal);
-    ctx.progress(2, 3, 'Converting headings, lists and tables');
-    await ctx.sleep(300, ctx.signal);
-    const page = ctx.pages.create({ workspaceId: req.workspaceId, parentId: req.parentId, kind: 'doc', title: 'Q1 planning notes', icon: { t: 'lucide', v: 'file-text' }, doc: makeDoc(md(SAMPLE).slice(1)) });
-    ctx.progress(3, 3, 'Done');
-    return { page: ctx.pages.meta(page.id), warnings: ['2 comments were not imported (comments aren’t part of the page)', 'Suggested edits were dropped — accept them in Google Docs first to keep them'] };
+    ctx.checkCancelled();
+    ctx.progress(1, 2, 'Creating the page');
+    const page = ctx.pages.create({ workspaceId: req.workspaceId, parentId: req.parentId, kind: 'doc', title: 'Q1 planning notes', doc: makeDoc(md(SAMPLE).slice(1)) });
+    ctx.progress(2, 2, 'Done');
+    return { page: ctx.pages.meta(page.id), warnings: ['Suggested edits were dropped.'] };
   },
   gdocs_export: async (req, ctx) => {
+    requireFeature(ctx, req.accountId, 'export');
+    ctx.progress(0, 2, 'Preparing the page');
+    const page = ctx.pages.require(req.pageId);
+    if (page.kind !== 'doc') throw new BackendError('INVALID', 'Only pages with text can go to Google Docs.', { field: 'pageId' });
     requireOnline(ctx);
-    requireAccount(ctx, req.accountId, SCOPES.export[0]);
-    ctx.pages.require(req.pageId);
-    ctx.progress(1, 2, 'Converting to HTML');
     await ctx.sleep(300, ctx.signal);
-    ctx.progress(2, 2, 'Uploading to Drive');
-    gLog(ctx, 'POST', 'www.googleapis.com', '/upload/drive/v3/files?uploadType=multipart', 200, 920);
+    ctx.progress(1, 2, 'Uploading to Google Docs');
+    const prev = links(ctx).get(req.pageId);
+    gLog(ctx, prev ? 'PATCH' : 'POST', 'www.googleapis.com', '/upload/drive/v3/files', 200, 920);
     await ctx.sleep(400, ctx.signal);
-    const fileId = `1${ctx.id().replace(/-/g, '').slice(0, 32)}`;
-    void G;
+    const fileId = prev?.fileId ?? `1${ctx.id().replace(/-/g, '').slice(0, 32)}`;
+    links(ctx).put({ id: req.pageId, fileId });
+    ctx.progress(2, 2, 'Done');
     return { fileId, webViewLink: `https://docs.google.com/document/d/${fileId}/edit` };
   },
 };

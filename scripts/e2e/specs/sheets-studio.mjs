@@ -4,13 +4,15 @@
 //                new spreadsheet ("Loan calculator", then "Loan calculator 2"), Blank, Project budget and Savings too,
 //                each listed under Spreadsheets in the sidebar
 //   loan         250,000 at 6.5% over 30 years: 1,580.17 a month, 360 periods ending 2056-12-01; an extra 200 a
-//                month pays it off in fewer periods; =B4 typed in a template stays =B4 and =Rate commits
+//                month pays it off in fewer periods, and the answers beside the inputs follow it (payment 1,780.17,
+//                less total interest, the interest saved); =B4 typed in a template stays =B4 and =Rate commits
 //   checks       the Checks tab is green with a tick while the checks pass and turns red with a cross when the
 //                principal is negative (cells too)
 //   decision     no hidden tie in the sample (ranks 1, 2, 3; Option B best) and a real tie is named
 //   split        a new expense and a fourth person: everyone is included and the balances net to zero
 //   inventory    a new item row gets its value (1 × 3), the total includes it, the reorder list has room
-//   timesheet    a shift in a new week gets its own weekly total
+//   timesheet    a shift in a new week gets its own weekly total, and its Log row works out its hours and week
+//   blank        the Output sheet promises no charts
 //   tune up      reaches its review and applies
 //   checklist    exporting a spreadsheet to Excel ticks Studio's "Export to Excel" step
 //
@@ -104,8 +106,11 @@ export default async function run({ shots }) {
       await template('Loan');
       // The answers sit next to the inputs (SH-N04).
       await toSheet(s, 'Inputs');
-      const answers = await cells(s, 'D5:E7');
+      const answers = await cells(s, 'D5:E8');
       expect(answers[0][0] === 'Payment per period' && answers[0][1] === '1,580.17' && answers[2][1] === '2056-12-01', `answers beside the inputs: ${JSON.stringify(answers)}`);
+      const num = (v) => Number(String(v).replace(/,/g, ''));
+      const interest0 = num(answers[1][1]);
+      expect(answers[3][0] === 'Interest saved by paying extra' && answers[3][1] === '0.00', `interest saved with no extra: ${JSON.stringify(answers[3])}`);
       await toSheet(s, 'Calculations');
       const c = (await cells(s, 'B2:B5')).map((r) => r[0]);
       expect(c[0] === '1,580.17' && c[2] === '360' && c[3] === '2056-12-01', `loan with no extra: ${c.join(' | ')}`);
@@ -115,6 +120,14 @@ export default async function run({ shots }) {
       await sleep(800);
       const periods = Number(await cell(s, 'B4'));
       expect(periods > 200 && periods < 360, `periods with an extra 200 a month: ${periods}`);
+      // The answers beside the inputs follow the extra payment, not just the payoff date.
+      await toSheet(s, 'Inputs');
+      const extra = await cells(s, 'E5:E8');
+      const [pay, interest, paidOff, saved] = extra.map((r) => r[0]);
+      expect(pay === '1,780.17', `payment with an extra 200: ${pay}`);
+      expect(num(interest) < interest0 - 50000 && Math.abs(num(interest) + num(saved) - interest0) < 0.02, `interest ${interest} + saved ${saved} against ${interest0}`);
+      expect(paidOff < '2056-12-01', `paid off by ${paidOff}`);
+      await toSheet(s, 'Calculations');
       // Writing your own formula in a template: =B4 stays a reference and a name commits on Enter.
       await type(s, 'K1', '=B4');
       expect((await input(s, 'K1')) === '=B4' && !(await s.exec('return !!window.__ctrl.edit')), `=B4 became ${await input(s, 'K1')}`);
@@ -197,11 +210,20 @@ export default async function run({ shots }) {
       await put(s, 'B7', '09:00');
       await put(s, 'C7', '17:00');
       await put(s, 'D7', '0');
+      const row = await cells(s, 'E7:F7');
+      expect(row[0][0] === '8.00' && row[0][1] === '49', `the new Log row's hours and week: ${JSON.stringify(row[0])}`);
       await toSheet(s, 'Calculations');
       await sleep(1000);
       const w = await cells(s, 'A2:B3');
       expect(w[0][0] === '48' && w[0][1] === '40.00' && w[1][0] === '49' && w[1][1] === '8.00', `weekly totals ${JSON.stringify(w)}`);
       expect(!/1900/.test(await input(s, 'B2')), 'a time shows as a 1900 date');
+    });
+
+    await step('blank', async () => {
+      await template('Blank');
+      await toSheet(s, 'Output');
+      const out = await cell(s, 'A2');
+      expect(out && !/chart/i.test(out), `the Blank Output sheet says "${out}"`);
     });
 
     await step('tune up', async () => {

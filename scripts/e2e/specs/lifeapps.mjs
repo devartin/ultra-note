@@ -1,0 +1,426 @@
+// Tasks and Habits on the real desktop app (1.0 lane lifeapps: P0-3, P0-2, M1, M9, P1-4, MOT-06/02/12, VIS-05/06/07).
+//
+//   - The app runs in America/Los_Angeles (E2E_TZ), so the Settings time zone is behind UTC.
+//   - Tasks quick add: "Call the bank" lands in the Inbox at the top (toast, row, header count from Rust's
+//     lifeos_today) and fades in (data-fresh), while rows from the first load or a refresh never do; a dated task
+//     ("… tomorrow 3pm") lands in Next showing "Tomorrow 3 PM"; "Settle rent today 11pm" (07:00 UTC tomorrow) is due
+//     today on the row, in the header and in lifeos_today; "#<list>" files a task in that list (lifeos_lists).
+//   - Completing a task: the tick and strike show first (the row stays ~340 ms), then the row leaves; "Task
+//     completed · Undo" brings it back to the Inbox (the row fades in) and Rust agrees (status inbox). Clicking the
+//     struck row again ("oops") keeps it in its list, takes the toast away and leaves Rust's status as it was.
+//   - Reduced motion, set in Settings › Appearance: the row goes at once and an added row does not fade in.
+//   - Review: the 7-day "done by area" figures (each with its number) and today's daily note come from lifeos_today.
+//   - Habits: checking in updates "1 of N done today", habits_view's today and streak, and the habit row's streak
+//     column (upkeep) agrees with the screen; a double click never errors; the Habits tab starts each card with the
+//     round check, has no per-day tooltip roots, shows one tooltip on hover and opens quickly.
+//   - 2,000 tasks: the Tasks app is route-ready in < 1 s, renders a virtualised list (a screenful of rows in the DOM)
+//     and scrolling to the end never blocks the main thread > 100 ms; lifeos_today answers in < 20 ms warm. With a
+//     10,000-row habit log, habits_view answers in < 20 ms warm and its payload is the size it had with one old row.
+//     10,000 tasks: the Tasks app still opens in < 1.5 s.
+//   - Idle: no requestAnimationFrame callbacks over 3 s on the Tasks app; calls are attributed to their file (a loop
+//     in src/features/shell/Sidebar/PageTree.tsx is start-shell's, filed as a cross-lane request).
+//
+// Port: E2E_PORT (default 5800; the native port is E2E_PORT + 1). Binary: ULTRANOTE_BIN (default the dev-URL build).
+import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
+import { ui } from '../lib/ui.mjs';
+import { endSession, onboardPlain, waitBoot } from '../lib/flows.mjs';
+
+export const name = 'lifeapps';
+
+const APP = process.env.ULTRANOTE_BIN || '/home/user/ultra-note/target/devurl/debug/emp-app';
+
+async function ipc(s, cmd, req) {
+  return s.execAsync(
+    `const done=arguments[arguments.length-1];window.__TAURI_INTERNALS__.invoke(arguments[0],{req:arguments[1]}).then(v=>done({ok:v===undefined?null:v}),e=>done({err:e}))`,
+    [cmd, req],
+  );
+}
+async function call(s, cmd, req) {
+  const r = await ipc(s, cmd, req);
+  if (r.err) throw new Error(`${cmd}: ${r.err.code} ${r.err.message}`);
+  return r.ok;
+}
+/** A command's warm latency (median of 5 after one warm-up) and payload size, timed in the page. */
+async function timed(s, cmd, req) {
+  return s.execAsync(
+    `const [c,r,done]=arguments;(async()=>{const inv=()=>window.__TAURI_INTERNALS__.invoke(c,{req:r});let x=await inv();const t=[];for(let i=0;i<5;i++){const a=performance.now();x=await inv();t.push(performance.now()-a)}t.sort((a,b)=>a-b);return {ms:Math.round(t[2]*10)/10,bytes:JSON.stringify(x).length}})().then(done,e=>done({err:String(e&&e.message||JSON.stringify(e))}))`,
+    [cmd, req],
+  );
+}
+async function waitFor(fn, ms, what) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    const v = await fn().catch(() => null);
+    if (v) return v;
+    await sleep(100);
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+const today = (s) => s.exec(`const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')`);
+const toasts = (s) => s.exec(`return [...document.querySelectorAll('.emp-toast')].map(t=>t.innerText.replace(/\\s+/g,' ')).join(' || ')`);
+const rowTitles = (s) => s.exec(`return [...document.querySelectorAll('.lo-vlist .lo-task-text')].map(e=>e.textContent)`);
+/** The text and attributes of the task row titled `title` (null when it is not in the DOM). */
+const rowInfo = (s, title) =>
+  s.exec(
+    `const r=[...document.querySelectorAll('.lo-task')].find(r=>r.querySelector('.lo-task-text')?.textContent===arguments[0]);return r?{text:r.innerText.replace(/\\s+/g,' '),fresh:r.hasAttribute('data-fresh'),done:r.hasAttribute('data-done'),leaving:r.hasAttribute('data-leaving')}:null`,
+    [title],
+  );
+/** Types into the quick add and reports the new row as soon as it shows (with data-fresh then). */
+async function quickAdd(s, text, title) {
+  const el = await s.find('input[aria-label="Add a task"]');
+  await s.click(el);
+  await s.clear(el).catch(() => undefined);
+  await s.type(el, text);
+  await s.exec(
+    `window.__seen=null;const t0=performance.now();const poll=()=>{const r=[...document.querySelectorAll('.lo-task')].find(r=>r.querySelector('.lo-task-text')?.textContent===arguments[0]);if(r){window.__seen={fresh:r.hasAttribute('data-fresh'),index:[...document.querySelectorAll('.lo-vrow')].indexOf(r.closest('.lo-vrow'))};return}if(performance.now()-t0<6000)setTimeout(poll,5)};poll()`,
+    [title],
+  );
+  await s.keys(KEY.enter);
+  return waitFor(() => s.exec(`return window.__seen`), 6000, `"${title}" in the list`);
+}
+/** Settings › Appearance › Reduce motion: `On` or `Match system`. */
+async function setMotion(s, u, label) {
+  await u.route('#/settings/appearance');
+  await waitFor(() => s.exec(`return !!document.querySelector('[aria-label="Reduce motion"]')`), 8000, 'the Reduce motion setting');
+  await s.exec(`[...document.querySelectorAll('[aria-label="Reduce motion"] button,[aria-label="Reduce motion"] [role=radio]')].find(e=>e.textContent.trim()===arguments[0])?.click()`, [label]);
+  await waitFor(() => s.exec(`return (document.documentElement.getAttribute('data-motion')==='reduced')===arguments[0]`, [label === 'On']), 5000, `Reduce motion ${label}`);
+}
+const subtitle = (s) => s.exec(`const e=document.querySelector('.la-hero-row .text-secondary');return e?e.textContent.replace(/\\s+/g,' ').trim():''`);
+
+/** Navigate by hash and return the route-ready time (ms) of the new route. */
+async function openRoute(s, hash) {
+  await s.exec(`window.__rr=[];window.__rrOn||(window.__rrOn=1,addEventListener('emp:route-ready',e=>window.__rr.push(e.detail)));location.hash=arguments[0]`, [hash]);
+  const rr = await waitFor(() => s.exec(`return window.__rr.length?window.__rr[0]:null`), 15000, `route-ready of ${hash}`);
+  return rr;
+}
+
+async function typeInto(s, selector, text) {
+  const el = await s.find(selector);
+  await s.click(el);
+  await s.clear(el).catch(() => undefined);
+  await s.type(el, text);
+  await s.keys(KEY.enter);
+}
+
+export default async function run({ shots }) {
+  const port = Number(process.env.E2E_PORT || 5800);
+  // Behind UTC: a task due "today 11pm" is tomorrow in UTC (the app and first run pick the zone up from TZ).
+  const tzBefore = process.env.TZ;
+  const zone = process.env.E2E_TZ || 'America/Los_Angeles';
+  process.env.TZ = zone;
+  const s = await desktopSession({ app: APP, port, nativePort: port + 1 });
+  if (tzBefore === undefined) delete process.env.TZ;
+  else process.env.TZ = tzBefore;
+  const u = ui(s, { shotsDir: shots, prefix: name });
+  const problems = [];
+  const check = (ok, msg) => {
+    if (!ok) problems.push(msg);
+  };
+  try {
+    await fetch(`http://127.0.0.1:${port}/session/${s.id}/timeouts`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ script: 300000 }) });
+    await waitBoot(s, u);
+    await onboardPlain(s, u, { apps: ['Habits'] });
+    const ws = (await call(s, 'workspace_list', {}))[0].id;
+    const inst = await call(s, 'lifeapp_instances', { workspaceId: ws });
+    const lo = inst.find((i) => i.appId === 'life-os')?.id;
+    const hb = inst.find((i) => i.appId === 'habits')?.id;
+    if (!lo || !hb) return ['Tasks or Habits was not set up by first run'];
+    const day = await today(s);
+
+    // ── Tasks: quick add into the Inbox
+    const t0 = await call(s, 'lifeos_today', { instanceId: lo, today: day });
+    check(t0.tasksDatabaseId, 'lifeos_today: no Tasks database');
+    await openRoute(s, `#/app/${lo}`);
+    await waitFor(() => s.exec(`return document.activeElement&&document.activeElement.getAttribute('aria-label')==='Add a task'`), 5000, 'focus in the quick add field');
+    check(await u.has('Press Enter to add it to your Inbox') || (await u.has('to add it to your Inbox')), 'the quick add hint is missing under the field');
+    const tz = (await call(s, 'settings_get', {}))?.vault?.timezone;
+    check(tz === zone, `the Settings time zone is ${tz} (want ${zone})`);
+    const added = await quickAdd(s, 'Call the bank', 'Call the bank');
+    check(added.fresh, `the quick-added row did not fade in (data-fresh): ${JSON.stringify(added)}`);
+    check(added.index === 0, `the quick-added task is not at the top of the Inbox: ${JSON.stringify(added)}`);
+    check((await toasts(s)).includes('Added to Inbox'), `no "Added to Inbox" toast: ${await toasts(s)}`);
+    const t1 = await waitFor(async () => {
+      const v = await call(s, 'lifeos_today', { instanceId: lo, today: day });
+      return v.open === t0.open + 1 ? v : null;
+    }, 5000, 'lifeos_today open + 1');
+    check(t1.inbox === t0.inbox + 1, `lifeos_today inbox ${t1.inbox} (want ${t0.inbox + 1})`);
+    await waitFor(async () => (await subtitle(s)).includes(`${t1.open} open`), 5000, `header "${t1.open} open"`);
+    check(await s.exec(`return !document.querySelector('.lo-field-row button')`), 'the quick add field has a button inside (VIS-06)');
+
+    // A dated task lands in Next (the list switches) with its day shown.
+    await typeInto(s, 'input[aria-label="Add a task"]', 'Pay the rent tomorrow 3pm');
+    await waitFor(async () => (await rowTitles(s)).includes('Pay the rent'), 5000, '"Pay the rent" in Next');
+    check(await s.exec(`return [...document.querySelectorAll('.emp-seg [aria-checked="true"], .emp-seg [data-state="on"], .emp-seg [data-state="checked"]')].some(e=>e.textContent.trim()==='Next')`), 'the list did not switch to Next for a dated task');
+    const rent = await rowInfo(s, 'Pay the rent');
+    check(/Tomorrow 3 PM/.test(rent?.text ?? ''), `the dated task should show "Tomorrow 3 PM": ${rent?.text}`);
+
+    // 11 PM today in Los Angeles is tomorrow in UTC: still due today, on the row, in the header and in Rust.
+    const tzBase = await call(s, 'lifeos_today', { instanceId: lo, today: day });
+    await typeInto(s, 'input[aria-label="Add a task"]', 'Settle rent today 11pm');
+    await waitFor(async () => (await rowTitles(s)).includes('Settle rent'), 5000, '"Settle rent" in Next');
+    const settle = await rowInfo(s, 'Settle rent');
+    check(/Today 11 PM/.test(settle?.text ?? ''), `"today 11pm" should read "Today 11 PM" on its row: ${settle?.text}`);
+    const tzAfter = await waitFor(async () => {
+      const v = await call(s, 'lifeos_today', { instanceId: lo, today: day });
+      return v.open === tzBase.open + 1 ? v : null;
+    }, 5000, 'lifeos_today after "today 11pm"');
+    check(tzAfter.dueToday === tzBase.dueToday + 1 && tzAfter.overdue === tzBase.overdue, `lifeos_today should count "today 11pm" as due today: ${tzBase.dueToday}/${tzBase.overdue} → ${tzAfter.dueToday}/${tzAfter.overdue}`);
+    check(tzAfter.todos.some((t) => t.title === 'Settle rent' && t.due === day && !t.late), `"Settle rent" is not among today's to-dos: ${JSON.stringify(tzAfter.todos.map((t) => [t.title, t.due]))}`);
+    await waitFor(async () => (await subtitle(s)).includes(`${tzAfter.dueToday} due today`), 5000, `header "${tzAfter.dueToday} due today"`);
+
+    // Rows that arrive by a refresh (a write made elsewhere) never animate.
+    const schemaT = await call(s, 'db_get_schema', { id: t0.tasksDatabaseId });
+    const titleProp = schemaT.properties.find((p) => p.role === 'task.title');
+    const refreshed = await call(s, 'db_query', { databaseId: t0.tasksDatabaseId, window: { offset: 0, limit: 200 }, reqId: 7 });
+    const rentRow = refreshed.rows.find((r) => r.values[titleProp.id]?.v?.[0]?.text === 'Pay the rent');
+    await sleep(800);
+    await call(s, 'db_rows_update', { updates: [{ id: rentRow.id, values: { [titleProp.id]: { t: 'text', v: [{ text: 'Pay the rent now' }] } } }] });
+    await waitFor(async () => (await rowTitles(s)).includes('Pay the rent now'), 5000, 'the refreshed title');
+    check(!(await s.exec(`return document.querySelectorAll('.lo-task[data-fresh]').length`)), 'a row that arrived by a refresh has data-fresh');
+
+    // A list from the Lists tab, then "#<list>" files a task in it.
+    await u.route(`#/app/${lo}/lists`);
+    await waitFor(() => s.exec(`return !!document.querySelector('input[aria-label="New list"]')`), 8000, 'the New list field');
+    await typeInto(s, 'input[aria-label="New list"]', 'Garden');
+    await waitFor(() => u.has('Garden'), 5000, 'the new list card');
+    await u.route(`#/app/${lo}`);
+    await waitFor(() => s.exec(`return !!document.querySelector('input[aria-label="Add a task"]')`), 8000, 'the quick add field');
+    await s.exec(`[...document.querySelectorAll('.emp-seg button, .emp-seg [role=radio]')].find(e=>e.textContent.trim()==='Inbox')?.click()`);
+    const typed = await s.find('input[aria-label="Add a task"]');
+    await s.click(typed);
+    await s.type(typed, 'Plant tulips #garden');
+    await waitFor(() => s.exec(`return /Garden/.test(document.getElementById('lo-quickadd-help')?.textContent||'')`), 5000, 'the "Garden" chip under the field');
+    await s.keys(KEY.enter);
+    await waitFor(async () => (await rowTitles(s)).includes('Plant tulips'), 5000, '"Plant tulips" in the Inbox');
+    const lists = await waitFor(async () => {
+      const l = (await call(s, 'lifeos_lists', { instanceId: lo })).find((x) => x.name === 'Garden');
+      return l && l.total === 1 ? l : null;
+    }, 5000, 'lifeos_lists: Garden has 1 task');
+    check(lists.done === 0, `Garden done ${lists.done}`);
+    await u.shot('tasks-added');
+
+    // ── Completing a task: tick + strike first, the row leaves after ~340 ms, Undo brings it back.
+    const before = await call(s, 'lifeos_today', { instanceId: lo, today: day });
+    const tick = await s.execAsync(
+      `const done=arguments[0];const row=[...document.querySelectorAll('.lo-task')].find(r=>r.querySelector('.lo-task-text')?.textContent==='Call the bank');if(!row)return done({err:'no row'});
+       const t0=performance.now();row.querySelector('.lo-check').click();const seen={};
+       const poll=()=>{const r=[...document.querySelectorAll('.lo-task')].find(r=>r.querySelector('.lo-task-text')?.textContent==='Call the bank');const t=Math.round(performance.now()-t0);
+         if(r&&r.hasAttribute('data-done')&&seen.done==null)seen.done=t;if(r&&r.hasAttribute('data-leaving')&&seen.leaving==null)seen.leaving=t;if(!r&&seen.gone==null){seen.gone=t;return done(seen)}
+         if(t>4000)return done(seen);setTimeout(poll,10)};poll()`,
+    );
+    check(tick.done != null && tick.done < 100, `the tick did not show at once (${JSON.stringify(tick)})`);
+    check(tick.leaving != null && tick.leaving >= 120 && tick.leaving <= 400, `the row should start leaving after the tick and strike (~180 ms): ${JSON.stringify(tick)}`);
+    check(tick.gone != null && tick.gone >= 300 && tick.gone <= 1500, `the completed row should stay ~340 ms and then go: ${JSON.stringify(tick)}`);
+    const afterTick = await waitFor(async () => {
+      const v = await call(s, 'lifeos_today', { instanceId: lo, today: day });
+      return v.open === before.open - 1 ? v : null;
+    }, 5000, 'lifeos_today open − 1 after completing');
+    check(afterTick.byStatus.done === (before.byStatus.done ?? 0) + 1, `byStatus.done ${afterTick.byStatus.done}`);
+    check((await toasts(s)).includes('Task completed'), `no "Task completed" toast: ${await toasts(s)}`);
+    await u.click('Undo', { within: '.emp-toast' });
+    const back = await s.execAsync(
+      `const done=arguments[0];const t0=performance.now();const poll=()=>{const r=[...document.querySelectorAll('.lo-task')].find(r=>r.querySelector('.lo-task-text')?.textContent==='Call the bank');if(r)return done({ms:Math.round(performance.now()-t0),fresh:r.hasAttribute('data-fresh'),doneAttr:r.hasAttribute('data-done')});if(performance.now()-t0>5000)return done(null);setTimeout(poll,10)};poll()`,
+    );
+    check(back, 'Undo did not bring "Call the bank" back to the Inbox');
+    check(back?.fresh, `the row brought back by Undo did not fade in (data-fresh): ${JSON.stringify(back)}`);
+    check(back && !back.doneAttr, 'the row brought back by Undo is still ticked');
+    await waitFor(async () => (await call(s, 'lifeos_today', { instanceId: lo, today: day })).open === before.open, 5000, 'lifeos_today open restored after Undo');
+    await u.shot('tasks-undo');
+
+    // "Oops": a second click on the struck row keeps the task in its list and takes the toast away.
+    await quickAdd(s, 'Accidental tick', 'Accidental tick');
+    const oopsBase = await waitFor(async () => {
+      const v = await call(s, 'lifeos_today', { instanceId: lo, today: day });
+      return v.open === before.open + 1 ? v : null;
+    }, 5000, 'lifeos_today with "Accidental tick"');
+    const oops = await s.execAsync(
+      `const done=arguments[0];const find=()=>[...document.querySelectorAll('.lo-task')].find(r=>r.querySelector('.lo-task-text')?.textContent==='Accidental tick');const row=find();if(!row)return done({err:'no row'});
+       row.querySelector('.lo-check').click();setTimeout(()=>{find()?.querySelector('.lo-check').click();setTimeout(()=>{const r=find();done({there:!!r,done:!!r&&r.hasAttribute('data-done'),leaving:!!r&&r.hasAttribute('data-leaving')})},700)},80)`,
+    );
+    check(oops.there && !oops.done && !oops.leaving, `the re-clicked task should stay in the Inbox, unticked: ${JSON.stringify(oops)}`);
+    await sleep(500);
+    check(!(await toasts(s)).includes('Accidental tick'), `the "Task completed" toast stayed after the re-click: ${await toasts(s)}`);
+    await sleep(800);
+    const oopsAfter = await call(s, 'lifeos_today', { instanceId: lo, today: day });
+    check(oopsAfter.inbox === oopsBase.inbox && oopsAfter.open === oopsBase.open && oopsAfter.byStatus.done === oopsBase.byStatus.done, `Rust should see the task back in the Inbox: ${JSON.stringify(oopsBase.byStatus)} → ${JSON.stringify(oopsAfter.byStatus)}`);
+    check((await rowInfo(s, 'Accidental tick')) !== null, 'the re-clicked task left the Inbox');
+
+    // Reduced motion (Settings › Appearance › Reduce motion: On): the completed row goes at once (no exit travel).
+    await setMotion(s, u, 'On');
+    await u.route(`#/app/${lo}`);
+    await waitFor(async () => (await rowTitles(s)).includes('Plant tulips'), 8000, '"Plant tulips" in the Inbox');
+    const rm = await s.execAsync(
+      `const done=arguments[0];const row=[...document.querySelectorAll('.lo-task')].find(r=>r.querySelector('.lo-task-text')?.textContent==='Plant tulips');if(!row)return done({err:'no row'});
+       const t0=performance.now();row.querySelector('.lo-check').click();const poll=()=>{const r=[...document.querySelectorAll('.lo-task')].find(r=>r.querySelector('.lo-task-text')?.textContent==='Plant tulips');const t=Math.round(performance.now()-t0);
+       if(!r)return done({gone:t});if(r.hasAttribute('data-leaving'))return done({leaving:t});if(t>3000)return done({stuck:t});setTimeout(poll,10)};poll()`,
+    );
+    check(rm.gone != null && rm.gone < 300 && rm.leaving == null, `reduced motion: the row should go at once without an exit: ${JSON.stringify(rm)}`);
+    const rmAdd = await quickAdd(s, 'Quiet add', 'Quiet add');
+    check(!rmAdd.fresh, 'reduced motion: a quick-added row still fades in');
+    await setMotion(s, u, 'Match system');
+
+    // ── Review: done by area and today's note from Rust; "Log review" ticks today's daily note.
+    await u.route(`#/app/${lo}/review`);
+    await waitFor(() => u.has('Done this week'), 8000, 'the Review tab');
+    const area = await waitFor(() => s.exec(`return !/Complete a task to see it here/.test(document.body.innerText)`), 4000, 'the done-by-area figures').catch(() => false);
+    const byArea = (await call(s, 'lifeos_today', { instanceId: lo, today: day })).doneByArea;
+    if (!area) problems.push(`Review shows no completed tasks although one was completed today (lifeos_today.doneByArea: ${JSON.stringify(byArea)})`);
+    else {
+      const shown = await s.exec(`return [...document.querySelectorAll('[aria-label="Tasks completed this week by area"] li')].map(li=>li.innerText.replace(/\\s+/g,' ').trim())`);
+      check(byArea.every((a) => shown.some((t) => t.startsWith(a.area) && t.endsWith(String(a.done)))), `Review should show each area with its number: ${JSON.stringify(shown)} vs ${JSON.stringify(byArea)}`);
+    }
+    await u.click('Log review');
+    const note = await waitFor(async () => (await call(s, 'lifeos_today', { instanceId: lo, today: day })).dailyNoteId, 6000, "today's daily note after Log review");
+    check(!!note, 'lifeos_today has no daily note after Log review');
+
+    // ── Habits: a check-in moves "done today", the streak and the habit's streak column.
+    const h0 = await call(s, 'habits_view', { instanceId: hb, today: day, heatDays: 144 });
+    const target = h0.habits.find((h) => h.due && !h.today);
+    if (!target) problems.push('habits_view: no habit due today to check in');
+    else {
+      await openRoute(s, `#/app/${hb}`);
+      await waitFor(() => s.exec(`return document.querySelectorAll('.hb-check').length>0`), 8000, 'check-in rows');
+      check(await s.exec(`return [...document.querySelectorAll('.hb-check')].every(r=>r.firstElementChild?.classList.contains('lo-check'))`), 'every check-in row should start with the round check (VIS-05)');
+      const nonQuantity = h0.habits.filter((h) => h.due && h.type !== 'quantity').map((h) => h.name);
+      const amountOn = await s.exec(`return [...document.querySelectorAll('.hb-check')].filter(r=>arguments[0].some(n=>r.textContent.includes(n))&&[...r.querySelectorAll('button')].some(b=>b.textContent.trim()==='Amount')).length`, [nonQuantity]);
+      check(amountOn === 0, `"Amount" is offered on ${amountOn} habit(s) that are not quantity habits (VIS-05)`);
+      await waitFor(async () => (await subtitle(s)).includes(`${h0.done} of ${h0.due} done today`), 5000, `"${h0.done} of ${h0.due} done today"`);
+      await s.exec(`const r=[...document.querySelectorAll('.hb-check')].find(r=>r.textContent.includes(arguments[0]));r.querySelector('.lo-check').click()`, [target.name]);
+      await waitFor(async () => (await subtitle(s)).includes(`${h0.done + 1} of ${h0.due} done today`), 3000, `"${h0.done + 1} of ${h0.due} done today"`);
+      const h1 = await waitFor(async () => {
+        const v = await call(s, 'habits_view', { instanceId: hb, today: day, heatDays: 144 });
+        const h = v.habits.find((x) => x.id === target.id);
+        return h?.today?.status === 'done' && h.streak >= 1 ? h : null;
+      }, 5000, 'habits_view: today done and a streak');
+      check(h1.heat[h1.heat.length - 1] === 5, `today's heat cell should be done (5): ${h1.heat.slice(-3)}`);
+      // The habit row's streak column (written by upkeep, the same implementation) agrees.
+      const schema = await call(s, 'db_get_schema', { id: (await call(s, 'habits_view', { instanceId: hb, today: day, heatDays: 0 })).habitsDatabaseId });
+      const streakProp = schema.properties.find((p) => p.role === 'habit.streak');
+      await waitFor(async () => {
+        const r = await call(s, 'db_row_get', { id: target.id });
+        const c = r.row.values[streakProp.id];
+        return c && c.t === 'computed' && c.v.value === h1.streak;
+      }, 6000, `the streak column to read ${h1.streak}`);
+      await u.shot('habits-checked');
+      // Undo the check-in by clicking again.
+      await s.exec(`const r=[...document.querySelectorAll('.hb-check')].find(r=>r.textContent.includes(arguments[0]));r.querySelector('.lo-check').click()`, [target.name]);
+      await waitFor(async () => (await subtitle(s)).includes(`${h0.done} of ${h0.due} done today`), 3000, 'the check-in undone');
+      await sleep(600);
+      // A double click (15 ms apart) checks in once and never errors.
+      await s.execAsync(`const [n,done]=arguments;const b=()=>[...document.querySelectorAll('.hb-check')].find(r=>r.textContent.includes(n))?.querySelector('.lo-check');b().click();setTimeout(()=>{b().click();setTimeout(done,1200)},15)`, [target.name]);
+      check(!/Couldn.t save the check-in/.test(await toasts(s)), `a double click on a check-in errored: ${await toasts(s)}`);
+      const dbl = (await call(s, 'habits_view', { instanceId: hb, today: day, heatDays: 0 })).habits.find((x) => x.id === target.id);
+      check(dbl?.today?.status === 'done' && !!dbl.today.rowId, `after a double click the habit should be checked in once: ${JSON.stringify(dbl?.today)}`);
+
+      // Habits tab: the round check starts each card, one tooltip serves the heatmaps, quick to open.
+      const habTab = await s.execAsync(
+        `const [hb,done]=arguments;const t0=performance.now();let worst=0,last=t0,run=true;const f=()=>{const n=performance.now();worst=Math.max(worst,n-last);last=n;if(run)requestAnimationFrame(f)};requestAnimationFrame(f);
+         location.hash='#/app/'+hb+'/habits';const poll=()=>{if(document.querySelector('.hb-card .hb-heat')){const ms=Math.round(performance.now()-t0);setTimeout(()=>{run=false;done({ms,worst:Math.round(worst),els:document.getElementsByTagName('*').length,tipRoots:document.querySelectorAll('.hb-heat [data-state]').length,
+           checkFirst:[...document.querySelectorAll('.hb-card')].every(c=>{const k=c.querySelector('.lo-check'),n=c.querySelector('.truncate');return k&&n&&(k.compareDocumentPosition(n)&Node.DOCUMENT_POSITION_FOLLOWING)}),
+           buttons:[...document.querySelectorAll('.hb-card button')].filter(b=>/^Check(ed)? in$/.test(b.textContent.trim())).length})},300)}else if(performance.now()-t0<8000)setTimeout(poll,5);else{run=false;done({timedOut:true})}};poll()`,
+        [hb],
+      );
+      check(!habTab.timedOut, 'the Habits tab did not show its cards');
+      check(habTab.checkFirst && habTab.buttons === 0, `Habits cards should start with the round check and have no "Check in" button (VIS-05): ${JSON.stringify(habTab)}`);
+      check(habTab.tipRoots === 0, `the heatmap cells carry ${habTab.tipRoots} tooltip roots`);
+      check(habTab.ms < 400 && habTab.worst < 150, `the Habits tab took ${habTab.ms} ms with a ${habTab.worst} ms main-thread gap`);
+      console.log(`  habits tab: ${JSON.stringify(habTab)}`);
+      await s.execAsync(`const done=arguments[0];const c=document.querySelectorAll('.hb-heat .hb-cell')[100];c.dispatchEvent(new PointerEvent('pointerover',{bubbles:true}));setTimeout(()=>done(),800)`);
+      const tip = await s.exec(`return document.querySelector('.hb-heat .hb-tip')?.textContent||''`);
+      check(/·/.test(tip), `hovering a heatmap day shows no tooltip: "${tip}"`);
+      await u.shot('habits-grid');
+    }
+
+    // ── 2,000 tasks: route-ready, virtualised DOM, smooth scroll, fast compact views.
+    const tasksDb = t0.tasksDatabaseId;
+    const grown = await s.execAsync(
+      `const [db,target,done]=arguments;(async()=>{const inv=(c,req)=>window.__TAURI_INTERNALS__.invoke(c,{req});const q=()=>inv('db_query',{databaseId:db,window:{offset:0,limit:500},reqId:Math.floor(Math.random()*1e6)});
+        let r=await q();while(r.total<target){await inv('db_rows_duplicate',{ids:r.rows.map(x=>x.id).slice(0,Math.min(500,target-r.total))});r=await q()}return r.total})().then(done,e=>done({err:String(e&&e.message||JSON.stringify(e))}))`,
+      [tasksDb, 2000],
+    );
+    check(grown === 2000, `could not grow Tasks to 2,000 rows: ${JSON.stringify(grown)}`);
+    await openRoute(s, '#/home');
+    await sleep(1500);
+    const rr = await openRoute(s, `#/app/${lo}`);
+    check(!rr.timedOut && rr.ms < 1000, `Tasks with 2,000 tasks: route-ready ${rr.ms} ms (want < 1,000)`);
+    // Inbox now holds hundreds of tasks; the list must stay virtualised.
+    const dom = await s.exec(`return {rows:document.querySelectorAll('.lo-vrow').length,all:document.getElementsByTagName('*').length,total:(document.querySelector('.lo-vlist')||{}).offsetHeight||0}`);
+    check(dom.rows > 5 && dom.rows < 80, `the task list is not virtualised: ${dom.rows} rows in the DOM`);
+    check(dom.total > 40 * 100, `the virtual list box is too short for the Inbox: ${dom.total}px`);
+    const scroll = await s.execAsync(
+      `const done=arguments[0];const sc=document.querySelector('.lo-vlist').closest('.emp-content')||document.scrollingElement;let worst=0,last=performance.now(),run=true;
+       const f=()=>{const n=performance.now();worst=Math.max(worst,n-last);last=n;if(run)requestAnimationFrame(f)};requestAnimationFrame(f);
+       let i=0;const step=()=>{i++;sc.scrollTop=sc.scrollHeight*i/30;if(i<30)setTimeout(step,50);else setTimeout(()=>{run=false;done({worst:Math.round(worst),rows:document.querySelectorAll('.lo-vrow').length})},400)};step()`,
+    );
+    check(scroll.worst < 100, `scrolling 2,000 tasks blocked the main thread for ${scroll.worst} ms (want < 100)`);
+    check(scroll.rows < 80, `scrolling left ${scroll.rows} rows in the DOM`);
+    await s.exec(`const sc=document.querySelector('.lo-vlist').closest('.emp-content')||document.scrollingElement;sc.scrollTop=0`);
+    const tToday = await timed(s, 'lifeos_today', { instanceId: lo, today: day });
+    check(!tToday.err && tToday.ms < 20, `lifeos_today with 2,000 tasks: ${JSON.stringify(tToday)} (want < 20 ms warm)`);
+    check(tToday.bytes < 12000, `lifeos_today payload ${tToday.bytes} bytes grows with the data`);
+    // One old check-in (the habit's chart then spans its 12 weeks), then a 10,000-row log: same payload, < 20 ms.
+    const view = await call(s, 'habits_view', { instanceId: hb, today: day, heatDays: 0 });
+    const logSchema = await call(s, 'db_get_schema', { id: view.logDatabaseId });
+    const lp = (role) => logSchema.properties.find((p) => p.role === role);
+    const hid = view.habits[0]?.id;
+    const first = await call(s, 'db_row_create', { databaseId: view.logDatabaseId, values: { [lp('log.habit').id]: { t: 'relation', v: [hid] }, [lp('log.date').id]: { t: 'date', v: { start: '2020-01-01', time: false } } } });
+    const hSmall = await timed(s, 'habits_view', { instanceId: hb, today: day, heatDays: 144 });
+    const logRows = await s.execAsync(
+      `const [first,dp,done]=arguments;(async()=>{const inv=(c,req)=>window.__TAURI_INTERNALS__.invoke(c,{req});
+        let ids=[first];while(ids.length<10000){const made=await inv('db_rows_duplicate',{ids:ids.slice(0,Math.min(ids.length,500,10000-ids.length))});ids=ids.concat(made.map?made.map(r=>r.id||r):[]);if(!made.length)break}
+        const ups=ids.map((id,i)=>{const d=new Date(Date.UTC(2020,0,1)-i*86400000);return {id,values:{[dp]:{t:'date',v:{start:d.toISOString().slice(0,10),time:false}}}}});for(let i=0;i<ups.length;i+=500)await inv('db_rows_update',{updates:ups.slice(i,i+500)});return ids.length})().then(done,e=>done({err:String(e&&e.message||JSON.stringify(e))}))`,
+      [first.id, lp('log.date').id],
+    );
+    check(logRows === 10000, `could not grow the habit log to 10,000 rows: ${JSON.stringify(logRows)}`);
+    const hBig = await timed(s, 'habits_view', { instanceId: hb, today: day, heatDays: 144 });
+    check(!hBig.err && hBig.ms < 20, `habits_view with a 10,000-row log: ${JSON.stringify(hBig)} (want < 20 ms warm)`);
+    check(Math.abs(hBig.bytes - hSmall.bytes) < 64, `habits_view payload grew with the log: ${hSmall.bytes} → ${hBig.bytes} bytes`);
+    console.log(`  habits_view: one old row ${JSON.stringify(hSmall)}, 10,000 rows ${JSON.stringify(hBig)}; lifeos_today ${JSON.stringify(tToday)}`);
+    const mWarm = await timed(s, 'lifeapp_metrics', { instanceId: lo, names: [] });
+    check(!mWarm.err && mWarm.ms < 50, `warm lifeapp_metrics (Tasks, 2,000 tasks): ${JSON.stringify(mWarm)} (want < 50 ms)`);
+    await u.shot('tasks-2000');
+    console.log(`  2,000 tasks: route-ready ${rr.ms} ms, scroll worst ${scroll.worst} ms, ${dom.all} DOM elements`);
+
+    // ── 10,000 tasks: the Tasks app still opens in < 1.5 s (first load: no row animates).
+    const grown10k = await s.execAsync(
+      `const [db,target,done]=arguments;(async()=>{const inv=(c,req)=>window.__TAURI_INTERNALS__.invoke(c,{req});const q=()=>inv('db_query',{databaseId:db,window:{offset:0,limit:500},reqId:Math.floor(Math.random()*1e6)});
+        let r=await q();while(r.total<target){await inv('db_rows_duplicate',{ids:r.rows.map(x=>x.id).slice(0,Math.min(500,target-r.total))});r=await q()}return r.total})().then(done,e=>done({err:String(e&&e.message||JSON.stringify(e))}))`,
+      [tasksDb, 10000],
+    );
+    check(grown10k === 10000, `could not grow Tasks to 10,000 rows: ${JSON.stringify(grown10k)}`);
+    await openRoute(s, '#/home');
+    await sleep(1500);
+    const rr10k = await openRoute(s, `#/app/${lo}`);
+    check(!rr10k.timedOut && rr10k.ms < 1500, `Tasks with 10,000 tasks: route-ready ${rr10k.ms} ms (want < 1,500)`);
+    await waitFor(() => s.exec(`return document.querySelectorAll('.lo-vrow .lo-task').length>0`), 5000, 'rows with 10,000 tasks');
+    check(!(await s.exec(`return document.querySelectorAll('.lo-task[data-fresh]').length`)), 'rows of the first load have data-fresh');
+    console.log(`  10,000 tasks: route-ready ${rr10k.ms} ms`);
+    await u.shot('tasks-10000');
+
+    // ── Idle: nothing schedules animation frames while the Tasks app sits still (we are on it). Each call is
+    // attributed to its file, so a loop outside the Tasks app is named.
+    await sleep(1500);
+    const idle = await s.execAsync(
+      `const done=arguments[0];const by={};let n=0;const o=window.requestAnimationFrame;window.requestAnimationFrame=function(f){n++;const k=((new Error().stack||'').split('\\n')[1]||'?').replace(/https?:\\/\\/[^/]+/,'').replace(/\\?[^:]*/,'').trim();by[k]=(by[k]||0)+1;return o.call(window,f)};setTimeout(()=>{window.requestAnimationFrame=o;done({n,by})},3000)`,
+    );
+    const mine = Object.entries(idle.by).filter(([k]) => /lifeapps|LifeOS|Habits|taskWindow/.test(k));
+    if (mine.length) problems.push(`the Tasks app scheduled animation frames while idle: ${JSON.stringify(Object.fromEntries(mine))}`);
+    if (idle.n) problems.push(`requestAnimationFrame ran ${idle.n} times in 3 s of idle on Tasks: ${JSON.stringify(idle.by).slice(0, 300)}`);
+
+    const errs = (await u.errors()).filter((e) => !/ResizeObserver loop/.test(e));
+    if (errs.length) problems.push(...errs.map((e) => `console: ${e}`));
+  } catch (e) {
+    problems.push(`threw: ${e.stack || e.message}`);
+    await u.shot('error').catch(() => undefined);
+  } finally {
+    await endSession(s);
+  }
+  return problems;
+}
+
+// Run directly: node scripts/e2e/specs/lifeapps.mjs
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const problems = await run({ shots: process.env.E2E_SHOTS || 'test-results/e2e' });
+  console.log(problems.length ? `FAIL ${name}\n  - ${problems.join('\n  - ')}` : `ok   ${name}`);
+  process.exit(problems.length ? 1 : 0);
+}

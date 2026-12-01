@@ -106,7 +106,7 @@ export default function ImageView({ node, updateAttributes, editor, getPos, sele
       setLinkMode(false);
     } catch (e) {
       // Network failures carry resolver text ("DNS lookup failed: …"); say what to do instead (ED-24).
-      if (hasCode(e, 'NETWORK')) notify.error("Couldn't load that image", { description: 'Ultranote couldn’t reach that address. Check the link and your connection, or upload the image instead.' });
+      if (hasCode(e, 'NETWORK')) notify.error("Couldn't load that image", { description: "Ultranote couldn't reach that address. Check the link and your connection, or upload the image instead." });
       else notify.fromError(e, "Couldn't load that image");
     } finally {
       setBusy(false);

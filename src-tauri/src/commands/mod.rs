@@ -242,6 +242,9 @@ pub const ALL_COMMANDS: &[&str] = &[
     "lifeapp_checklist_tick",
     "lifeapp_event",
     "lifeapp_add_workbook",
+    "lifeos_today",
+    "lifeos_lists",
+    "habits_view",
     // ── Finance
     "finance_overview",
     "finance_networth_series",
@@ -355,7 +358,7 @@ mod tests {
                 "{c}"
             );
         }
-        assert_eq!(ALL_COMMANDS.len(), 267);
+        assert_eq!(ALL_COMMANDS.len(), 270);
     }
 
     /// The command names in SPEC §11.3 code blocks (`name(` at the start of a line).

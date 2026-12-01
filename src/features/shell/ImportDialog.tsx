@@ -198,7 +198,11 @@ export function ImportDialog() {
       if (kind === "markdown" || kind === "markdown_folder") {
         const job = await api.import.markdown({ grantId: grant.grantId, workspaceId: wsId, parentId: null, onEvent });
         const r = await job.result;
-        setPhase({ t: "done", summary: `Imported ${r.pages} ${r.pages === 1 ? "page" : "pages"}.`, warnings: r.warnings, jobId: job.jobId });
+        // One file makes one page: offer to open it (its name comes from the file's first heading).
+        const only = r.rootIds?.length === 1 ? r.rootIds[0] : undefined;
+        const title = only ? await api.page.getMeta({ ids: [only] }).then((m) => m[0]?.title, () => undefined) : undefined;
+        const summary = only && title ? `Imported “${title}”.` : `Imported ${r.pages} ${r.pages === 1 ? "page" : "pages"}.`;
+        setPhase({ t: "done", summary, warnings: r.warnings, jobId: job.jobId, openId: only });
       } else if (kind === "notion_zip") {
         const job = await api.import.notion({ grantId: grant.grantId, workspaceId: wsId, parentId: null, onEvent });
         const r = await job.result;

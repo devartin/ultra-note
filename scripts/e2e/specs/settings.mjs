@@ -254,7 +254,8 @@ export default async function run({ shots }) {
     await u.waitText('Set a backup password', 10000);
     await u.fill('Backup password', BACKUP_PASSWORD);
     await u.fill('Confirm', BACKUP_PASSWORD);
-    await u.click('Save and turn on');
+    // "Also back up automatically" is ticked by default, so this also turns automatic backups on (checked below).
+    await u.click('Save and back up');
     await u.waitText('Backup saved', 30000);
     await sleep(800);
     const snaps = snapshotsIn(dataHome);

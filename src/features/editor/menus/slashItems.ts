@@ -193,7 +193,7 @@ const BASE: SlashItem[] = [
   },
 
   { id: 'turninto', title: 'Turn into…', description: 'Change this block’s type.', group: 'Actions', icon: Repeat2, aliases: ['convert', 'change type'], submenu: 'turnInto', searchOnly: true },
-  { id: 'color', title: 'Color…', description: 'Text or background colour.', group: 'Actions', icon: Paintbrush, aliases: ['colour', 'highlight', 'background'], submenu: 'color', searchOnly: true },
+  { id: 'color', title: 'Color…', description: 'Text or background color.', group: 'Actions', icon: Paintbrush, aliases: ['colour', 'highlight', 'background'], submenu: 'color', searchOnly: true },
   {
     id: 'duplicate',
     title: 'Duplicate',
@@ -227,11 +227,11 @@ function colorItems(): SlashItem[] {
     out.push({
       id: `color-${c ?? 'default'}`,
       title: c ? name : 'Default text',
-      description: c ? `${name} text` : 'Remove text colour',
+      description: c ? `${name} text` : 'Remove text color',
       group: 'Actions',
       icon: Baseline,
       swatch: { kind: 'text', color: c },
-      keywords: c ? [c, `${c} text`] : ['default', 'clear colour'],
+      keywords: c ? [c, `${c} text`] : ['default', 'clear color', 'clear colour'],
       searchOnly: true,
       run: (e) => applyColor(e, { kind: 'text', color: c }, { blocks: true }),
     });

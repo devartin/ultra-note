@@ -150,6 +150,10 @@ export class GridController {
   dataVersion = 0;
   /** Set by the view: scroll so a content rect is visible. */
   scrollIntoView: ((r: number, c: number) => void) | null = null;
+  /** Set by the view: move its scroll container (a sheet switch restores that sheet's own scroll position). */
+  scrollTo: ((left: number, top: number) => void) | null = null;
+  /** Each sheet's scroll position while another sheet is showing (Excel keeps one per sheet). */
+  private scrollBySheet = new Map<string, { left: number; top: number }>();
   /** Set by the view: focus the cell editor (keyboard target). */
   focusGrid: (() => void) | null = null;
   /** Set by the renderer: called after a single-cell commit is written (S15 committed results roll). */
@@ -265,6 +269,13 @@ export class GridController {
   }
 
   private async activate(sheetId: string, keepSel: boolean): Promise<void> {
+    if (this.sheetId && this.sheetId !== sheetId) {
+      // A different sheet: it opens where it was left (top-left the first time), never at the previous sheet's offset.
+      this.scrollBySheet.set(this.sheetId, { left: this.vp.scrollLeft, top: this.vp.scrollTop });
+      const back = this.scrollBySheet.get(sheetId) ?? { left: 0, top: 0 };
+      this.vp = { ...this.vp, scrollLeft: back.left, scrollTop: back.top };
+      this.scrollTo?.(back.left, back.top);
+    }
     this.sheetId = sheetId;
     this.tiles.clear();
     this.merges.clear();

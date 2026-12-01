@@ -99,7 +99,7 @@ export default function RebalancePlanner({ instanceId, summary: s }: { instanceI
             <Switch checked={fractional} onCheckedChange={setFractional} label="Fractional shares" description="Off rounds to whole shares (crypto stays fractional)." />
           </div>
         </Section>
-        <Section className="fh-span-8" title="Before and after" subtitle={plan ? `${plural(plan.trades.length, "trade")} · buys ${fmtWhole(buys)} · sells ${fmtWhole(sells)}` : null}>
+        <Section className="fh-span-8" title="Before and after" subtitle={plan ? <>{plural(plan.trades.length, "trade")} · buys <Sensitive>{fmtWhole(buys)}</Sensitive> · sells <Sensitive>{fmtWhole(sells)}</Sensitive>{cashLeft >= 1 ? <> · <Sensitive>{fmtWhole(cashLeft)}</Sensitive> stays as cash</> : null}</> : null}>
           <div className="pf-ba">
             {classes.map((c) => (
               <div key={c.assetClass} className="pf-ba-row">

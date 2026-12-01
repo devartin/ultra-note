@@ -146,3 +146,84 @@ fn backlinks_name_the_pages_a_snippet_mentions() {
     assert_eq!(links.len(), 1);
     assert_eq!(links[0].snippet, "See @Plan and also @Budget");
 }
+
+#[test]
+fn a_markdown_file_is_named_by_its_opening_heading() {
+    use emp_store::import::files::ImportFile;
+    let e = env(false);
+    let ws = e.workspace();
+    let file = |path: &str, text: &str| ImportFile {
+        path: path.into(),
+        bytes: text.as_bytes().to_vec(),
+    };
+    let r = e
+        .store
+        .import_markdown(
+            &ws,
+            None,
+            vec![
+                file("notes.md", "# Garden notes\n\nPlant tomatoes in May.\n"),
+                file(
+                    "export.md",
+                    "---\ntitle: \"Trip plan\"\n---\n\n# Trip plan\n\nPack light.\n",
+                ),
+                file(
+                    "other.md",
+                    "---\ntitle: Kept apart\n---\n# A heading\n\nBody\n",
+                ),
+                file("plain.md", "Just text, no heading.\n"),
+            ],
+            &NoProgress,
+        )
+        .unwrap();
+    assert_eq!(r.root_ids.len(), 4);
+    let titled = |t: &str| {
+        let m = e
+            .store
+            .page_get_meta(&r.root_ids)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.title == t)
+            .unwrap_or_else(|| panic!("no page called {t}"));
+        serde_json::to_string(&e.store.page_get(&m.id).unwrap().doc).unwrap()
+    };
+    // The heading names the page and is not repeated as its first line.
+    let garden = titled("Garden notes");
+    assert!(!garden.contains("\"heading\""), "{garden}");
+    assert!(garden.contains("Plant tomatoes"));
+    // Ultranote's own export: front matter title and the same heading → one title, no heading.
+    assert!(!titled("Trip plan").contains("\"heading\""));
+    // A front matter title names the page; a different heading stays in the text.
+    assert!(titled("Kept apart").contains("A heading"));
+    // No heading: the file name.
+    assert!(titled("plain").contains("Just text"));
+}
+
+#[test]
+fn markdown_export_ends_a_list_before_the_next_block() {
+    let e = env(false);
+    let ws = e.workspace();
+    let t = |s: &str| TipTapNode::text(s);
+    let page = e
+        .store
+        .page_create({
+            let mut req = PageCreate::new(&ws, None, PageKind::Doc, "Lists");
+            req.doc = Some(doc(vec![
+                TipTapNode::new("numberedItem").with_content(vec![t("second")]),
+                TipTapNode::new("paragraph").with_content(vec![t("Some text")]),
+                TipTapNode::new("todoItem")
+                    .with_attr("checked", json!(true))
+                    .with_content(vec![t("order seeds")]),
+                TipTapNode::new("paragraph").with_content(vec![t("After")]),
+            ]));
+            req
+        })
+        .unwrap()
+        .meta;
+    let md = emp_store::doc::markdown::to_markdown(
+        &e.store.page_get(&page.id).unwrap().doc.unwrap(),
+        &emp_store::doc::NoResolver,
+    );
+    assert!(md.contains("1. second\n\nSome text"), "{md}");
+    assert!(md.contains("- [x] order seeds\n\nAfter"), "{md}");
+}

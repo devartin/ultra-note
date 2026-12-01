@@ -60,6 +60,10 @@ pub struct RebalanceOptions {
     /// Prices for proxies not currently held.
     #[serde(default)]
     pub proxy_prices: BTreeMap<String, Decimal>,
+    /// Cash the portfolio holds outside the plan's reach (idle cash in the other accounts): counted in the total
+    /// the targets apply to, as the allocation counts it, but never invested by the plan.
+    #[serde(default)]
+    pub held_cash: Decimal,
 }
 
 /// Trade side.
@@ -208,9 +212,10 @@ impl State<'_> {
             return Decimal::ZERO;
         }
         let Some((sym, price)) = self.proxy(class, account) else {
-            self.notes.push(format!(
-                "Nothing held in {class} to buy more of: add a {class} holding with Add trade"
-            ));
+            // A cash target is met by leaving the money as cash: nothing to buy, nothing to say.
+            if !class.eq_ignore_ascii_case("cash") {
+                self.notes.push(missing_note(class));
+            }
             return Decimal::ZERO;
         };
         let qty = self.round_qty(amount / price);
@@ -360,8 +365,9 @@ impl State<'_> {
                             continue;
                         }
                         if self.proxy(uc, acct).is_none() {
-                            self.notes
-                                .push(format!("Nothing held in {uc} to buy more of: add a {uc} holding with Add trade"));
+                            if !uc.eq_ignore_ascii_case("cash") {
+                                self.notes.push(missing_note(uc));
+                            }
                             continue;
                         }
                         let got = self.sell(acct, oc, x);
@@ -380,6 +386,11 @@ impl State<'_> {
             }
         }
     }
+}
+
+/// The note for an underweight class the plan cannot buy (no holding of it to add to).
+fn missing_note(class: &str) -> String {
+    format!("Nothing held in {class} yet: use Add trade to buy your first {class} holding")
 }
 
 /// Builds a rebalance plan.
@@ -403,10 +414,16 @@ pub fn plan(
     {
         return Err(FinanceError::invalid("amounts out of range"));
     }
-    if opts.new_cash < Decimal::ZERO || opts.min_trade < Decimal::ZERO {
+    if opts.new_cash < Decimal::ZERO
+        || opts.min_trade < Decimal::ZERO
+        || opts.held_cash < Decimal::ZERO
+    {
         return Err(FinanceError::invalid(
             "new cash and minimum trade must be ≥ 0",
         ));
+    }
+    if opts.held_cash >= crate::money::amount_bound() {
+        return Err(FinanceError::invalid("amounts out of range"));
     }
     if opts.new_cash > Decimal::ZERO && opts.cash_account.is_none() {
         return Err(FinanceError::invalid(
@@ -422,7 +439,7 @@ pub fn plan(
         trades: Vec::new(),
         gain: Decimal::ZERO,
         notes: Vec::new(),
-        total: holdings_total + opts.new_cash,
+        total: holdings_total + opts.new_cash + opts.held_cash,
     };
     // 1. New cash by deficit.
     let mut cash = opts.new_cash;
@@ -462,6 +479,27 @@ pub fn plan(
         alloc.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         for (c, amt) in alloc {
             let spent = st.buy(&acct, &c, amt.min(cash));
+            cash -= spent;
+        }
+        // The share meant for a class with nothing to buy (and what whole shares left over) tops up the other
+        // underweight classes, never past their targets; whatever still has nowhere to go stays as cash (`cash_left`).
+        let mut rest: Vec<(String, Decimal)> = targets
+            .iter()
+            .filter(|t| st.proxy(&t.asset_class, &acct).is_some())
+            .map(|t| {
+                (
+                    t.asset_class.clone(),
+                    (st.target_value(t) - st.class_value(&t.asset_class)).max(Decimal::ZERO),
+                )
+            })
+            .filter(|d| d.1 > Decimal::ZERO)
+            .collect();
+        rest.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        for (c, d) in rest {
+            if cash < opts.min_trade || cash <= Decimal::ZERO {
+                break;
+            }
+            let spent = st.buy(&acct, &c, d.min(cash));
             cash -= spent;
         }
     }
@@ -521,7 +559,7 @@ pub fn plan(
         .collect();
     let mut notes = st.notes.clone();
     notes.dedup();
-    st.total = final_total + cash;
+    st.total = final_total + cash + opts.held_cash;
     Ok(RebalancePlan {
         trades: merged,
         after,
@@ -575,6 +613,7 @@ mod tests {
             fractional: false,
             class_proxies: BTreeMap::new(),
             proxy_prices: BTreeMap::new(),
+            held_cash: Decimal::ZERO,
         }
     }
 
@@ -659,6 +698,65 @@ mod tests {
         assert_eq!(full.est_realized_gain, sell.est_realized_gain.unwrap());
         assert!(full.trades.iter().all(|t| t.qty.fract().is_zero()));
         assert!(full.trades.iter().all(|t| t.amount >= dec("50")));
+    }
+
+    #[test]
+    fn cash_for_a_class_with_nothing_to_buy_tops_up_the_others() {
+        // 2,000 stocks, 0 international, 2,000 new cash; targets 60 / 40 → total 4,000: stocks need 400,
+        // international 1,600 but nothing is held there.
+        let p = vec![pos("tax", "VTI", "Stocks", "20", "100")];
+        let targets = [t("Stocks", 60.0), t("Intl", 40.0)];
+        let r = plan(&p, &treat(), &targets, &opts("2000")).unwrap();
+        // First pass: 2,000 × 400 / 2,000 = 400 → 4 shares; nothing more to buy for Stocks, so the rest stays cash.
+        let bought: Decimal = r.trades.iter().map(|t| t.amount).sum();
+        assert_eq!(bought, dec("400"));
+        assert_eq!(r.cash_left, dec("1600"));
+        assert!(
+            r.notes
+                .iter()
+                .any(|n| n
+                    == "Nothing held in Intl yet: use Add trade to buy your first Intl holding"),
+            "{:?}",
+            r.notes
+        );
+        // Stocks 1,000, bonds 1,000, 1,000 new cash; targets 50 / 10 / 40 → total 3,000: stocks need 500, intl
+        // 1,200 (nothing held). First pass: stocks 1,000 × 500 / 1,700 = 294 → 2 shares; the second pass tops
+        // stocks up to target (3 more shares) and the rest stays cash.
+        let p = vec![
+            pos("tax", "VTI", "Stocks", "10", "100"),
+            pos("tax", "BND", "Bonds", "10", "100"),
+        ];
+        let targets = [t("Stocks", 50.0), t("Bonds", 10.0), t("Intl", 40.0)];
+        let r = plan(&p, &treat(), &targets, &opts("1000")).unwrap();
+        assert_eq!(r.trades.len(), 1, "{:?}", r.trades);
+        assert_eq!(
+            (
+                r.trades[0].symbol.as_str(),
+                r.trades[0].qty,
+                r.trades[0].amount
+            ),
+            ("VTI", dec("5"), dec("500"))
+        );
+        assert_eq!(r.cash_left, dec("500"));
+        // Cash held in another account counts in the total (the targets are the whole portfolio's) but is not
+        // spent: with 1,000 more held elsewhere the total is 4,000 and stocks need 1,000 → all new cash goes in.
+        let mut o = opts("1000");
+        o.held_cash = dec("1000");
+        let r = plan(&p, &treat(), &targets, &o).unwrap();
+        assert_eq!(
+            r.trades.iter().map(|t| t.amount).sum::<Decimal>(),
+            dec("1000")
+        );
+        assert_eq!(r.cash_left, Decimal::ZERO);
+        // A cash target needs no holding and raises no note.
+        let r = plan(
+            &p,
+            &treat(),
+            &[t("Stocks", 50.0), t("Bonds", 25.0), t("Cash", 25.0)],
+            &opts("2000"),
+        )
+        .unwrap();
+        assert!(r.notes.is_empty(), "{:?}", r.notes);
     }
 
     #[test]

@@ -563,7 +563,7 @@ function DiffPreview({ diff, note }: { diff: PlanDiff; note?: string }) {
   const conflicts = diff.update.filter((u) => u.conflict);
   return (
     <div className="la-diff panel" data-flat="">
-      <span className="text-micro uppercase text-tertiary">Tune-up changes</span>
+      <span className="text-caption text-tertiary">Tune-up changes</span>
       <ul className="mt-2 flex flex-col gap-1 text-body-sm">
         {diff.add.map((a) => (
           <li key={a.key} className="flex items-center gap-2">

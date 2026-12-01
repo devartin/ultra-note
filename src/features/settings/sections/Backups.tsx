@@ -74,7 +74,8 @@ export function BackupsSection() {
   const snapshots = useSecurityInfo((s) => s.snapshots);
   const status = useSecurityInfo((s) => s.snapStatus);
   const snapJob = useJob<{ id: string }>();
-  const [pwDialog, setPwDialog] = useState<null | { then?: "snapshot" }>(null);
+  // Why the backup password is being asked for: turning automatic backups on, backing up now, or changing it.
+  const [pwDialog, setPwDialog] = useState<null | PasswordPurpose>(null);
   const [backupOpen, setBackupOpen] = useState(false);
   const [restoreGrant, setRestoreGrant] = useState<FileGrant | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
@@ -91,7 +92,7 @@ export function BackupsSection() {
   const snapshotNow = async () => {
     // Read the latest status: this also runs right after the backup password was saved.
     const st = useSecurityInfo.getState().snapStatus;
-    if (!(st?.encrypted || st?.backupPasswordSet)) return setPwDialog({ then: "snapshot" });
+    if (!(st?.encrypted || st?.backupPasswordSet)) return setPwDialog("now");
     try {
       await snapJob.start((onEvent) => api.snapshot.now(emptyReq<Parameters<typeof api.snapshot.now>[0]>({ onEvent })));
       await refresh();
@@ -103,7 +104,7 @@ export function BackupsSection() {
 
   const setAutomatic = async (on: boolean) => {
     const st = useSecurityInfo.getState().snapStatus;
-    if (on && !(st?.encrypted || st?.backupPasswordSet)) return setPwDialog({});
+    if (on && !(st?.encrypted || st?.backupPasswordSet)) return setPwDialog("on");
     await setVault({ snapshots: { ...s, enabled: on } });
     await refresh();
   };
@@ -166,7 +167,9 @@ export function BackupsSection() {
               ? `Every day and when you quit. ${encrypted ? "Sealed with your workspace password." : "Sealed with your backup password."}`
               : encrypted
                 ? "Off. Turn on to keep a daily copy."
-                : "Off. Backups of an unencrypted workspace are protected with a backup password, which you set when you turn this on."
+                : status?.backupPasswordSet
+                  ? "Off. Turn on to keep a daily copy, sealed with your backup password."
+                  : "Off. Backups of an unencrypted workspace are protected with a backup password, which you set when you turn this on."
           }
         >
           <Switch checked={automatic} disabled={!status} onCheckedChange={(v) => void setAutomatic(v)} aria-label="Automatic backups" />
@@ -231,7 +234,7 @@ export function BackupsSection() {
       </Group>
 
       <Group>
-        <Row id="import" label="Import" description="Notion, Markdown and Obsidian, CSV and Excel, calendars. Every import can be undone.">
+        <Row id="import" label="Import" description="A Notion export, Markdown, CSV and Excel, calendars and bank files. Every import can be undone.">
           <Button
             size="sm"
             variant="secondary"
@@ -264,7 +267,7 @@ export function BackupsSection() {
           </Row>
           {!encrypted && status?.backupPasswordSet ? (
             <Row id="backup-password" label="Backup password" description="Protects automatic backups of this workspace. Removing it stops them.">
-              <Button size="sm" variant="ghost" onClick={() => setPwDialog({})}>
+              <Button size="sm" variant="ghost" onClick={() => setPwDialog("change")}>
                 Change…
               </Button>
               <Button
@@ -288,15 +291,16 @@ export function BackupsSection() {
       </MoreOptions>
 
       <BackupPasswordDialog
-        open={!!pwDialog}
+        purpose={pwDialog}
         onClose={() => setPwDialog(null)}
-        onSaved={async () => {
-          const then = pwDialog?.then;
+        onSaved={async (turnedOn) => {
+          const purpose = pwDialog;
           setPwDialog(null);
           await refresh();
           await useSettings.getState().load();
-          if (then === "snapshot") void snapshotNow();
-          else notify.success("Automatic backups are on");
+          if (purpose === "change") notify.success("Backup password changed", { description: "New backups use it. Earlier ones still open with the password they were made with." });
+          else if (turnedOn) notify.success("Automatic backups are on", { description: "Every day and when you quit, sealed with your backup password." });
+          if (purpose === "now") void snapshotNow();
         }}
       />
       <CreateBackupDialog open={backupOpen} onOpenChange={setBackupOpen} encrypted={encrypted} />
@@ -540,55 +544,89 @@ function Maintenance() {
 // ───────────────────────────────────────────────────────────────────────────── dialogs
 
 /** Unencrypted workspaces: the password automatic backups are sealed with. */
-function BackupPasswordDialog({ open, onClose, onSaved }: { open: boolean; onClose: () => void; onSaved: () => void | Promise<void> }) {
+type PasswordPurpose = "on" | "now" | "change";
+
+/**
+ * The backup password of an unencrypted workspace. Turning automatic backups on sets it and turns them on; "Back up
+ * now" sets it and asks, with a box ticked by default, whether to back up automatically too (never silently); Change
+ * replaces it and leaves automatic backups as they are.
+ */
+function BackupPasswordDialog({ purpose, onClose, onSaved }: { purpose: PasswordPurpose | null; onClose: () => void; onSaved: (turnedOn: boolean) => void | Promise<void> }) {
   const [pw, setPw] = useState("");
   const [confirm, setConfirm] = useState("");
+  const [automatic, setAutomatic] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Keep the last purpose while the dialog animates out.
+  const [shown, setShown] = useState<PasswordPurpose>("on");
+  const open = purpose !== null;
   useEffect(() => {
-    if (open) {
+    if (purpose) {
+      setShown(purpose);
       setPw("");
       setConfirm("");
+      setAutomatic(true);
       setError(null);
     }
-  }, [open]);
+  }, [purpose]);
   const ok = longEnough(pw) && pw === confirm;
+  const turnOn = shown === "on" || (shown === "now" && automatic);
   const save = async () => {
     if (!ok || busy) return;
     setBusy(true);
     setError(null);
     try {
-      useSecurityInfo.setState({ snapStatus: await api.snapshot.setBackupPassword({ password: pw }) });
+      useSecurityInfo.setState({ snapStatus: await api.snapshot.setBackupPassword({ password: pw, turnOn }) });
       setPw("");
       setConfirm("");
-      await onSaved();
+      await onSaved(turnOn);
     } catch (e) {
       setError(errorMessage(e));
     } finally {
       setBusy(false);
     }
   };
+  const copy = {
+    on: {
+      title: "Set a backup password",
+      description: "Your workspace isn’t encrypted, so automatic backups are sealed with this password instead. You’ll need it to restore one. Ultranote can’t recover it.",
+      action: "Save and turn on",
+    },
+    now: {
+      title: "Set a backup password",
+      description: "Your workspace isn’t encrypted, so its backups are sealed with this password instead. You’ll need it to restore one. Ultranote can’t recover it.",
+      action: "Save and back up",
+    },
+    change: {
+      title: "Change the backup password",
+      description: "New backups are sealed with this password. Backups made before still open with the password they were made with. Ultranote can’t recover either.",
+      action: "Change password",
+    },
+  }[shown];
   return (
     <Dialog
       open={open}
       onOpenChange={(o) => !o && !busy && onClose()}
       size="md"
-      title="Set a backup password"
-      description="Your workspace isn’t encrypted, so automatic backups are sealed with this password instead. You’ll need it to restore one. Ultranote can’t recover it."
+      title={copy.title}
+      description={copy.description}
       footer={
         <>
           <Button variant="ghost" onClick={onClose} disabled={busy}>
             Cancel
           </Button>
           <Button variant="primary" icon={Lock} disabled={!ok} loading={busy} onClick={() => void save()}>
-            Save and turn on
+            {copy.action}
           </Button>
         </>
       }
     >
       <div className="flex flex-col gap-3">
-        <PasswordField value={pw} onChange={setPw} label="Backup password" size="lg" purpose="new" helper={`At least ${BACKUP_PASSWORD_MIN} characters.`} autoFocus />
+        <PasswordField value={pw} onChange={setPw} label={shown === "change" ? "New backup password" : "Backup password"} size="lg" purpose="new" helper={`At least ${BACKUP_PASSWORD_MIN} characters.`} autoFocus />
         <PasswordField value={confirm} onChange={setConfirm} label="Confirm" size="lg" purpose="new" error={confirm && confirm !== pw ? "Passwords don’t match" : undefined} onEnter={() => void save()} />
+        {shown === "now" ? (
+          <Checkbox checked={automatic} onCheckedChange={setAutomatic} label="Also back up automatically" description="Every day and when you quit. You can turn it off any time." />
+        ) : null}
         {error ? (
           <Banner tone="danger" inline>
             {error}

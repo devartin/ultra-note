@@ -1,6 +1,8 @@
 /**
  * Data hooks for life-app screens. Server state lives in component state fed by commands and kept fresh by events
- * (§13.1 — no query library): `db:changed` refetches rows and (debounced 250 ms, like the Rust metric cache) metrics.
+ * (§13.1 — no query library). Listeners refresh only for `db:changed` of the databases they read (an app's own
+ * databases), and skip events whose revisions they already saw. Tasks and Habits read compact views computed in Rust
+ * (`lifeos_today`, `lifeos_lists`, `habits_view`) and page task rows through the windowed `db_query`.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -56,6 +58,62 @@ export function useDbChanged(fn: (databaseId: Id) => void, delay = 250): void {
   }, [delay]);
 }
 
+/**
+ * The databases of one app instance (live, from the page tree), or of every installed app when `instanceId` is
+ * omitted (Home's insights). Stable while the set does not change.
+ */
+export function useInstanceDbIds(instanceId?: Id | null): ReadonlySet<Id> {
+  const key = useTree((s) => {
+    const out: Id[] = [];
+    for (const p of s.byId.values()) {
+      if (p.kind !== "database" || p.deletedAt || !p.appInstanceId) continue;
+      if (instanceId === undefined || p.appInstanceId === instanceId) out.push(p.id);
+    }
+    return out.sort().join(",");
+  });
+  return useMemo(() => new Set(key ? key.split(",") : []), [key]);
+}
+
+/**
+ * Calls `fn` (debounced) after `db:changed` of one of `ids`, once per new revision: an event whose data and schema
+ * revisions were already seen for that database (a repeated or fanned-out notification) is skipped. `hold()` may
+ * return a time (performance.now()) before which the call waits, e.g. while a completed row plays its exit.
+ */
+export function useDbEvents(ids: ReadonlySet<Id> | Id | null | undefined, fn: () => void, delay = 80, hold?: () => number): void {
+  const ref = useRef(fn);
+  ref.current = fn;
+  const holdRef = useRef(hold);
+  holdRef.current = hold;
+  const key = ids == null ? "" : typeof ids === "string" ? ids : [...ids].sort().join(",");
+  useEffect(() => {
+    if (!key) return;
+    const want = new Set(key.split(","));
+    const seen = new Map<Id, string>();
+    let t: ReturnType<typeof setTimeout> | null = null;
+    const fire = () => {
+      t = null;
+      const wait = (holdRef.current?.() ?? 0) - performance.now();
+      if (wait > 0) {
+        t = setTimeout(fire, wait);
+        return;
+      }
+      ref.current();
+    };
+    const off = listen("db:changed", (e) => {
+      if (!want.has(e.databaseId)) return;
+      const rev = `${e.dataRev}:${e.schemaRev}`;
+      if (seen.get(e.databaseId) === rev) return;
+      seen.set(e.databaseId, rev);
+      if (t) clearTimeout(t);
+      t = setTimeout(fire, delay);
+    });
+    return () => {
+      off();
+      if (t) clearTimeout(t);
+    };
+  }, [key, delay]);
+}
+
 export function useMetrics(instanceId: Id | null | undefined, names: string[] = []): { metrics: Record<string, LifeAppMetric> | null; refresh: () => void } {
   const [metrics, setMetrics] = useState<Record<string, LifeAppMetric> | null>(null);
   const key = names.join(",");
@@ -73,7 +131,8 @@ export function useMetrics(instanceId: Id | null | undefined, names: string[] = 
     setMetrics(null);
     refresh();
   }, [refresh]);
-  useDbChanged(() => refresh());
+  // Only this app's databases move its metrics (the Rust cache answers repeats in a few ms anyway).
+  useDbEvents(useInstanceDbIds(instanceId ?? null), refresh, 250);
   return { metrics, refresh };
 }
 
@@ -88,7 +147,7 @@ export function useInsights(instanceId?: Id): { insights: Insight[] | null; refr
   useEffect(() => {
     refresh();
   }, [refresh]);
-  useDbChanged(() => refresh(), 600);
+  useDbEvents(useInstanceDbIds(instanceId), refresh, 600);
   const dismiss = useCallback(async (i: Insight, until: number | null) => {
     setInsights((list) => (list ? list.filter((x) => x.id !== i.id) : list));
     try {
@@ -162,7 +221,11 @@ export function useAppDatabases(instanceId: Id | null | undefined): { dbs: AppDb
   return { dbs, byRole, refresh: load };
 }
 
-/** All rows of a database (up to 500), refetched on `db:changed` for it. */
+/**
+ * Every row of a database (paged 500 at a time, up to 50,000), refetched on `db:changed` for it. Costs O(rows) over
+ * IPC per change: the Tasks and Habits screens use the windowed query and the Rust views (views.ts) instead; Home still
+ * uses it until it switches to `useTodayTasks`.
+ */
 export function useRows(databaseId: Id | null | undefined): { rows: RowDTO[] | null; refresh: () => void; setRows: (fn: (rows: RowDTO[]) => RowDTO[]) => void } {
   const [rows, setRowsState] = useState<RowDTO[] | null>(null);
   const seq = useRef(0);
@@ -212,6 +275,10 @@ export function useAppPages(rootPageId: Id | null | undefined) {
   }));
 }
 
+/**
+ * A clock that re-renders every `intervalMs` (Home's agenda "now" line needs the minute). Screens that need only the
+ * day use `useToday()` (views.ts): one timeout to the next midnight, nothing in between.
+ */
 export function useStableNow(intervalMs = 60_000): Date {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {

@@ -315,8 +315,9 @@ function SideMetrics() {
       <MetricCard
         label="Kept from income · 3 months"
         value={
-          // Income counts once it is categorised: until then a 0% would only reflect the missing categories.
-          rate === 0 && l.counts.uncategorized > 0 ? (
+          // Income counts once it is categorised: until then a 0% would only reflect the missing categories. With no
+          // transactions at all there is nothing to measure either.
+          rate === 0 && (l.counts.txns === 0 || l.counts.uncategorized > 0) ? (
             "—"
           ) : (
             <Figure id="savingsRate3m" action={{ label: "See cash flow by month", onSelect: () => document.getElementById("fh-cashflow")?.scrollIntoView({ block: "start" }) }}>
@@ -324,7 +325,7 @@ function SideMetrics() {
             </Figure>
           )
         }
-        sub={rate === 0 && l.counts.uncategorized > 0 ? "Categorise your income to see this" : "Income minus spending"}
+        sub={rate === 0 && l.counts.txns === 0 ? "Add income and spending to see this" : rate === 0 && l.counts.uncategorized > 0 ? "Categorise your income to see this" : "Income minus spending"}
       />
       <MetricCard
         label="Emergency fund"
@@ -724,6 +725,9 @@ function addDays7(): string {
 
 // ───────────────────────────────────────────────────────────────────────────── insights
 
+/** Advisor rules that judge spending or cash flow: before any transaction there is nothing to judge. */
+const NEEDS_DATA = new Set(["ef-below-starter", "ef-below-target", "forecast-breach", "savings-rate-down-3m", "debt-vs-savings", "cat-90pct", "cat-over", "uncategorized"]);
+
 function Insights() {
   const { instanceId, overview, go } = useMoney();
   const l = useLedgerCtx();
@@ -752,9 +756,11 @@ function Insights() {
   const [muted, setMuted] = useState<Set<string>>(new Set());
   const list = useMemo(() => {
     // Before any transaction there is nothing to judge: no "emergency fund is low" or "cash may dip" on day one.
-    const needsData = new Set(["ef-below-starter", "ef-below-target", "forecast-breach", "savings-rate-down-3m", "debt-vs-savings"]);
-    const r = (remote.data ?? []).filter((i) => i.appInstanceId === instanceId && !i.mutedUntil && (l.counts.txns > 0 || !needsData.has(i.ruleId)));
-    return (r.length ? r : localInsights(instanceId, overview, l, fc.data)).filter((i) => !muted.has(i.ruleId));
+    // The gate applies to the advisor's list and to the local fallback alike: filtering only the advisor's list left
+    // it empty on day one, and the fallback then raised the same "may dip below" warning it had just dropped.
+    const r = (remote.data ?? []).filter((i) => i.appInstanceId === instanceId && !i.mutedUntil);
+    const base = r.length ? r : localInsights(instanceId, overview, l, fc.data);
+    return base.filter((i) => !muted.has(i.ruleId) && (l.counts.txns > 0 || !NEEDS_DATA.has(i.ruleId)));
   }, [remote.data, overview, l, fc.data, muted, instanceId]);
   const mute = (i: Insight) => {
     setMuted((s) => new Set(s).add(i.ruleId));

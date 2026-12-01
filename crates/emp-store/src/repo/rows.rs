@@ -61,6 +61,28 @@ pub(crate) fn row_loc(id: &str, rev: i64) -> RecordLoc {
 const ROW_COLS: &str = "r.id, r.sort_key, r.created_at, r.updated_at, r.rev, r.enc, r.payload, \
      EXISTS(SELECT 1 FROM page_docs d WHERE d.owner_id = r.id), r.database_id, r.deleted_at";
 
+/// A row payload, parsed straight from the opened body: going through `serde_json::Value` first (`Codec::decode`)
+/// doubled the parsing, which is most of a cold read of a large database (Money's 20k transactions after unlock or
+/// a write). A payload of an unknown version is refused as `Codec::decode` refuses it; anything else that does not
+/// parse this way takes the general path, which is the one that decides.
+fn decode_row_payload(
+    codec: &Codec,
+    loc: &RecordLoc,
+    enc: i64,
+    payload: &[u8],
+) -> Result<RowPayload> {
+    let body = codec.open_body(loc, enc, payload)?;
+    if let Ok(p) = serde_json::from_slice::<RowPayload>(&body) {
+        if p.v == 0 || u64::from(p.v) > crate::codec::latest_payload_version(TableTag::DbRows) {
+            return Err(StoreError::Unsupported(
+                "payload written by a newer version of Ultranote",
+            ));
+        }
+        return Ok(p);
+    }
+    codec.decode(loc, enc, payload)
+}
+
 fn read_row(codec: &Codec, r: &rusqlite::Row<'_>) -> Result<(RowRec, String, Option<i64>)> {
     let id: String = r.get(0)?;
     let rev: i64 = r.get(4)?;
@@ -68,7 +90,7 @@ fn read_row(codec: &Codec, r: &rusqlite::Row<'_>) -> Result<(RowRec, String, Opt
     let payload: Vec<u8> = r.get(6)?;
     Ok((
         RowRec {
-            payload: codec.decode(&row_loc(&id, rev), enc, &payload)?,
+            payload: decode_row_payload(codec, &row_loc(&id, rev), enc, &payload)?,
             id,
             sort_key: r.get(1)?,
             created_at: r.get(2)?,
@@ -81,7 +103,6 @@ fn read_row(codec: &Codec, r: &rusqlite::Row<'_>) -> Result<(RowRec, String, Opt
     ))
 }
 
-/// Live rows of a database in manual order. Damaged rows are skipped (the integrity check reports them).
 /// A row as stored, before its payload is decrypted and parsed.
 struct RawRow {
     id: String,
@@ -97,7 +118,7 @@ struct RawRow {
 impl RawRow {
     /// The decoded row; `None` for a damaged one (skipped, as the integrity check reports it).
     fn decode(self, codec: &Codec) -> Result<Option<RowRec>> {
-        match codec.decode(&row_loc(&self.id, self.rev), self.enc, &self.payload) {
+        match decode_row_payload(codec, &row_loc(&self.id, self.rev), self.enc, &self.payload) {
             Ok(payload) => Ok(Some(RowRec {
                 payload,
                 id: self.id,
@@ -116,9 +137,9 @@ impl RawRow {
 /// Rows from which decoding is split across threads: below this one thread is quicker than starting more.
 const PARALLEL_DECODE_MIN: usize = 2_000;
 
-/// Every live row of a database in manual order. Reading from SQLite is sequential; decrypting and parsing the
-/// payloads (most of the cold cost at 20k rows: Money's transactions after unlock or a write) is spread over the
-/// available cores, keeping the order.
+/// Every live row of a database in manual order; damaged rows are skipped (the integrity check reports them).
+/// Reading from SQLite is sequential; decrypting and parsing the payloads (most of the cold cost at 20k rows:
+/// Money's transactions after unlock or a write) is spread over the available cores, keeping the order.
 pub(crate) fn load_rows(conn: &Connection, codec: &Codec, db_id: &str) -> Result<Vec<RowRec>> {
     let mut st = conn.prepare_cached(&format!(
         "SELECT {ROW_COLS} FROM db_rows r WHERE r.database_id = ?1 AND r.deleted_at IS NULL ORDER BY r.sort_key, r.id"

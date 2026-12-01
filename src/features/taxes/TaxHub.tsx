@@ -85,7 +85,7 @@ export default function TaxHub({ instanceId, tab }: TaxHubProps) {
         ) : null}
         <Suspense fallback={<Skeleton height={420} radius={10} />}>
           {current === "overview" ? <Overview go={go} instanceId={instanceId} /> : null}
-          {current === "estimator" ? <Estimator /> : null}
+          {current === "estimator" ? <Estimator instanceId={instanceId} /> : null}
           {current === "quarterly" ? <QuarterlyPlan /> : null}
           {current === "documents" ? <Documents /> : null}
           {current === "deductions" ? <Deductions /> : null}
@@ -132,7 +132,7 @@ function Overview({ go, instanceId }: { go: (t: TTab) => void; instanceId: Id })
     const noReceipt = tx.deductions.filter((d) => d.amount > 250 && !d.receipt);
     if (noReceipt.length) out.push({ id: "rcpt", appInstanceId: instanceId, ruleId: "receipt-missing", severity: "tip", title: `${noReceipt.length} ${noReceipt.length === 1 ? "deduction over $250 has" : "deductions over $250 have"} no receipt`, body: noReceipt.map((d) => d.desc).slice(0, 3).join(", "), actions: [{ label: "Open deductions", route: tab("deductions") }] });
     const late = tx.docs.filter((d) => d.status === "expected" && d.expected && daysBetween(d.expected, todayIso()) > 14);
-    if (late.length) out.push({ id: "late", appInstanceId: instanceId, ruleId: "doc-late", severity: "tip", title: `${late.length} expected ${late.length === 1 ? "document is" : "documents are"} late`, body: late.map((d) => `${d.name} (${d.issuer})`).join(", "), actions: [{ label: "Open documents", route: tab("documents") }] });
+    if (late.length) out.push({ id: "late", appInstanceId: instanceId, ruleId: "doc-late", severity: "tip", title: `${late.length} expected ${late.length === 1 ? "document is" : "documents are"} late`, body: late.map((d) => (d.issuer ? `${d.name} (${d.issuer})` : d.name)).join(", "), actions: [{ label: "Open documents", route: tab("documents") }] });
     if (tx.pack?.stale) out.push({ id: "stale", appInstanceId: instanceId, ruleId: "pack-stale", severity: "warn", title: "The tax rules may be out of date", body: "The rules these figures use were checked more than 13 months ago, or are for a different year.", actions: [] });
     return out;
   }, [next, nextDays, tx, std, itemized, cmp, instanceId]);
@@ -235,6 +235,17 @@ function DedBar({ label, value, max, tone, figure, inputs }: { label: string; va
 
 // ───────────────────────────────────────────────────────────────────────────── documents
 
+/** The document checklist's "For" column in words: whose form it is (`self` → "For you"). */
+function forLabel(v: string | null | undefined): string {
+  const t = (v ?? "").trim();
+  if (!t) return "";
+  const k = t.toLowerCase();
+  if (k === "self" || k === "me" || k === "you") return "For you";
+  if (k === "spouse" || k === "partner") return "For your spouse";
+  if (k === "joint" || k === "both") return "For both of you";
+  return t;
+}
+
 function Documents() {
   const tx = useTax();
   const groups = useMemo(() => {
@@ -266,9 +277,7 @@ function Documents() {
                       {late ? <Badge tone="warning" icon={AlertTriangle}>Late</Badge> : null}
                     </div>
                     <div className="text-caption text-tertiary truncate" style={{ fontWeight: 400 }}>
-                      {d.purpose}
-                      {d.expected ? ` · expected by ${dayLabel(d.expected, true)}` : ""}
-                      {d.notes ? ` · ${d.notes}` : ""}
+                      {[forLabel(d.purpose), d.expected ? `expected by ${dayLabel(d.expected, true)}` : "", d.notes].filter(Boolean).join(" · ")}
                     </div>
                   </div>
                   <div className="tx-steps" role="group" aria-label={`Status of ${d.name}`}>

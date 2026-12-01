@@ -5393,7 +5393,18 @@ pub fn goal_upsert(store: &Store, req: &GoalUpsertReq) -> ApiResult<String> {
     let mut clear_date = false;
     match (&req.date, &date_col) {
         (Some(Some(s)), Some(p)) => {
-            v.insert(p.clone(), date_cell(validate::ymd("date", s)?));
+            let day = validate::ymd("date", s)?;
+            // A target date lies ahead. A goal whose date has since passed can still be edited without moving it.
+            let unchanged = req
+                .id
+                .as_ref()
+                .and_then(|id| d.rows.iter().find(|r| &r.id == id))
+                .and_then(|r| date(r.values.get(p)))
+                == Some(day);
+            if day < local_today(store) && !unchanged {
+                return Err(ApiError::invalid("date", "choose a date from today on"));
+            }
+            v.insert(p.clone(), date_cell(day));
         }
         (Some(None), Some(_)) => clear_date = true,
         _ => {}
@@ -7047,6 +7058,23 @@ mod tests {
             &store,
             &serde_json::from_value(json!({ "instanceId": inst, "id": goal, "saved": "300" }))
                 .unwrap(),
+        )
+        .unwrap();
+        // A target date in the past is refused, for a new goal and as a new date for an existing one.
+        for body in [
+            json!({ "instanceId": inst, "name": "Old", "target": "100", "date": "2020-01-01" }),
+            json!({ "instanceId": inst, "id": goal, "date": "0030-12-06" }),
+        ] {
+            let e = goal_upsert(&store, &serde_json::from_value(body).unwrap()).unwrap_err();
+            assert!(format!("{e:?}").contains("date"), "{e:?}");
+        }
+        // Re-saving the goal's own date is fine.
+        goal_upsert(
+            &store,
+            &serde_json::from_value(
+                json!({ "instanceId": inst, "id": goal, "date": "2027-06-01" }),
+            )
+            .unwrap(),
         )
         .unwrap();
         let l = Ledger::load(&store, &inst).unwrap();

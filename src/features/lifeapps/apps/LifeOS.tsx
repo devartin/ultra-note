@@ -1,42 +1,63 @@
 /**
  * Tasks hub (app id `life-os`, §16.6; called "Tasks" since 1.0): Tasks · Lists · Review. It lands on Tasks with focus
- * in the quick-add field; the day itself (due and overdue tasks, today's agenda, habits) lives on Home (PROGRAMME-v3
- * K4: Home is the only "Today"). Completing a task ticks the check and strikes the title (C1); the backend keeps
- * `Done` / `Completed at` in step and spawns the next occurrence of a recurring task. Quick add previews its parse as
- * plain chips before Enter. No KPI row: the subtitle states the counts once the tasks have loaded (never "0 open"
- * while they load). Options are matched by manifest key (`done`, `next`, `p1`), which is the option id on both
- * backends, so renamed statuses keep working.
+ * in the quick-add field; the day itself (due and overdue tasks, agenda, habits) lives on Home.
+ *
+ * Fast at any size (1.0): the header counts, the Lists summaries and the Review figures come from Rust
+ * (`lifeos_today`, `lifeos_lists`); the task list pages its rows through the windowed `db_query` (filter and sort in
+ * Rust) into a virtualised list, so a list of thousands of tasks renders a screenful of rows.
+ *
+ * Motion (brief §4): completing a task draws the tick and the strike-through (160 ms), then the row fades and lifts
+ * 4 px (160 ms) and the rows below glide up; rows this client adds (quick add, undo) fade in 160 ms + 4 px. Rows that
+ * arrive from a refresh or the first load never animate. Under reduced motion the tick is instant and the row goes at
+ * once. Counts roll only after the user's own tick or add (markUserEdit).
+ *
+ * Options are matched by manifest key (`done`, `next`, `p1`), the option id on both backends, so renamed statuses
+ * keep working.
  */
-import { ArrowRight, CalendarDays, Check, FolderKanban, Inbox, Plus, RotateCcw, Target } from "lucide-react";
-import { AnimatePresence, m } from "motion/react";
-import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { ArrowRight, Check, FolderKanban, Inbox, RotateCcw, Star, Target } from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { api } from "@/backend";
-import type { CellValue, Id, LifeAppInstance, RowDTO } from "@/backend/types";
+import type { CellValue, DbQueryOverride, Id, LifeAppInstance, LifeOsList, LifeOsToday, RowDTO } from "@/backend/types";
 import { navigate } from "@/app/router";
-import { BarChart } from "@/charts/Bar";
 import { cn } from "@/lib/cn";
 import { formatTime } from "@/lib/dates";
 import { parseNatural } from "@/lib/nlp";
 import { notify } from "@/stores/toasts";
 import { useUi } from "@/stores/ui";
-import { useWorkspace } from "@/stores/workspace";
 import { Button } from "@/ui/Button";
 import { Card } from "@/ui/Card";
 import { EmptyState } from "@/ui/EmptyState";
+import { Kbd } from "@/ui/Kbd";
 import { Progress } from "@/ui/Progress";
+import { RollingNumber, markUserEdit } from "@/ui/motion/RollingNumber";
+import { REGISTER } from "@/ui/motion/register";
+import { useReducedMotionPref } from "@/ui/motion/useReducedEffects";
 import { Segmented } from "@/ui/Segmented";
 import { Skeleton } from "@/ui/Skeleton";
 import { Tag } from "@/ui/Tag";
-import { spring } from "@/ui/motion/tokens";
-import { useReducedMotionPref } from "@/ui/motion/useReducedEffects";
+import { PageIcon } from "@/features/shell/PageIcon";
 import { AppHeader } from "../AppHeader";
 import { MissingData } from "../MissingData";
-import { keyOf, localDay, optIs, optionFor, read, write } from "../cells";
-import { useAppDatabases, useMetrics, useRows, useStableNow, type AppDb } from "../data";
+import { QuickField } from "../QuickField";
+import { dayOf, keyOf, localDay, optIs, optionFor, read, write } from "../cells";
+import { useAppDatabases, type AppDb } from "../data";
 import { appVars, identity } from "../identity";
-import { PageIcon } from "@/features/shell/PageIcon";
+import { useTaskWindow, type TaskWindow } from "../taskWindow";
+import { setTaskStatus, useLifeOsLists, useLifeOsToday, useToday } from "../views";
+
+/** The Review tab and its chart load on first use: the task list opens without the chart code. */
+const ReviewTab = lazy(() => import("./LifeOSReview"));
 
 type Tab = "tasks" | "lists" | "review";
+
+/** Task row height (px): fixed, so the virtualiser never measures. */
+const ROW_H = 40;
+/** Tick + strike-through, then the exit (register: taskComplete). */
+const TICK_MS = REGISTER.taskComplete.in;
+const EXIT_MS = REGISTER.taskComplete.out;
+/** A row this client added keeps its entrance this long (register: rowInsert). */
+const FRESH_MS = REGISTER.rowInsert.in + 340;
 
 const addDays = (day: string, n: number) => {
   const d = new Date(`${day}T12:00:00`);
@@ -44,9 +65,10 @@ const addDays = (day: string, n: number) => {
   return localDay(d);
 };
 
-function dueLabel(due: string | undefined, today: string): { text: string; cls?: string } | null {
-  if (!due) return null;
-  const d = due.slice(0, 10);
+/** "Today", "Tomorrow", "2 days ago" … for a due date, on its day in the Settings time zone (as Rust counts it). */
+function dueLabel(due: { start: string; time?: boolean } | null | undefined, today: string): { text: string; cls?: string } | null {
+  const d = dayOf(due);
+  if (!d) return null;
   if (d < today) {
     const n = Math.round((new Date(`${today}T12:00:00`).getTime() - new Date(`${d}T12:00:00`).getTime()) / 86_400_000);
     return { text: n === 1 ? "Yesterday" : `${n} days ago`, cls: "lo-due-over" };
@@ -56,9 +78,8 @@ function dueLabel(due: string | undefined, today: string): { text: string; cls?:
   return { text: new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }) };
 }
 
-/** Priority / quadrant option keys → dot colour. */
-const PRIO_COLOR: Record<string, string> = { p1: "var(--loss)", p2: "var(--warning)", p3: "var(--info)", p4: "rgba(var(--text-rgb),.25)", do: "var(--loss)", do_now: "var(--loss)", schedule: "var(--info)", delegate: "var(--warning)", drop: "rgba(var(--text-rgb),.25)" };
-const PRIO_KEYS = Object.keys(PRIO_COLOR);
+/** Priority / quadrant option keys shown as a dot (colour by key in CSS). */
+const PRIO_KEYS = ["p1", "p2", "p3", "p4", "do", "do_now", "schedule", "delegate", "drop"];
 
 /** The task lists (status option keys) in order, with their labels. */
 const LISTS = [
@@ -70,123 +91,182 @@ const LISTS = [
   { key: "done", label: "Done" },
 ] as const;
 type ListKey = (typeof LISTS)[number]["key"];
-const LIST_KEYS = LISTS.map((l) => l.key);
 
-/** The status key of a task (`inbox` … `done`), matched by option id first. */
-function statusKey(row: RowDTO, db: AppDb | undefined): ListKey | null {
-  return keyOf(read.opt(row, db?.p("task.status")), LIST_KEYS) as ListKey | null;
-}
+const statusCell = (p: { type: string }, id: Id | null): CellValue => (p.type === "select" ? write.select(id) : write.status(id));
 
 // ───────────────────────────────────────────────────────────────────────────── task row
 
-/** `ref` (React 19 prop) lets AnimatePresence `popLayout` pop an exiting row out of flow so its siblings glide up. */
-function TaskRow({ row, db, today, projectName, onToggle, showStatus, ref }: { row: RowDTO; db: AppDb; today: string; projectName?: string; onToggle: (row: RowDTO, el: HTMLElement) => void; showStatus?: boolean; ref?: Ref<HTMLDivElement> }) {
-  const reduced = useReducedMotionPref();
+interface RowProps {
+  row: RowDTO;
+  db: AppDb;
+  today: string;
+  listName?: string | null;
+  leaving: boolean;
+  fresh: boolean;
+  onToggle: (row: RowDTO) => void;
+}
+
+function TaskRow({ row, db, today, listName, leaving, fresh, onToggle }: RowProps) {
   const status = read.opt(row, db.p("task.status"));
   const done = optIs(status, "done");
   const prio = read.opt(row, db.p("task.priority"));
   const prioKey = keyOf(prio, PRIO_KEYS);
   const due = read.date(row, db.p("task.due"));
   const sched = read.date(row, db.p("task.scheduled"));
-  const dl = dueLabel(due?.start, today);
+  const dl = dueLabel(due, today);
+  // The due time shows next to its day ("Tomorrow 3 PM"), unless the row shows its time block already.
+  const dueTime = due?.time && due.start && !sched?.time ? ` ${formatTime(due.start)}` : "";
   const title = read.text(row, db.p("task.title")) || "Untitled";
   const repeat = row.values[db.p("task.recurrence")?.id ?? ""];
+  const top3 = read.bool(row, db.p("task.top3"));
   const p = prioKey === "p1" || prioKey === "do" || prioKey === "do_now" ? "1" : prioKey === "p2" ? "2" : undefined;
   return (
-    <m.div ref={ref} layout="position" transition={spring.glide} className={cn("lo-task group", done && "is-done")} exit={{ opacity: 0, transition: { duration: 0.12, ease: [0.4, 0, 1, 1] } }}>
-      <button
-        type="button"
-        className={cn("lo-check", done && "is-done")}
-        style={appVars("life-os")}
-        data-p={p}
-        aria-label={done ? `Mark “${title}” not done` : `Complete “${title}”`}
-        aria-pressed={done}
-        onClick={(e) => onToggle(row, e.currentTarget)}
-      >
-        <AnimatePresence>
-          {done ? (
-            <m.svg key="c" viewBox="0 0 24 24" width="12" height="12" initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.4 }} animate={{ opacity: 1, scale: 1, transition: reduced ? { duration: 0.12 } : spring.pop }} exit={{ opacity: 0, transition: { duration: 0.1 } }}>
-              <m.path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" initial={{ pathLength: reduced ? 1 : 0 }} animate={{ pathLength: 1 }} transition={{ duration: 0.2, delay: 0.04, ease: [0.2, 0, 0, 1] }} />
-            </m.svg>
-          ) : null}
-        </AnimatePresence>
+    <div className="lo-task" data-done={done ? "" : undefined} data-leaving={leaving ? "" : undefined} data-fresh={fresh ? "" : undefined}>
+      <button type="button" className="lo-check" data-p={p} aria-label={done ? `Mark “${title}” not done` : `Complete “${title}”`} aria-pressed={done} onClick={() => onToggle(row)}>
+        <svg viewBox="0 0 16 16" aria-hidden>
+          <path className="lo-check-tick" pathLength={1} d="M4.6 8.3 7 10.7l4.5-5" />
+        </svg>
       </button>
-      <button type="button" className="lo-task-title text-left" onClick={() => useUi.getState().openPeek({ t: "row", id: row.id })}>
-        <span className="relative inline-block max-w-full truncate align-bottom">
-          {title}
-          <AnimatePresence>{done ? <m.span key="s" className="lo-strike" initial={{ scaleX: reduced ? 1 : 0 }} animate={{ scaleX: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.22, ease: [0.2, 0, 0, 1] }} /> : null}</AnimatePresence>
-        </span>
+      <button type="button" className="lo-task-title" onClick={() => useUi.getState().openPeek({ t: "row", id: row.id })}>
+        <span className="lo-task-text">{title}</span>
       </button>
       <span className="lo-meta">
+        {top3 ? <Star size={11} aria-label="Top 3" /> : null}
         {repeat ? <RotateCcw size={11} aria-label="Repeats" /> : null}
-        {projectName ? <span className="max-w-[140px] truncate">{projectName}</span> : null}
+        {listName ? <span className="max-w-[140px] truncate">{listName}</span> : null}
         {sched?.time && sched.start ? <span className="tabular">{formatTime(sched.start)}</span> : null}
-        {dl ? <span className={cn("tabular", dl.cls)}>{dl.text}</span> : null}
-        {showStatus && status ? <Tag color={(status.color as never) ?? "gray"}>{status.name}</Tag> : null}
-        {prio ? <span className="lo-pri" style={{ background: (prioKey && PRIO_COLOR[prioKey]) || "var(--text-tertiary)" }} title={prio.name} /> : null}
+        {dl ? (
+          <span className={cn("tabular", !done && dl.cls)}>
+            {dl.text}
+            {dueTime}
+          </span>
+        ) : null}
+        {prio ? <span className="lo-pri" data-k={prioKey ?? undefined} title={prio.name} /> : null}
       </span>
-    </m.div>
+    </div>
   );
 }
 
-/**
- * Ticks or unticks a task. Completing a repeating task makes its next occurrence (the backend does that); the toast
- * offers Undo, which reopens the task with the status it had, and the backend then takes the new occurrence back.
- */
-function useToggleTask(db: AppDb | undefined, setRows: (fn: (r: RowDTO[]) => RowDTO[]) => void) {
-  return async (row: RowDTO, _el: HTMLElement) => {
-    if (!db) return;
-    const status = db.p("task.status");
-    const done = optIs(read.opt(row, status), "done");
-    const next = optionFor(status, done ? "next" : "done");
-    if (!status || !next) return;
-    const before: CellValue | null = row.values[status.id] ?? null;
-    const completed = db.p("task.completed");
-    const setStatus = async (cell: CellValue | null, isDone: boolean) => {
-      setRows((rows) => rows.map((r) => (r.id === row.id ? { ...r, values: { ...r.values, [status.id]: cell } as RowDTO["values"] } : r)));
-      const values: Record<Id, CellValue | null> = { [status.id]: cell };
-      if (completed) values[completed.id] = isDone ? write.date(localDay()) : null;
-      await api.db.rowsUpdate({ updates: [{ id: row.id, values }] });
-    };
-    try {
-      await setStatus(write.status(next), !done);
-      if (!done && row.values[db.p("task.recurrence")?.id ?? ""]) {
-        notify.undo("Next one is scheduled", () => setStatus(before ?? write.status(optionFor(status, "next") ?? next), false), { description: "This task repeats." });
-      }
-    } catch (e) {
-      notify.fromError(e, "Couldn’t update the task");
+/** The nearest scrolling ancestor of an element (the main pane), found once it is mounted. */
+function useScrollParent(ref: RefObject<HTMLElement | null>): HTMLElement | null {
+  const [el, setEl] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    let n = ref.current?.parentElement ?? null;
+    while (n && n !== document.body) {
+      const oy = getComputedStyle(n).overflowY;
+      if (oy === "auto" || oy === "scroll") break;
+      n = n.parentElement;
     }
-  };
+    setEl(n && n !== document.body ? n : (document.scrollingElement as HTMLElement | null));
+  }, [ref]);
+  return el;
+}
+
+const rowStyle = (y: number) => ({ transform: `translateY(${y}px)` });
+const boxStyle = (h: number) => ({ height: h });
+
+/** The virtualised list of one task list, in the main pane's scroll (only a screenful of rows is in the DOM). */
+function TaskList({ win, db, today, listNames, leaving, fresh, glide, reveal, onRevealed, onToggle }: { win: TaskWindow; db: AppDb; today: string; listNames: Map<Id, string>; leaving: ReadonlySet<Id>; fresh: Map<Id, number>; glide: boolean; reveal: Id | null; onRevealed: () => void; onToggle: (row: RowDTO) => void }) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const scrollEl = useScrollParent(listRef);
+  const [margin, setMargin] = useState(0);
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list || !scrollEl) return;
+    const measure = () => {
+      const top = list.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top + scrollEl.scrollTop;
+      setMargin((m) => (Math.abs(m - top) > 0.5 ? top : m));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    if (scrollEl.firstElementChild) ro.observe(scrollEl.firstElementChild);
+    return () => ro.disconnect();
+  }, [scrollEl]);
+  const total = win.total ?? 0;
+  const v = useVirtualizer({
+    count: total,
+    getScrollElement: () => scrollEl,
+    estimateSize: () => ROW_H,
+    overscan: 10,
+    scrollMargin: margin,
+    getItemKey: (i) => win.rowAt(i)?.id ?? `i${i}`,
+  });
+  const items = v.getVirtualItems();
+  const first = items[0]?.index ?? 0;
+  const last = items[items.length - 1]?.index ?? 0;
+  useEffect(() => {
+    if (total) win.ensureRange(first, last);
+  }, [first, last, total, win]);
+  // A task just added scrolls into view once its row has loaded (its entrance plays where you can see it).
+  useEffect(() => {
+    if (!reveal) return;
+    const i = win.indexOf(reveal);
+    if (i < 0) return;
+    if (i < first || i > last) v.scrollToIndex(i, { align: "center" });
+    onRevealed();
+  }, [reveal, win, v, first, last, onRevealed]);
+  const now = performance.now();
+  const projectProp = db.p("task.project");
+  return (
+    <div ref={listRef} className="lo-vlist" data-glide={glide ? "" : undefined} style={boxStyle(v.getTotalSize())} role="list" aria-label="Tasks">
+      {items.map((it) => {
+        const row = win.rowAt(it.index);
+        return (
+          <div key={it.key} className="lo-vrow" role="listitem" style={rowStyle(it.start - margin)}>
+            {row ? (
+              <TaskRow row={row} db={db} today={today} listName={listNames.get(read.rel(row, projectProp)[0] ?? "")} leaving={leaving.has(row.id)} fresh={(fresh.get(row.id) ?? 0) > now} onToggle={onToggle} />
+            ) : (
+              <div className="lo-task is-loading">
+                <Skeleton width={180} height={10} />
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
 }
 
 // ───────────────────────────────────────────────────────────────────────────── quick add
 
-function QuickAdd({ db, autoFocus, onAdded }: { db: AppDb | undefined; autoFocus?: boolean; onAdded?: (list: ListKey) => void }) {
+function QuickAdd({ db, lists, autoFocus, inputRef, onAdded }: { db: AppDb | undefined; lists: LifeOsList[] | null; autoFocus?: boolean; inputRef: RefObject<HTMLInputElement | null>; onAdded: (list: ListKey, id: Id) => void }) {
   const [text, setText] = useState("");
-  const inputRef = useRef<HTMLInputElement>(null);
-  // Life OS lands with focus in this field once the tasks database is ready (the field is disabled until then).
+  const [busy, setBusy] = useState(false);
+  // Tasks lands with focus here once the tasks database is ready.
   const ready = !!db;
   useEffect(() => {
     if (autoFocus && ready) inputRef.current?.focus({ preventScroll: true });
-  }, [autoFocus, ready]);
-  const [busy, setBusy] = useState(false);
+  }, [autoFocus, ready, inputRef]);
   const parsed = useMemo(() => (text.trim() ? parseNatural(text) : null), [text]);
+  // "#Plan the move" (or a one-word tag) puts the task in the list with that name.
+  const list = useMemo(() => {
+    if (!parsed?.tags.length || !lists?.length) return null;
+    const norm = (s: string) => s.toLowerCase().replace(/[\s_-]+/g, "");
+    for (const t of parsed.tags) {
+      const hit = lists.find((l) => norm(l.name) === norm(t));
+      if (hit) return { tag: t, list: hit };
+    }
+    return null;
+  }, [parsed, lists]);
   const submit = async () => {
-    if (!db || !parsed || !parsed.title.trim()) return;
+    if (!db || !parsed || !parsed.title.trim() || busy) return;
     setBusy(true);
     try {
-      const values: Record<Id, ReturnType<typeof write.text>> = {};
+      const values: Record<Id, CellValue> = {};
       const title = db.p("task.title");
       if (title) values[title.id] = write.text(parsed.title.trim());
       const status = db.p("task.status");
-      const st = optionFor(status, parsed.start ? "next" : "inbox");
-      if (status && st) values[status.id] = status.type === "select" ? write.select(st) : write.status(st);
+      const key: ListKey = parsed.start ? "next" : "inbox";
+      const st = optionFor(status, key);
+      if (status && st) values[status.id] = statusCell(status, st);
       const due = db.p("task.due");
       if (due && parsed.start) values[due.id] = parsed.hasTime ? write.date(parsed.start.toISOString(), parsed.end?.toISOString(), true) : write.date(localDay(parsed.start));
       const prio = db.p("task.priority");
       const pKey = parsed.priority === "high" ? "p1" : parsed.priority === "med" ? "p2" : parsed.priority === "low" ? "p4" : null;
       const pid = pKey ? optionFor(prio, pKey) : null;
       if (prio && pid) values[prio.id] = write.select(pid);
+      const project = db.p("task.project");
+      if (project && list) values[project.id] = write.rel([list.list.id]);
       // Source is a text column on desktop and a select in older browser-preview data.
       const src = db.p("task.source");
       if (src?.type === "text") values[src.id] = write.text("Quick add");
@@ -196,45 +276,39 @@ function QuickAdd({ db, autoFocus, onAdded }: { db: AppDb | undefined; autoFocus
       }
       const est = db.p("task.estimate");
       if (est && parsed.durationMinutes) values[est.id] = write.num(parsed.durationMinutes);
-      await api.db.rowCreate({ databaseId: db.id, values });
+      markUserEdit();
+      const row = await api.db.rowCreate({ databaseId: db.id, values });
       setText("");
       // The new task stays in view: the list switches to the one it landed in.
-      onAdded?.(parsed.start ? "next" : "inbox");
-      notify.success(parsed.start ? "Added to Next" : "Added to Inbox");
+      onAdded(key, row.id);
+      notify.success(key === "next" ? "Added to Next" : "Added to Inbox");
     } catch (e) {
       notify.fromError(e, "Couldn’t add the task");
     } finally {
       setBusy(false);
     }
   };
-  const chips: ReactNode[] = [];
-  if (parsed?.start) chips.push(<span key="d" className="lo-tok panel"><CalendarDays size={11} aria-hidden />{parsed.start.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}{parsed.hasTime ? ` ${formatTime(parsed.start)}` : ""}</span>);
-  if (parsed?.priority) chips.push(<span key="p" className="lo-tok panel">!{parsed.priority}</span>);
-  for (const t of parsed?.tags ?? []) chips.push(<span key={t} className="lo-tok panel">#{t}</span>);
-  if (parsed?.durationMinutes) chips.push(<span key="m" className="lo-tok panel">{parsed.durationMinutes} min</span>);
-  return (
-    <div className="lo-quickadd well">
-      <Plus size={16} className="lo-plus flex-none text-tertiary" aria-hidden />
-      <input
-        value={text}
-        onChange={(e) => setText(e.currentTarget.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") {
-            e.preventDefault();
-            void submit();
-          }
-        }}
-        placeholder="Add a task, e.g. call the bank tomorrow 3pm !high"
-        aria-label="Add a task"
-        disabled={!db || busy}
-        ref={inputRef}
-      />
-      {chips}
-      <Button size="sm" variant="primary" disabled={!parsed?.title.trim() || busy} onClick={submit} kbd="↵">
-        Add
-      </Button>
-    </div>
+  const meta: string[] = [];
+  if (parsed?.start) meta.push(`${parsed.start.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}${parsed.hasTime ? ` ${formatTime(parsed.start)}` : ""}`);
+  if (parsed?.priority) meta.push(parsed.priority === "high" ? "High priority" : parsed.priority === "med" ? "Medium priority" : "Low priority");
+  if (list) meta.push(list.list.name);
+  if (parsed?.durationMinutes) meta.push(`${parsed.durationMinutes} min`);
+  const help: ReactNode = parsed?.title.trim() ? (
+    <>
+      <span className="lo-field-what">{parsed.title.trim()}</span>
+      {meta.map((m) => (
+        <span key={m} className="lo-field-chip">
+          {m}
+        </span>
+      ))}
+      <span className="lo-field-chip">{parsed.start ? "Next" : "Inbox"}</span>
+    </>
+  ) : (
+    <span className="lo-field-hint">
+      Press <Kbd keys="enter" size="xs" /> to add it to your Inbox. Add a day (“tomorrow 3pm”) to schedule it{lists?.length ? ", or #list to file it" : ""}.
+    </span>
   );
+  return <QuickField id="lo-quickadd" inputRef={inputRef} value={text} onChange={setText} onSubmit={() => void submit()} busy={busy || !db} placeholder="Add a task, e.g. call the bank tomorrow 3pm" label="Add a task" help={help} ready={!!parsed?.title.trim()} />;
 }
 
 // ───────────────────────────────────────────────────────────────────────────── page
@@ -245,40 +319,59 @@ export default function LifeOS({ instance, tab: tabProp }: { instance: LifeAppIn
   const { byRole, dbs } = useAppDatabases(instance.id);
   const tasksDb = byRole("task.status");
   const projectsDb = byRole("project.status");
-  const areasDb = byRole("area.name");
   const dailyDb = byRole("daily.weekly_review");
-  const { rows: tasks, setRows } = useRows(tasksDb?.id);
-  const { rows: projects } = useRows(projectsDb?.id);
-  const { rows: areas } = useRows(areasDb?.id);
-  const { metrics } = useMetrics(instance.id);
-  const now = useStableNow();
-  const today = localDay(now);
-  const toggle = useToggleTask(tasksDb, setRows);
-
-  const projectName = useMemo(() => {
-    const map = new Map<Id, string>();
-    for (const p of projects ?? []) map.set(p.id, read.text(p, projectsDb?.p("project.name")));
-    return map;
-  }, [projects, projectsDb]);
-
-  const status = (r: RowDTO) => statusKey(r, tasksDb);
-  const open = (tasks ?? []).filter((r) => status(r) !== "done");
+  const today = useToday();
+  // While a completed row plays its exit (or a completion is being taken back), refreshes of the list and of the
+  // counts wait, so neither flickers between the two writes.
+  const holdUntil = useRef(0);
+  const hold = useCallback(() => holdUntil.current, []);
+  const { view, setView, refresh: refreshCounts } = useLifeOsToday(instance.id, today, hold);
+  const { lists } = useLifeOsLists(instance.id);
 
   const setTab = (t: Tab) => navigate({ t: "app", instanceId: instance.id, tab: t });
-  // Truth: the counts appear once the tasks have loaded; never "0 open" while they load.
-  const subtitle = useMemo(() => {
-    if (!tasks) return undefined;
-    const due = (r: RowDTO) => read.date(r, tasksDb?.p("task.due"))?.start?.slice(0, 10);
-    const today_ = open.filter((r) => due(r) === today).length;
-    const late = open.filter((r) => (due(r) ?? "9999") < today).length;
-    const inbox = open.filter((r) => status(r) === "inbox").length;
-    const parts = [`${open.length} open`];
-    if (today_) parts.push(`${today_} due today`);
-    if (late) parts.push(`${late} overdue`);
-    if (inbox) parts.push(`${inbox} in Inbox`);
-    return parts.join(" · ");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tasks, tasksDb, today]);
+  // Truth: the counts appear once they have loaded; never "0 open" while they load. They roll after your own edits.
+  const subtitle = view ? (
+    <span>
+      <RollingNumber value={view.open} /> open
+      {view.dueToday ? (
+        <>
+          {" · "}
+          <RollingNumber value={view.dueToday} /> due today
+        </>
+      ) : null}
+      {view.overdue ? (
+        <>
+          {" · "}
+          <RollingNumber value={view.overdue} /> overdue
+        </>
+      ) : null}
+      {view.inbox ? (
+        <>
+          {" · "}
+          <RollingNumber value={view.inbox} /> in Inbox
+        </>
+      ) : null}
+    </span>
+  ) : undefined;
+
+  /**
+   * Optimistic header counts after a tick (the refresh that follows brings the same numbers). `list` is the list the
+   * task leaves (done) or goes back to (reopened). Due days are read in the Settings time zone, as Rust reads them.
+   */
+  const countTick = useCallback(
+    (row: RowDTO, done: boolean, db: AppDb, list: string | null) => {
+      const due = dayOf(read.date(row, db.p("task.due")));
+      const d = done ? -1 : 1;
+      setView((v): LifeOsToday => ({
+        ...v,
+        open: Math.max(0, v.open + d),
+        dueToday: Math.max(0, v.dueToday + (due === today ? d : 0)),
+        overdue: Math.max(0, v.overdue + (due && due < today ? d : 0)),
+        inbox: Math.max(0, v.inbox + (list === "inbox" ? d : 0)),
+      }));
+    },
+    [setView, today],
+  );
 
   return (
     <div className="la-hub" style={appVars("life-os")}>
@@ -298,11 +391,19 @@ export default function LifeOS({ instance, tab: tabProp }: { instance: LifeAppIn
         {dbs && !tasksDb ? (
           <MissingData instance={instance} icon={Target} title="Your task list is missing" body="It was deleted or moved to the Trash. Bring it back restores it from the Trash with all its tasks, or makes a new, empty one." />
         ) : tab === "tasks" ? (
-          <TasksTab db={tasksDb} rows={tasks} today={today} projectName={projectName} onToggle={toggle} />
+          <TasksTab db={tasksDb} today={today} lists={lists} counts={view?.byStatus ?? null} onTick={countTick} holdUntil={holdUntil} onSettled={refreshCounts} />
         ) : tab === "lists" ? (
-          <ProjectsTab db={projectsDb} rows={projects} tasksDb={tasksDb} tasks={tasks} areas={areas} areasDb={areasDb} today={today} />
+          <ListsTab db={projectsDb} lists={lists} today={today} />
         ) : (
-          <ReviewTab instance={instance} metrics={metrics} tasksDb={tasksDb} tasks={tasks} areas={areas} areasDb={areasDb} dailyDb={dailyDb} today={today} />
+          <Suspense
+            fallback={
+              <div data-route-busy="">
+                <Skeleton height={240} radius={12} />
+              </div>
+            }
+          >
+            <ReviewTab instance={instance} view={view} dailyDb={dailyDb} today={today} />
+          </Suspense>
         )}
       </div>
     </div>
@@ -311,12 +412,183 @@ export default function LifeOS({ instance, tab: tabProp }: { instance: LifeAppIn
 
 // ───────────────────────────────────────────────────────────────────────────── tabs
 
-function TasksTab({ db, rows, today, projectName, onToggle }: { db: AppDb | undefined; rows: RowDTO[] | null; today: string; projectName: Map<Id, string>; onToggle: (r: RowDTO, el: HTMLElement) => void }) {
+/** A completion this screen made: the task as it was, so it can be put back where it came from. */
+interface Completion {
+  row: RowDTO;
+  beforeId: Id | null;
+  list: string | null;
+}
+
+/** A completion whose row is still on screen: its exit timers, its Undo toast and its write. */
+interface Pending {
+  done: Completion;
+  timers: number[];
+  toast: string | null;
+  write: Promise<unknown>;
+}
+
+const LIST_KEYS = LISTS.map((l) => l.key);
+
+function TasksTab({
+  db,
+  today,
+  lists,
+  counts,
+  onTick,
+  holdUntil,
+  onSettled,
+}: {
+  db: AppDb | undefined;
+  today: string;
+  lists: LifeOsList[] | null;
+  counts: Record<string, number> | null;
+  onTick: (row: RowDTO, done: boolean, db: AppDb, list: string | null) => void;
+  holdUntil: RefObject<number>;
+  onSettled: () => void;
+}) {
   const [list, setList] = useState<ListKey>("inbox");
   const label = LISTS.find((l) => l.key === list)?.label ?? "Inbox";
-  const shown = (rows ?? [])
-    .filter((r) => statusKey(r, db) === list)
-    .sort((a, b) => (read.date(a, db?.p("task.due"))?.start ?? "9999").localeCompare(read.date(b, db?.p("task.due"))?.start ?? "9999"));
+  const reduced = useReducedMotionPref();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const status = db?.p("task.status");
+  const due = db?.p("task.due");
+  const optionId = optionFor(status, list);
+  // The Inbox shows the newest first (what you just captured is at the top); the other lists go by due date, then
+  // newest first.
+  const override = useMemo<DbQueryOverride | null>(
+    () =>
+      status && optionId
+        ? {
+            filter: { prop: status.id, op: "eq", value: optionId },
+            sorts: list === "inbox" || !due ? [{ prop: "$created", dir: "desc" }] : [{ prop: due.id, dir: "asc" }, { prop: "$created", dir: "desc" }],
+          }
+        : null,
+    [status, optionId, due, list],
+  );
+  // While a completed row plays its exit, refreshes wait (the row stays until it has faded).
+  const hold = useCallback(() => holdUntil.current, [holdUntil]);
+  const win = useTaskWindow(db?.id, override, hold);
+  const [leaving, setLeaving] = useState<ReadonlySet<Id>>(new Set());
+  const [glide, setGlide] = useState(false);
+  const fresh = useRef(new Map<Id, number>());
+  const timers = useRef<number[]>([]);
+  useEffect(() => () => timers.current.forEach((t) => window.clearTimeout(t)), []);
+  const later = (ms: number, fn: () => void) => {
+    const t = window.setTimeout(fn, ms);
+    timers.current.push(t);
+    return t;
+  };
+  const pending = useRef(new Map<Id, Pending>());
+  const [reveal, setReveal] = useState<Id | null>(null);
+  const revealed = useCallback(() => setReveal(null), []);
+  const glideNow = () => {
+    setGlide(true);
+    later(EXIT_MS + 60, () => setGlide(false));
+  };
+  const markFresh = (id: Id) => {
+    if (!reduced) fresh.current.set(id, performance.now() + FRESH_MS);
+    glideNow();
+  };
+  const listNames = useMemo(() => new Map((lists ?? []).map((l) => [l.id, l.name] as const)), [lists]);
+
+  const unleave = (id: Id) =>
+    setLeaving((s) => {
+      if (!s.has(id)) return s;
+      const n = new Set(s);
+      n.delete(id);
+      return n;
+    });
+
+  /**
+   * Takes a completion back (a second click on the struck row, or Undo): its exit stops, its toast goes, and the task
+   * returns to the list it came from. A row still on screen un-ticks in place; one that already left fades back in.
+   */
+  const reopen = async (c: Completion) => {
+    if (!db || !status) return;
+    const id = c.row.id;
+    const p = pending.current.get(id);
+    pending.current.delete(id);
+    if (p) {
+      p.timers.forEach((t) => window.clearTimeout(t));
+      if (p.toast) notify.dismiss(p.toast);
+      // Nothing refreshes until both writes are in (the completion alone would drop the row for a moment).
+      holdUntil.current = performance.now() + 5_000;
+    }
+    unleave(id);
+    onTick(c.row, false, db, c.list);
+    if (win.indexOf(id) >= 0) win.patch(id, (r) => ({ ...r, values: { ...r.values, [status.id]: statusCell(status, c.beforeId) } }));
+    else markFresh(id);
+    try {
+      // The completion is written first, so the two writes land in order.
+      if (p) await p.write.catch(() => undefined);
+      await setTaskStatus(db, id, c.beforeId ?? optionFor(status, "next"), false, today);
+    } catch (e) {
+      notify.fromError(e, "Couldn’t update the task");
+    } finally {
+      if (p) {
+        holdUntil.current = 0;
+        void win.refresh();
+        onSettled();
+      }
+    }
+  };
+
+  const toggle = async (row: RowDTO) => {
+    if (!db || !status) return;
+    // A second click while the completed row is still on screen is an "oops": put it back where it was.
+    const again = pending.current.get(row.id);
+    if (again) return reopen(again.done);
+    const done = optIs(read.opt(row, status), "done");
+    const before = row.values[status.id];
+    const beforeId = before && (before.t === "status" || before.t === "select") ? before.v : null;
+    const nextId = optionFor(status, done ? "next" : "done");
+    if (!nextId) return;
+    const title = read.text(row, db.p("task.title")) || "Untitled";
+    const repeats = !!row.values[db.p("task.recurrence")?.id ?? ""];
+    const list = done ? "next" : keyOf(read.opt(row, status), LIST_KEYS);
+    onTick(row, !done, db, list);
+    win.patch(row.id, (r) => ({ ...r, values: { ...r.values, [status.id]: statusCell(status, nextId) } }));
+    const write = setTaskStatus(db, row.id, nextId, !done, today);
+    const completion: Completion = { row, beforeId, list };
+    if (!done) {
+      const entry: Pending = { done: completion, timers: [], toast: null, write };
+      pending.current.set(row.id, entry);
+      const forget = () => {
+        if (pending.current.get(row.id) === entry) pending.current.delete(row.id);
+      };
+      if (!reduced) {
+        // Tick and strike (160 ms), then the row fades and lifts 4 px (160 ms); the list refreshes after that.
+        holdUntil.current = performance.now() + TICK_MS + 20 + EXIT_MS;
+        entry.timers.push(later(TICK_MS + 20, () => setLeaving((s) => new Set(s).add(row.id))));
+        entry.timers.push(
+          later(TICK_MS + 20 + EXIT_MS, () => {
+            forget();
+            glideNow();
+            void win.refresh().then(() => unleave(row.id));
+          }),
+        );
+      } else {
+        // Reduced motion: the row goes with the next refresh; a click until then still takes it back.
+        entry.timers.push(later(2_000, forget));
+      }
+    }
+    try {
+      await write;
+    } catch (e) {
+      pending.current.delete(row.id);
+      notify.fromError(e, "Couldn’t update the task");
+      void win.refresh();
+      return;
+    }
+    if (!done) {
+      const toast = notify.undo(repeats ? "Next one is scheduled" : "Task completed", () => reopen(completion), { description: repeats ? "This task repeats." : title });
+      const p = pending.current.get(row.id);
+      if (p) p.toast = toast;
+    }
+  };
+
+  const total = win.total;
+  const empty = total === 0;
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-3">
@@ -328,20 +600,41 @@ function TasksTab({ db, rows, today, projectName, onToggle }: { db: AppDb | unde
           </Button>
         ) : null}
       </div>
-      <QuickAdd db={db} autoFocus onAdded={setList} />
+      <QuickAdd
+        db={db}
+        lists={lists}
+        autoFocus
+        inputRef={inputRef}
+        onAdded={(l, id) => {
+          markFresh(id);
+          setList(l);
+          setReveal(id);
+        }}
+      />
       <Card pad="md">
-        {!rows || !db ? (
-          <Skeleton height={200} radius={10} />
-        ) : shown.length ? (
-          <div className="relative flex flex-col">
-            <AnimatePresence initial={false} mode="popLayout">
-              {shown.map((r) => (
-                <TaskRow key={r.id} row={r} db={db} today={today} projectName={projectName.get(read.rel(r, db.p("task.project"))[0] ?? "")} onToggle={onToggle} />
-              ))}
-            </AnimatePresence>
+        {!db || total === null ? (
+          <div data-route-busy="">
+            <Skeleton height={ROW_H * 3} radius={10} />
           </div>
+        ) : empty ? (
+          <EmptyState
+            icon={list === "inbox" ? Inbox : Check}
+            title={list === "inbox" ? "Nothing in your inbox" : `Nothing in ${label}`}
+            body={list === "inbox" ? "Type above to add a task." : counts?.inbox ? "Move tasks here from the Inbox." : "Type above to add a task."}
+            actions={
+              list === "inbox" || !counts?.inbox ? (
+                <Button size="sm" variant="secondary" onClick={() => inputRef.current?.focus()}>
+                  Add a task
+                </Button>
+              ) : (
+                <Button size="sm" variant="secondary" onClick={() => setList("inbox")}>
+                  Show Inbox
+                </Button>
+              )
+            }
+          />
         ) : (
-          <p className="py-8 text-center text-body-sm text-tertiary">{list === "inbox" ? "Inbox is empty." : `Nothing in ${label}.`}</p>
+          <TaskList win={win} db={db} today={today} listNames={listNames} leaving={leaving} fresh={fresh.current} glide={glide} reveal={reveal} onRevealed={revealed} onToggle={(r) => void toggle(r)} />
         )}
       </Card>
     </div>
@@ -354,13 +647,13 @@ function NewList({ db }: { db: AppDb }) {
   const add = async () => {
     const title = name.trim();
     const nameProp = db.p("project.name");
-    if (!title || !nameProp) return;
+    if (!title || !nameProp || busy) return;
     setBusy(true);
     try {
-      const values: Record<Id, ReturnType<typeof write.text>> = { [nameProp.id]: write.text(title) };
+      const values: Record<Id, CellValue> = { [nameProp.id]: write.text(title) };
       const st = db.p("project.status");
       const active = optionFor(st, "active");
-      if (st && active) values[st.id] = st.type === "status" ? write.status(active) : write.select(active);
+      if (st && active) values[st.id] = statusCell(st, active);
       await api.db.rowCreate({ databaseId: db.id, values });
       setName("");
       notify.success(`${title} added`);
@@ -371,31 +664,35 @@ function NewList({ db }: { db: AppDb }) {
     }
   };
   return (
-    <div className="lo-quickadd well">
-      <Plus size={16} className="lo-plus flex-none text-tertiary" aria-hidden />
-      <input
-        value={name}
-        onChange={(e) => setName(e.currentTarget.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") {
-            e.preventDefault();
-            void add();
-          }
-        }}
-        placeholder="New list, e.g. Plan the move"
-        aria-label="New list"
-        disabled={busy}
-      />
-      <Button size="sm" variant="primary" disabled={!name.trim() || busy} onClick={add} kbd="↵">
-        Add
-      </Button>
-    </div>
+    <QuickField
+      id="lo-newlist"
+      value={name}
+      onChange={setName}
+      onSubmit={() => void add()}
+      busy={busy}
+      placeholder="New list, e.g. Plan the move"
+      label="New list"
+      ready={!!name.trim()}
+      help={
+        name.trim() ? (
+          <span className="lo-field-what">{name.trim()}</span>
+        ) : (
+          <span className="lo-field-hint">
+            Press <Kbd keys="enter" size="xs" /> to add the list. File a task in it with #name.
+          </span>
+        )
+      }
+    />
   );
 }
 
-function ProjectsTab({ db, rows, tasksDb, tasks, areas, areasDb, today }: { db: AppDb | undefined; rows: RowDTO[] | null; tasksDb: AppDb | undefined; tasks: RowDTO[] | null; areas: RowDTO[] | null; areasDb: AppDb | undefined; today: string }) {
-  const areaName = new Map((areas ?? []).map((a) => [a.id, { name: read.text(a, areasDb?.p("area.name")) }] as const));
-  if (!rows || !db) return <Skeleton height={240} radius={14} />;
+function ListsTab({ db, lists, today }: { db: AppDb | undefined; lists: LifeOsList[] | null; today: string }) {
+  if (!lists || !db)
+    return (
+      <div data-route-busy="">
+        <Skeleton height={240} radius={12} />
+      </div>
+    );
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-3">
@@ -405,122 +702,41 @@ function ProjectsTab({ db, rows, tasksDb, tasks, areas, areasDb, today }: { db: 
         </Button>
       </div>
       <NewList db={db} />
-      {!rows.length ? (
-        <EmptyState icon={FolderKanban} title="No lists yet" body="Add one above, then pick it as the list of a task." />
+      {!lists.length ? (
+        <EmptyState icon={FolderKanban} title="No lists yet" body="Add one above, then file tasks in it." />
       ) : (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-3">
-          {rows.map((p) => {
-            const ts = (tasks ?? []).filter((t) => read.rel(t, tasksDb?.p("task.project")).includes(p.id));
-            const done = ts.filter((t) => statusKey(t, tasksDb) === "done").length;
-            const next = ts.find((t) => ["next", "scheduled"].includes(statusKey(t, tasksDb) ?? ""));
-            const area = areaName.get(read.rel(p, db.p("project.area"))[0] ?? "");
-            const st = read.opt(p, db.p("project.status"));
-            const deadline = read.date(p, db.p("project.deadline"))?.start?.slice(0, 10);
-            const days = deadline ? Math.round((new Date(`${deadline}T12:00:00`).getTime() - new Date(`${today}T12:00:00`).getTime()) / 86_400_000) : null;
-            const pct = ts.length ? done / ts.length : 0;
+          {lists.map((p) => {
+            const days = p.deadline ? Math.round((new Date(`${p.deadline}T12:00:00`).getTime() - new Date(`${today}T12:00:00`).getTime()) / 86_400_000) : null;
+            const pct = p.total ? p.done / p.total : 0;
             return (
               <button key={p.id} type="button" className="lo-project panel" onClick={() => useUi.getState().openPeek({ t: "row", id: p.id })}>
                 <div className="flex items-center gap-2">
                   <PageIcon icon={p.icon} kind="doc" size={18} />
-                  <span className="min-w-0 flex-1 truncate text-body font-semibold text-primary">{read.text(p, db.p("project.name")) || "Untitled"}</span>
-                  {st ? <Tag color={(st.color as never) ?? "gray"}>{st.name}</Tag> : null}
+                  <span className="min-w-0 flex-1 truncate text-body font-semibold text-primary">{p.name || "Untitled"}</span>
+                  {p.status ? <Tag color={(p.status.color as never) ?? "gray"}>{p.status.name}</Tag> : null}
                 </div>
-                <p className="line-clamp-2 min-h-[36px] text-body-sm text-secondary">{read.text(p, db.p("project.outcome")) || "No outcome written yet."}</p>
+                <p className="line-clamp-2 min-h-[36px] text-body-sm text-secondary">{p.outcome || "No outcome written yet."}</p>
                 <div className="flex items-center gap-2">
                   <Progress value={pct} size={4} color="var(--app)" className="flex-1" aria-label="Progress" />
-                  <span className="text-caption tabular text-tertiary">{done}/{ts.length}</span>
+                  <span className="text-caption tabular text-tertiary">
+                    {p.done}/{p.total}
+                  </span>
                 </div>
                 <div className="flex items-center gap-2 text-caption text-tertiary">
-                  {area ? <span>{area.name}</span> : null}
+                  {p.areaName ? <span>{p.areaName}</span> : null}
                   <span className="flex-1" />
                   {days !== null ? <span className={cn("tabular", days < 7 && "text-warning-text font-semibold")}>{days >= 0 ? `${days} days left` : `${-days} days late`}</span> : null}
                 </div>
-                <div className="groove-top flex items-center gap-1.5 pt-2.5 text-caption">
-                  <ArrowRight size={12} className={next ? "text-accent-text" : "text-warning-text"} aria-hidden />
-                  <span className={cn("truncate", next ? "text-primary" : "text-warning-text")}>{next ? read.text(next, tasksDb?.p("task.title")) : "No next task"}</span>
+                <div className="lo-project-next flex items-center gap-1.5 pt-2.5 text-caption">
+                  <ArrowRight size={12} className={p.next ? "text-accent-text" : "text-warning-text"} aria-hidden />
+                  <span className={cn("truncate", p.next ? "text-primary" : "text-warning-text")}>{p.next ? p.next.title : "No next task"}</span>
                 </div>
               </button>
             );
           })}
         </div>
       )}
-    </div>
-  );
-}
-
-function ReviewTab({ instance, metrics, tasksDb, tasks, areas, areasDb, dailyDb, today }: { instance: LifeAppInstance; metrics: Record<string, { value: unknown; display: string }> | null; tasksDb: AppDb | undefined; tasks: RowDTO[] | null; areas: RowDTO[] | null; areasDb: AppDb | undefined; dailyDb: AppDb | undefined; today: string }) {
-  const days = Number(metrics?.days_since_review?.value ?? 0);
-  const never = !metrics?.last_review_date?.value;
-  const last = never ? "Not yet" : (metrics?.last_review_date?.display ?? "Not yet");
-  const { rows: daily } = useRows(dailyDb?.id);
-  const [busy, setBusy] = useState(false);
-  const byArea = useMemo(() => {
-    const names = new Map((areas ?? []).map((a) => [a.id, read.text(a, areasDb?.p("area.name"))] as const));
-    const from = addDays(today, -6);
-    const out = new Map<string, number>();
-    for (const t of tasks ?? []) {
-      const d = read.date(t, tasksDb?.p("task.completed"))?.start?.slice(0, 10);
-      if (!d || d < from || statusKey(t, tasksDb) !== "done") continue;
-      const a = names.get(read.rel(t, tasksDb?.p("task.area"))[0] ?? "") || "No area";
-      out.set(a, (out.get(a) ?? 0) + 1);
-    }
-    return [...out.entries()].map(([area, done]) => ({ area, done })).sort((a, b) => b.done - a.done);
-  }, [tasks, areas, areasDb, tasksDb, today]);
-  /** Logging a review ticks "Weekly review done" on today's daily note (what the review metrics read). */
-  const markDone = async () => {
-    setBusy(true);
-    try {
-      const flag = dailyDb?.p("daily.weekly_review");
-      const date = dailyDb?.p("daily.date");
-      if (dailyDb && flag && date) {
-        const existing = (daily ?? []).find((r) => read.date(r, date)?.start?.slice(0, 10) === today);
-        if (existing) await api.db.rowsUpdate({ updates: [{ id: existing.id, values: { [flag.id]: write.check(true) } }] });
-        else {
-          const title = dailyDb.p("daily.title");
-          const values: Record<Id, ReturnType<typeof write.text>> = { [date.id]: write.date(today), [flag.id]: write.check(true) };
-          if (title) values[title.id] = write.text(new Date(`${today}T12:00:00`).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" }));
-          await api.db.rowCreate({ databaseId: dailyDb.id, values });
-        }
-      }
-      if (instance.checklist.some((c) => c.id === "review" && !c.done)) await api.lifeapp.checklistTick({ instanceId: instance.id, itemId: "review" }).catch(() => undefined);
-      await useWorkspace.getState().refreshLifeapps();
-      notify.success("Weekly review logged");
-    } catch (e) {
-      notify.fromError(e, "Couldn’t log the review");
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <div className="lo-grid">
-      <Card title="Weekly review" subtitle={`Last done: ${last}`}>
-        <div className="flex items-center gap-4">
-          <div className={cn("lo-days well", !never && days > 7 ? "is-late" : "is-ok")} data-static="">
-            {never ? "–" : days}
-          </div>
-          <p className="text-body-sm text-secondary">{never ? "No review logged yet" : days === 1 ? "day since your last review" : "days since your last review"}</p>
-        </div>
-        <ol className="mt-4 flex flex-col gap-2 text-body-sm">
-          {["Clear the inbox", "Check calendar, lists and waiting", "Read the someday list", "Pick next week’s top 3"].map((s, i) => (
-            <li key={s} className="flex items-center gap-3">
-              <span className="lo-stepnum well" data-static="">{i + 1}</span>
-              {s}
-            </li>
-          ))}
-        </ol>
-        <div className="mt-5 flex gap-2">
-          <Button variant="primary" icon={Check} onClick={markDone} loading={busy}>
-            Log review
-          </Button>
-        </div>
-      </Card>
-      <Card title="Done this week" subtitle="By area">
-        {byArea.length ? (
-          <BarChart data={byArea} x="area" series={[{ key: "done", label: "Done", color: "var(--app)" }]} height={220} format="number" horizontal summaryLabel="Tasks completed this week by area" />
-        ) : (
-          <p className="py-10 text-center text-body-sm text-tertiary">Complete a task to see it here.</p>
-        )}
-      </Card>
     </div>
   );
 }

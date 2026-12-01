@@ -233,7 +233,11 @@ export function CalendarView() {
               return (
                 <div key={c.i} className={cn('edb-cal-day', !isSameMonth(d, month) && 'is-outside', c.weekend && 'is-weekend', drag?.overDay === key && 'is-drop')} data-day={key} onDoubleClick={() => !readOnly && void create(d)}>
                   <div className="edb-cal-daynum">
-                    <span className={cn(isToday(d) && 'emp-month-today edb-today')}>{d.getDate() === 1 ? dfmt(d, 'MMM d') : d.getDate()}</span>
+                    <span className="edb-cal-date">
+                      {/* The 1st names its month beside the number, outside the today circle (it holds two digits at most). */}
+                      {d.getDate() === 1 ? <span className="edb-cal-mon">{dfmt(d, 'MMM')}</span> : null}
+                      <span className={cn(isToday(d) && 'emp-month-today edb-today')}>{d.getDate()}</span>
+                    </span>
                     {!readOnly && dateProp.type === 'date' ? (
                       <button type="button" className="edb-cal-add" aria-label={`New on ${dfmt(d, 'MMM d')}`} onClick={() => void create(d)}>
                         <Plus size={12} aria-hidden />

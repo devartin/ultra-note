@@ -22,7 +22,8 @@ export interface OpenExternalPrompt {
   requestId: Id;
   url: string;
   host: string;
-  punycode: boolean;
+  /** The host in punycode (SPEC §11 `open-external:confirm`). */
+  punycode: string;
 }
 
 interface ShellPrefs {

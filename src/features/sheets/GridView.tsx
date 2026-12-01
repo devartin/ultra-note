@@ -93,8 +93,13 @@ export function GridView({ ctrl, ui, barRef }: GridViewProps) {
         el.scrollTo({ left: Math.max(0, scrollLeft), top: Math.max(0, scrollTop) });
       }
     };
+    ctrl.scrollTo = (left: number, top: number) => {
+      const el = scrollRef.current;
+      if (el && (el.scrollLeft !== left || el.scrollTop !== top)) el.scrollTo({ left, top });
+    };
     return () => {
       ctrl.scrollIntoView = null;
+      ctrl.scrollTo = null;
     };
   }, [ctrl]);
 

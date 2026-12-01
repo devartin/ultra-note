@@ -356,13 +356,11 @@ export const codeBlockView: NodeViewRenderer = ({ node, getPos, editor }) => {
   const copy = el('button', 'emp-code-btn', { type: 'button', tabindex: '-1', 'aria-label': 'Copy code' });
   const copyLabel = el('span', 'emp-code-copy-label');
   copyLabel.textContent = 'Copy';
-  // copy → check success morph: both glyphs live in one slot and swap by rotate/scale/opacity (data-done)
+  // One glyph at a time: copy, then a check while "Copied" shows (data-done).
   const copySlot = el('span', 'emp-code-copy-icon');
   const copyA = domIcon('copy', 14);
-  copyA.classList.add('is-copy');
   const copyB = domIcon('check', 14, 2.25);
-  copyB.classList.add('is-check');
-  copySlot.append(copyA, copyB);
+  copySlot.append(copyA);
   copy.append(copySlot, copyLabel);
   bar.append(lang, spacer, wrapBtn, copy);
   const pre = el('pre', 'emp-code-pre');
@@ -397,10 +395,12 @@ export const codeBlockView: NodeViewRenderer = ({ node, getPos, editor }) => {
     void navigator.clipboard?.writeText(current.textContent).then(() => {
       copy.setAttribute('data-done', '');
       copyLabel.textContent = 'Copied';
+      copySlot.replaceChildren(copyB);
       if (copyTimer) clearTimeout(copyTimer);
       copyTimer = setTimeout(() => {
         copy.removeAttribute('data-done');
         copyLabel.textContent = 'Copy';
+        copySlot.replaceChildren(copyA);
       }, 1400);
     });
   });

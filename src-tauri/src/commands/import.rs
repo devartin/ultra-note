@@ -386,6 +386,8 @@ pub struct MarkdownDto {
     pages: usize,
     warnings: Vec<String>,
     import_id: String,
+    /// The pages made at the top of the import (one for a single file: the dialog offers to open it).
+    root_ids: Vec<String>,
 }
 
 fn markdown_files(state: &AppState, grant_id: &str) -> ApiResult<Vec<ImportFile>> {
@@ -457,6 +459,7 @@ pub async fn import_markdown(
                 pages: r.pages,
                 warnings: r.warnings,
                 import_id: r.import_id,
+                root_ids: r.root_ids,
             })
         });
     remember_job(&job, cell);

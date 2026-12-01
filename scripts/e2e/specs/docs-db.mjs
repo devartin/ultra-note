@@ -8,12 +8,16 @@
 //      offer "Always open links to …" and show no look-alike warning for a plain host (ED-08, ED-N02, DB-13);
 //   4. "/board" makes an inline database named "Board"; undoing the insert moves it to Trash, redo restores it
 //      (ED-19, ED-N07);
-//   5. date mentions keep their date, backlink snippets name the pages they mention (ED-29);
-//   6. a document left blank is removed when you go elsewhere (ED-29);
+//   5. date mentions keep their date, backlink snippets name the pages they mention (ED-29); "@tom" already offers
+//      Tomorrow, first, and Enter inserts the date (ED-17);
+//   6. a document left blank is removed when you go elsewhere, but a blank "/page" sub-page stays (its parent links to
+//      it) and opens from that link; the sidebar's New → Database clicked with the mouse focuses the title and keeps
+//      the name typed (DB-20); a database made with New and left as it came is removed too (ED-29);
 //   7. database cells: Escape keeps the keyboard in the table and saves the text, a secret stores a value, a formula
 //      over money shows money, the toolbar has labels, a view renames from its tab's menu (DB-09, DB-03, DB-26, DB-29,
 //      DB-24); a date-time cell follows the 24-hour clock from Settings;
-//   8. a database made from Ctrl+K while another is open gets its title focused and named (DB-20);
+//   8. a database made from Ctrl+K while another is open gets its title focused and named (DB-20); (in 7) a formula
+//      dividing numbers reads rounded (0.0491, not 0.04906976744186046);
 //   9. words typed just before the window closes (Alt+F4, the app running on its own) are kept (ED-04).
 // Port: E2E_PORT (default 5100; the native port is E2E_PORT + 1).
 import { execFileSync, spawn } from 'node:child_process';
@@ -286,6 +290,17 @@ export default async function run({ shots }) {
     check(new RegExp(`${mon} ${in3.getDate()}`).test(dateText), `a date mention three days ahead reads “${dateText}” (no date)`);
     const bl = await invoke(s, 'page_backlinks', { id: plan.id });
     check(bl.length === 1 && /@Plan/.test(bl[0].snippet) && /@Budget/.test(bl[0].snippet), `backlink snippet: ${JSON.stringify(bl.map((b) => b.snippet))}`);
+    // "@tom" is on its way to "tomorrow": the date comes first, before pages that only contain the word.
+    await caretEnd(s);
+    await s.keys(KEY.enter);
+    await typeText(s, '@tom');
+    await sleep(900);
+    const mentionRows = await s.exec(`return [...document.querySelectorAll('.emp-slash-item, [role=option]')].map(e=>e.innerText.replace(/\\s+/g,' ').trim())`);
+    check(/^Tomorrow/.test(mentionRows[0] ?? ''), `"@tom" lists ${JSON.stringify(mentionRows.slice(0, 3))} (Tomorrow is not first)`);
+    await s.keys(KEY.enter);
+    await sleep(600);
+    const dates = await s.exec(`return document.querySelectorAll('.ProseMirror .emp-mention[data-kind=date]').length`);
+    check(dates === 2, `Enter on "@tom" did not insert a date (${dates} date mentions)`);
 
     // ── 6. A document left blank goes away
     const before = await routeId(s);
@@ -295,6 +310,50 @@ export default async function run({ shots }) {
     await sleep(800);
     await u.route('#/home');
     await waitFor(async () => !(await pages()).some((p) => p.id === blank), 6000, 'a blank document is removed when you leave it').catch((e) => problems.push(e.message));
+    // A "/page" sub-page left blank stays: its parent shows a link to it.
+    const holder = (await invoke(s, 'page_create', { workspaceId: ws, parentId: null, kind: 'doc', title: 'Blocks test' })).meta;
+    await u.route(`#/page/${holder.id}`);
+    await waitFor(() => s.exec(`return !!document.querySelector('.ProseMirror')`), 8000, 'the parent document opens');
+    await sleep(400);
+    await caretEnd(s);
+    await typeText(s, '/page');
+    await sleep(700);
+    await s.keys(KEY.enter);
+    await waitFor(async () => (await routeId(s)) !== holder.id && /^#\/page\//.test(await s.exec('return location.hash')), 8000, 'the sub-page opens');
+    const sub = await routeId(s);
+    await sleep(800);
+    await s.exec('history.back()');
+    await waitFor(async () => (await routeId(s)) === holder.id, 8000, 'Back returns to the parent');
+    await sleep(1500);
+    const subMeta = await invoke(s, 'page_get_meta', { ids: [sub] });
+    check(subMeta.length === 1 && !subMeta[0].deletedAt, `a blank "/page" sub-page was removed (${JSON.stringify(subMeta)}) while its parent links to it`);
+    await u.route(`#/page/${sub}`);
+    await sleep(1500);
+    check(!/doesn.t exist|in Trash/.test(await s.exec('return document.body.innerText')), 'the parent’s link opens a missing page');
+    // The sidebar's New → Database with the mouse (WebDriver element clicks: real pointer events): the menu hands
+    // focus back to its button as it closes, after the page has mounted; the title keeps it and the name is saved.
+    await u.route('#/home');
+    await sleep(800);
+    await nativeClick(s, '.emp-sb-new');
+    await realClick(s, '[role=menuitem]', 'Database');
+    await waitFor(async () => /^#\/db\//.test(await s.exec('return location.hash')), 8000, 'New → Database opens the database');
+    await sleep(1200);
+    check(/edb-page-title/.test(await active(s)), `after New → Database with the mouse the focus is on ${await active(s)}`);
+    await typeText(s, 'Reading list');
+    await s.keys(KEY.enter);
+    await sleep(800);
+    const mouseDb = await routeId(s);
+    const md = (await invoke(s, 'page_get_meta', { ids: [mouseDb] }))[0];
+    check(md?.kind === 'database' && md?.title === 'Reading list', `New → Database with the mouse made “${md?.title}” (${md?.kind})`);
+    // New → Database left as it came goes away too.
+    await u.route('#/home');
+    await sleep(800);
+    await newThing(s, u, 'Database');
+    await waitFor(async () => /^#\/db\//.test(await s.exec('return location.hash')), 8000, 'the new database opens');
+    const blankDb = await routeId(s);
+    await sleep(800);
+    await u.route('#/home');
+    await waitFor(async () => !(await pages()).some((p) => p.id === blankDb), 6000, 'a database left as it came is removed when you leave it').catch((e) => problems.push(e.message));
 
     // ── 7. Database cells
     const dbc = await invoke(s, 'db_create', {
@@ -314,6 +373,9 @@ export default async function run({ shots }) {
     const title = sc.database.primaryPropId;
     await invoke(s, 'db_row_create', { databaseId: dbc.page.id, values: { [title]: ROW('Alpha'), [P.Price.id]: { t: 'money', v: '19.99', cur: 'USD' }, [P.When.id]: { t: 'date', v: { start: '2026-11-26T15:30:00.000Z', time: true } } } });
     const fx = await invoke(s, 'db_property_create', { databaseId: dbc.page.id, name: 'Double', type: 'formula', config: { expression: `prop("#${P.Price.id}") * 2` } });
+    const ratio = await invoke(s, 'db_property_create', { databaseId: dbc.page.id, name: 'Ratio', type: 'formula', config: { expression: '2.11 / 43' } });
+    const ratioCell = (await invoke(s, 'db_query', { databaseId: dbc.page.id, window: { offset: 0, limit: 5 }, reqId: 7 })).rows[0]?.values[ratio.id];
+    check(ratioCell?.v?.display === '0.0491', `a formula dividing numbers reads “${ratioCell?.v?.display}”`);
     await invoke(s, 'db_view_update', { id: sc.views[0].id, patch: { visibleProps: [title, P.Notes.id, P.Token.id, P.Price.id, fx.id, P.When.id] } });
     await invoke(s, 'settings_set_vault', { patch: { clock: 24 } });
     await s.exec('location.hash = arguments[0]; location.reload()', [`#/page/${dbc.page.id}`]);

@@ -300,9 +300,14 @@ export function parseMarkdown(md: string, cx: MdContext = {}, opts: { takeTitle?
     const h = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(trimmed);
     if (h) {
       const level = Math.min(3, h[1].length) as 1 | 2 | 3;
-      if (opts.takeTitle && level === 1 && out.title === undefined && !blocks.length && !para.length) {
-        out.title = h[2];
-        continue;
+      if (opts.takeTitle && h[1].length === 1 && !blocks.length && !para.length) {
+        // The page is named by its opening heading, unless the front matter names it otherwise (as Rust does). A
+        // heading that repeats the front matter's title (Ultranote's own export) is not kept twice.
+        if (out.title === undefined) {
+          out.title = h[2];
+          continue;
+        }
+        if (out.title.trim().toLowerCase() === h[2].trim().toLowerCase()) continue;
       }
       const inl = parseInline(h[2], cx);
       push(level === 1 ? b.h1(inl) : level === 2 ? b.h2(inl) : b.h3(inl));
@@ -1169,7 +1174,7 @@ export const handlers: MockHandlers = {
     finish(ctx, req.workspaceId, created);
     record(ctx, 'markdown', req.workspaceId, created);
     ctx.progress(1, 1, 'Done');
-    return { pages, warnings };
+    return { pages, warnings, rootIds: [...created.rootIds] };
   },
 
   import_notion: async (req, ctx) => {

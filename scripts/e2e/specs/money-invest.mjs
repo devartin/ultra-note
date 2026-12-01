@@ -4,13 +4,19 @@
 //                sell VTI 4 @ 250 (1,000 stays as cash); a Roth IRA buys and sells AAPL for a 60 gain
 //   edit trade   Edit… a buy (BND 20 → 30: quantity and cost follow); an edit that would leave a later sale without
 //                shares (VTI 10 → 3, 4 sold later) is refused in the dialog and changes nothing
-//   overview     Contributed shows a figure offline; lots show under the holding
+//   overview     Contributed shows a figure offline; without prices the Holdings table shows "—" for price and
+//                gain (never "$0.0000" or "$0 0%"), the tiles show value shares instead of 0.0% moves, no
+//                tax-loss insight judges unpriced holdings; the holding page says there is no price instead of an
+//                endless skeleton; lots show under the holding
 //   rebalance    the cash already in Brokerage is invested by the plan (a buy, "Includes the cash already in
-//                Brokerage"); the after-plan weights add up to 100% with Cash among them; the check ticks
-//                "Run your first rebalance check"; signing the IPS ticks "Write your IPS"
+//                Brokerage"); US equity is bought up to its target even though Intl developed has nothing to buy;
+//                cash the plan cannot place is stated; the note reads "use Add trade to buy your first …"; the
+//                after-plan weights add up to 100% with Cash among them; the check ticks "Run your first rebalance
+//                check"; signing the IPS ticks "Write your IPS"
 //   taxes        Investments figures: the Brokerage gain only (the Roth IRA's 60 is tax-free); plain rules wording
-//                (no "pack v1.1.0"); "Confirm filing status" ticks when a status is picked, "Review quarterly plan"
-//                when the plan is opened; the tune-up's country list offers countries
+//                (no "pack v1.1.0"); "Confirm filing status" ticks from its Confirm button (the default status
+//                needs no change), "Review quarterly plan" when the plan is opened; a quarterly note writes money
+//                as money ("$1,000"); the tune-up's country list offers countries
 //   markets      offline: a plain message, SPY by default (no placeholder symbol)
 //
 // Port from E2E_PORT (default 5200).
@@ -138,6 +144,26 @@ export default async function run({ shots }) {
       await sleep(2500);
       const t = await main();
       expect(/Contributed \$[\d,]+/.test(t), `Contributed: ${(t.match(/Contributed [^ ]+/) || [''])[0]}`);
+      const sum = await inv('portfolio_summary', { instanceId: pf });
+      if (sum.holdings.every((h) => h.price === null || h.price === undefined)) {
+        // Offline: no price is not a price of zero (MO-23).
+        const rows = await s.exec(`return [...document.querySelectorAll('main tr[data-clickable]')].map(r=>[...r.querySelectorAll('td')].map(td=>td.textContent.replace(/\\s+/g,' ').trim()))`);
+        const vti = rows.find((r) => /^VTI/.test(r[0]));
+        expect(vti && vti[1] === '—' && vti[4] === '—', `Overview holdings row without a price: ${JSON.stringify(vti)}`);
+        expect(!/\$0\.0000|\$0 0%/.test(t), `zero prices on the Overview: ${(t.match(/.{0,40}\$0\.0000.{0,40}|.{0,40}\$0 0%.{0,20}/) || [''])[0]}`);
+        expect(/No prices yet, valued at cost · click a holding/.test(t) && !/Live prices/.test(t), 'the Holdings table claims live prices offline');
+        expect(/Holdings by value/.test(t) && !/Today's heat map/.test(t), 'the heat map shows moves without prices');
+        expect(!/Tax-loss harvesting check/.test(t), 'a tax-loss insight judges holdings that have no price');
+        // The holding page: a plain "no price" line, not a skeleton that never resolves.
+        await s.exec(`const r=[...document.querySelectorAll('main tr[data-clickable]')].find(x=>x.textContent.trim().startsWith('VTI'));r&&r.click()`);
+        await sleep(6000);
+        const hp = await main();
+        const skel = await s.exec(`return document.querySelectorAll('main header .emp-skeleton').length`);
+        expect(/No price/.test(hp) && skel === 0, `holding page offline: skeletons ${skel}, ${hp.slice(0, 200)}`);
+        await u.shot('holding-offline');
+        await s.exec('history.back()');
+        await sleep(1500);
+      }
       await press(s, 'Holdings', { selector: '[role=tab]' });
       await sleep(1500);
       await s.exec(`const r=[...document.querySelectorAll('main tr[data-clickable]')].find(x=>x.textContent.includes('VTI'));r&&r.click()`);
@@ -156,6 +182,15 @@ export default async function run({ shots }) {
       const total = plan.after.reduce((a, x) => a + x.pct, 0);
       expect(Math.abs(total - 100) < 0.1, `after-plan weights add up to ${total}`);
       expect(plan.trades.some((x) => x.side === 'buy'), `trades ${JSON.stringify(plan.trades)}`);
+      // Intl developed has nothing held: its share tops up US equity to its target instead of idling, and what is
+      // still left is said out loud.
+      const sum = await inv('portfolio_summary', { instanceId: pf });
+      const us = sum.allocation.find((a) => a.assetClass === 'US equity');
+      const usAfter = plan.after.find((a) => a.assetClass === 'US equity')?.pct ?? 0;
+      if (us && Number(plan.cashLeft) >= 1) expect(usAfter >= us.target - 2.5, `US equity after the plan ${usAfter.toFixed(1)}% against ${us.target}% while ${plan.cashLeft} stays as cash`);
+      expect(!/ a Intl /.test(t), `note grammar: ${(t.match(/Nothing held in[^.]*/) || [''])[0]}`);
+      if (plan.notes.some((n) => /Intl developed/.test(n))) expect(/Nothing held in Intl developed yet: use Add trade to buy your first Intl developed holding/.test(t), `note wording: ${(t.match(/Nothing held in[^.]*/) || [''])[0]}`);
+      if (Number(plan.cashLeft) >= 1) expect(/\$[\d,]+ stays as cash/.test(t), 'the plan does not say how much cash stays uninvested');
       await sleep(1000);
       expect(await ticked('portfolio', 'rebalance'), 'opening the rebalance planner did not tick its checklist step');
       await u.shot('rebalance');
@@ -180,12 +215,16 @@ export default async function run({ shots }) {
       const pulled = norm(await u.text('main .tx-pulled').catch(() => ''));
       expect(/Short-term|Long-term/.test(pulled) && !/\$60\b/.test(pulled), `Investments figures pulled into Taxes: ${pulled}`);
       expect(!(await ticked('tax-organizer', 'status')), '"Confirm filing status" was ticked before a status was picked');
-      await choose(s, 'Filing status', 'Single');
+      // The status shown may already be right: confirming it needs no change.
+      await press(s, 'Confirm', { within: 'main' });
       await sleep(1500);
-      expect(await ticked('tax-organizer', 'status'), 'picking a filing status did not tick "Confirm filing status"');
+      expect(await ticked('tax-organizer', 'status'), 'confirming the filing status did not tick "Confirm filing status"');
+      expect(/Filing status confirmed/.test(await main()), 'the Estimator does not show the status as confirmed');
       await press(s, 'Quarterly payments', { selector: '[role=tab]' });
       await sleep(2500);
       expect(await ticked('tax-organizer', 'quarterly'), 'opening the quarterly plan did not tick "Review quarterly plan"');
+      const q = await main();
+      expect(!/balance under \d/.test(q), `the quarterly note writes a bare number: ${(q.match(/With an estimated balance under [^,]*/) || [''])[0]}`);
       // The tune-up's first question lists countries (MO-10); tune-ups open from the app gallery.
       await u.route('#/lifeapps');
       await sleep(2000);

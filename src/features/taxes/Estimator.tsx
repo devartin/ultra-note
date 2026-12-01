@@ -4,11 +4,12 @@
  * standard vs itemised, and scenario toggles with deltas. Never "you owe" — always an estimate.
  */
 import { appName } from "@/features/lifeapps/identity";
-import { Calculator, Link2, Plus, X } from "lucide-react";
+import { Calculator, Check, Link2, Plus, X } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/backend";
-import type { TaxEstimate, TaxInput } from "@/backend/types";
+import type { Id, TaxEstimate, TaxInput } from "@/backend/types";
+import { useWorkspace } from "@/stores/workspace";
 import { cn } from "@/lib/cn";
 import { Badge } from "@/ui/Badge";
 import { Delta } from "@/ui/Delta";
@@ -55,8 +56,16 @@ const ADJ_KINDS: { value: TaxInput["adjustments"][number]["kind"]; label: string
   { value: "other", label: "Other adjustment" },
 ];
 
-export default function Estimator() {
+export default function Estimator({ instanceId }: { instanceId?: Id }) {
   const tx = useTax();
+  // "Confirm filing status" (checklist `tax.status_confirmed`): picking a status confirms it, and so does saying the
+  // one already shown is right (the wizard's default needs no change to be correct).
+  const statusConfirmed = useWorkspace((st) => !!st.lifeapps.find((a) => a.id === instanceId)?.checklist.find((c) => c.id === "status")?.done);
+  const [confirmedHere, setConfirmedHere] = useState(false);
+  const confirmStatus = () => {
+    setConfirmedHere(true);
+    checklistEvent("tax.status_confirmed");
+  };
   const { whole: fmtWhole, compact } = taxMoney(tx.currency);
   const p = tx.profile;
   const est = tx.estimate;
@@ -104,9 +113,23 @@ export default function Estimator() {
               value={p.filingStatus}
               onValueChange={(v) => {
                 tx.setProfile({ filingStatus: v });
-                checklistEvent("tax.status_confirmed");
+                confirmStatus();
               }} options={Object.entries(STATUS_LABEL).map(([value, label]) => ({ value, label }))} />
             <NumberField label="Dependents under 17" value={p.dependents} onChange={(v) => tx.setProfile({ dependents: Math.max(0, Math.round(v ?? 0)) })} min={0} max={12} />
+          </div>
+          <div className="flex items-center gap-2 mt-2 min-h-[24px]">
+            {statusConfirmed || confirmedHere ? (
+              <span className="inline-flex items-center gap-1.5 text-caption text-secondary">
+                <Check size={13} aria-hidden /> Filing status confirmed
+              </span>
+            ) : (
+              <>
+                <span className="text-caption text-tertiary">Is {STATUS_LABEL[p.filingStatus] ?? p.filingStatus} right for {p.year}?</span>
+                <Button size="xs" variant="secondary" icon={Check} onClick={confirmStatus}>
+                  Confirm
+                </Button>
+              </>
+            )}
           </div>
         </Section>
         <Section title="Income" subtitle="Projected for the full year" actions={<Button size="xs" variant="ghost" icon={Plus} onClick={() => tx.setProfile({ incomes: [...p.incomes, { kind: "other", amount: "0" }] })}>Add</Button>}>

@@ -103,7 +103,7 @@ export interface Commands {
   snapshot_verify: J<{ id: string }, { ok: boolean }>;
   snapshot_status: C<Empty, T.SnapshotStatus>;
   /** Unencrypted workspaces only: the password automatic snapshots are sealed with (≥ 10 chars); `null` removes it. */
-  snapshot_set_backup_password: C<{ password: string | null }, T.SnapshotStatus>;
+  snapshot_set_backup_password: C<{ password: string | null; turnOn?: boolean }, T.SnapshotStatus>;
   /** Native folder dialog (Rust); `null` when cancelled. */
   snapshot_choose_folder: C<Empty, T.SnapshotStatus | null>;
   snapshot_reveal: C<Empty, void>;
@@ -114,7 +114,7 @@ export interface Commands {
   /** Make another listed vault the one to open; the app restarts into it (1.0). */
   backup_vault_open: C<{ dir: string }, void>;
   import_detect: C<{ grantId: Id }, T.ImportDetectResult>;
-  import_markdown: J<{ grantId: Id; workspaceId: Id; parentId: Id | null }, { pages: number; warnings: string[] }>;
+  import_markdown: J<{ grantId: Id; workspaceId: Id; parentId: Id | null }, { pages: number; warnings: string[]; rootIds: Id[] }>;
   import_notion: J<{ grantId: Id; workspaceId: Id; parentId: Id | null }, T.NotionImportResult>;
   import_ics: J<{ grantId: Id; target: 'calendar' | { databaseId: Id } }, { events: number }>;
   import_undo: C<{ importJobId: Id }, { removed: number }>;
@@ -379,6 +379,12 @@ export interface Commands {
   lifeapp_event: C<{ event: string; data?: Record<string, unknown> }, { instanceId: Id; itemId: string }[]>;
   /** A new spreadsheet from a Spreadsheet Studio template (`intent` = a value of its `intent` step, not `import`). */
   lifeapp_add_workbook: C<{ instanceId: Id; intent: string }, T.PageMeta>;
+  /** 1.0: Tasks counts, Home's to-dos (≤ 20) and the Review figures, computed in Rust. */
+  lifeos_today: C<{ instanceId: Id; today: string }, T.LifeOsToday>;
+  /** 1.0: one summary per list (progress, next task). */
+  lifeos_lists: C<{ instanceId: Id }, T.LifeOsList[]>;
+  /** 1.0: habits, today's check-ins, streaks and a `heatDays` (0–366) heatmap; Home asks for 0. */
+  habits_view: C<{ instanceId: Id; today: string; heatDays: number }, T.HabitsView>;
 
   // ── Finance
   finance_overview: C<{ instanceId: Id; month: string }, T.FinanceOverview>;
@@ -529,11 +535,13 @@ export interface Commands {
 
   // ── Markets
   market_providers: C<Empty, T.ProviderInfo[]>;
+  /** 1.0: a new `apiKey` is checked with one real request first: refused keys fail `INVALID` (field `apiKey`) and are
+   *  not stored; `keyCheck` reports the check (it may say the provider couldn't be reached, e.g. offline). */
   market_provider_configure: C<
     { id: string; enabled: boolean; apiKey?: string | null; priority?: number },
-    T.ProviderInfo
+    T.ProviderInfo & { keyCheck?: T.ProviderTestResult }
   >;
-  market_provider_test: C<{ id: string }, { ok: boolean; latencyMs: number; error?: string }>;
+  market_provider_test: C<{ id: string }, T.ProviderTestResult>;
   market_search: C<{ q: string; limit: number; reqId: number }, { reqId: number; results: T.MarketSearchResult[] }>;
   market_quotes: C<{ symbols: T.SymbolKey[] }, T.Quote[]>;
   market_bars: C<
@@ -552,7 +560,7 @@ export interface Commands {
   fx_rates: C<{ base: string; symbols?: string[]; date?: string }, T.FxRates>;
 
   // ── Google and calendars
-  google_status: C<Empty, { clientConfigured: boolean; accounts: T.GoogleAccount[] }>;
+  google_status: C<Empty, { clientConfigured: boolean; accounts: T.GoogleAccount[]; kept?: { accountId: T.Id; email: string }[] }>;
   google_set_client: C<{ clientId: string; clientSecret?: string }, void>;
   google_connect: J<{ feature: T.GoogleFeature; accountId?: Id }, T.GoogleAccount>;
   google_disconnect: C<{ accountId: Id; revoke: boolean; deleteCache: boolean }, void>;
@@ -810,6 +818,9 @@ export const COMMAND_FLAGS: { readonly [K in CommandName]: CommandFlags & (Comma
   lifeapp_checklist_tick: none,
   lifeapp_event: none,
   lifeapp_add_workbook: none,
+  lifeos_today: none,
+  lifeos_lists: none,
+  habits_view: none,
 
   finance_overview: none,
   finance_networth_series: none,

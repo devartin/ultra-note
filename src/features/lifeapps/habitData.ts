@@ -1,6 +1,8 @@
 /**
- * Habits read from the app's two databases (habits + log), shared by the Habits hub and Home's habits line so both
- * count "done today" the same way: a habit is due when its schedule expects today (weekly targets are always due).
+ * Habits read from the app's two databases (habits + log), for Home's habits line until it switches to
+ * `useHabitsToday` in views.ts (Rust's `habits_view`, whose cost does not grow with the log). The Habits app itself no
+ * longer reads these: everything it shows comes from `habits_view`. A habit is due when its schedule expects today
+ * (weekly targets are always due).
  */
 import { useMemo } from "react";
 import type { Id, RowDTO } from "@/backend/types";

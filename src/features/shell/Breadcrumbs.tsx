@@ -15,7 +15,7 @@ import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/ui/Menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/Popover";
 import { PageIcon } from "./PageIcon";
 import { lifeAppIdentity } from "./Sidebar/lifeAppIdentity";
-import { SECTIONS, resolveSection } from "@/features/settings/meta";
+import { SECTIONS, resolveTarget } from "@/features/settings/meta";
 
 interface Crumb {
   key: string;
@@ -108,8 +108,9 @@ function useCrumbs(): Crumb[] {
     case "settings":
       return [
         { key: "settings", label: "Settings", icon: ic(Settings), route: { t: "settings", section: "general" } },
-        // The section's own title (old section ids resolve to the section that holds them now).
-        { key: route.section, label: SECTIONS.find((x) => x.id === resolveSection(route.section))?.title ?? "General", icon: null },
+        // The section's own title. Old section ids, anchored links (`security:integrity`) and bare anchors (`timezone`)
+        // resolve the way the dialog does, so the crumb names the section it shows.
+        { key: "settings-section", label: SECTIONS.find((x) => x.id === resolveTarget(route.section).section)?.title ?? "General", icon: null },
       ];
     case "app": {
       const id = app ? lifeAppIdentity(app.appId) : null;

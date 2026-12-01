@@ -3,7 +3,7 @@
  * for this instance the hub derives the same rules locally from the data it already loaded, with their inputs.
  */
 import type { FinanceOverview, Forecast, Id, Insight } from "@/backend/types";
-import { daysBetween, fmtMoney, fmtPct, num, todayIso, fmtWhole } from "../shared/format";
+import { dayLabel, daysBetween, fmtMoney, fmtPct, num, todayIso, fmtWhole } from "../shared/format";
 import { isSavingGroup } from "../shared/figures";
 import type { Account, Ledger } from "./ledger";
 
@@ -28,9 +28,10 @@ export function localInsights(instanceId: Id, ov: FinanceOverview | undefined, l
     }
   }
   const breach = fc?.breaches[0];
-  if (breach && daysBetween(today, breach.date) <= 30) {
+  // A forecast needs history: before the first transaction it only projects the opening balance.
+  if (breach && l.counts.txns > 0 && daysBetween(today, breach.date) <= 30) {
     const acct = l.acct.get(breach.accountId);
-    add({ ruleId: "forecast-breach", severity: "warn", title: `${acct?.name ?? "Checking"} may dip below ${fmtWhole(fc?.threshold ?? 0)} around ${breach.date.slice(5)}`, body: `The biggest outflows before then: ${breach.topOutflows.join(", ")}.`, math: [{ label: "Projected balance", value: fmtMoney(breach.amount) }, { label: "Low-balance threshold", value: fmtMoney(fc?.threshold ?? 0) }], actions: [{ label: "See forecast", route: tab("forecast") }] });
+    add({ ruleId: "forecast-breach", severity: "warn", title: `${acct?.name ?? "Checking"} may dip below ${fmtWhole(fc?.threshold ?? 0)} around ${dayLabel(breach.date)}`, body: `The biggest outflows before then: ${breach.topOutflows.join(", ")}.`, math: [{ label: "Projected balance", value: fmtMoney(breach.amount) }, { label: "Low-balance threshold", value: fmtMoney(fc?.threshold ?? 0) }], actions: [{ label: "See forecast", route: tab("forecast") }] });
   }
   const ef = l.goals.find((g) => g.kind === "emergency");
   if (ef) {

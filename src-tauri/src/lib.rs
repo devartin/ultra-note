@@ -557,6 +557,9 @@ pub fn run() {
             commands::lifeapp::lifeapp_checklist_tick,
             commands::lifeapp::lifeapp_event,
             commands::lifeapp::lifeapp_add_workbook,
+            commands::lifeapp::lifeos_today,
+            commands::lifeapp::lifeos_lists,
+            commands::lifeapp::habits_view,
             // ── Finance
             commands::finance::finance_overview,
             commands::finance::finance_networth_series,

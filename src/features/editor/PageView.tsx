@@ -31,6 +31,7 @@ import '@/styles/editor.css';
 import { Editor } from './Editor';
 import { existingSaver } from './useDocSave';
 import { registerFlush } from '@/app/boot';
+import { claimFocus } from './lib/claimFocus';
 import { REMOTE_META, type ConflictInfo, type DocSaver, type SaverSnapshot } from './useDocSave';
 import { findBlockById, makeContainer, revealPos, toggleAll } from './lib/blocks';
 import { insertBlocksSlice, insertImageFiles } from './extensions/clipboard';
@@ -162,7 +163,8 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
   }, [pageId, flushTitle]);
 
   // ── a page left blank goes away (ED-29): a document made moments ago (Ctrl+N, New) and left with no title, text,
-  // icon, cover or sub-pages is removed when you go elsewhere, so the sidebar doesn't fill up with "Untitled".
+  // icon, cover or sub-pages, and that no other document links to, is removed when you go elsewhere, so the sidebar
+  // doesn't fill up with "Untitled".
   const latest = useRef<{ meta: PageMeta | null; editor: TEditor | null; readOnly: boolean }>({ meta: null, editor: null, readOnly: true });
   latest.current = { meta, editor, readOnly };
   useEffect(() => {
@@ -191,9 +193,14 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
         // The editor's own document when it is still alive; the saved one when the page was left before it loaded.
         const docNow = ed && !ed.isDestroyed ? Promise.resolve(ed.getJSON() as TipTapDoc) : api.page.get({ id }).then((r) => r.doc);
         void docNow
-          .then((doc) => {
+          .then(async (doc) => {
             if (!isBlankDoc(doc)) return;
-            return api.page.delete({ ids: [id] }).then(() => api.page.purge({ ids: [id] }));
+            // A page another document points at (a `/page` sub-page block, a mention) stays: removing it would leave
+            // that link opening "This page doesn't exist".
+            const links = await api.page.backlinks({ id });
+            if (links.length) return;
+            await api.page.delete({ ids: [id] });
+            await api.page.purge({ ids: [id] });
           })
           .catch(() => undefined);
       }, 0);
@@ -262,9 +269,13 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
   }, [editor, blockId]);
 
   // ── focus: empty pages focus the title, otherwise nothing steals focus
+  // A page made a moment ago holds on to the focus briefly: the sidebar's New menu hands it back to its button once
+  // its exit animation ends, which can be after this (DB-20).
   useEffect(() => {
     if (!data || !editor || readOnly) return;
-    if (!data.meta.title && (data.doc?.content?.[0]?.content?.length ?? 0) <= 1 && !blockId) titleRef.current?.focus();
+    if (data.meta.title || (data.doc?.content?.[0]?.content?.length ?? 0) > 1 || blockId || !titleRef.current) return;
+    if (Date.now() - data.meta.createdAt < 15_000) return claimFocus(titleRef.current);
+    titleRef.current.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editor, data?.meta.id]);
 

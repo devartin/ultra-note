@@ -694,6 +694,27 @@ const MAX_CACHED_WORLDS: usize = 24;
 
 static WORLDS: LazyLock<Mutex<WorldCache>> = LazyLock::new(|| Mutex::new(WorldCache::default()));
 
+/// One decode of a database at a time per session. A second caller (Money's first load right after unlock, while
+/// the post-unlock index build is decoding the same 20k transactions) waits for that decode and takes its result,
+/// instead of decoding everything again alongside it on the same cores.
+type LoadGate = (Weak<Session>, String, Arc<Mutex<()>>);
+static LOADING: LazyLock<Mutex<Vec<LoadGate>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+
+fn load_gate(s: &Arc<Session>, db_id: &str) -> Arc<Mutex<()>> {
+    let w = Arc::downgrade(s);
+    let mut g = LOADING.lock();
+    if let Some((_, _, gate)) = g
+        .iter()
+        .find(|(sess, id, _)| id == db_id && Weak::ptr_eq(sess, &w))
+    {
+        return Arc::clone(gate);
+    }
+    g.retain(|(sess, _, _)| sess.strong_count() > 0);
+    let gate = Arc::new(Mutex::new(()));
+    g.push((w, db_id.to_owned(), Arc::clone(&gate)));
+    gate
+}
+
 /// Drops cached databases of ended sessions (and, with `all`, everything).
 pub(crate) fn prune_worlds(all: bool) {
     let mut g = WORLDS.lock();
@@ -704,6 +725,10 @@ pub(crate) fn prune_worlds(all: bool) {
         g.dbs.retain(|e| e.session.strong_count() > 0);
         g.worlds.retain(|e| e.session.strong_count() > 0);
     }
+    drop(g);
+    LOADING
+        .lock()
+        .retain(|(sess, _, _)| !all && sess.strong_count() > 0);
 }
 
 /// The cache key of one database, or `None` when it does not exist.
@@ -890,15 +915,23 @@ pub(crate) fn load_world_cached(
         };
         let data = match cached_db(s, &t, key) {
             Some(d) => d,
-            None => match load_db_data(conn, codec, &t) {
-                Ok(d) => {
-                    let d = Arc::new(d);
-                    store_db(s, key, &d);
-                    d
+            None => {
+                let gate = load_gate(s, &t);
+                let _one_at_a_time = gate.lock();
+                // Decoded by the caller this waited for.
+                match cached_db(s, &t, key) {
+                    Some(d) => d,
+                    None => match load_db_data(conn, codec, &t) {
+                        Ok(d) => {
+                            let d = Arc::new(d);
+                            store_db(s, key, &d);
+                            d
+                        }
+                        Err(StoreError::NotFound(_)) if t != db_id => continue,
+                        Err(e) => return Err(e),
+                    },
                 }
-                Err(StoreError::NotFound(_)) if t != db_id => continue,
-                Err(e) => return Err(e),
-            },
+            }
         };
         queue.extend(relation_targets(&data.props));
         keys.push((t, key));

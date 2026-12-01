@@ -12,7 +12,9 @@
 //                find then Ctrl+H replace, the status bar's Sum / Average / Count
 //   formatting   a colour scale and a "greater than" highlight on the same sheet (adding the second keeps the first)
 //   mouse        after a right-click on a row header, a left click still selects and a column header's menu offers
-//                column actions
+//                column actions; a toolbar menu (Σ Functions) still opens with a click after those context menus
+//   tabs         each sheet keeps its own scroll position: a sheet opens at its left edge, not at the previous
+//                sheet's horizontal offset, and comes back where it was left
 //   files        export .xlsx (spilled cells keep their values in the file), "CSV into this sheet at J2" through the
 //                native file chooser, a CSV and the exported .xlsx as new spreadsheets (no developer text)
 //   persistence  values, formulas, number formats, freeze and the second sheet survive a reload
@@ -299,8 +301,10 @@ export default async function run({ shots }) {
       await sel(s, 'H1');
       const box = await s.find('input[aria-label="Name box"]');
       await s.click(box);
-      await s.clear(box).catch(() => undefined);
-      await s.type(box, `TaxRate${KEY.enter}`);
+      // The box selects its text on the next frame after focus; type over that selection with keys. (Clearing the
+      // element blurs it, and typing into it again refocuses it, so the delayed select-all ate the first letter.)
+      await sleep(400);
+      await s.keys(`TaxRate${KEY.enter}`);
       await sleep(1200);
       await type(s, 'H2', '=B6*TaxRate');
       expect(!(await s.exec('return !!window.__ctrl.edit')), '=B6*TaxRate + Enter left the cell editing');
@@ -429,6 +433,15 @@ export default async function run({ shots }) {
       const menu = await s.exec(`return [...document.querySelectorAll('[role=menuitem]')].map(e=>e.textContent.trim())`);
       await s.keys(KEY.escape);
       expect(menu.some((m) => /column/i.test(m)) && !menu.some((m) => /Insert row/.test(m)), `column header menu: ${menu.slice(0, 8).join(' | ')}`);
+      await sleep(500);
+      // The toolbar's menus open on pointerdown; WebKitGTK can stop sending it after a context menu. A click still
+      // opens Σ Functions.
+      await s.click(await s.find('button[aria-label="Functions"]'));
+      await sleep(800);
+      const fns = await s.exec(`return [...document.querySelectorAll('[role=menuitem]')].map(e=>e.textContent.trim())`);
+      expect(fns.includes('Sum'), `Σ Functions after context menus: ${fns.slice(0, 6).join(' | ') || 'nothing opened'}`);
+      await s.keys(KEY.escape);
+      await sleep(400);
     });
 
     await step('long column', async () => {
@@ -453,6 +466,22 @@ export default async function run({ shots }) {
       await sleep(1200);
       expect((await s.exec('return window.__ctrl.sheets.findIndex(x=>x.id===window.__ctrl.sheetId)')) === 0, 'Ctrl+PageUp did not switch back to the first sheet');
       await toSheet(s, 0);
+    });
+
+    await step('tabs keep their own scroll', async () => {
+      await toSheet(s, 0);
+      await s.exec(`const el=document.querySelector('.emp-sheet-scroll');el.scrollLeft=300;el.dispatchEvent(new Event('scroll'))`);
+      await sleep(600);
+      const before = await s.exec(`return document.querySelector('.emp-sheet-scroll').scrollLeft`);
+      await toSheet(s, 1);
+      const other = await s.exec(`return [document.querySelector('.emp-sheet-scroll').scrollLeft, window.__ctrl.vp.scrollLeft]`);
+      expect(before >= 250 && other[0] === 0 && other[1] === 0, `the second sheet opened at scrollLeft ${JSON.stringify(other)} (first sheet at ${before})`);
+      await toSheet(s, 0);
+      await sleep(400);
+      const back = await s.exec(`return document.querySelector('.emp-sheet-scroll').scrollLeft`);
+      expect(Math.abs(back - before) <= 2, `the first sheet came back at scrollLeft ${back}, was ${before}`);
+      await s.exec(`const el=document.querySelector('.emp-sheet-scroll');el.scrollLeft=0;el.dispatchEvent(new Event('scroll'))`);
+      await sleep(400);
     });
 
     await step('files', async () => {
