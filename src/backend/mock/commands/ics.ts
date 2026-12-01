@@ -1,17 +1,38 @@
 /**
- * ICS (§17.3): `ics_export` (database rows with a date, or pages) and `import_ics` (VEVENT → calendar events or rows
- * of a database, VTODO → Life OS tasks when installed). Limits follow §9.16 (5,000 events, 5 MiB).
+ * ICS (§17.3): `ics_export` (database rows with a date, or pages; Location / Notes become LOCATION / DESCRIPTION) and
+ * `import_ics` (VEVENT → an imported calendar or rows of a database, VTODO → Tasks when installed). Limits follow
+ * §9.16 (5,000 events, 5 MiB). Imported calendars (1.0): `ics_calendar_list` / `_rename` / `_remove`, like Rust's
+ * `cal.ics` index (named by X-WR-CALNAME, else the file name).
  */
 import { BackendError } from '../../errors';
 import type { Id, Property } from '../../types';
 import type { MockHandlers } from '../ctx';
 import type { DbApi } from './db';
-import { icsEvents } from './calendar';
+import { eventProps, ICS_COLORS, icsCalendars, icsEvents } from './calendar';
 import { expand, parseIcs, writeIcs, type IcsEvent } from '@/features/calendar/engine/ics';
 
 const MAX_BYTES = 5 * 1024 * 1024;
 
 export const handlers: MockHandlers = {
+  ics_calendar_list: (_req, ctx) =>
+    icsCalendars(ctx)
+      .all()
+      .sort((a, b) => a.importedAt - b.importedAt)
+      .map((c) => ({ id: c.id, name: c.name, color: c.color, events: new Set(icsEvents(ctx).filter((e) => e.calendarId === c.id).map((e) => e.uid ?? e.id)).size, importedAt: c.importedAt })),
+  ics_calendar_rename: (req, ctx) => {
+    const name = (req.name ?? '').trim();
+    if (!name) throw new BackendError('INVALID', 'Give the calendar a name', { field: 'name' });
+    if (name.length > 1024) throw new BackendError('INVALID', 'That name is too long', { field: 'name' });
+    if (!icsCalendars(ctx).get(req.id)) throw new BackendError('NOT_FOUND', 'calendar not found');
+    icsCalendars(ctx).update(req.id, (c) => {
+      c.name = name;
+    });
+  },
+  ics_calendar_remove: (req, ctx) => {
+    if (!icsCalendars(ctx).delete(req.id)) throw new BackendError('NOT_FOUND', 'calendar not found');
+    for (const e of icsEvents(ctx).filter((x) => x.calendarId === req.id)) icsEvents(ctx).delete(e.id);
+  },
+
   ics_export: (req, ctx) => {
     const db = ctx.services.get<DbApi>('db.api');
     const events: IcsEvent[] = [];
@@ -23,11 +44,20 @@ export const handlers: MockHandlers = {
       const dateProp = schema.properties.find((p) => p.id === (req.source as { dateProp: Id }).dateProp);
       if (!dateProp || dateProp.type !== 'date') throw new BackendError('INVALID', 'Pick a date property to export', { field: 'dateProp' });
       const title = schema.properties.find((p) => p.id === schema.database.primaryPropId) as Property;
-      for (const r of db.rows(ctx, req.source.databaseId)) {
+      const props = eventProps(schema.properties);
+      const plain = (r: (typeof rows)[number], p: Property | undefined) => {
+        const c = p ? r.values[p.id] : undefined;
+        const t = c && c.t === 'text' ? c.v.map((x) => x.text).join('') : '';
+        return t.trim() ? t : undefined;
+      };
+      const rows = db.rows(ctx, req.source.databaseId);
+      for (const r of rows) {
         const v = r.values[dateProp.id];
         if (!v || v.t !== 'date' || !v.v) continue;
         const t = r.values[title.id];
-        events.push({ uid: `${r.id}@emp.local`, kind: 'event', title: t && t.t === 'text' ? t.v.map((x) => x.text).join('') || 'Untitled' : 'Untitled', start: v.v.start, end: v.v.end ?? v.v.start, allDay: !v.v.time });
+        // Timed values without an end last an hour (as in Rust).
+        const end = v.v.end ?? (v.v.time ? new Date(Date.parse(v.v.start) + 3_600_000).toISOString() : v.v.start);
+        events.push({ uid: `${r.id}@emp.local`, kind: 'event', title: t && t.t === 'text' ? t.v.map((x) => x.text).join('') || 'Untitled' : 'Untitled', start: v.v.start, end, allDay: !v.v.time, location: plain(r, props.location), description: plain(r, props.notes) });
       }
     } else {
       for (const id of req.source.pageIds) {
@@ -56,14 +86,17 @@ export const handlers: MockHandlers = {
     const now = new Date(ctx.clock.now());
     const from = new Date(now.getTime() - 90 * 86_400_000).toISOString().slice(0, 10);
     const to = new Date(now.getTime() + 365 * 86_400_000).toISOString().slice(0, 10);
-    const calName = parsed.calendarName || file.name.replace(/\.ics$/i, '');
+    const calName = (parsed.calendarName || file.name.replace(/\.ics$/i, '')).trim() || 'Calendar';
     const importId = ctx.id();
     let n = 0;
     const db = ctx.services.get<DbApi>('db.api');
     if (req.target === 'calendar') {
+      if (icsCalendars(ctx).all().length >= 64) throw new BackendError('INVALID', 'At most 64 calendar files can be imported', { field: 'target' });
+      const calId = ctx.id();
+      icsCalendars(ctx).insert({ id: calId, name: calName.slice(0, 1024), color: ICS_COLORS[icsCalendars(ctx).all().length % ICS_COLORS.length], importedAt: ctx.clock.now() });
       for (const ev of parsed.events.filter((e) => e.kind === 'event')) {
         for (const occ of expand(ev, from, to)) {
-          icsEvents(ctx).insert({ id: ctx.id(), calendarId: `ics:${calName}`, title: occ.title, start: occ.start, end: occ.end, allDay: occ.allDay, location: occ.location, description: occ.description, recurring: !!ev.rrule, importId });
+          icsEvents(ctx).insert({ id: ctx.id(), uid: ev.uid, calendarId: calId, title: occ.title, start: occ.start, end: occ.end, allDay: occ.allDay, location: occ.location, description: occ.description, recurring: !!ev.rrule, importId });
           n += 1;
         }
       }

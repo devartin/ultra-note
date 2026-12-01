@@ -424,6 +424,18 @@ fn copy_tree(
         insert_or_replace_doc(tx, codec, &id, "page", &doc, 1, now)?;
         out[at].1 = Some(doc);
     }
+    if depth == 0 {
+        // Databases copied together keep their relations among themselves (not to the originals).
+        let back: HashMap<&str, &str> = ids.iter().map(|(k, v)| (v.as_str(), k.as_str())).collect();
+        let pairs: Vec<(String, String)> = out
+            .iter()
+            .filter(|(m, _)| m.kind == PageKind::Database)
+            .filter_map(|(m, _)| Some((back.get(m.id.as_str())?.to_string(), m.id.clone())))
+            .collect();
+        if pairs.len() > 1 {
+            crate::repo::databases::relink_copied_databases_tx(tx, codec, &pairs, ids, now)?;
+        }
+    }
     Ok(())
 }
 

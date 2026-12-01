@@ -6,7 +6,9 @@
  *
  * Desktop drag and drop: the webview never sees dropped files (Tauri takes the drop and sends `file:dropped` with
  * read grants). This module routes each drop: to the Import dialog when it is open, else to the innermost drop target
- * under the pointer registered with `useDesktopDrop` (a page, a database import), else into the Import dialog.
+ * under the pointer registered with `useDesktopDrop` (a page, a database import), else to a `FileDropZone` under the
+ * pointer (its desktop path is "click to choose": that file picker is answered with the dropped files, so Money's
+ * statement import and a life app's file step take drops without their own wiring), else into the Import dialog.
  */
 import { CalendarDays, CheckCircle2, FileArchive, FileSpreadsheet, FileText, FileUp, Landmark, RotateCcw, Table, UploadCloud } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
@@ -41,7 +43,7 @@ const KIND: Partial<Record<ImportKind, { label: string; icon: typeof FileText; n
   notion_zip: { label: "Notion export", icon: FileArchive, note: "Pages and simple databases come across. Relations and formulas may not survive." },
   ics: { label: "Calendar file", icon: CalendarDays, note: "Events are added to your Ultranote calendar." },
   csv: { label: "CSV file", icon: Table, note: "Becomes a new database. Column types are detected from the values." },
-  xlsx: { label: "Spreadsheet", icon: FileSpreadsheet, note: "Becomes a new spreadsheet. Excel files keep their formulas and formatting; .xls and .ods files bring their values." },
+  xlsx: { label: "Spreadsheet", icon: FileSpreadsheet, note: "Becomes a new spreadsheet. Excel files keep their formulas and formatting; .xls files keep formulas and number formats; .ods files bring their values and dates." },
 };
 
 const ACCEPT = ["md", "markdown", "zip", "csv", "tsv", "xlsx", "xlsm", "xls", "ods", "ics", "ofx", "qfx", "qif", "empbackup"];
@@ -70,20 +72,63 @@ export function useDesktopDrop(ref: RefObject<HTMLElement | null>, onGrants: ((g
   }, [ref, enabled]);
 }
 
+/** The topmost open modal dialog (portals stack in opening order), if any. */
+function topModal(): Element | null {
+  const all = document.querySelectorAll('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]');
+  return all.length ? all[all.length - 1] : null;
+}
+
 function targetAt(x: number, y: number): DropTarget | null {
+  // What is actually under the pointer decides: overlays, dialogs and popovers on top win over what they cover.
+  const hit = document.elementFromPoint(x, y);
   let best: { t: DropTarget; area: number } | null = null;
   for (const t of dropTargets) {
     const el = t.el();
     if (!el || !el.isConnected) continue;
     const r = el.getBoundingClientRect();
-    if (r.width === 0 || x < r.left || x > r.right || y < r.top || y > r.bottom) continue;
-    // A target under an open modal dialog is not reachable.
-    const modal = document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]');
-    if (modal && !modal.contains(el)) continue;
+    if (r.width === 0) continue;
+    if (hit) {
+      if (!el.contains(hit)) continue;
+    } else {
+      if (x < r.left || x > r.right || y < r.top || y > r.bottom) continue;
+      const modal = topModal();
+      if (modal && !modal.contains(el)) continue;
+    }
     const area = r.width * r.height;
     if (!best || area < best.area) best = { t, area };
   }
   return best?.t ?? null;
+}
+
+/** A `FileDropZone` under the pointer that is not registered with `useDesktopDrop`. */
+function dropZoneAt(x: number, y: number): HTMLElement | null {
+  const zone = document.elementFromPoint(x, y)?.closest<HTMLElement>(".emp-dropzone") ?? null;
+  if (!zone || zone.getAttribute("aria-disabled") === "true") return null;
+  return zone;
+}
+
+/**
+ * Runs `fn` (a drop zone's click) with `file_pick` answered by `grants` instead of the native dialog: only for the one
+ * call made synchronously inside it, filtered by that picker's extensions. Returns whether a picker was answered.
+ */
+function answeringPick(grants: FileGrant[], fn: () => void): boolean {
+  const ns = api.file as { pick: typeof api.file.pick };
+  const native = ns.pick;
+  let answered = false;
+  ns.pick = (req) => {
+    if (answered) return native(req);
+    answered = true;
+    const exts = (req.filters ?? []).flatMap((f) => f.extensions.map((e) => e.toLowerCase()));
+    const fits = grants.filter((g) => !exts.length || exts.some((e) => g.displayName.toLowerCase().endsWith(`.${e}`)));
+    if (!fits.length) notify.error("That file can't be used here", { description: exts.length ? `Choose a ${exts.map((e) => `.${e}`).join(", ")} file.` : undefined });
+    return Promise.resolve(req.multiple ? fits : fits.slice(0, 1));
+  };
+  try {
+    fn();
+  } finally {
+    ns.pick = native;
+  }
+  return answered;
 }
 
 export function ImportDialog() {
@@ -116,6 +161,8 @@ export function ImportDialog() {
       target.onGrants(dropped.grants, { x: dropped.x, y: dropped.y });
       return;
     }
+    const zone = dropZoneAt(dropped.x, dropped.y);
+    if (zone && answeringPick(dropped.grants, () => zone.click())) return;
     pending.current = dropped.grants[0];
     setOpen(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps

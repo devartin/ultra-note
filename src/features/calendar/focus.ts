@@ -1,0 +1,46 @@
+/**
+ * "Show it on the calendar" (1.0): search and other screens ask the Calendar to open on a day and, optionally, to
+ * open one event's details. The request waits here until the Calendar takes it (on mount, or at once when open).
+ */
+export interface CalendarFocus {
+  /** `YYYY-MM-DD`. */
+  day: string;
+  /** `CalendarEvent.id` to open. */
+  eventId?: string;
+}
+
+let pending: CalendarFocus | null = null;
+const subs = new Set<() => void>();
+
+export function focusCalendar(f: CalendarFocus): void {
+  pending = f;
+  for (const s of subs) s();
+}
+
+export function takeCalendarFocus(): CalendarFocus | null {
+  const p = pending;
+  pending = null;
+  return p;
+}
+
+export function onCalendarFocus(fn: () => void): () => void {
+  subs.add(fn);
+  return () => {
+    subs.delete(fn);
+  };
+}
+
+/** The `CalendarEvent.id` inside a search hit id (`ev:<calendarId>|<eventId>`). */
+export function eventIdOfHit(hitId: string): string | undefined {
+  if (!hitId.startsWith("ev:")) return undefined;
+  const i = hitId.indexOf("|");
+  return i < 0 ? undefined : hitId.slice(i + 1);
+}
+
+/** The local day of an event start (`YYYY-MM-DD` stays as is). */
+export function dayOfStart(start: string): string {
+  if (start.length <= 10) return start.slice(0, 10);
+  const d = new Date(start);
+  if (Number.isNaN(d.getTime())) return start.slice(0, 10);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}

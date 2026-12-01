@@ -1,5 +1,10 @@
 //! Search commands (SPEC §11.3 "Search"). The index is built in memory after unlock and never persisted.
+//!
+//! Calendar events (1.0): imported `.ics` calendars and the Google Calendar cache live in the encrypted kv store, so
+//! the app adds them to the index: on the first query after each index build, and again whenever they change
+//! (import, rename, remove, sync, disconnect). Your own Events database is indexed as database rows.
 
+use emp_store::Store;
 use emp_store::model::{SearchFilters, SearchQueryResult, SearchStatus};
 use serde::Deserialize;
 use tauri::{AppHandle, Manager, State, Webview};
@@ -13,6 +18,31 @@ use crate::validate;
 
 /// Most hits per query.
 pub const MAX_HITS: usize = 200;
+/// Most calendar events kept in the index (imported and Google together).
+pub const MAX_INDEXED_EVENTS: usize = 20_000;
+
+/// Replaces the calendar events in the search index (best effort: search still works without them).
+pub fn reindex_calendar_events(store: &Store) {
+    let run = || -> ApiResult<()> {
+        let now = chrono::Utc::now();
+        let mut cals = Vec::new();
+        let mut events = Vec::new();
+        super::ics::search_docs(store, now, MAX_INDEXED_EVENTS, &mut cals, &mut events)?;
+        super::google::search_docs(store, now, MAX_INDEXED_EVENTS, &mut cals, &mut events)?;
+        store.search_set_events(cals, events)?;
+        Ok(())
+    };
+    if let Err(e) = run() {
+        tracing::debug!(error = %e.message, "calendar events not indexed");
+    }
+}
+
+/// Adds the calendar events once after each index build.
+fn ensure_calendar_events(store: &Store) {
+    if matches!(store.search_events_indexed(), Ok(false)) {
+        reindex_calendar_events(store);
+    }
+}
 
 /// `search_query` request.
 #[derive(Debug, Deserialize)]
@@ -52,12 +82,9 @@ pub async fn search_query(app: AppHandle, req: SearchQueryReq) -> ApiResult<Sear
         check_filters(f)?;
     }
     blocking(move || {
-        Ok(app.state::<AppState>().session()?.search_query(
-            &req.q,
-            req.filters.as_ref(),
-            limit,
-            req.req_id,
-        )?)
+        let store = app.state::<AppState>().session()?;
+        ensure_calendar_events(&store);
+        Ok(store.search_query(&req.q, req.filters.as_ref(), limit, req.req_id)?)
     })
     .await
 }

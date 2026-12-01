@@ -224,7 +224,15 @@ pub(crate) fn sheet_err(e: SheetError) -> StoreError {
         SheetError::NotFound(_) => StoreError::NotFound("sheet"),
         SheetError::Invalid(m) | SheetError::Io(m) => StoreError::invalid(m),
         SheetError::Parse(p) => StoreError::invalid(p.message),
-        SheetError::TooLarge(_) => StoreError::TooLarge("sheet"),
+        SheetError::TooLarge(m) => StoreError::TooLarge(match m.as_str() {
+            "fill area" => "fill area",
+            "copy area" => "copy area",
+            "paste" => "paste",
+            // Imports: the file's cells (or the empty area between them) are above the cell limit.
+            _ => {
+                "spreadsheet (its used area, counting the empty cells between used ones, is above the import limit)"
+            }
+        }),
         SheetError::Internal(m) => StoreError::Internal(m),
     }
 }

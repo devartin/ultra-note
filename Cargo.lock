@@ -1478,6 +1478,7 @@ name = "emp-sheets"
 version = "0.3.0"
 dependencies = [
  "calamine",
+ "cfb",
  "chrono",
  "csv",
  "csv-core",

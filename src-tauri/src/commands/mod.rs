@@ -317,6 +317,9 @@ pub const ALL_COMMANDS: &[&str] = &[
     "gsheets_import",
     "gsheets_export",
     "ics_export",
+    "ics_calendar_list",
+    "ics_calendar_rename",
+    "ics_calendar_remove",
     // ── Reminders and jobs
     "reminder_list",
     "reminder_upsert",
@@ -352,7 +355,7 @@ mod tests {
                 "{c}"
             );
         }
-        assert_eq!(ALL_COMMANDS.len(), 261);
+        assert_eq!(ALL_COMMANDS.len(), 267);
     }
 
     /// The command names in SPEC §11.3 code blocks (`name(` at the start of a line).

@@ -482,6 +482,9 @@ pub fn run() {
             commands::import::import_undo,
             // ── ICS
             commands::ics::ics_export,
+            commands::ics::ics_calendar_list,
+            commands::ics::ics_calendar_rename,
+            commands::ics::ics_calendar_remove,
             // ── Markets
             commands::market::market_providers,
             commands::market::market_provider_configure,

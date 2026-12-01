@@ -31,10 +31,12 @@ import { PageIcon } from "@/features/shell/PageIcon";
 import { SECTIONS, SETTING_ENTRIES } from "@/features/settings/meta";
 import { Sparkline } from "@/charts/Sparkline";
 import { cn } from "@/lib/cn";
-import { formatDate, isoDay } from "@/lib/dates";
+import { formatDate, formatTime, isoDay } from "@/lib/dates";
+import { dayOfStart, eventIdOfHit, focusCalendar } from "@/features/calendar/focus";
 import { formatCurrency } from "@/lib/format";
 import { useNav } from "@/stores/nav";
 import { useSearch } from "@/stores/search";
+import { useSettings } from "@/stores/settings";
 import { notify } from "@/stores/toasts";
 import { useTree } from "@/stores/tree";
 import { useUi, type PaletteMode } from "@/stores/ui";
@@ -44,7 +46,7 @@ import { Kbd } from "@/ui/Kbd";
 import { Spinner } from "@/ui/Spinner";
 import { duration, ease } from "@/ui/motion/tokens";
 import { useReducedMotionPref } from "@/ui/motion/useReducedEffects";
-import { calc, calcSync, type CalcResult } from "./calc";
+import { calc, calcSync, isCurrencyQuery, type CalcResult } from "./calc";
 import { fuzzy, fuzzyAny } from "./fuzzy";
 import { commandIcon } from "./icons";
 import type { MoneyTarget } from "./capture";
@@ -202,14 +204,36 @@ interface QuoteRow {
   spark?: number[];
 }
 
-function useQuotes(q: string, enabled: boolean) {
+/**
+ * Why a quote lookup returned nothing: offline (offline mode or no connection), the providers failed, or no provider
+ * can search stocks (Finnhub and Tiingo need a free key; CoinGecko searches crypto only).
+ */
+type QuoteError = "offline" | "failed" | "nokey" | null;
+
+/** Explains an empty quote search (the backend answers [] when it can't reach anyone). */
+async function whyNoQuotes(): Promise<QuoteError> {
+  if (useSettings.getState().vault?.offline || (typeof navigator !== "undefined" && navigator.onLine === false)) return "offline";
+  try {
+    const providers = await api.market.providers();
+    const search = providers.filter((p) => p.enabled && p.caps.includes("search") && (!p.needsKey || p.configured));
+    if (!search.some((p) => !p.caps.includes("crypto"))) return "nokey";
+    if (search.length && search.every((p) => p.health === "down")) return "offline";
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function useQuotes(q: string, enabled: boolean): { rows: QuoteRow[] | null; error: QuoteError } {
   const [rows, setRows] = useState<QuoteRow[] | null>(null);
+  const [error, setError] = useState<QuoteError>(null);
   const latest = useMemo(() => latestRequest(), []);
   useEffect(() => {
     const query = q.trim();
     if (!enabled) return;
     if (!query) {
       setRows(null);
+      setError(null);
       return;
     }
     const t = window.setTimeout(async () => {
@@ -218,6 +242,9 @@ function useQuotes(q: string, enabled: boolean) {
         const res = await api.market.search({ q: query, limit: 5, reqId });
         if (!latest.isLatest(reqId)) return;
         const base: QuoteRow[] = res.results.map((r) => ({ symbol: r.symbol, name: r.name, exchange: r.exchange }));
+        const why = base.length ? null : await whyNoQuotes();
+        if (!latest.isLatest(reqId)) return;
+        setError(why);
         setRows(base);
         if (!base.length) return;
         const syms = base.map((r) => r.symbol);
@@ -229,13 +256,16 @@ function useQuotes(q: string, enabled: boolean) {
         ]);
         if (!latest.isLatest(reqId)) return;
         setRows(base.map((r, i) => ({ ...r, quote: quotes.find((x) => x.symbol === r.symbol), spark: bars[i]?.c.slice(-30) })));
-      } catch {
-        if (latest.isLatest(reqId)) setRows([]);
+      } catch (e) {
+        if (!latest.isLatest(reqId)) return;
+        const code = (e as { code?: string } | null)?.code;
+        setError(code === "OFFLINE" || code === "NETWORK" ? "offline" : "failed");
+        setRows([]);
       }
     }, 120);
     return () => window.clearTimeout(t);
   }, [q, enabled, latest]);
-  return rows;
+  return { rows, error };
 }
 
 function useCalc(q: string, enabled: boolean): { result: CalcResult | null; pending: boolean } {
@@ -439,7 +469,7 @@ function Palette({ initialScope, initialQuery, onClose, escRef }: { initialScope
 
   const wantContent = !nested && (scope === "all" || scope === "pages" || scope === "tags") && q.trim().length > 0;
   const content = useContentHits(q, wantContent, scope === "tags" ? ["database", "row"] : undefined);
-  const quotes = useQuotes(q, !nested && scope === "quote");
+  const { rows: quotes, error: quoteError } = useQuotes(q, !nested && scope === "quote");
   const calcState = useCalc(q, !nested && scope === "calc");
 
   const finish = useCallback(
@@ -467,6 +497,59 @@ function Palette({ initialScope, initialQuery, onClose, escRef }: { initialScope
   );
 
   // ── items
+
+  /** A database row hit (EE-25: plain search finds rows too). */
+  const rowItem = useCallback(
+    (h: SearchHit, group: string, query: string): Item => {
+      const r: AppRoute = { t: "row", id: h.id };
+      return {
+        id: `row:${h.id}:${group}`,
+        group,
+        title: h.title || "Untitled",
+        ranges: fuzzy(query, h.title || "")?.ranges,
+        // An app's database often shares its hub's name ("Tasks / Tasks"): say it once.
+        subtitle: h.path.filter((p, i) => p !== h.path[i - 1]).join(" / ") || undefined,
+        snippet: h.snippet,
+        icon: (
+          <span className="cmdk-icon cmdk-icon-page" aria-hidden>
+            <PageIcon icon={h.icon} kind="doc" size={18} />
+          </span>
+        ),
+        hint: "Row",
+        route: r,
+        run: ({ peek }) => openRoute(r, peek, h.id),
+      };
+    },
+    [openRoute],
+  );
+
+  /** A calendar event hit (imported or Google): opens the Calendar on its day, with its details. */
+  const eventItem = useCallback(
+    (h: SearchHit, query: string): Item => {
+      const start = h.start ?? "";
+      const when = !start ? "" : start.length <= 10 ? formatDate(start, "full") : `${formatDate(start, "full")} ${formatTime(start)}`;
+      return {
+        id: `event:${h.id}`,
+        group: "Events",
+        title: h.title || "Untitled event",
+        ranges: fuzzy(query, h.title || "")?.ranges,
+        // When and which calendar say more about an event than a line of its notes.
+        subtitle: [when, h.path.join(" / ")].filter(Boolean).join(" · ") || undefined,
+        icon: (
+          <IconTile>
+            <CalendarDays size={16} strokeWidth={1.75} />
+          </IconTile>
+        ),
+        hint: "Event",
+        run: () =>
+          finish(() => {
+            if (start) focusCalendar({ day: dayOfStart(start), eventId: eventIdOfHit(h.id) });
+            navigate({ t: "calendar" });
+          }),
+      };
+    },
+    [finish],
+  );
 
   const pageItem = useCallback(
     (meta: PageMeta, group: string, match?: { ranges: [number, number][] }, snippet?: SearchHit["snippet"], blockId?: string): Item => {
@@ -708,6 +791,12 @@ function Palette({ initialScope, initialQuery, onClose, escRef }: { initialScope
         const shown = new Set(pages.map((x) => x.p.id));
         groupsOut.push({ score: (pages[0]?.s ?? 0) * 1.02, items: pages.map(({ p, ranges }) => pageItem(p, "Pages", { ranges })) });
         groupsOut.push({ score: 0.55, items: contentHits(shown, 4) });
+        // Database rows and calendar events from the backend index (EE-25), ranked by how well the title matches.
+        const rowHits = content.hits.filter((h) => h.kind === "row").slice(0, 5);
+        const titleMatch = (h: SearchHit) => fuzzy(query, h.title || "")?.match ?? 0;
+        groupsOut.push({ score: Math.max(0.5, ...rowHits.map(titleMatch)) * 0.98, items: rowHits.map((h) => rowItem(h, "Rows", query)) });
+        const eventHits = content.hits.filter((h) => h.kind === "event").slice(0, 5);
+        groupsOut.push({ score: Math.max(0.5, ...eventHits.map(titleMatch)) * 0.97, items: eventHits.map((h) => eventItem(h, query)) });
         const cmdMatches = commands
           .filter((c) => !c.hidden && isAvailable(c))
           .map((c) => ({ c, r: fuzzyAny(query, c.title, c.keywords) }))
@@ -717,6 +806,7 @@ function Palette({ initialScope, initialQuery, onClose, escRef }: { initialScope
         const cmdItems = cmdMatches.map(({ c, r }) => commandItem(c, "Commands", r.ranges));
         let cmdTop = cmdMatches[0]?.r.match ?? 0;
         for (const id of Object.keys(NESTED) as NestedId[]) {
+          if (NESTED[id].available && !NESTED[id].available!()) continue;
           const r = fuzzyAny(query, NESTED[id].title, NESTED[id].keywords);
           if (r && r.match > 0.35 && !scatteredHit(r, NESTED[id].title)) {
             cmdItems.push(nestedEntry(id, "Commands", r.ranges));
@@ -791,9 +881,9 @@ function Palette({ initialScope, initialQuery, onClose, escRef }: { initialScope
       }
       case "commands": {
         const avail = commands.filter((c) => !c.hidden && isAvailable(c));
-        const nestedIds = Object.keys(NESTED) as NestedId[];
+        const nestedIds = (Object.keys(NESTED) as NestedId[]).filter((id) => !NESTED[id].available || NESTED[id].available!());
         if (!query) {
-          for (const id of nestedIds) out.push(nestedEntry(id, "Preferences"));
+          for (const id of nestedIds) out.push(nestedEntry(id, id === "remind" ? "This page" : "Preferences"));
           const sections = new Map<string, AppCommand[]>();
           for (const c of avail) sections.set(c.section, [...(sections.get(c.section) ?? []), c]);
           for (const [section, list] of sections) for (const c of list) out.push(commandItem(c, section));
@@ -816,26 +906,7 @@ function Palette({ initialScope, initialQuery, onClose, escRef }: { initialScope
           .sort((a, b) => (b.r?.match ?? 0) - (a.r?.match ?? 0) || b.p.updatedAt - a.p.updatedAt)
           .slice(0, query ? 8 : 12);
         for (const { p, r } of scored) out.push(pageItem(p, "Databases", { ranges: r?.ranges ?? [] }));
-        for (const h of content.hits.filter((h) => h.kind === "row").slice(0, 10)) {
-          const r: AppRoute = { t: "row", id: h.id };
-          const match = fuzzy(query, h.title);
-          out.push({
-            id: `row:${h.id}`,
-            group: "Rows",
-            title: h.title || "Untitled",
-            ranges: match?.ranges,
-            subtitle: h.path.join(" / ") || undefined,
-            snippet: h.snippet,
-            icon: (
-              <span className="cmdk-icon cmdk-icon-page" aria-hidden>
-                <PageIcon icon={h.icon} kind="doc" size={18} />
-              </span>
-            ),
-            hint: "Row",
-            route: r,
-            run: ({ peek }) => openRoute(r, peek),
-          });
-        }
+        for (const h of content.hits.filter((h) => h.kind === "row").slice(0, 10)) out.push(rowItem(h, "Rows", query));
         break;
       }
       case "dates": {
@@ -887,7 +958,11 @@ function Palette({ initialScope, initialQuery, onClose, escRef }: { initialScope
                 <ArrowRight size={16} strokeWidth={1.75} />
               </IconTile>
             ),
-            run: () => finish(() => navigate({ t: "calendar" })),
+            run: () =>
+              finish(() => {
+                focusCalendar({ day: isoDay(picks[0].date) });
+                navigate({ t: "calendar" });
+              }),
           });
         }
         break;
@@ -929,6 +1004,25 @@ function Palette({ initialScope, initialQuery, onClose, escRef }: { initialScope
       }
       case "calc": {
         const res = calcState.result;
+        const pair = !res && calcState.pending ? isCurrencyQuery(query) : null;
+        if (pair) {
+          // A rate can take a moment (or fail offline): say what's happening instead of an empty list (EE-24).
+          out.push({
+            id: "calc:pending",
+            group: "Result",
+            title: `${pair.from} → ${pair.to}`,
+            subtitle: "Looking up the exchange rate…",
+            icon: null,
+            stay: true,
+            render: (
+              <span className="cmdk-calc">
+                <span className="cmdk-calc-value tabular">{`${pair.from} → ${pair.to}`}</span>
+                <span className="cmdk-calc-detail">Looking up the exchange rate…</span>
+              </span>
+            ),
+            run: () => undefined,
+          });
+        }
         if (res) {
           out.push({
             id: "calc:result",
@@ -982,7 +1076,7 @@ function Palette({ initialScope, initialQuery, onClose, escRef }: { initialScope
     return out;
     // `now` is captured per render on purpose; ranking only needs minute precision.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, effectiveScope, nested, byId, recents, favorites, frequency, commands, lifeapps, content.hits, quotes, calcState.result, encrypted, route, pageItem, commandItem, nestedEntry, openRoute, finish, capture, hasLifeOs, hasMoney, account, moneyTarget, extras]);
+  }, [q, effectiveScope, nested, byId, recents, favorites, frequency, commands, lifeapps, content.hits, quotes, calcState.result, encrypted, route, pageItem, rowItem, eventItem, commandItem, nestedEntry, openRoute, finish, capture, hasLifeOs, hasMoney, account, moneyTarget, extras]);
 
   // A new query (or scope / nested level) always selects the first result, so ↵ runs the best match. Otherwise
   // (async content hits arriving, live updates) keep the current selection while it is still listed.
@@ -1067,7 +1161,7 @@ function Palette({ initialScope, initialQuery, onClose, escRef }: { initialScope
   }, [listItems]);
 
   const chip = nested ? nested.title : SCOPE_LABEL[effectiveScope];
-  const loading = (wantContent && content.loading) || (scope === "quote" && !!q.trim() && quotes === null) || (scope === "calc" && calcState.pending);
+  const loading = (wantContent && content.loading) || (scope === "quote" && !!q.trim() && quotes === null) || (scope === "calc" && calcState.pending && !isCurrencyQuery(q));
   const enterLabel = effectiveScope === "calc" ? "Copy" : nested ? "Apply" : selected?.id === "capture:row" ? "Add" : selected?.stay ? "Open" : selected?.route ? "Open" : "Run";
 
   return (
@@ -1082,6 +1176,8 @@ function Palette({ initialScope, initialQuery, onClose, escRef }: { initialScope
         if ((e.target as Element).closest(".cmdk-item")) picked.current = true;
       }}
       onKeyDown={(e) => {
+        // "?" is typed text here (the shortcuts mode, or part of a search), not the app's "?" shortcut sheet.
+        if (e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey) e.stopPropagation();
         if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End" || e.key === "PageDown" || e.key === "PageUp" || (e.ctrlKey && (e.key === "j" || e.key === "k" || e.key === "n" || e.key === "p"))) picked.current = true;
         if (e.key === "Tab" && !e.shiftKey && capture?.kind === "money" && moneyTarget && moneyTarget.accounts.length > 1) {
           e.preventDefault();
@@ -1123,7 +1219,7 @@ function Palette({ initialScope, initialQuery, onClose, escRef }: { initialScope
         {!content.ready && wantContent ? <span className="cmdk-indexing">Indexing…</span> : null}
       </div>
       <Command.List ref={listRef} className="cmdk-list">
-        {!items.length && !loading && !listPending ? <EmptyResults scope={effectiveScope} query={q} /> : null}
+        {!items.length && !loading && !listPending ? <EmptyResults scope={effectiveScope} query={q} quoteError={quoteError} /> : null}
         {groups.map((g) => (
           <Command.Group key={g.name} heading={g.name}>
             {g.items.map((it) => (
@@ -1198,7 +1294,7 @@ function Palette({ initialScope, initialQuery, onClose, escRef }: { initialScope
   );
 }
 
-function EmptyResults({ scope, query }: { scope: Scope; query: string }) {
+function EmptyResults({ scope, query, quoteError }: { scope: Scope; query: string; quoteError?: QuoteError }) {
   const q = query.trim();
   let icon = <FileSearch size={24} strokeWidth={1.25} absoluteStrokeWidth aria-hidden />;
   let title = q ? `No results for “${q}”` : "Nothing here yet";
@@ -1211,6 +1307,17 @@ function EmptyResults({ scope, query }: { scope: Scope; query: string }) {
     icon = <LineChart size={24} strokeWidth={1.25} absoluteStrokeWidth aria-hidden />;
     title = q ? `No symbol matches “${q}”` : "Look up a quote";
     body = "Type a ticker or company name.";
+    // EE-24: an offline lookup says so instead of "No symbol matches".
+    if (q && quoteError === "offline") {
+      title = "Quotes aren’t available offline";
+      body = "Connect to the internet (or turn off Offline mode in Settings) to look up prices.";
+    } else if (q && quoteError === "failed") {
+      title = "Couldn’t look up quotes";
+      body = "The market data provider didn’t answer. Try again in a moment, or check Settings → Connections.";
+    } else if (q && quoteError === "nokey") {
+      title = `No results for “${q}”`;
+      body = "Looking up stocks needs a free Finnhub or Tiingo key (Settings → Connections). Crypto works without one.";
+    }
   } else if (scope === "tags") {
     icon = <Database size={24} strokeWidth={1.25} absoluteStrokeWidth aria-hidden />;
     body = "Databases and their rows appear here.";

@@ -601,3 +601,120 @@ fn previews_and_selection_stats() {
             .is_ok()
     );
 }
+
+#[test]
+fn deep_duplicate_relinks_relations_between_copied_databases() {
+    let e = env(true);
+    let ws = e.workspace();
+    let agency = e.page(None, "Agency");
+    let clients = e
+        .store
+        .db_create(DbCreate::new(&ws, Some(&agency), "Clients"))
+        .unwrap();
+    let jobs = e
+        .store
+        .db_create(
+            DbCreate::new(&ws, Some(&agency), "Jobs")
+                .with_properties(vec![PropertySpec::new("Hours", PropType::Number)]),
+        )
+        .unwrap();
+    let (cdb, jdb) = (clients.page.id.clone(), jobs.page.id.clone());
+    let rel = e
+        .store
+        .db_property_create(
+            &jdb,
+            "Client",
+            PropType::Relation,
+            json!({"targetDatabaseId": cdb, "dual": {}})
+                .as_object()
+                .cloned(),
+            None,
+        )
+        .unwrap();
+    let dual = rel.config["dual"]["propertyId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let hours = pid(&jobs.schema, "Hours");
+    e.store
+        .db_property_create(
+            &cdb,
+            "Total hours",
+            PropType::Rollup,
+            json!({"relationPropId": dual, "targetPropId": hours, "fn": "sum"})
+                .as_object()
+                .cloned(),
+            None,
+        )
+        .unwrap();
+    let ctitle = clients.schema.database.primary_prop_id.clone();
+    let acme = e
+        .store
+        .db_row_create(RowCreate::new(&cdb).with(&ctitle, CellValue::text("Acme")))
+        .unwrap();
+    let jtitle = jobs.schema.database.primary_prop_id.clone();
+    e.store
+        .db_row_create(
+            RowCreate::new(&jdb)
+                .with(&jtitle, CellValue::text("Logo"))
+                .with(&hours, CellValue::number(5.0))
+                .with(
+                    &rel.id,
+                    CellValue::Relation {
+                        v: vec![acme.id.clone()],
+                    },
+                ),
+        )
+        .unwrap();
+
+    let copy = e.store.page_duplicate(&agency, true).unwrap();
+    let kids = e.store.page_children(&ws, Some(&copy.id)).unwrap();
+    let c2 = kids
+        .iter()
+        .find(|k| k.title == "Clients")
+        .unwrap()
+        .id
+        .clone();
+    let j2 = kids.iter().find(|k| k.title == "Jobs").unwrap().id.clone();
+    assert!(c2 != cdb && j2 != jdb);
+    let js = e.store.db_get_schema(&j2).unwrap();
+    let cs = e.store.db_get_schema(&c2).unwrap();
+    let rel2 = js.property_named("Client").unwrap();
+    assert_eq!(
+        rel2.config["targetDatabaseId"],
+        json!(c2),
+        "points at the copied Clients"
+    );
+    let dual2 = rel2.config["dual"]["propertyId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let back = cs
+        .property(&dual2)
+        .expect("the dual is the copied Clients column");
+    assert_eq!(back.config["targetDatabaseId"], json!(j2));
+    assert_eq!(back.config["dual"]["propertyId"], json!(rel2.id));
+    // Rows link to the copied rows, and the rollup through the relation reads the copied Jobs.
+    let crow = &e.store.db_query_all(&c2, None).unwrap()[0];
+    let jrow = &e.store.db_query_all(&j2, None).unwrap()[0];
+    assert_eq!(
+        jrow.values.get(&rel2.id),
+        Some(&CellValue::Relation {
+            v: vec![crow.id.clone()]
+        })
+    );
+    assert_ne!(crow.id, acme.id);
+    let total = cs.property_named("Total hours").unwrap();
+    assert_eq!(total.config["targetPropId"], json!(pid(&js, "Hours")));
+    let q = rows_of(e.store.db_query(QueryRequest::new(&c2, None, 10)).unwrap());
+    match q.rows[0].values.get(&total.id) {
+        Some(CellValue::Computed { v }) => assert_eq!(v.display, "5"),
+        other => panic!("rollup: {other:?}"),
+    }
+    // The originals are untouched.
+    let orig = e.store.db_get_schema(&jdb).unwrap();
+    assert_eq!(
+        orig.property_named("Client").unwrap().config["targetDatabaseId"],
+        json!(cdb)
+    );
+}

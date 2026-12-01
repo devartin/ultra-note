@@ -61,7 +61,8 @@ pub struct DbData {
     pub data_rev: i64,
     /// Schema revision.
     pub schema_rev: i64,
-    index: HashMap<Id, usize>,
+    /// Row id → position (shared by patched copies whose rows did not move).
+    index: Arc<HashMap<Id, usize>>,
 }
 
 impl DbData {
@@ -98,11 +99,12 @@ impl DbData {
         data_rev: i64,
         schema_rev: i64,
     ) -> Self {
-        let index = rows
-            .iter()
-            .enumerate()
-            .map(|(i, r)| (r.id.clone(), i))
-            .collect();
+        let index = Arc::new(
+            rows.iter()
+                .enumerate()
+                .map(|(i, r)| (r.id.clone(), i))
+                .collect(),
+        );
         Self {
             id,
             title,
@@ -112,6 +114,40 @@ impl DbData {
             data_rev,
             schema_rev,
             index,
+        }
+    }
+
+    /// A copy of `self` with some rows replaced in place, sharing the row index instead of rebuilding it. The
+    /// caller guarantees the same row ids at the same positions; with another row count the index is rebuilt.
+    #[must_use]
+    pub fn with_rows_in_place(
+        &self,
+        title: String,
+        info: DatabasePayload,
+        rows: Vec<Arc<RowRec>>,
+        data_rev: i64,
+        schema_rev: i64,
+    ) -> Self {
+        if rows.len() != self.rows.len() {
+            return Self::with_shared_rows(
+                self.id.clone(),
+                title,
+                info,
+                self.props.clone(),
+                rows,
+                data_rev,
+                schema_rev,
+            );
+        }
+        Self {
+            id: self.id.clone(),
+            title,
+            info,
+            props: self.props.clone(),
+            rows,
+            data_rev,
+            schema_rev,
+            index: Arc::clone(&self.index),
         }
     }
 
@@ -166,7 +202,6 @@ impl DbData {
 pub struct World {
     dbs: Vec<Arc<DbData>>,
     by_id: HashMap<Id, usize>,
-    row_owner: HashMap<Id, (usize, usize)>,
 }
 
 impl World {
@@ -179,19 +214,13 @@ impl World {
     /// Indexes shared (cached) databases.
     #[must_use]
     pub fn from_shared(dbs: Vec<Arc<DbData>>) -> Self {
-        let mut by_id = HashMap::new();
-        let mut row_owner = HashMap::new();
-        for (i, d) in dbs.iter().enumerate() {
-            by_id.insert(d.id.clone(), i);
-            for (j, r) in d.rows.iter().enumerate() {
-                row_owner.insert(r.id.clone(), (i, j));
-            }
-        }
-        Self {
-            dbs,
-            by_id,
-            row_owner,
-        }
+        // Rows are located through each database's own index: assembling a world never walks the rows.
+        let by_id = dbs
+            .iter()
+            .enumerate()
+            .map(|(i, d)| (d.id.clone(), i))
+            .collect();
+        Self { dbs, by_id }
     }
 
     /// Database by id.
@@ -215,7 +244,10 @@ impl World {
     /// `(db ordinal, row index)` of a row id.
     #[must_use]
     pub fn locate(&self, row_id: &str) -> Option<(usize, usize)> {
-        self.row_owner.get(row_id).copied()
+        self.dbs
+            .iter()
+            .enumerate()
+            .find_map(|(i, d)| d.row_index(row_id).map(|j| (i, j)))
     }
 
     /// All databases.

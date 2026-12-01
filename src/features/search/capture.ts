@@ -8,24 +8,31 @@
  * A prefix can still begin a page title ("Task list", "note to self"); as Flow r2 §2.7 specifies, ⌘K then shows the
  * capture row first and the page second, so the page is one ↓ away and typing without the prefix finds it directly.
  *
- *   t …  / task …        a task (parseNatural: dates, !high/med/low, #tag)  → the Tasks inbox, else a to-do in today's note
+ *   t …  / task …        a task (parseNatural: dates, "every monday", "30 min", !high/med/low, #tag) → Tasks (a real
+ *                        task: due date, repeat rule, estimate, priority), else a to-do in today's note
  *   n …  / note …        a paragraph appended to today's note
  *   −12.50 coffee        an expense (+250 refund is income); optional trailing date word and #category → Money
  *   spent 12.50 coffee   the same expense, written as a verb (only with a number after "spent")
+ *
+ * Amounts read either decimal mark (EE-15): "7,50" and "7.50" are both 7.50, "1.234,50" and "1,234.50" are 1234.50,
+ * and a lone separator before three digits follows the region ("1.234" is 1234 in Germany). Dates read day/month
+ * order from the region ("1/12" is 1 December where people write it that way).
  *
  * `parseCapture` is pure (table-driven tests in capture.test.ts); `commitCapture` writes through existing commands.
  */
 import { parseDate } from "chrono-node";
 import { api } from "@/backend";
 import type { CellValue, DbSchema, Id, TipTapDoc, TipTapNode } from "@/backend/types";
-import { parseMoneyInput } from "@/lib/money";
-import { parseNatural, type Priority } from "@/lib/nlp";
+import { getFormatLocale } from "@/lib/format";
+import { formatMoney } from "@/lib/money";
+import { describeRecurrence, parseNatural, type Priority, type Recurrence } from "@/lib/nlp";
 import { selectBaseCurrency, useSettings } from "@/stores/settings";
 import { useTree } from "@/stores/tree";
 import { useWorkspace } from "@/stores/workspace";
+import { formatTime } from "@/lib/dates";
 
 export type Capture =
-  | { kind: "task"; title: string; due?: Date; hasTime: boolean; priority?: Priority; tags: string[] }
+  | { kind: "task"; title: string; due?: Date; hasTime: boolean; priority?: Priority; tags: string[]; recurrence?: Recurrence; minutes?: number }
   | { kind: "note"; text: string }
   | { kind: "money"; amount: string; payee: string; date: Date; category?: string }
   | { kind: "error"; target: "task" | "note" | "money"; message: string; text: string };
@@ -44,12 +51,66 @@ function localNoon(d: Date): Date {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12);
 }
 
+/** The region's decimal mark ("." or ","). */
+export function regionDecimal(): "." | "," {
+  try {
+    return new Intl.NumberFormat(getFormatLocale()).formatToParts(1.5).find((p) => p.type === "decimal")?.value === "," ? "," : ".";
+  } catch {
+    return ".";
+  }
+}
+
+/** Whether the region writes the day before the month (the date format setting wins when it says so). */
+export function regionDayFirst(): boolean {
+  const f = useSettings.getState().vault?.dateFormat;
+  if (f === "dmy") return true;
+  if (f === "mdy") return false;
+  try {
+    const parts = new Intl.DateTimeFormat(getFormatLocale(), { day: "numeric", month: "numeric" }).formatToParts(new Date(2026, 11, 25));
+    return parts.findIndex((p) => p.type === "day") < parts.findIndex((p) => p.type === "month");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A typed amount as a decimal string ("7,50" → "7.50", "1.234,5" → "1234.5"), or null. With both marks the last one is
+ * the decimal mark; a mark that repeats groups thousands; a single mark before exactly three digits groups thousands
+ * unless it is the region's decimal mark; otherwise it is the decimal mark.
+ */
+export function parseAmount(raw: string, decimal: "." | "," = regionDecimal()): string | null {
+  const s = raw.trim().replace(/[\s\u00a0\u202f']/g, "");
+  if (!/^[\d.,]+$/.test(s) || !/\d/.test(s)) return null;
+  const dots = (s.match(/\./g) ?? []).length;
+  const commas = (s.match(/,/g) ?? []).length;
+  let out: string;
+  if (dots && commas) {
+    const mark = s.lastIndexOf(".") > s.lastIndexOf(",") ? "." : ",";
+    const group = mark === "." ? "," : ".";
+    if ((mark === "." ? dots : commas) > 1) return null;
+    out = s.split(group).join("").replace(mark, ".");
+  } else if (dots || commas) {
+    const mark = dots ? "." : ",";
+    const n = dots || commas;
+    const tail = s.slice(s.lastIndexOf(mark) + 1);
+    if (n > 1 || (tail.length === 3 && mark !== decimal)) {
+      // Thousands only: every group after the first has three digits.
+      if (!s.split(mark).slice(1).every((g) => g.length === 3)) return null;
+      out = s.split(mark).join("");
+    } else out = s.replace(mark, ".");
+  } else out = s;
+  if (!/^\d*\.?\d+$|^\d+\.?$/.test(out)) return null;
+  const n = Number(out);
+  if (!Number.isFinite(n)) return null;
+  return out.replace(/\.$/, "").replace(/^\./, "0.");
+}
+
 /** Splits "12.50 coffee yesterday #dining" into an amount, a payee, a date word and a category. */
 function parseMoneyRest(sign: 1 | -1, rest: string, ref: Date): Capture {
   const text = rest.trim();
   if (!text) return { kind: "error", target: "money", message: "Type an amount, then who it was paid to", text };
   const m = /^([\d.,]+)(?:\s+(.*))?$/s.exec(text);
-  const amount = m ? parseMoneyInput(m[1]) : null;
+  const amount = m ? parseAmount(m[1]) : null;
   if (!m || amount === null || Number(amount) === 0) return { kind: "error", target: "money", message: "Couldn’t read an amount", text };
   let payee = (m[2] ?? "").trim();
   let category: string | undefined;
@@ -80,16 +141,19 @@ function parseMoneyRest(sign: 1 | -1, rest: string, ref: Date): Capture {
  * task titled exactly as typed, and only unmistakable prefixes count (see the header); `money` says the Money app is
  * installed, which is what makes "spent 12.50 lunch" an expense there.
  */
-export function parseCapture(input: string, ref: Date = new Date(), opts: { plain?: boolean; money?: boolean } = {}): Capture | null {
+export function parseCapture(input: string, ref: Date = new Date(), opts: { plain?: boolean; money?: boolean; dayFirst?: boolean } = {}): Capture | null {
   const s = input.replace(/^\s+/, "");
   let m = (opts.plain ? TASK_PLAIN : TASK).exec(s);
   if (m) {
     const body = m[1].trim();
     if (!body) return { kind: "error", target: "task", message: "Type the task after t", text: body };
-    const r = parseNatural(body, ref);
+    const r = parseNatural(body, ref, { dayFirst: opts.dayFirst ?? regionDayFirst() });
     const title = r.title.trim();
     if (!title) return { kind: "error", target: "task", message: "Type the task after t", text: body };
-    return { kind: "task", title, due: r.start, hasTime: r.hasTime, priority: r.priority, tags: r.tags };
+    const c: Capture = { kind: "task", title, due: r.start, hasTime: r.hasTime, priority: r.priority, tags: r.tags };
+    if (r.recurrence) c.recurrence = r.recurrence;
+    if (r.durationMinutes) c.minutes = r.durationMinutes;
+    return c;
   }
   m = (opts.plain ? NOTE_PLAIN : NOTE).exec(s);
   if (m) {
@@ -149,9 +213,20 @@ function prop(s: DbSchema, role: string) {
   return s.properties.find((p) => p.id === id) ?? s.properties.find((p) => p.role === role);
 }
 
-function option(s: DbSchema, role: string, name: string): Id | null {
+/** An option by its manifest key (option ids are the keys since 1.0), else by its name (older workspaces). */
+function option(s: DbSchema, role: string, key: string, name: string = key): Id | null {
   const opts = (prop(s, role)?.config.options as { id: Id; name: string }[] | undefined) ?? [];
-  return opts.find((o) => o.name.toLowerCase() === name.toLowerCase())?.id ?? null;
+  return (opts.find((o) => o.id === key) ?? opts.find((o) => o.name.toLowerCase() === name.toLowerCase()))?.id ?? null;
+}
+
+const RRULE_DAY: Record<string, string> = { MO: "MO", TU: "TU", WE: "WE", TH: "TH", FR: "FR", SA: "SA", SU: "SU" };
+
+/** An RFC 5545 rule for a parsed repeat ("every friday" → `FREQ=WEEKLY;BYDAY=FR`). */
+export function toRrule(r: Recurrence): string {
+  const parts = [`FREQ=${r.freq.toUpperCase()}`];
+  if (r.interval > 1) parts.push(`INTERVAL=${r.interval}`);
+  if (r.byDay?.length) parts.push(`BYDAY=${r.byDay.map((d) => RRULE_DAY[d]).join(",")}`);
+  return parts.join(";");
 }
 
 const text = (v: string): CellValue => ({ t: "text", v: v ? [{ text: v }] : [] });
@@ -213,7 +288,7 @@ async function commitTask(c: Extract<Capture, { kind: "task" }>, view: (r: { t: 
   const s = lifeos ? await dbWithRole(lifeos.id, "task.status") : null;
   if (!s) {
     // Without Life OS a task is an unchecked to-do in today's note, with its date written out.
-    const label = c.due ? `${c.title} (${shortDay(c.due)})` : c.title;
+    const label = c.due ? `${c.title} (${shortDay(c.due)}${c.recurrence ? `, ${describeRecurrence(c.recurrence).toLowerCase()}` : ""})` : c.title;
     const at = await appendToTodayNote({ type: "todoItem", attrs: { checked: false }, content: [{ type: "text", text: label }] });
     return { title: "Added to today’s note", detail: c.due ? shortDay(c.due) : undefined, view: () => view({ t: "page", id: at.pageId, blockId: at.blockId }), undo: () => removeBlock(at.pageId, at.blockId) };
   }
@@ -221,17 +296,25 @@ async function commitTask(c: Extract<Capture, { kind: "task" }>, view: (r: { t: 
   const title = prop(s, "task.title") ?? s.properties.find((p) => p.id === s.database.primaryPropId);
   if (title) values[title.id] = text(c.title);
   const status = prop(s, "task.status");
-  const st = option(s, "task.status", c.due ? "Next" : "Inbox");
-  if (status && st) values[status.id] = { t: "status", v: st };
+  const st = c.due ? option(s, "task.status", "next", "Next") : option(s, "task.status", "inbox", "Inbox");
+  if (status && st) values[status.id] = { t: status.type === "select" ? "select" : "status", v: st };
   const due = prop(s, "task.due");
   if (due && c.due) values[due.id] = { t: "date", v: c.hasTime ? { start: c.due.toISOString(), time: true } : { start: dayIso(c.due), time: false } };
   const prio = prop(s, "task.priority");
-  const pName = c.priority === "high" ? "P1" : c.priority === "med" ? "P2" : c.priority === "low" ? "P4" : null;
-  const pid = pName ? option(s, "task.priority", pName) : null;
+  const pKey = c.priority === "high" ? "p1" : c.priority === "med" ? "p2" : c.priority === "low" ? "p4" : null;
+  const pid = pKey ? option(s, "task.priority", pKey, pKey.toUpperCase()) : null;
   if (prio && pid) values[prio.id] = { t: "select", v: pid };
+  // Source is a text column on desktop (a select in older browser-preview data).
   const src = prop(s, "task.source");
-  const sid = option(s, "task.source", "Quick add");
-  if (src && sid) values[src.id] = { t: "select", v: sid };
+  if (src?.type === "text") values[src.id] = text("Quick add");
+  else {
+    const sid = option(s, "task.source", "quick_add", "Quick add");
+    if (src && sid) values[src.id] = { t: "select", v: sid };
+  }
+  const est = prop(s, "task.estimate");
+  if (est && c.minutes) values[est.id] = { t: "number", v: c.minutes };
+  const rec = prop(s, "task.recurrence");
+  if (rec && c.recurrence) values[rec.id] = { t: "recurrence", v: { rrule: toRrule(c.recurrence), dtstart: dayIso(c.due ?? new Date()), mode: "schedule" } };
   const row = await api.db.rowCreate({ databaseId: s.database.id, values });
   return {
     title: "Added to Tasks",
@@ -255,8 +338,19 @@ export interface MoneyTarget {
   categories: { id: Id; name: string }[];
 }
 
-/** Money's transactions database plus open accounts and categories, for the capture preview and commit. */
+/**
+ * Money's transactions database plus open accounts and categories, for the capture preview and commit. Never
+ * rejects (callers preview with it in effects): null when Money isn't there or can't be read.
+ */
 export async function loadMoneyTarget(): Promise<MoneyTarget | null> {
+  try {
+    return await readMoneyTarget();
+  } catch {
+    return null;
+  }
+}
+
+async function readMoneyTarget(): Promise<MoneyTarget | null> {
   const money = instance("money-hq");
   if (!money) return null;
   const [txns, accts, cats] = await Promise.all([dbWithRole(money.id, "txn.amount"), dbWithRole(money.id, "acct.type"), dbWithRole(money.id, "cat.group")]);
@@ -290,7 +384,7 @@ export async function captureAccount(t: MoneyTarget): Promise<{ id: Id; name: st
 }
 
 async function commitMoney(c: Extract<Capture, { kind: "money" }>, accountId: Id | null, view: (r: { t: "row"; id: Id }) => void): Promise<Committed> {
-  const t = await loadMoneyTarget();
+  const t = await readMoneyTarget();
   if (!t) throw new Error("Add the Money app to record expenses");
   const acct = (accountId ? t.accounts.find((a) => a.id === accountId) : null) ?? (await captureAccount(t));
   if (!acct) throw new Error("Add an account in Money first");
@@ -304,8 +398,11 @@ async function commitMoney(c: Extract<Capture, { kind: "money" }>, accountId: Id
     [r["txn.account"]]: { t: "relation", v: [acct.id] },
   };
   if (cat && r["txn.category"]) values[r["txn.category"]] = { t: "relation", v: [cat.id] };
-  if (r["txn.cleared"]) values[r["txn.cleared"]] = { t: "status", v: "uncleared" };
-  if (r["txn.source"]) values[r["txn.source"]] = { t: "select", v: "manual" };
+  // Option ids are the manifest keys (EE-04; older workspaces are upgraded when they open), names as a fallback.
+  const cleared = option(s, "txn.cleared", "uncleared", "Uncleared");
+  if (r["txn.cleared"] && cleared) values[r["txn.cleared"]] = { t: "status", v: cleared };
+  const source = option(s, "txn.source", "manual", "Manual");
+  if (r["txn.source"] && source) values[r["txn.source"]] = { t: "select", v: source };
   if (r["txn.reviewed"]) values[r["txn.reviewed"]] = { t: "check", v: false };
   const row = await api.db.rowCreate({ databaseId: s.database.id, values });
   void api.kv.set({ ...LAST_ACCOUNT, value: acct.id }).catch(() => undefined);
@@ -335,7 +432,9 @@ export function describeCapture(c: Capture, ctx: { lifeOs: boolean; money: boole
   if (c.kind === "error") return { title: c.message, meta: [] };
   if (c.kind === "task") {
     const meta: string[] = [];
-    if (c.due) meta.push(c.hasTime ? `${shortDay(c.due)} ${c.due.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}` : shortDay(c.due));
+    if (c.due) meta.push(c.hasTime ? `${shortDay(c.due)} ${formatTime(c.due)}` : shortDay(c.due));
+    if (c.recurrence) meta.push(describeRecurrence(c.recurrence));
+    if (c.minutes) meta.push(`${c.minutes} min`);
     if (c.priority) meta.push(`!${c.priority}`);
     for (const t of c.tags) meta.push(`#${t}`);
     meta.push(ctx.lifeOs ? "Tasks" : "Today’s note");
@@ -343,7 +442,8 @@ export function describeCapture(c: Capture, ctx: { lifeOs: boolean; money: boole
   }
   if (c.kind === "note") return { title: `Note: ${c.text}`, meta: ["Today’s note"] };
   const n = Number(c.amount);
-  const amt = new Intl.NumberFormat(undefined, { style: "currency", currency: selectBaseCurrency(useSettings.getState()), currencyDisplay: "narrowSymbol" }).format(Math.abs(n));
+  // Formatted the region's way ("−12,50 €" in Germany), not always in English (EE-15).
+  const amt = formatMoney({ amount: c.amount.replace(/^-/, ""), currency: selectBaseCurrency(useSettings.getState()) });
   const meta = [shortDay(c.date)];
   if (c.category) meta.push(`#${c.category}`);
   meta.push(ctx.money ? (ctx.account ?? "No account") : "Money isn’t set up");

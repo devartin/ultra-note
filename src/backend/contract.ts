@@ -568,6 +568,9 @@ export interface Commands {
     T.GoogleExportResult
   >;
   ics_export: C<{ source: { databaseId: Id; dateProp: Id } | { pageIds: Id[] }; grantId: Id }, { events: number }>;
+  ics_calendar_list: C<Empty, T.LocalCalendar[]>;
+  ics_calendar_rename: C<{ id: Id; name: string }, void>;
+  ics_calendar_remove: C<{ id: Id }, void>;
 
   // ── Reminders and jobs
   reminder_list: C<{ from: Ts; to: Ts }, T.Reminder[]>;
@@ -878,6 +881,9 @@ export const COMMAND_FLAGS: { readonly [K in CommandName]: CommandFlags & (Comma
   gsheets_import: job,
   gsheets_export: job,
   ics_export: none,
+  ics_calendar_list: none,
+  ics_calendar_rename: none,
+  ics_calendar_remove: none,
 
   reminder_list: none,
   reminder_upsert: none,

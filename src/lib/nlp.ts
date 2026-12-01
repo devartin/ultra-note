@@ -1,7 +1,10 @@
 /**
- * Natural-language date parsing for LIVE CHIPS ONLY (§15.8). Rust `nlp_dates::parse` is authoritative.
- * Supports "today", "tomorrow", "next fri", "in 3 weeks", "Dec 3 3pm", "eom", "every weekday",
- * "every 2 weeks", "for 45m", plus tokens `#tag` and `!high|!med|!low`.
+ * Natural-language date parsing for capture and live chips (§15.8; Rust `nlp_dates::parse` mirrors it).
+ * Supports "today", "tomorrow", "next fri", "in 3 weeks", "Dec 3 3pm", "eom", "every weekday", "every 2 weeks",
+ * "for 45m", plus tokens `#tag` and `!high|!med|!low`. 1.0 (EE-23): "every monday" also gives the first date;
+ * day/month order follows the region (`dayFirst`: "1/12" is 1 December); dotted dates ("25.12.", "25.12.2026");
+ * parts of the day ("tonight" 20:00, "tomorrow morning" 9:00); a bare "at 5" means 5 pm; and a bare length
+ * ("30 min", "1h", "2 hours") is a duration.
  */
 import * as chrono from "chrono-node";
 import { endOfMonth } from "date-fns";
@@ -35,7 +38,30 @@ const DAYS: Record<string, NonNullable<Recurrence["byDay"]>[number]> = {
   thursday: "TH", fri: "FR", friday: "FR", sat: "SA", saturday: "SA", sun: "SU", sunday: "SU",
 };
 
-export function parseNatural(input: string, ref: Date = new Date()): NlpResult {
+export interface NlpOptions {
+  /** Read "1/12" as 1 December (day first), as most regions write it. */
+  dayFirst?: boolean;
+}
+
+const JS_DAY: Record<NonNullable<Recurrence["byDay"]>[number], number> = { SU: 0, MO: 1, TU: 2, WE: 3, TH: 4, FR: 5, SA: 6 };
+
+/** The first day on or after `ref` that is one of `days` (noon, local). */
+function firstOn(days: NonNullable<Recurrence["byDay"]>, ref: Date): Date {
+  const want = new Set(days.map((d) => JS_DAY[d]));
+  const d = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate(), 12);
+  for (let i = 0; i < 7 && !want.has(d.getDay()); i++) d.setDate(d.getDate() + 1);
+  return d;
+}
+
+/** Parts of the day and the hour they mean (chrono's own choices, 6:00 for "morning", are too early for tasks). */
+const PART_OF_DAY: [RegExp, number][] = [
+  [/\btonight\b/i, 20],
+  [/\b(?:evening)\b/i, 19],
+  [/\b(?:afternoon)\b/i, 14],
+  [/\b(?:morning)\b/i, 9],
+];
+
+export function parseNatural(input: string, ref: Date = new Date(), opts: NlpOptions = {}): NlpResult {
   const spans: NlpSpan[] = [];
   const tags: string[] = [];
   let priority: Priority | undefined;
@@ -63,6 +89,14 @@ export function parseNatural(input: string, ref: Date = new Date()): NlpResult {
     const n = parseFloat(m[1]);
     durationMinutes = Math.round(m[2].toLowerCase().startsWith("h") ? n * 60 : n);
   });
+  // A bare length ("30 min", "1h", "2 hours"), but not "in 30 min" (a time) or "every 2 hours".
+  if (durationMinutes === undefined) {
+    take(/(?<!\b(?:in|every|for)\s+)(?<![\d.:])\b(\d+(?:\.\d+)?)\s*(m|min|mins|minutes|h|hr|hrs|hours)\b/gi, "duration", (m) => {
+      if (durationMinutes !== undefined) return;
+      const n = parseFloat(m[1]);
+      durationMinutes = Math.round(m[2].toLowerCase().startsWith("h") ? n * 60 : n);
+    });
+  }
   take(/\bevery\s+(?:(\d+)\s+)?(day|days|week|weeks|month|months|year|years|weekday|weekdays|mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b/gi, "recurrence", (m) => {
     const interval = m[1] ? Math.max(1, parseInt(m[1], 10)) : 1;
     const unit = m[2].toLowerCase();
@@ -76,19 +110,52 @@ export function parseNatural(input: string, ref: Date = new Date()): NlpResult {
   take(/\beom\b/gi, "date", () => {
     start = endOfMonth(ref);
   });
+  // Dotted day.month dates ("25.12.", "25.12.2026"): day first everywhere they are written.
+  if (!start) {
+    take(/(?<![\d.])(\d{1,2})\.(\d{1,2})\.(?:(\d{4}|\d{2})\b)?(?![\d])/g, "date", (m) => {
+      if (start) return;
+      const day = Number(m[1]);
+      const month = Number(m[2]) - 1;
+      let year = m[3] ? Number(m[3].length === 2 ? `20${m[3]}` : m[3]) : ref.getFullYear();
+      let d = new Date(year, month, day, 12);
+      if (d.getMonth() !== month || d.getDate() !== day) return;
+      if (!m[3] && d < new Date(ref.getFullYear(), ref.getMonth(), ref.getDate())) {
+        year += 1;
+        d = new Date(year, month, day, 12);
+      }
+      start = d;
+    });
+  }
 
   if (!start) {
     // Mask already-consumed spans so chrono doesn't re-read them.
     const masked = maskSpans(input, spans);
-    const results = chrono.parse(masked, ref, { forwardDate: true });
+    const parser = opts.dayFirst ? chrono.en.GB : chrono;
+    const results = parser.parse(masked, ref, { forwardDate: true });
     const r = results[0];
     if (r) {
       start = r.start.date();
       hasTime = r.start.isCertain("hour");
       if (r.end) end = r.end.date();
       spans.push({ index: r.index, length: r.text.length, kind: "date" });
+      const part = PART_OF_DAY.find(([re]) => re.test(r.text));
+      if (part && !hasTime) {
+        start = new Date(start.getFullYear(), start.getMonth(), start.getDate(), part[1], 0);
+        hasTime = true;
+      } else if (hasTime && !r.start.isCertain("meridiem") && start.getHours() >= 1 && start.getHours() <= 7 && start.getMinutes() % 5 === 0) {
+        // "at 5" means 5 pm: nobody schedules a task for 5 am without saying so.
+        const pm = new Date(start);
+        pm.setHours(start.getHours() + 12);
+        if (!r.start.isCertain("day")) {
+          const sameDay = new Date(pm);
+          sameDay.setDate(sameDay.getDate() - 1);
+          start = sameDay > ref ? sameDay : pm;
+        } else start = pm;
+      }
     }
   }
+  // "every monday" starts on the next Monday (today when it is one); "every weekday" on the next weekday.
+  if (!start && recurrence?.byDay?.length) start = firstOn(recurrence.byDay, ref);
   if (start && durationMinutes && !end) end = new Date(start.getTime() + durationMinutes * 60_000);
 
   const title = maskSpans(input, spans).replace(/\s+/g, " ").trim();

@@ -1,17 +1,22 @@
 /**
  * Nested palette pages ("Theme →", "Accent →" …). Options read the live settings; theme, accent and density preview
  * on highlight (html data-* only, nothing saved) and the palette restores the previous look on Esc.
+ * "Remind me about this…" (1.0) sets a reminder on the open page or row (shown only there).
  */
-import { Monitor, Moon, MoonStar, Palette, Rows3, Settings, Sun, SunMoon, Type, Waves, type LucideIcon } from "lucide-react";
+import { Bell, Monitor, Moon, MoonStar, Palette, Rows3, Settings, Sun, SunMoon, Type, Waves, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
-import { navigate } from "@/app/router";
+import { currentRoute, navigate } from "@/app/router";
+import { formatWhen, setReminder } from "@/features/calendar/reminders";
+import { formatTime } from "@/lib/dates";
+import { notify } from "@/stores/toasts";
+import { useTree } from "@/stores/tree";
 import type { Accent, DeviceSettings, ThemeSetting } from "@/backend/types";
 import { SECTIONS } from "@/features/settings/meta";
 import { resolveTheme } from "@/lib/bootPrefs";
 import { useSettings } from "@/stores/settings";
 import { switchThemeWithReveal, crossfadeColors } from "@/ui/motion/themeTransition";
 
-export type NestedId = "theme" | "accent" | "density" | "text" | "motion" | "settings";
+export type NestedId = "theme" | "accent" | "density" | "text" | "motion" | "settings" | "remind";
 
 export interface NestedOption {
   value: string;
@@ -31,6 +36,28 @@ export interface NestedPage {
   icon: LucideIcon;
   keywords: string[];
   options: () => NestedOption[];
+  /** Shown only when this says so (e.g. "Remind me" needs an open page or row). */
+  available?: () => boolean;
+}
+
+/** What the open screen is, for "Remind me about this…": a page (documents, databases, spreadsheets) or a row. */
+function remindTarget(): { kind: "page" | "row"; id: string; title: string } | null {
+  const r = currentRoute();
+  const id = r.t === "page" || r.t === "db" || r.t === "sheet" || r.t === "row" ? r.id : null;
+  if (!id) return null;
+  const title = useTree.getState().byId.get(id)?.title || (r.t === "row" ? "This row" : "Untitled");
+  return { kind: r.t === "row" ? "row" : "page", id, title };
+}
+
+function remindPresets(now = new Date()): { value: string; title: string; at: Date }[] {
+  const at = (days: number, h: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, h, 0, 0, 0);
+  const out = [{ value: "1h", title: "In 1 hour", at: new Date(now.getTime() + 3_600_000) }];
+  if (now.getHours() < 17) out.push({ value: "eve", title: `This evening at ${formatTime(at(0, 18))}`, at: at(0, 18) });
+  out.push({ value: "tom", title: `Tomorrow at ${formatTime(at(1, 9))}`, at: at(1, 9) });
+  const toMon = ((8 - now.getDay()) % 7) || 7;
+  out.push({ value: "mon", title: `Next Monday at ${formatTime(at(toMon, 9))}`, at: at(toMon, 9) });
+  out.push({ value: "week", title: "In a week", at: at(7, 9) });
+  return out;
 }
 
 const device = (): DeviceSettings | null => useSettings.getState().device;
@@ -159,6 +186,28 @@ export const NESTED: Record<NestedId, NestedPage> = {
         checked: device()?.motion === v,
         apply: () => setDevice({ motion: v }),
       })),
+  },
+  remind: {
+    id: "remind",
+    title: "Remind me about this",
+    placeholder: "When should Ultranote remind you?",
+    icon: Bell,
+    keywords: ["reminder", "notify", "alarm", "later", "snooze"],
+    available: () => !!remindTarget(),
+    options: () => {
+      const t = remindTarget();
+      if (!t) return [];
+      return remindPresets().map((p) => ({
+        value: p.value,
+        title: p.title,
+        subtitle: formatWhen(p.at.getTime()),
+        icon: tile(<Bell size={16} strokeWidth={1.75} />),
+        apply: () =>
+          void setReminder({ kind: t.kind, id: t.id, title: t.title }, p.at)
+            .then(() => notify.success("Reminder set", { description: `${t.title} · ${formatWhen(p.at.getTime())}` }))
+            .catch((e) => notify.fromError(e, "Couldn’t set the reminder")),
+      }));
+    },
   },
   settings: {
     id: "settings",

@@ -21,6 +21,20 @@ export type PageAction =
   | { kind: "item"; id: string; icon: IconComponent; label: string; shortcut?: string; destructive?: boolean; run: () => void | Promise<void> }
   | { kind: "sep"; id: string };
 
+/**
+ * Favourites follow the page tree: a page that leaves it (moved to Trash, deleted) leaves the in-memory favourites too.
+ * The backend already drops it from the stored list when the page is trashed; without this the workspace store keeps
+ * the stale id, and the next favourite toggle (which writes the whole list) would put it back. Only pages seen leaving
+ * the tree count, so a tree that is (re)loading never empties the list.
+ */
+useTree.subscribe((next, prev) => {
+  if (next.byId === prev.byId || next.workspaceId !== prev.workspaceId) return;
+  const ws = useWorkspace.getState().workspace;
+  if (!ws || ws.id !== next.workspaceId || !ws.favorites.length) return;
+  const favorites = ws.favorites.filter((id) => !(prev.byId.has(id) && !next.byId.has(id)));
+  if (favorites.length !== ws.favorites.length) useWorkspace.setState({ workspace: { ...ws, favorites } });
+});
+
 export function routeForPage(meta: Pick<PageMeta, "id" | "kind">) {
   return { t: "page" as const, id: meta.id };
 }

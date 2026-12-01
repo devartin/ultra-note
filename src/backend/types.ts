@@ -810,6 +810,8 @@ export interface SheetRange {
   colWidths: [number, number][];
   merges: Rect[];
   cf: { r: number; c: number; styleId: number; bar?: number }[];
+  /** The sheet's conditional-format rules (Rust `RangeResult.rules`; the browser backend sends the same). */
+  rules?: CondFormatRule[];
 }
 
 export interface SheetCellInfo {
@@ -873,7 +875,8 @@ export interface AssetDTO {
 
 // ───────────────────────────────────────────────────────────────────────────── Search
 
-export type SearchHitKind = 'page' | 'row' | 'database' | 'sheet' | 'block' | 'asset';
+/** 1.0: `event` = an imported or Google Calendar event (id `ev:<calendarId>|<eventId>`, path = [calendar name]). */
+export type SearchHitKind = 'page' | 'row' | 'database' | 'sheet' | 'block' | 'asset' | 'event';
 
 export interface SearchHit {
   id: Id;
@@ -885,6 +888,8 @@ export interface SearchHit {
   blockId?: string;
   score: number;
   updatedAt: Ts;
+  /** Events (1.0): when it, or a series' next instance, starts (`YYYY-MM-DD` for all-day events, else RFC 3339). */
+  start?: string;
 }
 
 export interface SearchFilters {
@@ -1537,6 +1542,7 @@ export interface CalendarEvent {
   calendarId: string;
   title: string;
   start: string;
+  /** All-day events: the last day they cover (inclusive, like database date ranges; 1.0). Timed: exclusive end. */
   end: string;
   allDay: boolean;
   tz?: string;
@@ -1545,6 +1551,15 @@ export interface CalendarEvent {
   color: string;
   recurring: boolean;
   link?: Route;
+}
+
+/** 1.0: a calendar imported from an .ics file (`ics_calendar_list`); its events carry `calendarId: id`. */
+export interface LocalCalendar {
+  id: Id;
+  name: string;
+  color: string;
+  events: number;
+  importedAt: Ts;
 }
 
 export interface GoogleCalendarInfo {

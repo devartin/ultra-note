@@ -2181,23 +2181,34 @@ export function setup(ctx: MockCtx): void {
     bump(ctx, r.databaseId, 'data', [r.id]);
   });
 
-  // Duplicating a page subtree copies inline databases inside it.
+  // Duplicating a page subtree copies the databases inside it. Ids are remapped across every database of the copy, so
+  // relations between databases copied together (targets, duals, rollups, row links) point at the copies, as the
+  // desktop backend does; relations to databases outside the copy keep pointing at the originals.
   ctx.events.on('page:duplicated', (e) => {
-    for (const [srcId, newId] of Object.entries(e.map)) {
-      const src = T.dbs(ctx).get(srcId);
-      if (!src || T.dbs(ctx).has(newId)) continue;
-      const map = new Map<Id, Id>();
-      const props = propsOf(ctx, srcId);
-      for (const p of props) map.set(p.id, ctx.id());
-      const remap = (s: string) => {
-        let out = s;
-        for (const [a, b] of map) out = out.split(a).join(b);
-        return out;
-      };
+    const copies = Object.entries(e.map).filter(([srcId, newId]) => T.dbs(ctx).get(srcId) && !T.dbs(ctx).has(newId));
+    if (!copies.length) return;
+    const map = new Map<Id, Id>(copies);
+    for (const [srcId] of copies) {
+      for (const p of propsOf(ctx, srcId)) map.set(p.id, ctx.id());
+      for (const v of viewsOf(ctx, srcId)) map.set(v.id, ctx.id());
+      for (const r of liveRows(ctx, srcId)) map.set(r.id, ctx.id());
+    }
+    const remap = <X,>(x: X): X => {
+      let out = JSON.stringify(x);
+      for (const [a, b] of map) out = out.split(a).join(b);
+      return JSON.parse(out) as X;
+    };
+    for (const [srcId, newId] of copies) {
+      const src = T.dbs(ctx).get(srcId)!;
       T.dbs(ctx).insert({ ...structuredClone(src), id: newId, primaryPropId: map.get(src.primaryPropId)!, schemaRev: 1, dataRev: 1, roles: {} });
-      for (const p of props) T.props(ctx).insert({ ...(JSON.parse(remap(JSON.stringify(p))) as PropRecord), id: map.get(p.id)!, databaseId: newId });
-      for (const v of viewsOf(ctx, srcId)) T.views(ctx).insert({ ...(JSON.parse(remap(JSON.stringify(v))) as ViewRecord), id: ctx.id(), databaseId: newId });
-      for (const r of liveRows(ctx, srcId)) T.rows(ctx).insert({ ...(JSON.parse(remap(JSON.stringify(r))) as RowRecord), id: ctx.id(), databaseId: newId, rev: 1 });
+      for (const p of propsOf(ctx, srcId)) {
+        const np = remap(p);
+        // A two-way relation to a database outside the copy becomes one-way (its dual stays with the original).
+        if (np.type === 'relation' && !map.has(String(p.config.targetDatabaseId ?? '')) && p.config.targetDatabaseId !== srcId) np.config = { ...np.config, dual: null };
+        T.props(ctx).insert({ ...np, id: map.get(p.id)!, databaseId: newId });
+      }
+      for (const v of viewsOf(ctx, srcId)) T.views(ctx).insert({ ...remap(v), id: map.get(v.id)!, databaseId: newId });
+      for (const r of liveRows(ctx, srcId)) T.rows(ctx).insert({ ...remap(r), id: map.get(r.id)!, databaseId: newId, rev: 1 });
     }
   });
 

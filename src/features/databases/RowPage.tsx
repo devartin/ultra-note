@@ -25,6 +25,7 @@ import { RowProperties } from './properties/RowProperties';
 import { peekNeighbours, useSchema } from './store';
 import './databases.css';
 import { PageGlyph } from '@/ui/icons/Icon';
+import { stopTypeAhead, takeTypeAhead } from './typeAhead';
 
 export interface RowPageProps {
   rowId: Id;
@@ -117,12 +118,48 @@ export default function RowPage({ rowId }: RowPageProps) {
     const c = data.row.values[primaryId];
     return !(c?.t === 'text' && plainText(c.v));
   })();
+  // The peek's sheet focuses its first button when it opens, and a closing menu ("New") hands focus back to its
+  // trigger; both race the row's load. So the title holds the focus for the first moments, frame by frame, unless the
+  // user clicks or tabs somewhere themselves.
+  const holdFocus = useRef<(() => void) | null>(null);
+  useEffect(() => () => holdFocus.current?.(), []);
   useEffect(() => {
     if (!data || !schema || data.row.id !== rowId || focusedFor.current === rowId) return;
     focusedFor.current = rowId;
-    if (!untitled) return;
-    const t = setTimeout(() => titleRef.current?.focus({ preventScroll: true }), 60);
-    return () => clearTimeout(t);
+    holdFocus.current?.();
+    if (!untitled) return stopTypeAhead();
+    const until = performance.now() + 1200;
+    let raf = 0;
+    const stop = () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('pointerdown', stop, true);
+      window.removeEventListener('keydown', onKey, true);
+      if (holdFocus.current === stop) holdFocus.current = null;
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Tab' || e.key === 'Escape') stop();
+    };
+    let typed = false;
+    const tick = () => {
+      const el = titleRef.current;
+      if (el && el.isConnected && !el.contains(document.activeElement)) el.focus({ preventScroll: true });
+      if (el && !typed && document.activeElement === el) {
+        // Keys typed while the row was being created (typeAhead.ts) go into the title as if typed here.
+        typed = true;
+        const ahead = takeTypeAhead();
+        if (ahead) {
+          const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+          set?.call(el, el.value + ahead);
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      }
+      if (performance.now() < until) raf = requestAnimationFrame(tick);
+      else stop();
+    };
+    window.addEventListener('pointerdown', stop, true);
+    window.addEventListener('keydown', onKey, true);
+    holdFocus.current = stop;
+    raf = requestAnimationFrame(tick);
   }, [data, schema, rowId, untitled]);
 
   if (missing) {

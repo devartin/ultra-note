@@ -504,6 +504,7 @@ pub async fn google_disconnect(app: AppHandle, req: DisconnectReq) -> ApiResult<
         store.kv_delete(SYNC_NS, &req.account_id)?;
         store.kv_delete(CALENDARS_NS, &req.account_id)?;
         store.secret_delete(&req.account_id)?;
+        super::search::reindex_calendar_events(&store);
         Ok(())
     })
     .await
@@ -691,6 +692,7 @@ pub async fn gcal_set_sync(app: AppHandle, req: SetSyncReq) -> ApiResult<()> {
         s.calendar_ids = req.calendar_ids;
         s.interval_min = req.interval_min;
         store.kv_set_any(SYNC_NS, &req.account_id, json!(s), None)?;
+        super::search::reindex_calendar_events(&store);
         Ok(())
     })
     .await
@@ -786,7 +788,12 @@ async fn sync_account(app: &AppHandle, account_id: &str, totals: &mut SyncTotals
     }
     cfg.last_sync = Some(now_ms());
     let (st, id) = (store, account_id.to_owned());
-    blocking(move || Ok(st.kv_set_any(SYNC_NS, &id, json!(cfg), None)?)).await
+    blocking(move || {
+        st.kv_set_any(SYNC_NS, &id, json!(cfg), None)?;
+        super::search::reindex_calendar_events(&st);
+        Ok(())
+    })
+    .await
 }
 
 // ───────────────────────────────────────────────────────────────────────────── scheduled sync
@@ -995,7 +1002,12 @@ pub fn google_events(
                 .unwrap_or(emp_integrations::google::convert::BlockColor::Blue);
             for e in load_cached(store, &id, cal, cfg.chunks.get(cal).copied().unwrap_or(0))? {
                 let d = e.to_dto(color);
-                let Some((s, en)) = event_bounds(&d.start, &d.end) else {
+                let end = if d.all_day {
+                    super::ics::inclusive_all_day_end(&d.start, &d.end)
+                } else {
+                    d.end
+                };
+                let Some((s, en)) = event_bounds(&d.start, &end) else {
                     continue;
                 };
                 if en < from || s > to {
@@ -1007,7 +1019,7 @@ pub fn google_events(
                     calendar_id: d.calendar_id,
                     title: d.title,
                     start: d.start,
-                    end: d.end,
+                    end,
                     all_day: d.all_day,
                     tz: d.tz,
                     location: d.location,
@@ -1022,12 +1034,82 @@ pub fn google_events(
     Ok(out)
 }
 
-/// Dated rows of every database with a calendar view, overlapping `[from, to]` (≤ 400 days).
+/// What a dated database row is on the calendar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DbSource {
+    /// A task's scheduled block (`task.scheduled`).
+    Scheduled,
+    /// A task's due date (`task.due`), shown only when the task has no scheduled block.
+    Due,
+    /// A tax deadline (`deadline.date`).
+    Deadline,
+    /// A row of a person's own database with a calendar view (the Calendar's "Events" and any other).
+    Event,
+}
+
+/// App databases appear on the calendar through these roles only (no habit log, daily notes or subscriptions).
+const ROLE_SOURCES: [(&str, DbSource, &str); 3] = [
+    ("task.scheduled", DbSource::Scheduled, "blue"),
+    ("task.due", DbSource::Due, "blue"),
+    ("deadline.date", DbSource::Deadline, "yellow"),
+];
+
+fn role_prop<'a>(
+    schema: &'a emp_store::dbmodel::DbSchema,
+    role: &str,
+) -> Option<&'a emp_store::dbmodel::Property> {
+    schema
+        .database
+        .roles
+        .get(role)
+        .and_then(|id| schema.property(id))
+        .or_else(|| {
+            schema
+                .properties
+                .iter()
+                .find(|p| p.role.as_deref() == Some(role))
+        })
+}
+
+/// Option ids of a status property's "complete" group.
+fn complete_options(p: &emp_store::dbmodel::Property) -> Vec<String> {
+    p.config
+        .get("options")
+        .and_then(Value::as_array)
+        .map(|opts| {
+            opts.iter()
+                .filter(|o| o.get("group").and_then(Value::as_str) == Some("complete"))
+                .filter_map(|o| o.get("id").and_then(Value::as_str).map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn has_date(row: &emp_store::dbmodel::RowDto, prop: &str) -> bool {
+    matches!(
+        row.values.get(prop),
+        Some(emp_store::dbmodel::CellValue::Date { v: Some(_) })
+    )
+}
+
+fn row_text(row: &emp_store::dbmodel::RowDto, prop: Option<&str>) -> Option<String> {
+    match row.values.get(prop?)? {
+        emp_store::dbmodel::CellValue::Text { v } => {
+            Some(emp_store::dbmodel::rich_plain(v)).filter(|t| !t.trim().is_empty())
+        }
+        _ => None,
+    }
+}
+
+/// Dated database rows overlapping `[from, to]` (≤ 400 days): tasks (scheduled blocks, else due dates; done tasks
+/// are left out) and tax deadlines by role, plus every row of a person's own database that has a calendar view (the
+/// Calendar's "Events" database among them), with its location and notes. Each row is one event (id = row id).
 pub fn db_events(
     store: &Store,
     from: NaiveDate,
     to: NaiveDate,
 ) -> ApiResult<Vec<CalendarEventDto>> {
+    use emp_store::dbmodel::{CellValue, PropType};
     let mut out = Vec::new();
     let (f, t) = (from.to_string(), to.to_string());
     for ws in store.workspace_list()? {
@@ -1035,41 +1117,112 @@ pub fn db_events(
             let Ok(schema) = store.db_get_schema(&meta.id) else {
                 continue;
             };
-            let Some(view) = schema.views.iter().find(|v| v.calendar.is_some()) else {
-                continue;
-            };
-            let Some(cal) = &view.calendar else { continue };
-            let Ok(rows) = store.db_query_range(&meta.id, &view.id, &cal.date_prop, &f, &t) else {
-                continue;
-            };
-            for r in rows {
-                let Some(emp_store::dbmodel::CellValue::Date { v: Some(d) }) =
-                    r.values.get(&cal.date_prop)
+            let cal_view = schema.views.iter().find(|v| v.calendar.is_some());
+            let mut sources: Vec<(String, DbSource, &str)> = ROLE_SOURCES
+                .iter()
+                .filter_map(|(role, kind, color)| {
+                    role_prop(&schema, role)
+                        .filter(|p| p.kind == PropType::Date)
+                        .map(|p| (p.id.clone(), *kind, *color))
+                })
+                .collect();
+            if sources.is_empty() {
+                if schema.database.app_instance_id.is_some() {
+                    continue;
+                }
+                let Some(prop) = cal_view
+                    .and_then(|v| v.calendar.as_ref())
+                    .map(|c| c.date_prop.clone())
+                    .filter(|p| schema.property(p).is_some_and(|x| x.kind == PropType::Date))
                 else {
                     continue;
                 };
-                let title = super::finance::text(r.values.get(&schema.database.primary_prop_id));
-                out.push(CalendarEventDto {
-                    id: r.id.clone(),
-                    source: "db".into(),
-                    calendar_id: meta.id.clone(),
-                    title: if title.trim().is_empty() {
-                        "Untitled".into()
-                    } else {
-                        title
+                sources.push((prop, DbSource::Event, "gray"));
+            }
+            // Range queries run over a view without filters (the calendar view when it has none).
+            let base = cal_view
+                .filter(|v| v.filter.is_none())
+                .or_else(|| schema.views.iter().find(|v| v.filter.is_none()))
+                .map(|v| v.id.clone());
+            let done_ids = role_prop(&schema, "task.status")
+                .map(complete_options)
+                .unwrap_or_default();
+            let status = role_prop(&schema, "task.status").map(|p| p.id.clone());
+            let done_flag = role_prop(&schema, "task.done").map(|p| p.id.clone());
+            let scheduled = sources
+                .iter()
+                .find(|s| s.1 == DbSource::Scheduled)
+                .map(|s| s.0.clone());
+            let props = super::ics::EventProps::of(&schema);
+            let mut all: Option<Vec<emp_store::dbmodel::RowDto>> = None;
+            for (prop, kind, color) in &sources {
+                let rows = match &base {
+                    Some(v) => match store.db_query_range(&meta.id, v, prop, &f, &t) {
+                        Ok(r) => r,
+                        Err(_) => continue,
                     },
-                    start: d.start.clone(),
-                    end: d.end.clone().unwrap_or_else(|| d.start.clone()),
-                    all_day: !d.time,
-                    tz: d.tz.clone(),
-                    location: None,
-                    description: None,
-                    color: "gray".into(),
-                    recurring: false,
-                    link: Some(json!({ "t": "row", "id": r.id })),
-                });
-                if out.len() >= MAX_EVENTS {
-                    return Ok(out);
+                    None => {
+                        if all.is_none() {
+                            all = Some(
+                                super::db::all_rows(store, &meta.id, None).unwrap_or_default(),
+                            );
+                        }
+                        all.clone().unwrap_or_default()
+                    }
+                };
+                for r in rows {
+                    let Some(CellValue::Date { v: Some(d) }) = r.values.get(prop) else {
+                        continue;
+                    };
+                    let end = d.end.clone().unwrap_or_else(|| d.start.clone());
+                    if end.get(..10).unwrap_or(&end) < f.as_str()
+                        || d.start.get(..10).unwrap_or(&d.start) > t.as_str()
+                    {
+                        continue;
+                    }
+                    let done = status.as_ref().is_some_and(|p| {
+                        matches!(r.values.get(p), Some(CellValue::Status { v: Some(o) } | CellValue::Select { v: Some(o) }) if done_ids.contains(o))
+                    }) || done_flag
+                        .as_ref()
+                        .is_some_and(|p| matches!(r.values.get(p), Some(CellValue::Check { v: true })));
+                    if done {
+                        continue;
+                    }
+                    if *kind == DbSource::Due && scheduled.as_ref().is_some_and(|s| has_date(&r, s))
+                    {
+                        continue;
+                    }
+                    let title =
+                        super::finance::text(r.values.get(&schema.database.primary_prop_id));
+                    let (location, description) = match kind {
+                        DbSource::Event => {
+                            (row_text(&r, props.location), row_text(&r, props.notes))
+                        }
+                        DbSource::Due => (None, Some("Due".to_owned())),
+                        _ => (None, None),
+                    };
+                    out.push(CalendarEventDto {
+                        id: r.id.clone(),
+                        source: "db".into(),
+                        calendar_id: meta.id.clone(),
+                        title: if title.trim().is_empty() {
+                            "Untitled".into()
+                        } else {
+                            title
+                        },
+                        start: d.start.clone(),
+                        end,
+                        all_day: !d.time,
+                        tz: d.tz.clone(),
+                        location,
+                        description,
+                        color: (*color).into(),
+                        recurring: false,
+                        link: Some(json!({ "t": "row", "id": r.id })),
+                    });
+                    if out.len() >= MAX_EVENTS {
+                        return Ok(out);
+                    }
                 }
             }
         }
@@ -1106,6 +1259,71 @@ pub async fn calendar_events(app: AppHandle, req: EventsReq) -> ApiResult<Vec<Ca
         Ok(out)
     })
     .await
+}
+
+/// Search documents of the Google Calendar cache (see [`super::ics::search_docs`]): one hidden document per synced
+/// calendar and one per event; a repeating series is one document at its next instance (else its last one).
+pub fn search_docs(
+    store: &Store,
+    now: DateTime<Utc>,
+    limit: usize,
+    cals: &mut Vec<emp_store::search::SearchDoc>,
+    out: &mut Vec<emp_store::search::EventDoc>,
+) -> ApiResult<()> {
+    for (id, _) in accounts(store)? {
+        let cfg = settings(store, &id)?;
+        let known: HashMap<String, GcalCalendar> = cached_calendars(store, &id)?
+            .into_iter()
+            .map(|c| (c.id.clone(), c))
+            .collect();
+        for cal in &cfg.calendar_ids {
+            let info = known.get(cal);
+            let color = info
+                .map(|c| c.color)
+                .unwrap_or(emp_integrations::google::convert::BlockColor::Blue);
+            cals.push(super::ics::calendar_doc(
+                cal,
+                info.map_or("Google Calendar", |c| c.summary.as_str()),
+            ));
+            // One document per series: the next instance (else the latest).
+            let mut series: BTreeMap<
+                String,
+                (i64, emp_integrations::google::calendar::CalendarEventDto),
+            > = BTreeMap::new();
+            for e in load_cached(store, &id, cal, cfg.chunks.get(cal).copied().unwrap_or(0))? {
+                let key = e.recurring_event_id.clone().unwrap_or_else(|| e.id.clone());
+                let d = e.to_dto(color);
+                let Some((at, _)) = event_bounds(&d.start, &d.end) else {
+                    continue;
+                };
+                let at = at.timestamp_millis();
+                let better = match series.get(&key) {
+                    None => true,
+                    Some((cur, _)) => {
+                        let (n, c) = (now.timestamp_millis(), *cur);
+                        (at >= n && (c < n || at < c)) || (at < n && c < n && at > c)
+                    }
+                };
+                if better {
+                    series.insert(key, (at, d));
+                }
+            }
+            for (at, d) in series.into_values() {
+                if out.len() >= limit {
+                    return Ok(());
+                }
+                out.push(super::ics::event_doc(
+                    &d.calendar_id,
+                    &d.id,
+                    &d.title,
+                    [d.location.as_deref(), d.description.as_deref()],
+                    at,
+                    d.start,
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 // ───────────────────────────────────────────────────────────────────────────── Docs
@@ -1700,6 +1918,102 @@ pub async fn gsheets_export(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_events_database_appears_once_with_location_and_notes() {
+        // EE-07: `calendar_events` is the only source of the Calendar's own Events rows (the page adds none), and it
+        // carries their Location and Notes.
+        use emp_store::dbmodel::{
+            CellValue, DateValue, DbCreate, Layout, PropType, PropertySpec, rich,
+        };
+        let (_dir, store) = super::super::finance::test_support::temp_store();
+        let ws = store.workspace_list().unwrap().remove(0).id;
+        let db = store
+            .db_create(DbCreate::new(&ws, None, "Events").with_properties(vec![
+                PropertySpec::new("When", PropType::Date),
+                PropertySpec::new("Location", PropType::Text),
+                PropertySpec::new("Notes", PropType::Text),
+            ]))
+            .unwrap();
+        let schema = store.db_get_schema(&db.page.id).unwrap();
+        let prop = |n: &str| schema.property_named(n).unwrap().id.clone();
+        store
+            .db_view_create(&db.page.id, "Calendar", Layout::Calendar, None)
+            .unwrap();
+        let mut row = BTreeMap::new();
+        row.insert(
+            schema.database.primary_prop_id.clone(),
+            CellValue::Text { v: rich("Dentist") },
+        );
+        row.insert(
+            prop("When"),
+            CellValue::Date {
+                v: Some(DateValue {
+                    start: "2026-11-27T14:00:00Z".into(),
+                    end: Some("2026-11-27T15:00:00Z".into()),
+                    time: true,
+                    tz: None,
+                }),
+            },
+        );
+        row.insert(
+            prop("Location"),
+            CellValue::Text {
+                v: rich("Main St 5"),
+            },
+        );
+        row.insert(
+            prop("Notes"),
+            CellValue::Text {
+                v: rich("Bring card"),
+            },
+        );
+        store
+            .db_rows_insert_bulk(&db.page.id, vec![row], None)
+            .unwrap();
+        let day = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
+        let ev = db_events(&store, day("2026-11-01"), day("2026-11-30")).unwrap();
+        assert_eq!(ev.len(), 1, "{ev:?}");
+        assert_eq!(ev[0].title, "Dentist");
+        assert_eq!(ev[0].location.as_deref(), Some("Main St 5"));
+        assert_eq!(ev[0].description.as_deref(), Some("Bring card"));
+        assert_eq!(ev[0].calendar_id, db.page.id);
+        assert!(!ev[0].all_day);
+        assert!(
+            db_events(&store, day("2026-12-01"), day("2026-12-31"))
+                .unwrap()
+                .is_empty()
+        );
+        // A database without a calendar view stays off the calendar.
+        let plain = store
+            .db_create(
+                DbCreate::new(&ws, None, "Reading list")
+                    .with_properties(vec![PropertySpec::new("Due", PropType::Date)]),
+            )
+            .unwrap();
+        let ps = store.db_get_schema(&plain.page.id).unwrap();
+        let mut r2 = BTreeMap::new();
+        r2.insert(
+            ps.property_named("Due").unwrap().id.clone(),
+            CellValue::Date {
+                v: Some(DateValue {
+                    start: "2026-11-20".into(),
+                    end: None,
+                    time: false,
+                    tz: None,
+                }),
+            },
+        );
+        store
+            .db_rows_insert_bulk(&plain.page.id, vec![r2], None)
+            .unwrap();
+        assert_eq!(
+            db_events(&store, day("2026-11-01"), day("2026-11-30"))
+                .unwrap()
+                .len(),
+            1
+        );
+    }
 
     #[test]
     fn scheduled_sync_is_due_by_interval_or_nudge() {

@@ -412,6 +412,8 @@ pub(crate) fn copy_database_tx(
     for p in &props {
         pmap.insert(p.id.clone(), new_id());
     }
+    // Property ids too: a tree copy relinks relations between databases copied together.
+    ids.extend(pmap.iter().map(|(k, v)| (k.clone(), v.clone())));
     let mut payload = src.payload.clone();
     payload.primary_prop_id = pmap
         .get(&payload.primary_prop_id)
@@ -450,13 +452,7 @@ pub(crate) fn copy_database_tx(
                 } else {
                     rc.dual = None;
                 }
-                for (k, v) in serde_json::to_value(&rc)?
-                    .as_object()
-                    .cloned()
-                    .unwrap_or_default()
-                {
-                    pp.config.insert(k, v);
-                }
+                set_relation(&mut pp, &rc)?;
             }
             PropType::Rollup => {
                 for k in ["relationPropId"] {
@@ -548,6 +544,106 @@ pub(crate) fn copy_database_tx(
         bump(tx, &new_db, false, true)?;
     }
     Ok(new_db)
+}
+
+fn set_relation(pp: &mut PropertyPayload, rc: &RelationConfig) -> Result<()> {
+    for (k, v) in serde_json::to_value(rc)?
+        .as_object()
+        .cloned()
+        .unwrap_or_default()
+    {
+        pp.config.insert(k, v);
+    }
+    Ok(())
+}
+
+/// After a tree copy, relations between databases that were copied together point at the copies: the target and
+/// its dual property, every row's links and rollups through them. Relations to databases outside the copy stay
+/// one-way to the originals (as [`copy_database_tx`] left them). `pairs` are (original, copy) database ids;
+/// `ids` maps every copied page, property, view and row to its copy.
+pub(crate) fn relink_copied_databases_tx(
+    tx: &Connection,
+    codec: &Codec,
+    pairs: &[(String, String)],
+    ids: &BTreeMap<String, String>,
+    now: i64,
+) -> Result<()> {
+    for (old_db, new_db) in pairs {
+        let old_props = load_props(tx, codec, old_db, false)?;
+        let new_props = load_props(tx, codec, new_db, false)?;
+        let by_id: BTreeMap<&str, &PropRow> =
+            new_props.iter().map(|p| (p.id.as_str(), p)).collect();
+        // Copied relation property ids whose target was copied too.
+        let mut relinked: BTreeSet<String> = BTreeSet::new();
+        for op in old_props
+            .iter()
+            .filter(|p| p.payload.kind == PropType::Relation)
+        {
+            let rc = op.payload.relation();
+            if rc.target_database_id == *old_db {
+                continue;
+            }
+            let (Some(target), Some(np)) = (
+                ids.get(&rc.target_database_id),
+                ids.get(&op.id).and_then(|n| by_id.get(n.as_str())),
+            ) else {
+                continue;
+            };
+            let mut pp = np.payload.clone();
+            let mut nrc = pp.relation();
+            nrc.target_database_id.clone_from(target);
+            nrc.dual = rc.dual.map(|d| DualRef {
+                property_id: d.property_id.and_then(|x| ids.get(&x).cloned()),
+            });
+            set_relation(&mut pp, &nrc)?;
+            save_prop(tx, codec, np, &pp)?;
+            relinked.insert(np.id.clone());
+        }
+        if relinked.is_empty() {
+            continue;
+        }
+        // Rollups through a relinked relation read the copied target property.
+        for np in new_props
+            .iter()
+            .filter(|p| p.payload.kind == PropType::Rollup)
+        {
+            let through = np
+                .payload
+                .config
+                .get("relationPropId")
+                .and_then(Value::as_str)
+                .is_some_and(|r| relinked.contains(r));
+            let target = np
+                .payload
+                .config
+                .get("targetPropId")
+                .and_then(Value::as_str)
+                .and_then(|t| ids.get(t));
+            if let (true, Some(t)) = (through, target) {
+                let mut pp = np.payload.clone();
+                pp.config.insert("targetPropId".into(), json!(t));
+                save_prop(tx, codec, np, &pp)?;
+            }
+        }
+        for r in crate::repo::rows::load_rows(tx, codec, new_db)? {
+            let mut rp = r.payload.clone();
+            let mut changed = false;
+            for (k, v) in &mut rp.values {
+                if !relinked.contains(k) {
+                    continue;
+                }
+                if let CellValue::Relation { v } = v {
+                    *v = v.iter().filter_map(|x| ids.get(x).cloned()).collect();
+                    changed = true;
+                }
+            }
+            if changed {
+                crate::repo::rows::save_row_payload(tx, codec, &r.id, r.rev, &rp, now)?;
+            }
+        }
+        bump(tx, new_db, true, true)?;
+    }
+    Ok(())
 }
 
 // ───────────────────────────────────────────────────────────────────────────── world cache
@@ -741,17 +837,31 @@ pub(crate) fn patch_cached_rows(
     if reorder {
         rows.sort_by(|a, b| a.sort_key.cmp(&b.sort_key).then_with(|| a.id.cmp(&b.id)));
     }
-    let db = load_db(conn, codec, db_id)?;
-    let (page, _) = page_info(conn, codec, db_id)?;
-    let data = Arc::new(DbData::with_shared_rows(
-        db_id.to_owned(),
-        page.title,
-        db.payload,
-        old.props.clone(),
-        rows,
-        db.data_rev,
-        db.schema_rev,
-    ));
+    // The payload and the title are decoded again only when their revisions moved.
+    let info = if key.db_rev == old_key.db_rev {
+        old.info.clone()
+    } else {
+        load_db(conn, codec, db_id)?.payload
+    };
+    let title = if key.page_rev == old_key.page_rev {
+        old.title.clone()
+    } else {
+        page_info(conn, codec, db_id)?.0.title
+    };
+    // The common edit (cells of existing rows) keeps every row in place: share the row index.
+    let data = Arc::new(if !reorder && gone.is_empty() {
+        old.with_rows_in_place(title, info, rows, key.data_rev, key.schema_rev)
+    } else {
+        DbData::with_shared_rows(
+            db_id.to_owned(),
+            title,
+            info,
+            old.props.clone(),
+            rows,
+            key.data_rev,
+            key.schema_rev,
+        )
+    });
     store_db(s, key, &data);
     Ok(())
 }

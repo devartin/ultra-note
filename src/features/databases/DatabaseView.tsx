@@ -27,6 +27,7 @@ import { GalleryView } from './views/GalleryView';
 import { ListView } from './views/ListView';
 import { TableView } from './views/TableView';
 import './databases.css';
+import { startTypeAhead, stopTypeAhead } from './typeAhead';
 
 export interface DatabaseViewProps {
   databaseId: Id;
@@ -148,8 +149,14 @@ export function DatabaseView({ databaseId, viewId, inline = false, readOnly = fa
 
   const newRow = useCallback(
     async (values?: Record<Id, CellValue>, opts: { group?: string; afterId?: Id; open?: boolean; templateId?: Id } = {}) => {
-      const row = await controller.createRow({ values, group: opts.group, afterId: opts.afterId, templateId: opts.templateId });
+      // What the user types while the row is created and opened names it (the row page takes it).
+      if (opts.open) startTypeAhead();
+      const row = await controller.createRow({ values, group: opts.group, afterId: opts.afterId, templateId: opts.templateId }).catch((e: unknown) => {
+        stopTypeAhead();
+        throw e;
+      });
       if (row && opts.open) openRow(row.id);
+      else stopTypeAhead();
       return row?.id ?? null;
     },
     [controller, openRow],

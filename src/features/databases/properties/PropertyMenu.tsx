@@ -336,7 +336,7 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
           if (!busy) onOpenChange(false);
         }}
         title={`Delete “${prop.name}”?`}
-        description="The property and its values are removed from every view. You can restore it from Trash."
+        description="The property and its values are removed from every row and view. This can’t be undone."
         tone="danger"
         confirmLabel={busy ? 'Deleting…' : 'Delete property'}
         onConfirm={() => remove()}

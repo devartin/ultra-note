@@ -15,6 +15,8 @@ pub enum SearchHitKind {
     Sheet,
     Block,
     Asset,
+    /// A calendar event (imported `.ics` calendars and the Google Calendar cache; 1.0).
+    Event,
 }
 
 impl SearchHitKind {
@@ -27,6 +29,7 @@ impl SearchHitKind {
             "sheet" => Self::Sheet,
             "block" => Self::Block,
             "asset" | "file" => Self::Asset,
+            "event" | "events" => Self::Event,
             _ => return None,
         })
     }
@@ -66,6 +69,9 @@ pub struct SearchHit {
     pub score: f64,
     /// Last edit.
     pub updated_at: Ts,
+    /// Events: when it starts (`YYYY-MM-DD` for all-day events, else RFC 3339; the next occurrence of a series).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start: Option<String>,
 }
 
 /// Edited-time window.

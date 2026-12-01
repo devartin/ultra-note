@@ -58,6 +58,27 @@ function applyVaultSettings(v: VaultSettings): void {
   setFormatLocale(v.locale);
 }
 
+/**
+ * Changes are sent one at a time, in the order they were made (a theme and an accent picked in quick succession), so
+ * the last answer holds every change; only the newest answer is applied.
+ */
+const queues: Record<'device' | 'vault', Promise<unknown>> = { device: Promise.resolve(), vault: Promise.resolve() };
+let deviceSeq = 0;
+let vaultSeq = 0;
+
+function inOrder<T>(scope: 'device' | 'vault', send: () => Promise<T>): Promise<T> {
+  const next = queues[scope].then(send, send);
+  queues[scope] = next.catch(() => undefined);
+  return next;
+}
+
+/** The values `prev` had for the keys in `patch` (to undo just that change). */
+function pickKeys<T extends object>(prev: T, patch: Partial<T>): Partial<T> {
+  const out: Partial<T> = {};
+  for (const k of Object.keys(patch) as (keyof T)[]) out[k] = prev[k];
+  return out;
+}
+
 let regionAsked = false;
 
 /** The webview reports the OS language and time zone; Rust prefers its own OS time zone and derives the rest. */
@@ -108,18 +129,26 @@ export const useSettings = create<SettingsState>()((set, get) => ({
   async setDevice(patch) {
     const prev = get().device;
     if (!prev) return;
+    const seq = ++deviceSeq;
     const optimistic = { ...prev, ...patch };
     set({ device: optimistic });
     applyDeviceSettings(optimistic);
     try {
-      const saved = await api.settings.setDevice({ patch });
-      set({ device: saved });
-      applyDeviceSettings(saved);
+      const saved = await inOrder('device', () => api.settings.setDevice({ patch }));
+      // A later change is on its way and its answer includes this one: don't flash back to the state in between.
+      if (seq === deviceSeq) {
+        set({ device: saved });
+        applyDeviceSettings(saved);
+      }
       if (patch.updates === 'check' && get().vault) scheduleUpdateCheck(() => get().device?.updates === 'check');
       if (patch.updates === 'off') cancelUpdateCheck();
     } catch (e) {
-      set({ device: prev });
-      applyDeviceSettings(prev);
+      const cur = get().device;
+      if (cur) {
+        const back = { ...cur, ...pickKeys(prev, patch) };
+        set({ device: back });
+        applyDeviceSettings(back);
+      }
       notify.fromError(e, "Couldn't save that setting");
     }
   },
@@ -127,16 +156,23 @@ export const useSettings = create<SettingsState>()((set, get) => ({
   async setVault(patch) {
     const prev = get().vault;
     if (!prev) return;
+    const seq = ++vaultSeq;
     const optimistic = { ...prev, ...patch } as VaultSettings;
     set({ vault: optimistic });
     applyVaultSettings(optimistic);
     try {
-      const saved = await api.settings.setVault({ patch });
-      set({ vault: saved });
-      applyVaultSettings(saved);
+      const saved = await inOrder('vault', () => api.settings.setVault({ patch }));
+      if (seq === vaultSeq) {
+        set({ vault: saved });
+        applyVaultSettings(saved);
+      }
     } catch (e) {
-      set({ vault: prev });
-      applyVaultSettings(prev);
+      const cur = get().vault;
+      if (cur) {
+        const back = { ...cur, ...pickKeys(prev, patch) } as VaultSettings;
+        set({ vault: back });
+        applyVaultSettings(back);
+      }
       notify.fromError(e, "Couldn't save that setting");
     }
   },

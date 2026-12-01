@@ -1,6 +1,6 @@
 /** Capture grammar (Flow r2 §2.7 table): prefix-only, reference date Thu 2026-11-26. */
 import { describe, expect, test } from "vitest";
-import { parseCapture } from "./capture";
+import { parseAmount, parseCapture, toRrule } from "./capture";
 
 const REF = new Date(2026, 10, 26, 15, 30);
 const day = (d: Date | undefined) => (d ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}` : undefined);
@@ -39,7 +39,7 @@ describe("parseCapture", () => {
   test("-12.50 coffee → expense today", () => {
     const c = parseCapture("-12.50 coffee", REF);
     if (c?.kind !== "money") throw new Error(String(c?.kind));
-    expect(c.amount).toBe("-12.5");
+    expect(c.amount).toBe("-12.50");
     expect(c.payee).toBe("coffee");
     expect(day(c.date)).toBe("2026-11-26");
   });
@@ -65,7 +65,7 @@ describe("parseCapture", () => {
   test("spent 12.50 coffee → expense", () => {
     const c = parseCapture("spent 12.50 coffee", REF);
     if (c?.kind !== "money") throw new Error(String(c?.kind));
-    expect(c.amount).toBe("-12.5");
+    expect(c.amount).toBe("-12.50");
   });
   test("spent without a number is not a capture", () => {
     expect(parseCapture("spent last month", REF)).toBeNull();
@@ -107,12 +107,66 @@ describe("parseCapture", () => {
     expect(parseCapture("- call the bank", REF, { plain: true })).toEqual(task("- call the bank"));
     // "spent …" is an expense only where Money is installed.
     expect(parseCapture("Spent 12 minutes on the plan", REF, { plain: true })).toEqual(task("Spent 12 minutes on the plan"));
-    expect(parseCapture("spent 12.50 lunch", REF, { plain: true, money: true })).toMatchObject({ kind: "money", amount: "-12.5", payee: "lunch" });
+    expect(parseCapture("spent 12.50 lunch", REF, { plain: true, money: true })).toMatchObject({ kind: "money", amount: "-12.50", payee: "lunch" });
     // The word with a colon, and the one-letter prefixes, still work.
     expect(parseCapture("note: pottery class idea", REF, { plain: true })).toEqual({ kind: "note", text: "pottery class idea" });
     expect(parseCapture("Task: call mum fri", REF, { plain: true })).toMatchObject({ kind: "task", title: "call mum" });
     expect(parseCapture("+250 refund", REF, { plain: true })).toMatchObject({ kind: "money", amount: "250", payee: "refund" });
     // ⌘K keeps the word prefixes.
     expect(parseCapture("note to self", REF)).toEqual({ kind: "note", text: "to self" });
+  });
+
+  // EE-15: either decimal mark, the region deciding only a lone mark before three digits.
+  test("amounts read either decimal mark", () => {
+    expect(parseAmount("7,50", ".")).toBe("7.50");
+    expect(parseAmount("7.50", ",")).toBe("7.50");
+    expect(parseAmount("1234.5", ",")).toBe("1234.5");
+    expect(parseAmount("1.234,56", ".")).toBe("1234.56");
+    expect(parseAmount("1,234.56", ",")).toBe("1234.56");
+    expect(parseAmount("1,234", ".")).toBe("1234");
+    expect(parseAmount("1.234", ",")).toBe("1234");
+    expect(parseAmount("1,234", ",")).toBe("1.234");
+    expect(parseAmount("1,234,567.8", ".")).toBe("1234567.8");
+    expect(parseAmount("12", ".")).toBe("12");
+    expect(parseAmount("1,2,3", ".")).toBeNull();
+    expect(parseAmount("abc", ".")).toBeNull();
+    const c = parseCapture("−7,50 tea", REF);
+    if (c?.kind !== "money") throw new Error(String(c?.kind));
+    expect(c.amount).toBe("-7.50");
+    expect(c.payee).toBe("tea");
+  });
+
+  // EE-23: repeats, day/month order, dotted dates, parts of the day, bare lengths.
+  test("natural-language dates in tasks", () => {
+    const every = parseCapture("t water plants every friday", REF);
+    if (every?.kind !== "task") throw new Error(String(every?.kind));
+    expect(every.title).toBe("water plants");
+    expect(every.recurrence).toEqual({ freq: "weekly", interval: 1, byDay: ["FR"] });
+    expect(day(every.due)).toBe("2026-11-27");
+    expect(toRrule(every.recurrence!)).toBe("FREQ=WEEKLY;BYDAY=FR");
+    const tonight = parseCapture("t call home tonight", REF);
+    if (tonight?.kind !== "task") throw new Error(String(tonight?.kind));
+    expect(day(tonight.due)).toBe("2026-11-26");
+    expect(tonight.hasTime).toBe(true);
+    expect(tonight.due?.getHours()).toBe(20);
+    const dm = parseCapture("t pay invoice 1/12", REF, { dayFirst: true });
+    if (dm?.kind !== "task") throw new Error(String(dm?.kind));
+    expect(day(dm.due)).toBe("2026-12-01");
+    const md = parseCapture("t pay invoice 1/12", REF, { dayFirst: false });
+    if (md?.kind !== "task") throw new Error(String(md?.kind));
+    expect(day(md.due)).toBe("2027-01-12");
+    const dotted = parseCapture("t buy gifts 25.12.", REF);
+    if (dotted?.kind !== "task") throw new Error(String(dotted?.kind));
+    expect(dotted.title).toBe("buy gifts");
+    expect(day(dotted.due)).toBe("2026-12-25");
+    const est = parseCapture("t stretch tomorrow 30 min", REF);
+    if (est?.kind !== "task") throw new Error(String(est?.kind));
+    expect(est.title).toBe("stretch");
+    expect(est.minutes).toBe(30);
+    expect(day(est.due)).toBe("2026-11-27");
+    const pm = parseCapture("t pick up kids at 5", REF);
+    if (pm?.kind !== "task") throw new Error(String(pm?.kind));
+    expect(pm.due?.getHours()).toBe(17);
+    expect(toRrule({ freq: "monthly", interval: 2 })).toBe("FREQ=MONTHLY;INTERVAL=2");
   });
 });

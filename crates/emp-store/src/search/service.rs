@@ -11,7 +11,7 @@ use crate::model::{
 };
 use crate::repo::docs::load_doc;
 use crate::repo::pages::{PAGE_COLS, decode_page, page_row, to_meta};
-use crate::search::{LinkIndexAlias, SearchDoc, SearchIndex, parse_query};
+use crate::search::{EventDoc, LinkIndexAlias, SearchDoc, SearchIndex, parse_query};
 use crate::vault::{Session, StoreEvent};
 use crate::{Progress, Result, Store, StoreError};
 
@@ -229,6 +229,32 @@ impl Store {
     pub fn search_upsert_doc(&self, doc: SearchDoc) -> Result<()> {
         let s = self.session()?;
         s.search.write().upsert(doc);
+        Ok(())
+    }
+
+    /// Whether calendar events are in the index: `false` after every (re)build until
+    /// [`Store::search_set_events`] runs, and while the index is still building.
+    pub fn search_events_indexed(&self) -> Result<bool> {
+        let s = self.session()?;
+        if !s.index_state.lock().ready {
+            return Ok(true);
+        }
+        Ok(s.search.read().events_indexed())
+    }
+
+    /// Replaces the calendar events in the index (imported calendars and the Google cache live in the app's kv
+    /// store, so the app supplies them). `calendars` are hidden documents that give each event its path. Ignored
+    /// while the index is building: [`Store::search_events_indexed`] then reports `false` once it is ready.
+    pub fn search_set_events(
+        &self,
+        calendars: Vec<SearchDoc>,
+        events: Vec<EventDoc>,
+    ) -> Result<()> {
+        let s = self.session()?;
+        if !s.index_state.lock().ready {
+            return Ok(());
+        }
+        s.search.write().replace_events(calendars, events);
         Ok(())
     }
 
