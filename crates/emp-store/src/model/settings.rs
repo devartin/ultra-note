@@ -398,6 +398,19 @@ fn default_country(lang: &str) -> Option<&'static str> {
     })
 }
 
+impl VaultSettings {
+    /// Whether a typed or imported date like `3/12/2026` is day first (3 December): the date format setting when it
+    /// says so (`dmy` / `mdy`), otherwise the region of `locale` (as the app's `regionDayFirst`).
+    #[must_use]
+    pub fn day_first(&self) -> bool {
+        match self.date_format.as_str() {
+            "dmy" => true,
+            "mdy" => false,
+            _ => region_formats(&self.locale).date_format == "dmy",
+        }
+    }
+}
+
 /// Formats implied by a region: first day of the week, clock and currency (CLDR-style, common regions only).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegionFormats {

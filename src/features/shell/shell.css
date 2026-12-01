@@ -50,13 +50,13 @@
 }
 .emp-sidebar[data-motion] {
   transition:
-    transform 200ms var(--ease-out),
+    transform var(--dur-sidebar) var(--ease-out),
     visibility 0s linear 0s;
 }
 .emp-sidebar[data-motion][data-state="closed"] {
   transition:
-    transform 200ms var(--ease-out),
-    visibility 0s linear 200ms;
+    transform var(--dur-sidebar) var(--ease-out),
+    visibility 0s linear var(--dur-sidebar);
 }
 .emp-sidebar-inner {
   display: flex;
@@ -67,11 +67,12 @@
 .emp-sidebar[data-state="closed"] .emp-sidebar-inner {
   opacity: 0;
 }
+/* motion: sidebarToggle (the contents fade in 140ms after a 30ms start while the panel slides, and out in 100ms) */
 .emp-sidebar[data-motion] .emp-sidebar-inner {
-  transition: opacity 140ms var(--ease-out) 30ms;
+  transition: opacity var(--dur-base) var(--ease-out) 30ms;
 }
 .emp-sidebar[data-motion][data-state="closed"] .emp-sidebar-inner {
-  transition: opacity 100ms var(--ease-out);
+  transition: opacity var(--dur-fast) var(--ease-out);
 }
 .emp-sb-frame {
   position: relative;
@@ -222,7 +223,7 @@
   height: 12px;
   margin-left: -2px;
   color: var(--text-tertiary);
-  transition: transform 120ms var(--ease-out);
+  transition: transform var(--dur-caret) var(--ease-out);
 }
 .emp-sb-new[data-state="open"] {
   background: var(--state-hover);
@@ -246,7 +247,7 @@
   color: var(--text-tertiary);
   font-size: calc(13rem / 14);
   font-weight: 500;
-  animation: emp-fade-in 120ms var(--ease-out) both;
+  animation: emp-fade-in var(--dur-menu) var(--ease-out) both; /* motion: favoritesDropZone */
 }
 .emp-sb-favdrop svg {
   width: 15px;
@@ -293,7 +294,7 @@
 /* A row that just appeared (a new page, an expanded parent's children): 160ms fade + 4px (register: rowInsert). */
 .emp-sb-row[data-fresh] {
   --drop: 4px;
-  animation: emp-slab-settle 160ms var(--ease-out) both;
+  animation: emp-slab-settle var(--dur-row) var(--ease-out) both;
 }
 /* A row moved to Trash fades out and lifts 4px before it goes (register: rowRemove). */
 .emp-sb-row[data-leaving] {
@@ -301,8 +302,8 @@
   transform: translateY(-4px);
   pointer-events: none;
   transition:
-    opacity 160ms var(--ease-out),
-    transform 160ms var(--ease-out);
+    opacity var(--dur-row) var(--ease-out),
+    transform var(--dur-row) var(--ease-out);
 }
 .emp-sb-glyph {
   position: relative;
@@ -445,7 +446,7 @@
   height: 14px;
 }
 .emp-sb-chevron svg {
-  transition: transform 120ms var(--ease-out);
+  transition: transform var(--dur-caret) var(--ease-out);
 }
 .emp-sb-chevron[data-open] svg {
   transform: rotate(90deg);
@@ -518,7 +519,7 @@
   opacity: 0;
   transform: rotate(90deg);
   transition:
-    transform 120ms var(--ease-out),
+    transform var(--dur-caret) var(--ease-out),
     opacity var(--dur-fast) var(--ease-out);
 }
 .emp-sb-head:hover .caret,
@@ -551,8 +552,8 @@
   grid-template-rows: 1fr;
   opacity: 1;
   transition:
-    grid-template-rows 160ms var(--ease-out),
-    opacity 160ms var(--ease-out);
+    grid-template-rows var(--dur-expand) var(--ease-out),
+    opacity var(--dur-expand) var(--ease-out);
 }
 .emp-sb-sec-body[data-closed],
 .emp-sb-sec-body[data-entering] {
@@ -736,19 +737,19 @@
   overflow: auto;
   overscroll-behavior: contain;
 }
+/* Pages in the centred reading column (Home, documents) always keep the scrollbar's width, so the column never shifts
+   sideways when the page grows past the window and Home and a document share one left edge (VIS-04, VIS-13).
+   WebKitGTK computes scrollbar-gutter: stable but reserves nothing, so the bar is always there instead: its track is
+   transparent (theme.css) and a short page shows no thumb. Trash and the app gallery use the same column. Full-width
+   pages (databases, spreadsheets, Calendar) scroll inside themselves and are left alone. */
+.emp-content:has(.hm-page, .emp-page, .la-gallery, .emp-route[data-route="trash"], .edb-rowpage:not(.is-peek)) { overflow-y: scroll; scrollbar-gutter: stable; }
 .emp-route {
   min-height: 100%;
   display: flex;
   flex-direction: column;
-  /* Route change (brief §4, register routeChange): the new content fades in over 120ms; nothing slides, the old route
-     is already gone. Instant under reduced motion (theme.css clamp) and while a View Transition captures. */
-  animation: emp-route-in var(--dur-route) var(--ease-out);
-}
-.emp-route[data-instant] { animation: none; }
-@keyframes emp-route-in {
-  from {
-    opacity: 0;
-  }
+  /* Route change (brief §4, register routeChange): the new content fades in over 120ms (--dur-route) once it is there
+     (app/routes.tsx RouteOutlet → ui/motion/steadyFade.ts fadeInOnContent); nothing slides, the old route is already
+     gone. */
 }
 .emp-route > * {
   flex: 1 0 auto;
@@ -788,7 +789,7 @@
 }
 /* "Show sidebar" arrives with a 160ms fade + 4px (an animation's resting state is its final style). */
 .emp-sb-show[data-motion] {
-  animation: emp-sub-in 160ms var(--ease-out) both;
+  animation: emp-sub-in var(--dur-row) var(--ease-out) both; /* motion: showSidebarButton */
 }
 .emp-edited {
   font-size: calc(12rem / 14);
@@ -973,7 +974,7 @@
 /* Route skeletons fade in (120ms, register skeletonSwap) only if loading outlasts 120ms, so fast routes never flash a
    skeleton. */
 .emp-route-skeleton {
-  animation: emp-skel-in var(--dur-skeleton) var(--ease-out) 120ms both;
+  animation: emp-skel-in var(--dur-skeleton) var(--ease-out) var(--dur-skeleton) both;
 }
 @keyframes emp-skel-in {
   from {

@@ -1,19 +1,19 @@
 /**
  * Connections (1.0 brief §2.4): one Google row (connect / connected as <email> / disconnect, with the two choices),
- * calendar events kept from a disconnected account, Google Docs and Sheets in and out (import by link; send a
- * document, spreadsheet or database to Google), and market data in one line. More options: the Google client, the
+ * calendar events kept from a disconnected account, Google Docs and Sheets import by link (sending a document,
+ * spreadsheet or database to Google is in the Export menu at the top of its page), and market data in one line. More options: the Google client, the
  * calendars to show, the market data sources and their keys (EE-N06: no fallback order, rate limits or terms on the
  * first screen), and every saved key.
  */
-import { FileSpreadsheet, FileText, KeyRound, RefreshCw, Send, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { FileSpreadsheet, FileText, KeyRound, RefreshCw, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/backend";
 import type { GoogleAccount, GoogleCalendarInfo, GoogleFeature, ProviderInfo, SecretInfo } from "@/backend/types";
-import { GoogleExportPicker } from "@/features/integrations/GoogleExport";
 import { GoogleImportDialog } from "@/features/integrations/GoogleImport";
 import { GoogleSetupSheet } from "@/features/integrations/GoogleSetupSheet";
 import { grantedFeature, grantedLabel, hasScope, type LinkKind } from "@/features/integrations/links";
 import { ProvidersPanel } from "@/features/integrations/ProvidersPanel";
+import { useStepBack } from "@/features/integrations/useStepBack";
 import { primaryAccount, useGoogleStatus } from "@/features/integrations/useGoogle";
 import { formatRelative } from "@/lib/dates";
 import { notify } from "@/stores/toasts";
@@ -23,6 +23,8 @@ import { Checkbox } from "@/ui/Checkbox";
 import { Dialog } from "@/ui/Dialog";
 import { IconButton } from "@/ui/IconButton";
 import { Skeleton } from "@/ui/Skeleton";
+import { motionMs } from "@/ui/motion/register";
+import { isReducedMotion } from "@/ui/motion/useReducedEffects";
 import { Block, Group, MoreOptions, Row, SectionHeader, useSettingsUi } from "../parts";
 
 const KIND: Record<SecretInfo["kind"], string> = {
@@ -42,12 +44,34 @@ function marketLine(list: ProviderInfo[] | null): string {
   return usable.some((p) => p.needsKey) ? `Prices come from ${joined}.` : `Prices come from ${joined}. Free, no key needed.`;
 }
 
-/** Connect Google opens as a step in place of this section (VIS-12), never as a second dialog on Settings. */
+/** Connect Google and Import from Google open as a step in place of this section (VIS-12), never as a second dialog on
+ * Settings; Escape and the Connections nav item go back to the section. */
 type SetupStep = { feature: GoogleFeature; changeClient: boolean };
 
 export function ConnectionsSection() {
   const [rev, setRev] = useState(0);
-  const [setup, setSetup] = useState<SetupStep | null>(null);
+  const [setup, setStep] = useState<SetupStep | null>(null);
+  const [importKind, setImportStep] = useState<LinkKind | null>(null);
+  useStepBack(!!setup || !!importKind, "connections");
+  // Back from a step, focus returns to the button that opened it (the row it is in, then its label).
+  const returnTo = useRef<{ row: string; label: RegExp } | null>(null);
+  const setSetup = useCallback((s: SetupStep | null) => {
+    if (s) returnTo.current = { row: s.changeClient ? "google-client" : "google", label: s.changeClient ? /^Change client/ : /Google/ };
+    setStep(s);
+  }, []);
+  const setImportKind = useCallback((k: LinkKind | null) => {
+    if (k) returnTo.current = { row: "google-docs-sheets", label: k === "doc" ? /^Import a document/ : /^Import a spreadsheet/ };
+    setImportStep(k);
+  }, []);
+  useEffect(() => {
+    const r = returnTo.current;
+    if (setup || importKind || !r) return;
+    returnTo.current = null;
+    const row = document.querySelector(`.st-pane [data-setting="${r.row}"]`);
+    const b = [...(row?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((x) => r.label.test(x.textContent?.trim() ?? ""));
+    b?.focus({ preventScroll: true });
+    row?.scrollIntoView({ block: "nearest" });
+  }, [setup, importKind]);
   const { status, refresh } = useGoogleStatus(true);
   const [providers, setProviders] = useState<ProviderInfo[] | null>(null);
   const moreOpen = useSettingsUi((s) => !!s.more.connections);
@@ -78,6 +102,21 @@ export function ConnectionsSection() {
       />
     );
   }
+  if (importKind) {
+    return (
+      <GoogleImportDialog
+        inline
+        backLabel="Connections"
+        open
+        kind={importKind}
+        onOpenChange={(o) => {
+          if (o) return;
+          setImportKind(null);
+          changed();
+        }}
+      />
+    );
+  }
 
   return (
     <div>
@@ -88,21 +127,21 @@ export function ConnectionsSection() {
         {(status?.kept ?? []).map((k) => (
           <KeptEventsRow key={k.accountId} kept={k} onChanged={changed} />
         ))}
-        <DocsSheetsRow />
+        <DocsSheetsRow onImport={setImportKind} />
         <Row id="market-data" label="Market data" description={marketLine(providers)}>
           <Button
             size="sm"
             variant="secondary"
             onClick={() => {
               useSettingsUi.getState().setMore("connections", true);
-              // Once More options has opened, bring the sources into view.
+              // Once More options has opened (its 160ms expand, register sectionExpand), bring the sources into view
+              // at once: a programmatic jump never smooth-scrolls (brief §4 C0; CRT-13).
               window.setTimeout(
                 () =>
-                  document.querySelector('.st-pane [data-setting="market-providers"]')?.scrollIntoView({
-                    block: "start",
-                    behavior: document.documentElement.getAttribute("data-motion") === "reduced" ? "auto" : "smooth",
-                  }),
-                220,
+                  requestAnimationFrame(() =>
+                    document.querySelector('.st-pane [data-setting="market-providers"]')?.scrollIntoView({ block: "start", behavior: "auto" }),
+                  ),
+                motionMs("sectionExpand", isReducedMotion()),
               );
             }}
           >
@@ -249,19 +288,12 @@ function DisconnectDialog({ account, onClose, onDone }: { account: GoogleAccount
   );
 }
 
-/** Import a document or a spreadsheet by its link; send a document, spreadsheet or database to Google. */
-function DocsSheetsRow() {
-  const [kind, setKind] = useState<LinkKind | null>(null);
-  const [last, setLast] = useState<LinkKind>("doc");
-  const [sendOpen, setSendOpen] = useState(false);
-  const open = (k: LinkKind) => {
-    setLast(k);
-    setKind(k);
-  };
+/** Import a document or a spreadsheet by its link (sending one to Google is on its page: Export, Google Docs/Sheets). */
+function DocsSheetsRow({ onImport: open }: { onImport: (k: LinkKind) => void }) {
   return (
     <>
-      {/* Stacked: three actions beside the label left it a few words wide at the 800 px minimum window. */}
-      <Row id="google-docs-sheets" stacked label="Google Docs and Google Sheets" description="Bring a document or spreadsheet in by its link, or send one of yours to Google Docs or Google Sheets.">
+      {/* Stacked: actions beside the label left it a few words wide at the 800 px minimum window. */}
+      <Row id="google-docs-sheets" stacked label="Google Docs and Google Sheets" description="Bring a document or spreadsheet in by its link. To send one of yours to Google, open it and choose Export at the top.">
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" variant="secondary" icon={FileText} onClick={() => open("doc")}>
             Import a document
@@ -269,13 +301,8 @@ function DocsSheetsRow() {
           <Button size="sm" variant="secondary" icon={FileSpreadsheet} onClick={() => open("sheet")}>
             Import a spreadsheet
           </Button>
-          <Button size="sm" variant="secondary" icon={Send} onClick={() => setSendOpen(true)}>
-            Send to Google…
-          </Button>
         </div>
       </Row>
-      <GoogleImportDialog open={!!kind} onOpenChange={(o) => !o && setKind(null)} kind={kind ?? last} />
-      <GoogleExportPicker open={sendOpen} onOpenChange={setSendOpen} />
     </>
   );
 }

@@ -17,8 +17,9 @@ export default function Dividends({ instanceId, summary: s }: { instanceId: Id; 
   const [year, setYear] = useState(String(thisYear));
   const d = useAsync(() => api.portfolio.dividends({ instanceId, year: Number(year) }), [instanceId, year]);
   const rows = (d.data ?? []).map((x) => ({ m: monthLabel(x.month, true), paid: num(x.paid), projected: num(x.projected) }));
-  const paid = rows.reduce((a, r) => a + r.paid, 0);
-  const proj = rows.reduce((a, r) => a + r.projected, 0);
+  // Twelve decimal strings from Rust (`portfolio_dividends`, an array per SPEC §11): added in whole cents, exact.
+  const paid = (d.data ?? []).reduce((a, x) => a + Math.round(num(x.paid) * 100), 0) / 100;
+  const proj = (d.data ?? []).reduce((a, x) => a + Math.round(num(x.projected) * 100), 0) / 100;
   const value = s ? num(s.totalValue.amount) : 0;
   return (
     <div className="flex flex-col gap-4">

@@ -5,39 +5,27 @@
  * connect; a missing Drive permission is asked for on the way (after the password on an encrypted workspace; when no
  * browser opens, the sign-in link is offered to copy).
  *
- * For an Export menu (the item must live inside the menu, the dialog outside it, because the menu unmounts on select):
- *
- *   const google = useGoogleExport(meta);           // in the component that renders <Menu>
- *   <MenuContent>… {google.item} …</MenuContent>     // null for kinds Google can't take
- *   {google.dialog}                                  // next to the <Menu>
- *
- * `GoogleExportPicker` is the way in from Settings, Connections: pick a document, spreadsheet or database, then the
- * same dialog.
+ * The way in is a page's Export menu (shell/PageActions.tsx): "Google Docs…" for a document, "Google Sheets…" for a
+ * spreadsheet or a database, which opens this dialog (loaded on first use). `googleTarget` (./googleTarget.ts) says
+ * which, without loading this module.
  */
-import { CheckCircle2, Database, ExternalLink, FileSpreadsheet, FileText, Search } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { CheckCircle2, ExternalLink } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, errorMessage, hasCode, type JobHandle } from "@/backend";
 import type { GoogleExportResult, Id, PageMeta } from "@/backend/types";
 import { Banner } from "@/ui/Banner";
 import { Button } from "@/ui/Button";
-import { useTree } from "@/stores/tree";
 import { Dialog } from "@/ui/Dialog";
-import { Input } from "@/ui/Input";
-import { MenuItem } from "@/ui/Menu";
 import { Progress } from "@/ui/Progress";
 import { Spinner } from "@/ui/Spinner";
 import { connectGoogle, GoogleSetupSheet } from "./GoogleSetupSheet";
+import { googleTarget } from "./googleTarget";
 import { hasScope, signInLinkOf } from "./links";
 import { confirmPassword, needsPassword, PasswordStep, SignInLinkBox } from "./steps";
 import { openExternal, primaryAccount, useGoogleStatus, useOfflineMode } from "./useGoogle";
 import "./integrations.css";
 
-/** What Google can take for a page kind: a doc goes to Google Docs; a spreadsheet or a database to Google Sheets. */
-export function googleTarget(kind: PageMeta["kind"]): "docs" | "sheets" | null {
-  if (kind === "doc") return "docs";
-  if (kind === "sheet" || kind === "database") return "sheets";
-  return null;
-}
+export { googleTarget };
 
 type Phase = { t: "ready" } | { t: "password"; error?: string } | { t: "running"; done: number; total: number; label: string } | { t: "done"; result: GoogleExportResult } | { t: "error"; message: string; permission?: boolean };
 
@@ -280,109 +268,6 @@ export function GoogleExportDialog({ open, onOpenChange, meta, viewId }: GoogleE
           void refresh();
         }}
       />
-    </>
-  );
-}
-
-/**
- * The menu item and dialog for an Export menu (see the module comment). `item` is null for kinds Google can't take.
- * The item reads "Google Docs…" / "Google Sheets…" (under an "Export" label); pass `label` where the menu's other items
- * are full sentences ("Export to Google Sheets…").
- */
-export function useGoogleExport(meta: Pick<PageMeta, "id" | "kind" | "title">, opts: { viewId?: Id; label?: string } = {}): { item: ReactNode; dialog: ReactNode } {
-  const [open, setOpen] = useState(false);
-  const target = googleTarget(meta.kind);
-  if (!target) return { item: null, dialog: null };
-  return {
-    item: (
-      // The menu closes on select; the dialog opens after it has gone so focus lands in the dialog.
-      <MenuItem icon={target === "docs" ? FileText : FileSpreadsheet} onSelect={() => window.setTimeout(() => setOpen(true), 0)}>
-        {opts.label ?? (target === "docs" ? "Google Docs…" : "Google Sheets…")}
-      </MenuItem>
-    ),
-    dialog: <GoogleExportDialog open={open} onOpenChange={setOpen} meta={meta} viewId={opts.viewId} />,
-  };
-}
-
-const KIND_WORD: Record<"doc" | "sheet" | "database", string> = {
-  doc: "Document",
-  sheet: "Spreadsheet",
-  database: "Database",
-};
-const KIND_ICON = {
-  doc: FileText,
-  sheet: FileSpreadsheet,
-  database: Database,
-} as const;
-
-/** Documents, spreadsheets and databases of this workspace, most recently changed first (templates left out). */
-function useExportable(query: string): PageMeta[] {
-  const byId = useTree((s) => s.byId);
-  return useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return [...byId.values()]
-      .filter((p) => googleTarget(p.kind) && !p.deletedAt && !p.flags.template && !p.flags.inline && (!q || (p.title || "Untitled").toLowerCase().includes(q)))
-      .sort((a, b) => b.updatedAt - a.updatedAt)
-      .slice(0, 50);
-  }, [byId, query]);
-}
-
-/** Pick a document, spreadsheet or database to send to Google, then export it (Settings, Connections). */
-export function GoogleExportPicker({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
-  const [query, setQuery] = useState("");
-  const [picked, setPicked] = useState<PageMeta | null>(null);
-  const [exportOpen, setExportOpen] = useState(false);
-  const list = useExportable(query);
-  useEffect(() => {
-    if (open) setQuery("");
-  }, [open]);
-  return (
-    <>
-      <Dialog
-        open={open}
-        onOpenChange={onOpenChange}
-        size="md"
-        title="Send to Google"
-        description="Documents go to Google Docs; spreadsheets and databases go to Google Sheets."
-        footer={
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>
-            Cancel
-          </Button>
-        }
-      >
-        <div className="flex flex-col gap-3" data-google-export-picker="">
-          <Input icon={Search} label="Find" placeholder="Search by name" value={query} onChange={(e) => setQuery(e.currentTarget.value)} autoFocus spellCheck={false} autoComplete="off" />
-          {list.length ? (
-            <div className="ig-pick-list" role="list">
-              {list.map((p) => {
-                const kind = p.kind as "doc" | "sheet" | "database";
-                const Icon = KIND_ICON[kind];
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    role="listitem"
-                    className="ig-pick"
-                    onClick={() => {
-                      onOpenChange(false);
-                      setPicked(p);
-                      // The picker closes first so focus lands in the export dialog.
-                      window.setTimeout(() => setExportOpen(true), 0);
-                    }}
-                  >
-                    <Icon size={16} className="flex-none text-tertiary" aria-hidden />
-                    <span className="min-w-0 truncate text-body-sm">{p.title || "Untitled"}</span>
-                    <span className="ig-pick-kind">{KIND_WORD[kind]}</span>
-                  </button>
-                );
-              })}
-            </div>
-          ) : (
-            <p className="py-3 text-body-sm text-secondary">{query.trim() ? "Nothing here has that name." : "There are no documents, spreadsheets or databases to send yet."}</p>
-          )}
-        </div>
-      </Dialog>
-      {picked ? <GoogleExportDialog open={exportOpen} onOpenChange={setExportOpen} meta={picked} /> : null}
     </>
   );
 }

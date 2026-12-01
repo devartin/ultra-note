@@ -7,7 +7,8 @@
 //   const sum = summarize(await collectSamples(s));
 //   // sum: { present, first, start, end, duration, from, to, values }  (ms after the input)
 //
-// `read` is 'opacity', 'transform', 'translateX', 'scale' or a CSS property name. Samples are taken every animation
+// `read` is 'opacity', 'opacity+text' ([opacity, text length]: see `visibleRamp`), 'transform', 'translateX', 'scale'
+// or a CSS property name. Samples are taken every animation
 // frame (≈16 ms) from the input until `ms` after it, querying `selector` each frame (elements may mount late).
 // `pick: 'last'` samples the last match (e.g. the route that just mounted) instead of the first.
 
@@ -29,6 +30,12 @@ const grab = (el) => {
 };
 const value = (el) => {
   const cs = getComputedStyle(el);
+  if (read === 'opacity+text') {
+    // [effective opacity, characters of text]: whether what is fading is real content or an empty skeleton.
+    let o = 1;
+    for (let e = el; e && e.nodeType === 1; e = e.parentElement) o *= parseFloat(getComputedStyle(e).opacity);
+    return [Math.round(o * 1000) / 1000, (el.innerText || '').trim().length];
+  }
   if (read === 'opacity') {
     // Effective opacity: multiply up the tree, so a fading ancestor counts.
     let o = 1;
@@ -49,15 +56,20 @@ const value = (el) => {
   }
   return cs.getPropertyValue(read);
 };
+// Read each frame's values after its frame callbacks have all run (a 0ms timer queued from the frame callback runs
+// after the frame), so a callback that adjusts an animation later in the same frame (steadyFade's stall guard) is
+// reflected: the sample is what was painted.
 const tick = () => {
   if (S.t0 === null) return requestAnimationFrame(tick);
   const now = performance.now();
-  const all = document.querySelectorAll(sel);
-  const el = pick === 'last' ? all[all.length - 1] : all[0];
-  S.frames.push([Math.round(now - S.t0), el ? 1 : 0, el ? value(el) : null]);
-  if (el) grab(el);
+  setTimeout(() => {
+    const all = document.querySelectorAll(sel);
+    const el = pick === 'last' ? all[all.length - 1] : all[0];
+    S.frames.push([Math.round(now - S.t0), el ? 1 : 0, el ? value(el) : null]);
+    if (el) grab(el);
+  }, 0);
   if (now - S.t0 < ms) requestAnimationFrame(tick);
-  else S.done = true;
+  else setTimeout(() => (S.done = true), 0);
 };
 const start = (e) => {
   if (S.t0 !== null) return;
@@ -134,4 +146,23 @@ export function fmt(sum) {
   if (!sum.present) return 'not present';
   const vals = sum.values.map(([t, v]) => `${t}:${typeof v === 'number' ? v : String(v).replace(/matrix\(([^)]+)\)/, (_, m) => m.split(',').map((x) => Math.round(Number(x) * 1000) / 1000).join(','))}`);
   return `first ${sum.first} ms, motion ${sum.start}→${sum.end} ms (${sum.duration} ms), ${vals.length > 9 ? vals.slice(0, 4).join(' ') + ' … ' + vals.slice(-3).join(' ') : vals.join(' ')}`;
+}
+
+/**
+ * The fade a person sees over real content, from 'opacity+text' frames: starts at the first frame that shows text
+ * (an empty skeleton fading in does not count), ends at the first frame at ≥ .99 after it.
+ *   firstContent  ms of the first frame with text; opacityAtContent its opacity (≈ 0 when the fade starts with it)
+ *   ramp          ms from that frame to full opacity; frames  frames painted in between; maxGap  longest frame gap
+ * A fade that ran over an empty host and then showed the content at once reads as opacityAtContent 1 and ramp 0.
+ */
+export function visibleRamp(frames) {
+  const f = frames.filter((x) => x[1] && Array.isArray(x[2]));
+  const i = f.findIndex((x) => x[2][1] > 0);
+  if (i < 0) return { present: f.length > 0, firstContent: null, opacityAtContent: null, ramp: null, frames: 0, maxGap: 0 };
+  let j = i;
+  while (j < f.length && f[j][2][0] < 0.99) j++;
+  const end = j < f.length ? j : f.length - 1;
+  let maxGap = 0;
+  for (let k = i + 1; k <= end; k++) maxGap = Math.max(maxGap, f[k][0] - f[k - 1][0]);
+  return { present: true, firstContent: f[i][0], opacityAtContent: f[i][2][0], ramp: f[end][0] - f[i][0], frames: end - i, maxGap };
 }

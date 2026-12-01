@@ -61,8 +61,10 @@ export type MarketAvailability = "checking" | "ok" | "offline" | "unavailable";
 
 /**
  * Whether prices can be loaded at all: one `market_quotes` probe for `symbols` (the backend waits up to ~8 s for
- * uncached symbols and returns what it got). No quote at all means offline mode is on or no provider answered; the
- * probe repeats every minute until prices arrive, and `retry` runs it now.
+ * uncached symbols and returns what it got). No quote at all means offline mode is on or no provider answered. While
+ * the system says there is no network the probe is skipped (no 8 s wait for an answer that cannot come). The probe
+ * runs again when the network comes back or the window is shown again, and `retry` runs it now; nothing polls on a
+ * timer (3c perf M4).
  */
 export function useMarketAvailability(symbols: SymbolKey[], offlineMode: boolean): { status: MarketAvailability; retry: () => void } {
   const [status, setStatus] = useState<MarketAvailability>("checking");
@@ -71,6 +73,10 @@ export function useMarketAvailability(symbols: SymbolKey[], offlineMode: boolean
   useEffect(() => {
     let live = true;
     if (!key) return;
+    if (!offlineMode && typeof navigator !== "undefined" && navigator.onLine === false) {
+      setStatus((s) => (s === "ok" ? s : "unavailable"));
+      return;
+    }
     setStatus((s) => (s === "ok" ? s : "checking"));
     api.market
       .quotes({ symbols: key.split("|") })
@@ -80,26 +86,18 @@ export function useMarketAvailability(symbols: SymbolKey[], offlineMode: boolean
       live = false;
     };
   }, [key, offlineMode, tick]);
-  // No polling while offline mode is on (turning it off re-probes: `offlineMode` is a dependency above). When no
-  // provider answered, retry once a minute only while the window is visible, and at once when the network comes
-  // back or the window is shown again (3c perf M4).
+  // Nothing to do while offline mode is on (turning it off re-probes: `offlineMode` is a dependency above). When no
+  // provider answered, probe again when the network comes back or the window is shown again — events, no timer
+  // (3c perf M4: it re-probed every minute, an 8 s wait each time, for as long as Markets stayed open offline).
   useEffect(() => {
     if (status !== "unavailable" || offlineMode) return;
     const bump = () => setTick((n) => n + 1);
-    let h: ReturnType<typeof setInterval> | null = null;
-    const arm = () => {
-      if (h) clearInterval(h);
-      h = document.visibilityState === "hidden" ? null : setInterval(bump, 60_000);
-    };
     const onVisible = () => {
       if (document.visibilityState !== "hidden") bump();
-      arm();
     };
-    arm();
     window.addEventListener("online", bump);
     document.addEventListener("visibilitychange", onVisible);
     return () => {
-      if (h) clearInterval(h);
       window.removeEventListener("online", bump);
       document.removeEventListener("visibilitychange", onVisible);
     };

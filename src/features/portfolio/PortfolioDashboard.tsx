@@ -4,6 +4,7 @@
  * performance (TWR vs benchmark, realised gains), dividends, the rebalance planner and the IPS.
  * `tab = "holding:<SYMBOL>"` opens a holding page.
  */
+import { AppMenuFor } from "@/features/lifeapps/AppMenuFor";
 import { appName } from "@/features/lifeapps/identity";
 import { CandlestickChart, ChevronRight, Plus, RefreshCw } from "lucide-react";
 import { lazy, Suspense, useMemo, useState } from "react";
@@ -94,6 +95,7 @@ export default function PortfolioDashboard({ instanceId, tab }: PortfolioDashboa
       icon={CandlestickChart}
       tone="ocean"
       title={appName("portfolio")}
+      menu={<AppMenuFor instanceId={instanceId} title={appName("portfolio")} />}
       subtitle={summary.data ? <>{unpriced(summary.data).all ? "No prices yet, valued at cost" : `Prices as of ${new Date(summary.data.asOf).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`} · {plural(summary.data.holdings.length, "holding")} across your accounts</> : "Loading positions…"}
       actions={
         <>
@@ -175,8 +177,9 @@ function Overview({ instanceId, summary: s, go }: { instanceId: Id; summary?: Po
             <Treemap data={s.holdings.map((h) => ({ id: h.symbol, label: ticker(h.symbol), value: num(h.value.amount) }))} currency={s.totalValue.currency} height={268} summaryLabel="Holdings by value" />
           </Section>
         ) : (
+          // A holding without today's price (some priced, some not) gets a neutral tile reading "—", never "0.0%".
           <Section title="Today's heat map" subtitle="Tile size is value · colour is today's move">
-            <Treemap data={(s?.holdings ?? []).map((h) => ({ id: h.symbol, label: ticker(h.symbol), value: num(h.value.amount), change: h.dayPct ?? 0, sub: h.dayPct !== undefined ? `${h.dayPct >= 0 ? "+" : "−"}${Math.abs(h.dayPct * 100).toFixed(2)}%` : undefined }))} colorBy="change" changeScale={0.03} height={268} loading={!s} summaryLabel="Holdings by value, coloured by today's change" />
+            <Treemap data={(s?.holdings ?? []).map((h) => ({ id: h.symbol, label: ticker(h.symbol), value: num(h.value.amount), change: h.dayPct ?? undefined, sub: h.dayPct !== undefined ? `${h.dayPct >= 0 ? "+" : "−"}${Math.abs(h.dayPct * 100).toFixed(2)}%` : undefined }))} colorBy="change" changeScale={0.03} height={268} loading={!s} summaryLabel="Holdings by value, coloured by today's change" />
           </Section>
         )}
       </div>
@@ -466,19 +469,17 @@ function TopHoldings({ instanceId, summary: s }: { instanceId: Id; summary?: Por
 }
 
 /**
- * Advisor rules (portfolio.json) whose metrics value holdings at market prices. Before any price has loaded they would
- * judge every holding at zero, so the hub derives drift, concentration and cash locally from the summary (valued at
- * cost, like every figure on the page) instead.
+ * The advisor's insights judge the book as this page shows it: their value-based metrics (concentration, drift, cash,
+ * losses to harvest, price age) come from `portfolio_summary`'s own valuation on both backends (market prices where
+ * loaded, cost otherwise), so "One position is 56%" matches the holdings list. Without any, the hub derives drift,
+ * concentration and cash from the summary.
  */
-const PRICED_RULES = new Set(["harvest-review", "concentration-10", "drift-band", "cash-drag"]);
-
 function PfInsights({ instanceId, summary: s }: { instanceId: Id; summary?: PortfolioSummary }) {
-  const remote = useAsync(() => api.lifeapp.insights({ instanceId }).catch(() => [] as Insight[]), [instanceId]);
+  // Asked again when the valuation changes (prices arriving), so an insight never lags the figures beside it.
+  const priced = s ? s.holdings.filter((h) => h.price != null).length : 0;
+  const remote = useAsync(() => api.lifeapp.insights({ instanceId }).catch(() => [] as Insight[]), [instanceId, priced]);
   const list = useMemo(() => {
-    // Rules that read market values (losses to harvest, today's move) mean nothing before any price has loaded: the
-    // backend values an unpriced holding at zero there, which would read as a loss of its whole cost.
-    const noPrices = !!s && unpriced(s).all;
-    const r = (remote.data ?? []).filter((i) => i.appInstanceId === instanceId && !i.mutedUntil && !(noPrices && PRICED_RULES.has(i.ruleId)));
+    const r = (remote.data ?? []).filter((i) => i.appInstanceId === instanceId && !i.mutedUntil);
     if (r.length || !s) return r;
     const out: Insight[] = [];
     const tab = (t: string) => ({ t: "app" as const, instanceId, tab: t });

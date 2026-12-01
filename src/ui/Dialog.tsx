@@ -6,7 +6,8 @@ import { cn } from "@/lib/cn";
 import { IconButton } from "./IconButton";
 import { OverlayLayer } from "./layer";
 import { presets } from "./motion/presets";
-import { motionSeconds, REGISTER } from "./motion/register";
+import { motionMs, REGISTER } from "./motion/register";
+import { steadyFade } from "./motion/steadyFade";
 import { ease } from "./motion/tokens";
 import { isReducedMotion } from "./motion/useReducedEffects";
 
@@ -66,8 +67,11 @@ export function OriginPanel({ originEl: _origin, kind, className, children, ref,
   useLayoutEffect(() => {
     const el = node.current;
     if (!el || isReducedMotion()) return;
-    if (kind === "sheet") animate(el, { x: ["100%", "0%"] }, { duration: motionSeconds("sheet"), ease: ease.out });
-    else animate(el, { opacity: [0, 1], scale: [0.98, 1] }, { duration: motionSeconds("dialog"), ease: ease.out });
+    // WAAPI (what motion would use for opacity / transform anyway), so the entrance can keep its frames: the panel's
+    // first paint and a heavy body rendering right after it can take longer than a frame, and the fade then carries
+    // on from what was last seen instead of skipping ahead (steadyFade.ts; MOT-13).
+    if (kind === "sheet") steadyFade(el, motionMs("sheet"), [{ transform: "translateX(100%)" }, { transform: "none" }]);
+    else steadyFade(el, motionMs("dialog"), [{ opacity: 0, transform: "scale(0.98)" }, { opacity: 1, transform: "none" }]);
     // mount-only
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

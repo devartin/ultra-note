@@ -18,7 +18,8 @@ import { IconButton } from '@/ui/IconButton';
 import { Popover, PopoverAnchor, PopoverContent } from '@/ui/Popover';
 import { useDbView } from '../context';
 import { cellFor } from '../engine/filter';
-import { isDateLike } from '../engine/schema';
+import { defaultConfig, isDateLike } from '../engine/schema';
+import { reloadSchema } from '../store';
 import { cellDateRange, isoDayOf, optionById, plainText } from '../engine/values';
 import { RowIcon } from '../properties/CellView';
 
@@ -183,18 +184,40 @@ export function CalendarView() {
   };
 
   if (!dateProp) {
+    // Offer the date properties there are, or add one when there is none (never a dead end, as the board does).
     const dateProps = schema.properties.filter((p) => isDateLike(p));
+    const addDate = async () => {
+      try {
+        const taken = new Set(schema.properties.map((p) => p.name.toLowerCase()));
+        const name = ['Date', 'Due', 'When'].find((n) => !taken.has(n.toLowerCase())) ?? 'Date 2';
+        const p = await api.db.propertyCreate({ databaseId: schema.database.id, name, type: 'date', config: defaultConfig('date') });
+        patchView({ calendar: { dateProp: p.id, showWeekends: true } });
+        await reloadSchema(schema.database.id);
+      } catch (e) {
+        notify.fromError(e, "Couldn't add the date property");
+      }
+    };
     return (
       <div className="edb-empty-rows">
         <EmptyState
           icon={CalendarDays}
           title="Show rows on a calendar"
-          body={dateProps.length ? "Choose which date places each row." : "Add a date property first, then choose it here."}
-          actions={dateProps.map((p) => (
-            <Button key={p.id} size="sm" variant="secondary" onClick={() => patchView({ calendar: { dateProp: p.id, showWeekends: true } })}>
-              Use {p.name}
-            </Button>
-          ))}
+          body={dateProps.length ? 'Choose which date places each row.' : 'A calendar places each row on its date. Add a date property to start.'}
+          actions={
+            readOnly
+              ? undefined
+              : dateProps.length
+                ? dateProps.slice(0, 4).map((p) => (
+                    <Button key={p.id} size="sm" variant="secondary" onClick={() => patchView({ calendar: { dateProp: p.id, showWeekends: true } })}>
+                      Use {p.name}
+                    </Button>
+                  ))
+                : (
+                    <Button size="sm" variant="secondary" icon={Plus} onClick={() => void addDate()}>
+                      Add a date property
+                    </Button>
+                  )
+          }
         />
       </div>
     );

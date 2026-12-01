@@ -43,6 +43,10 @@ export default async function run({ shots }) {
       await go('#/calendar');
       await go('#/home');
       await waitHome(s);
+      // MOT-01's case: sections with no rows (a fresh workspace has no projects and no spreadsheets) mount a PageTree
+      // with an empty list, which used to retry its measurement every frame. They must be on screen for this check.
+      const empty = await s.exec(`return [...document.querySelectorAll('aside.emp-sidebar *')].filter(e=>e.children.length===0&&/^Add a (project|spreadsheet)/.test(e.textContent.trim())).length`);
+      if (empty < 1) problems.push('Home: no empty sidebar section on screen (the idle check needs one: MOT-01)');
       await check(s, 'Home');
       // A document.
       await u.click('Getting Started', { within: 'aside.emp-sidebar' });

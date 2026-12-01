@@ -15,6 +15,7 @@
     "core:window:allow-show",
     "core:app:allow-version",
     "process:allow-restart",
+    "notification:allow-is-permission-granted",
     "allow-app-info",
     "allow-app-ready",
     "allow-app-reveal-data-dir",
@@ -285,7 +286,8 @@
     "allow-reminder-snooze",
     "allow-job-list",
     "allow-job-cancel",
-    "allow-finance-glance"
+    "allow-finance-glance",
+    "allow-app-settled"
   ],
   "windows": [
     "main"

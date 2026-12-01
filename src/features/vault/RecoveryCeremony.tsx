@@ -93,6 +93,7 @@ export function RecoveryCeremony({ words, onDone, allowSkip = true, footerStart,
         className="emp-words"
         aria-label="Recovery key, 24 words"
         initial={{ opacity: 0 }}
+        // motion: vaultUnlock (the words appear)
         animate={{ opacity: 1, transition: { duration: reduced ? 0.08 : 0.18 } }}
       >
         {words.map((w, i) => (
@@ -120,6 +121,7 @@ export function RecoveryCeremony({ words, onDone, allowSkip = true, footerStart,
       </div>
       <AnimatePresence initial={false}>
         {error ? (
+          // motion: rowInsert (the error line)
           <m.p key="err" className="emp-helper mt-2" data-invalid="" role="alert" initial={{ opacity: 0 }} animate={{ opacity: 1, transition: { duration: 0.12 } }} exit={{ opacity: 0 }}>
             <span>{error}</span>
           </m.p>

@@ -211,6 +211,50 @@ fn reminders_follow_their_row_and_respect_trash() {
 }
 
 #[test]
+fn next_wake_after_a_tick_skips_reminders_of_trashed_pages() {
+    let e = env(true);
+    let trashed = e.page(None, "Old plans");
+    let live = e.page(None, "Taxes");
+    let upsert = |target: &str, at: i64| {
+        e.store
+            .reminder_upsert(ReminderUpsert {
+                id: None,
+                fire_at: at,
+                target_kind: ReminderTarget::Page,
+                target_id: target.to_owned(),
+                block_id: None,
+                text: "Check".into(),
+                anchor: None,
+            })
+            .unwrap()
+    };
+    upsert(&trashed, T0 + 10_000);
+    upsert(&live, T0 + 40_000);
+    e.store.page_delete(std::slice::from_ref(&trashed)).unwrap();
+    let sched = Scheduler::new(e.store.clone());
+    e.advance(20_000);
+    let ticked_at = e.store.now();
+    // The trashed page's reminder is past due but does not fire...
+    assert!(sched.tick().unwrap().is_empty());
+    // ...so "now" is the wrong next wake (the ticker would spin); the live reminder's time is the right one.
+    assert_eq!(sched.next_wake().unwrap(), e.store.now());
+    assert_eq!(sched.next_wake_after(ticked_at).unwrap(), T0 + 40_000);
+    // With nothing else pending, the cap.
+    e.advance(25_000);
+    let ticked_at = e.store.now();
+    assert_eq!(sched.tick().unwrap().len(), 1);
+    assert_eq!(
+        sched.next_wake_after(ticked_at).unwrap(),
+        e.store.now() + emp_store::life::scheduler::MAX_SLEEP_MS
+    );
+    // Restored, it fires on the next tick.
+    e.store
+        .page_restore(std::slice::from_ref(&trashed))
+        .unwrap();
+    assert_eq!(sched.tick().unwrap().len(), 1);
+}
+
+#[test]
 fn reminders_fire_snooze_and_list() {
     let e = env(true);
     let page = e.page(None, "Taxes");

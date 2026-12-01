@@ -10,7 +10,7 @@
  * pointer (its desktop path is "click to choose": that file picker is answered with the dropped files, so Money's
  * statement import and a life app's file step take drops without their own wiring), else into the Import dialog.
  */
-import { CalendarDays, CheckCircle2, FileArchive, FileSpreadsheet, FileText, FileUp, Landmark, RotateCcw, Table, UploadCloud } from "lucide-react";
+import { CalendarDays, CheckCircle2, FileArchive, FileSpreadsheet, FileText, FileUp, FolderOpen, Landmark, RotateCcw, Table, UploadCloud } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { navigate } from "@/app/router";
@@ -22,6 +22,7 @@ import { notify } from "@/stores/toasts";
 import { useTree } from "@/stores/tree";
 import { useUi } from "@/stores/ui";
 import { useWorkspace } from "@/stores/workspace";
+import { GoogleImportEntries } from "@/features/integrations/GoogleImport";
 import { identity } from "@/features/lifeapps/identity";
 import { Banner } from "@/ui/Banner";
 import { Button } from "@/ui/Button";
@@ -33,7 +34,7 @@ import { Spinner } from "@/ui/Spinner";
 type Phase =
   | { t: "pick" }
   | { t: "detecting"; grant: FileGrant }
-  | { t: "ready"; grant: FileGrant; kind: ImportKind }
+  | { t: "ready"; grant: FileGrant; kind: ImportKind; details?: Record<string, unknown> }
   | { t: "running"; grant: FileGrant; kind: ImportKind; done: number; total: number; label?: string }
   | { t: "done"; summary: string; warnings: string[]; jobId?: string; openId?: string }
   | { t: "error"; message: string; grant?: FileGrant };
@@ -173,7 +174,7 @@ export function ImportDialog() {
     setPhase({ t: "detecting", grant });
     try {
       const r = await api.import.detect({ grantId: grant.grantId });
-      setPhase({ t: "ready", grant, kind: r.kind });
+      setPhase({ t: "ready", grant, kind: r.kind, details: r.details });
     } catch (e) {
       setPhase({ t: "error", message: errorMessage(e) || "Couldn't read that file", grant });
     }
@@ -185,6 +186,17 @@ export function ImportDialog() {
       if (grants[0]) await detect(grants[0]);
     } catch (e) {
       notify.fromError(e, "Couldn't open the file");
+    }
+  };
+
+  // An Obsidian vault or any folder of Markdown files: the native folder dialog, then the same detect → import path
+  // (Rust reports `markdown_folder`; each file becomes a page and sub-folders become parent pages).
+  const pickFolder = async () => {
+    try {
+      const grants = await api.file.pick({ purpose: "import", filters: [], multiple: false, folder: true });
+      if (grants[0]) await detect(grants[0]);
+    } catch (e) {
+      notify.fromError(e, "Couldn't open the folder");
     }
   };
 
@@ -262,11 +274,18 @@ export function ImportDialog() {
                 hint="Markdown, Notion export (.zip), CSV, Excel (.xlsx, .xls), OpenDocument (.ods), calendar (.ics), bank files (OFX, QFX, QIF)"
                 accept={ACCEPT.map((e) => `.${e}`)}
               />
+              <div className="flex flex-wrap items-center justify-between gap-2" data-import-folder="">
+                <span className="text-body-sm text-secondary">An Obsidian vault or a folder of Markdown files?</span>
+                <Button size="sm" variant="secondary" icon={FolderOpen} onClick={() => void pickFolder()}>
+                  Choose a folder…
+                </Button>
+              </div>
               <ul className="grid grid-cols-3 gap-2 text-caption text-tertiary" style={{ fontWeight: 400 }}>
                 <li className="flex items-center gap-1.5"><FileArchive size={13} aria-hidden /> Notion workspaces</li>
                 <li className="flex items-center gap-1.5"><FileText size={13} aria-hidden /> Markdown and Obsidian</li>
                 <li className="flex items-center gap-1.5"><Table size={13} aria-hidden /> CSV and Excel</li>
               </ul>
+              <GoogleImportEntries />
             </div>
           ) : null}
           {phase.t === "detecting" ? (
@@ -274,7 +293,7 @@ export function ImportDialog() {
               <Spinner /> Reading {phase.grant.displayName}…
             </div>
           ) : null}
-          {phase.t === "ready" ? <Ready grant={phase.grant} kind={phase.kind} onRun={() => void run(phase.grant, phase.kind)} onPickAgain={() => setPhase({ t: "pick" })} onClose={() => setOpen(false)} /> : null}
+          {phase.t === "ready" ? <Ready grant={phase.grant} kind={phase.kind} details={phase.details} onRun={() => void run(phase.grant, phase.kind)} onPickAgain={() => setPhase({ t: "pick" })} onPickFolder={() => void pickFolder()} onClose={() => setOpen(false)} /> : null}
           {phase.t === "running" ? (
             <div className="flex flex-col gap-3 py-2">
               <div className="flex items-center gap-3">
@@ -342,7 +361,7 @@ export function ImportDialog() {
   );
 }
 
-function Ready({ grant, kind, onRun, onPickAgain, onClose }: { grant: FileGrant; kind: ImportKind; onRun: () => void; onPickAgain: () => void; onClose: () => void }) {
+function Ready({ grant, kind, details, onRun, onPickAgain, onPickFolder, onClose }: { grant: FileGrant; kind: ImportKind; details?: Record<string, unknown>; onRun: () => void; onPickAgain: () => void; onPickFolder: () => void; onClose: () => void }) {
   const info = KIND[kind];
   const hasMoney = useWorkspace((s) => s.lifeapps.some((a) => a.appId === "money-hq" && !a.detached));
   // The app's display name comes from the one identity map (1.0 brief §1), not a literal.
@@ -365,6 +384,18 @@ function Ready({ grant, kind, onRun, onPickAgain, onClose }: { grant: FileGrant;
   if (kind === "empbackup") {
     return <Redirect icon={FileArchive} title="Ultranote backup" body="Backups are restored from Settings, Backups and data. A restore always opens as a new workspace, so nothing here is overwritten." action="Open Backups" onAction={() => (onClose(), navigate({ t: "settings", section: "backups" }))} onPickAgain={onPickAgain} />;
   }
+  // A folder without a single Markdown file (Rust counts them in `markdownFiles`): say so, and offer another folder.
+  if (!info && typeof details?.markdownFiles === "number") {
+    return (
+      <Redirect
+        icon={FolderOpen}
+        title="No Markdown files in this folder"
+        body={`Ultranote imports the Markdown (.md) files in a folder, and ${grant.displayName} has none. Choose an Obsidian vault or another folder of Markdown files.`}
+        again="Choose another folder"
+        onPickAgain={onPickFolder}
+      />
+    );
+  }
   if (!info) {
     return <Redirect icon={FileText} title="Unsupported file" body={`Ultranote can't import ${grant.displayName}. Try Markdown, a Notion export zip, CSV, an Excel or OpenDocument spreadsheet, or an .ics calendar.`} onPickAgain={onPickAgain} />;
   }
@@ -378,7 +409,8 @@ function Ready({ grant, kind, onRun, onPickAgain, onClose }: { grant: FileGrant;
         <div className="min-w-0 flex-1">
           <p className="truncate text-body font-medium text-primary">{grant.displayName}</p>
           <p className="text-caption text-tertiary">
-            {info.label} · {formatBytes(grant.size)}
+            {/* A folder's grant size is the directory entry, not its contents: show only what it is. */}
+            {kind === "markdown_folder" ? info.label : `${info.label} · ${formatBytes(grant.size)}`}
           </p>
         </div>
       </div>
@@ -410,7 +442,7 @@ function Ready({ grant, kind, onRun, onPickAgain, onClose }: { grant: FileGrant;
   );
 }
 
-function Redirect({ icon: Icon, title, body, action, onAction, onPickAgain }: { icon: typeof FileText; title: string; body: string; action?: string; onAction?: () => void; onPickAgain: () => void }) {
+function Redirect({ icon: Icon, title, body, action, onAction, onPickAgain, again = "Choose another" }: { icon: typeof FileText; title: string; body: string; action?: string; onAction?: () => void; onPickAgain: () => void; again?: string }) {
   return (
     <div className="flex flex-col gap-5">
       <div className="flex items-start gap-3">
@@ -421,8 +453,8 @@ function Redirect({ icon: Icon, title, body, action, onAction, onPickAgain }: { 
         </div>
       </div>
       <div className="flex justify-end gap-2">
-        <Button variant="ghost" onClick={onPickAgain}>
-          Choose another
+        <Button variant={action ? "ghost" : "secondary"} onClick={onPickAgain}>
+          {again}
         </Button>
         {action ? (
           <Button variant="primary" onClick={onAction}>

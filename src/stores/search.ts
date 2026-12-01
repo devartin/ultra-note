@@ -115,7 +115,15 @@ export const useSearch = create<SearchState>()((set, get) => ({
       const recent = Array.isArray(kv.recent) ? (kv.recent as unknown[]).filter((x): x is string => typeof x === 'string') : [];
       const frequency =
         kv.frequency && typeof kv.frequency === 'object' ? (kv.frequency as Record<string, number>) : {};
-      set({ recent, frequency, indexReady: status.ready, docs: status.docs });
+      // The palette reloads this each time it opens: an unchanged answer keeps the same objects, so the open palette
+      // does not render its list again in the middle of its entrance (MOT-13).
+      const s = get();
+      const same =
+        s.indexReady === status.ready &&
+        s.docs === status.docs &&
+        JSON.stringify(s.recent) === JSON.stringify(recent) &&
+        JSON.stringify(s.frequency) === JSON.stringify(frequency);
+      if (!same) set({ recent, frequency, indexReady: status.ready, docs: status.docs });
     } catch {
       /* defaults */
     }

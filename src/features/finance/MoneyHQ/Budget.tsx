@@ -62,11 +62,23 @@ export default function Budget() {
 
   const assign = async (categoryId: string, amount: string) => {
     markUserEdit(); // the person's own edit: Available and To assign roll (brief §4)
-    bm.set((prev) => (prev ? patchLocal(prev, categoryId, amount) : prev));
+    const group = l.cat.get(categoryId)?.group;
+    bm.set((prev) => (prev ? patchLocal(prev, categoryId, amount, group) : prev));
     try {
       const res = await api.finance.budgetAssign({ instanceId, month, categoryId, amount });
       markUserEdit();
-      bm.set((prev) => (prev ? { ...prev, toBeAssigned: res.toBeAssigned, categories: prev.categories.map((c) => (c.categoryId === categoryId ? { ...c, available: res.available } : c)) } : prev));
+      bm.set((prev) => {
+        if (!prev) return prev;
+        // Rust's Available for the category may differ from the optimistic one (rollover): move the totals by that too.
+        const shown = prev.categories.find((c) => c.categoryId === categoryId);
+        const dAvailable = shown ? cents(res.available) - cents(shown.available) : 0;
+        return {
+          ...prev,
+          ...shiftTotals(prev, group, 0, dAvailable),
+          toBeAssigned: res.toBeAssigned,
+          categories: prev.categories.map((c) => (c.categoryId === categoryId ? { ...c, available: res.available } : c)),
+        };
+      });
       reloadOverview();
       if (Number(amount) > 0) checklistEvent("budget.assigned");
     } catch (e) {
@@ -309,14 +321,32 @@ function Fig({ label, value, figure }: { label: string; value: number; figure?: 
   );
 }
 
-function patchLocal(prev: BudgetMonth, categoryId: string, amount: string): BudgetMonth {
+/** Exact cents of a two-decimal amount string. */
+const cents = (s: string | undefined): number => Math.round(num(s) * 100);
+const fromCents = (c: number): string => (c / 100).toFixed(2);
+
+/**
+ * The summary and group totals (summed in Rust, 3c perf P2-13) moved by one category's change in whole cents, so they
+ * move with an assignment instead of after the next reload, which replaces them with Rust's figures.
+ */
+function shiftTotals(prev: BudgetMonth, group: string | undefined, dAssigned: number, dAvailable: number): Pick<BudgetMonth, "totals" | "groups"> {
+  if (!group || isIncomeGroup(group) || (!dAssigned && !dAvailable)) return { totals: prev.totals, groups: prev.groups };
+  const shift = <T extends { assigned: string; available: string }>(t: T): T => ({ ...t, assigned: fromCents(cents(t.assigned) + dAssigned), available: fromCents(cents(t.available) + dAvailable) });
+  return {
+    totals: prev.totals ? shift(prev.totals) : prev.totals,
+    groups: prev.groups?.map((g) => (g.group === group ? shift(g) : g)),
+  };
+}
+
+function patchLocal(prev: BudgetMonth, categoryId: string, amount: string, group: string | undefined): BudgetMonth {
   const before = prev.categories.find((c) => c.categoryId === categoryId);
   if (!before) return prev;
-  const d = num(amount) - num(before.assigned);
+  const d = cents(amount) - cents(before.assigned);
   return {
     ...prev,
-    toBeAssigned: (num(prev.toBeAssigned) - d).toFixed(2),
-    categories: prev.categories.map((c) => (c.categoryId === categoryId ? { ...c, assigned: num(amount).toFixed(2), available: (num(c.available) + d).toFixed(2) } : c)),
+    ...shiftTotals(prev, group, d, d),
+    toBeAssigned: fromCents(cents(prev.toBeAssigned) - d),
+    categories: prev.categories.map((c) => (c.categoryId === categoryId ? { ...c, assigned: fromCents(cents(amount)), available: fromCents(cents(c.available) + d) } : c)),
   };
 }
 

@@ -708,7 +708,7 @@ interface DebtIn {
 interface SimResult {
   months: number;
   totalInterest: number;
-  schedule: { month: string; balances: Record<string, string>; payments: Record<string, string> }[];
+  schedule: { month: string; balances: Record<string, string>; payments: Record<string, string>; total: string }[];
 }
 
 function orderFor(strategy: string, debts: DebtIn[], custom?: string[]): DebtIn[] {
@@ -776,6 +776,8 @@ function simulate(debts: DebtIn[], strategy: string, extra: number, startMonth: 
       month,
       balances: Object.fromEntries([...bal].map(([n, b]) => [n, centsToStr(Math.max(0, b))])),
       payments: Object.fromEntries(Object.entries(payments).map(([n, p]) => [n, centsToStr(p)])),
+      // Rust `PlanRow::total`: every balance together.
+      total: centsToStr([...bal.values()].reduce((a, b) => a + Math.max(0, b), 0)),
     });
     void totalMin;
   }
@@ -1484,12 +1486,15 @@ function ledgerTotals(l: Ledger, today: string): NonNullable<import('../../types
   }
   let target = 0;
   let saved = 0;
+  let monthly = 0;
   for (const g of l.goals) {
     const have = g.accountId && l.accounts.some((a) => a.id === g.accountId) ? balanceAt(l, g.accountId, today) : g.saved;
     target += g.target;
     saved += Math.min(g.target, have);
+    // Dated goals still ahead (Rust `ledger_totals`): each one's plan, a linked account earning GOAL_ACCOUNT_YIELD_PCT.
+    if (g.date && g.date > today) monthly += goalMonthlyCents(g.target, have, g.date, today, g.accountId ? GOAL_ACCOUNT_YIELD_PCT : 0);
   }
-  return { monthlyOut: centsToStr(Math.round(out)), monthlyIn: centsToStr(Math.round(inc)), subscriptionsYear: centsToStr(Math.round(subs)), goalsTarget: centsToStr(target), goalsSaved: centsToStr(saved) };
+  return { monthlyOut: centsToStr(Math.round(out)), monthlyIn: centsToStr(Math.round(inc)), subscriptionsYear: centsToStr(Math.round(subs)), goalsTarget: centsToStr(target), goalsSaved: centsToStr(saved), goalsMonthly: centsToStr(monthly) };
 }
 
 function txnsQuery(ctx: MockCtx, l: Ledger, req: { filter?: string; accountId?: Id; search?: string; offset: number; limit: number }): import('../../types').FinanceTxnPage {
@@ -2382,19 +2387,26 @@ export const handlers: MockHandlers = {
   finance_goal_plan: (req, ctx) => {
     const target = strToCents(req.target);
     const current = strToCents(req.current);
-    const today = ctx.clock.today();
-    const by = /^\d{4}-\d{2}-\d{2}/.test(req.by) ? req.by.slice(0, 10) : today;
-    const months = Math.max(0, (Number(by.slice(0, 4)) - Number(today.slice(0, 4))) * 12 + Number(by.slice(5, 7)) - Number(today.slice(5, 7)));
-    const r = (Number(req.annualYieldPct) || 0) / 100 / 12;
-    let monthly: number;
-    if (months <= 0) monthly = Math.max(0, target - current);
-    else if (r > 0) {
-      const g = (1 + r) ** months;
-      monthly = Math.max(0, ((target - current * g) * r) / (g - 1));
-    } else monthly = Math.max(0, (target - current) / months);
-    return { monthlyRequired: centsToStr(Math.ceil(monthly)), onTrack: current >= target };
+    return { monthlyRequired: centsToStr(goalMonthlyCents(target, current, req.by, ctx.clock.today(), Number(req.annualYieldPct) || 0)), onTrack: current >= target };
   },
 };
+
+/** The yield (percent) a goal linked to an account is assumed to earn (Rust `GOAL_ACCOUNT_YIELD_PCT`). */
+const GOAL_ACCOUNT_YIELD_PCT = 4.1;
+
+/** Cents a month a goal needs to reach `target` by `by` from `current` (Rust `emp_finance::goals::plan`). */
+function goalMonthlyCents(target: number, current: number, byIso: string, today: string, yieldPct: number): number {
+  const by = /^\d{4}-\d{2}-\d{2}/.test(byIso) ? byIso.slice(0, 10) : today;
+  const months = Math.max(0, (Number(by.slice(0, 4)) - Number(today.slice(0, 4))) * 12 + Number(by.slice(5, 7)) - Number(today.slice(5, 7)));
+  const r = yieldPct / 100 / 12;
+  let monthly: number;
+  if (months <= 0) monthly = Math.max(0, target - current);
+  else if (r > 0) {
+    const g = (1 + r) ** months;
+    monthly = Math.max(0, ((target - current * g) * r) / (g - 1));
+  } else monthly = Math.max(0, (target - current) / months);
+  return Math.ceil(monthly);
+}
 
 function previewRows(ctx: MockCtx, l: Ledger, s: ImportSession, mapping: ImportMapping, accountId: Id) {
   const rows = parseRows(s, mapping);

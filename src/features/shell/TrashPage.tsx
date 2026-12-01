@@ -3,13 +3,16 @@
  * deleted, with their original location; restore (back to the original parent, or the top level if it's gone),
  * delete forever (confirmed), and Empty trash (job with progress). Pages are purged after the retention window.
  * Ruled, not boxed: one row per page, and rows leave the list at once (C0). Restore and Delete forever are always
- * visible (1.0: nothing hides behind hover), with the page's origin and age next to the title.
+ * visible (1.0: nothing hides behind hover), with the page's origin and age next to the title. A document's title opens
+ * it read-only with a "This page is in Trash" banner and Restore (ED-23). The list follows deletes and restores made
+ * anywhere else while it is open (`tree:changed`), so it never shows an older answer.
  */
-import { Trash2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Eye, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "@/app/router";
-import { api, latestRequest } from "@/backend";
+import { api, latestRequest, listen } from "@/backend";
 import type { Id, PageMeta } from "@/backend/types";
+import { cn } from "@/lib/cn";
 import { formatRelative, isToday } from "@/lib/dates";
 import { useSettings } from "@/stores/settings";
 import { notify } from "@/stores/toasts";
@@ -63,6 +66,28 @@ export default function TrashPage() {
     const t = window.setTimeout(() => load(q), q ? 120 : 0);
     return () => window.clearTimeout(t);
   }, [load, q]);
+
+  // Pages deleted or restored elsewhere (the sidebar, a page menu, another window, an import undo) while Trash is open:
+  // ask again once the burst is over. Only a change in this workspace that trashes, restores or removes pages counts.
+  const query = useRef(q);
+  query.current = q;
+  const listed = useRef<Set<Id>>(new Set());
+  listed.current = new Set((items ?? []).map((p) => p.id));
+  useEffect(() => {
+    if (!wsId) return;
+    let t: number | null = null;
+    const off = listen("tree:changed", (e) => {
+      if (e.workspaceId !== wsId) return;
+      // Trashed (deletedAt set), purged (removed) or restored (a listed page comes back without deletedAt).
+      if (!e.removed.length && !e.upserted.some((m) => m.deletedAt || listed.current.has(m.id))) return;
+      if (t !== null) window.clearTimeout(t);
+      t = window.setTimeout(() => load(query.current), 150);
+    });
+    return () => {
+      off();
+      if (t !== null) window.clearTimeout(t);
+    };
+  }, [wsId, load]);
 
   const byId = useTree((s) => s.byId);
   const now = Date.now();
@@ -160,24 +185,59 @@ export default function TrashPage() {
                 <ul>
                   {g.items.map((p) => {
                     const parent = p.parentId ? byId.get(p.parentId) : null;
-                    const from = parent ? parent.title || "Untitled" : p.parentId ? "a deleted page" : "Pages";
+                    // Where it was: its parent page, or the sidebar section it listed in (1.0 sidebar names).
+                    const section = p.flags.project ? "Projects" : p.kind === "sheet" ? "Spreadsheets" : "Documents";
+                    const from = parent ? parent.title || "Untitled" : p.parentId ? "a deleted page" : section;
                     const when = formatRelative(p.deletedAt ?? now);
-                    return (
-                      <li key={p.id} className="emp-trash-row" aria-label={`${p.title || "Untitled"}, deleted ${when}, from ${from}`}>
+                    // A document opens read-only with Restore (PageView); databases, spreadsheets and projects are
+                    // restored first.
+                    const canOpen = p.kind === "doc" && !p.flags.project && !p.appInstanceId;
+                    const name = p.title || "Untitled";
+                    const body = (
+                      <>
                         <span className="emp-trash-glyph">
                           <PageIcon icon={p.icon} kind={p.kind} size={16} />
                         </span>
                         <span className="flex min-w-0 flex-1 flex-col py-1.5">
-                          <span className="truncate text-body text-primary">{p.title || "Untitled"}</span>
+                          <span className={cn("truncate text-body text-primary", canOpen && "underline-offset-4 group-hover:underline")}>{name}</span>
                           <span className="truncate text-caption text-tertiary">
                             {p.hasChildren ? "With sub-pages · " : ""}
                             From {from} · deleted {when}
                           </span>
                         </span>
+                      </>
+                    );
+                    const open = () => navigate({ t: "page", id: p.id });
+                    return (
+                      <li key={p.id} className="emp-trash-row" aria-label={`${name}, deleted ${when}, from ${from}`}>
+                        {canOpen ? (
+                          // The glyph, title and caption are one link to the page (read-only there, with Restore);
+                          // "Open" says so at rest. The row's other buttons stay Restore and Delete forever.
+                          <a
+                            href={`#/page/${encodeURIComponent(p.id)}`}
+                            className="group flex min-w-0 flex-1 items-center gap-[10px] self-stretch outline-none focus-visible:outline focus-visible:outline-[1.5px] focus-visible:-outline-offset-[1.5px] focus-visible:outline-[var(--ring)]"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              open();
+                            }}
+                            aria-label={`Open “${name}” (read-only)`}
+                            data-trash-open=""
+                          >
+                            {body}
+                          </a>
+                        ) : (
+                          <span className="flex min-w-0 flex-1 items-center gap-[10px]">{body}</span>
+                        )}
                         <span className="flex flex-none items-center gap-1">
                           <Button size="sm" variant="secondary" onClick={() => restore(p)} aria-label={`Restore “${p.title || "Untitled"}”`}>
                             Restore
                           </Button>
+                          {/* Restore stays the row's first action; "Open" (read-only) says at rest that the row opens. */}
+                          {canOpen ? (
+                            <Button size="sm" variant="ghost" icon={Eye} onClick={open} aria-label={`Open “${name}” to read it`} tabIndex={-1}>
+                              Open
+                            </Button>
+                          ) : null}
                           <Button size="sm" variant="destructive-ghost" icon={Trash2} onClick={() => setConfirm({ kind: "one", meta: p })} aria-label={`Delete “${p.title || "Untitled"}” forever`}>
                             Delete forever
                           </Button>

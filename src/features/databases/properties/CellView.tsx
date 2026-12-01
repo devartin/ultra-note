@@ -270,8 +270,9 @@ function ComputedView({ prop, cell, variant }: { prop: Property; cell: Extract<C
 }
 
 /**
- * Lightweight checkbox for dense grids: the same `.emp-check` skin as the UI kit without Radix Presence (which reads
- * computed styles per instance — too slow for thousands of virtualised cells). The check appears at once.
+ * Lightweight checkbox for dense grids: the same `.emp-check` skin and motion as the UI kit (ui/Checkbox.tsx) without
+ * Radix (its Presence reads computed styles per instance — too slow for thousands of virtualised cells). The ink cap
+ * fades in and the tick draws in 160ms (register checkboxTick; CRT-12), from the same always-present path.
  */
 export function MiniCheck({ checked, indeterminate, onChange, disabled, label }: { checked: boolean; indeterminate?: boolean; onChange?: (v: boolean) => void; disabled?: boolean; label: string }) {
   const state = indeterminate ? 'indeterminate' : checked ? 'checked' : 'unchecked';
@@ -290,11 +291,16 @@ export function MiniCheck({ checked, indeterminate, onChange, disabled, label }:
           onChange?.(!checked);
         }}
       >
-        {indeterminate ? <span className="emp-check-bar" /> : checked ? (
+        <span className="emp-check-cap" aria-hidden />
+        <span className="emp-check-ind">
           <svg viewBox="0 0 12 12" fill="none" aria-hidden>
-            <path d="M2.5 6.4 4.9 8.7 9.6 3.6" stroke="currentColor" strokeWidth={2.25} strokeLinecap="round" strokeLinejoin="round" className="edb-check-path" />
+            {indeterminate ? (
+              <path className="emp-check-dash" pathLength={1} d="M3.2 6h5.6" stroke="currentColor" strokeWidth={2} strokeLinecap="round" />
+            ) : (
+              <path className="emp-check-tick" pathLength={1} d="M2.5 6.4 4.9 8.7 9.6 3.6" stroke="currentColor" strokeWidth={2.1} strokeLinecap="round" strokeLinejoin="round" />
+            )}
           </svg>
-        ) : null}
+        </span>
       </button>
     </span>
   );

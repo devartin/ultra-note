@@ -23,17 +23,49 @@ async function request(base, method, path, body) {
   return j.value;
 }
 
+// Ports Node's fetch refuses to connect to (the WHATWG "bad ports" list): a driver on one of them can never be
+// reached, and fetch fails with a bare "fetch failed". E2E_PORT bases such as 5050 or 5051 land specs that add +10 or
+// +20 on 5060 / 5061.
+const BAD_PORTS = new Set([
+  1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109, 110, 111,
+  113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548,
+  554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665,
+  6666, 6667, 6668, 6669, 6679, 6697, 10080,
+]);
+
+/** Throws a clear message for a port Node's fetch will refuse, before anything is spawned on it. */
+export function checkPort(port, what = 'WebDriver port') {
+  const n = Number(port);
+  if (!Number.isInteger(n) || n < 1 || n > 65535) throw new Error(`${what} ${port} is not a port number`);
+  if (BAD_PORTS.has(n)) {
+    throw new Error(`${what} ${n} is on Node's list of blocked ports (fetch refuses it); pick another E2E_PORT, e.g. ${nearbyGoodPort(n)}`);
+  }
+  return n;
+}
+
+/** A port near `n` that is not blocked (and leaves room for the +1 native port and the +10/+20 some specs add). */
+function nearbyGoodPort(n) {
+  const ok = (p) => p >= 1024 && p + 21 <= 65535 && ![0, 1, 10, 11, 20, 21].some((d) => BAD_PORTS.has(p + d));
+  for (let d = 100; d < 20000; d += 100) {
+    if (ok(n + d)) return n + d;
+    if (ok(n - d)) return n - d;
+  }
+  return 6300;
+}
+
 async function waitForPort(base, ms = 15000) {
   const t0 = Date.now();
+  let last = null;
   while (Date.now() - t0 < ms) {
     try {
       await fetch(base + '/status');
       return;
-    } catch {
+    } catch (e) {
+      last = e;
       await sleep(150);
     }
   }
-  throw new Error(`WebDriver at ${base} did not start`);
+  throw new Error(`WebDriver at ${base} did not start${last?.cause?.code ? ` (${last.cause.code})` : ''}`);
 }
 
 function wrap(base, id, cleanup) {
@@ -100,6 +132,8 @@ process.on('exit', () => {
 });
 
 export async function desktopSession({ app = process.env.ULTRANOTE_BIN || '/usr/bin/ultranote', dataHome, port = 4444, nativePort = 4445, compositing = process.env.E2E_COMPOSITING === '1' } = {}) {
+  checkPort(port);
+  checkPort(nativePort, 'WebDriver native port');
   let home = dataHome;
   if (!home) {
     home = mkdtempSync(join(tmpdir(), 'ultranote-e2e-'));
@@ -117,7 +151,13 @@ export async function desktopSession({ app = process.env.ULTRANOTE_BIN || '/usr/
     stdio: 'ignore',
   });
   const base = `http://127.0.0.1:${port}`;
-  await waitForPort(base);
+  try {
+    await waitForPort(base);
+  } catch (e) {
+    // Don't leave a driver behind holding the port (the next session would meet it).
+    driver.kill('SIGTERM');
+    throw e;
+  }
   let v;
   try {
     v = await request(base, 'POST', '/session', { capabilities: { alwaysMatch: { 'tauri:options': { application: app } } } });
@@ -135,13 +175,19 @@ export async function desktopSession({ app = process.env.ULTRANOTE_BIN || '/usr/
 
 /** Open the browser build (mock backend) in WebKitGTK MiniBrowser. Start `WebKitWebDriver --port=4446` first, or let this spawn it. */
 export async function webkitSession({ port = 4446, url } = {}) {
+  checkPort(port);
   const base = `http://127.0.0.1:${port}`;
   let driver = null;
   try {
     await fetch(base + '/status');
   } catch {
     driver = spawn('WebKitWebDriver', [`--port=${port}`], { stdio: 'ignore' });
-    await waitForPort(base);
+    try {
+      await waitForPort(base);
+    } catch (e) {
+      driver.kill('SIGTERM');
+      throw e;
+    }
   }
   const v = await request(base, 'POST', '/session', {
     capabilities: {

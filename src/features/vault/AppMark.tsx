@@ -44,8 +44,10 @@ export interface AppMarkProps {
 
 /** Beat timings (s), all inside their register class. */
 export const MARK_TIMING = {
+  // The press beat goes down and comes back in one C1 animation (≤ 160ms): down in the key press time (100ms), back in
+  // what is left of the tier.
   pressIn: REGISTER.keyPress.in / 1000,
-  pressOut: REGISTER.keyPress.out / 1000,
+  pressOut: Math.min(REGISTER.keyPress.out, CLASSES.C1.maxIn - REGISTER.keyPress.in) / 1000,
   jolt: CLASSES.C1.maxIn / 1000,
   /** The whole vault-unlock beat: press + separate + fade. */
   open: Math.min(0.52, REGISTER.vaultUnlock.in / 1000),

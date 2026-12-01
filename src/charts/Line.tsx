@@ -4,7 +4,7 @@ import {
 } from "recharts";
 import { lttb } from "@/lib/lttb";
 import { spanLabel, summarizeSeries } from "./a11y";
-import { MARGIN, X_AXIS_HEIGHT, edgeAwareTick, niceDomain, tickFormatter, tickStyle, valueFormatter, type ValueFormat } from "./axis";
+import { MARGIN, X_AXIS_HEIGHT, edgeAwareTick, niceDomain, plainTick, tickFormatter, valueFormatter, type ValueFormat } from "./axis";
 import { ChartFrame, type ChartTable } from "./ChartFrame";
 import { defaultSeriesColor, resolveColor, useChartTheme, seriesColor, type ChartTheme } from "./theme";
 import { ChartTooltip } from "./Tooltip";
@@ -105,10 +105,33 @@ function LastDot({ cx, cy, color }: { cx?: number; cy?: number; color: string })
   );
 }
 
-/** Estimate a y-axis width from its tick labels (Recharts can't auto-size). */
-function axisWidth(labels: string[]): number {
-  const longest = labels.reduce((m, s) => Math.max(m, s.length), 0);
-  return Math.max(28, Math.round(longest * 6.6 + 10));
+let measureCtx: CanvasRenderingContext2D | null | undefined;
+/** The width of `label` in the tick font (11px), or an estimate where there is no canvas (tests). */
+function labelWidth(label: string, font: string): number {
+  if (measureCtx === undefined) {
+    try {
+      measureCtx = typeof document === "undefined" ? null : document.createElement("canvas").getContext("2d");
+    } catch {
+      measureCtx = null;
+    }
+  }
+  if (measureCtx) {
+    measureCtx.font = `11px ${font}`;
+    const w = measureCtx.measureText(label).width;
+    if (Number.isFinite(w) && w > 0) return w;
+  }
+  // Wide glyphs ("−", "$", tabular digits) run about 7px at 11px.
+  return label.length * 7;
+}
+
+/**
+ * A y-axis width that fits its widest tick label (Recharts can't auto-size): the label, Recharts' tick size (6px, which
+ * it leaves even with the tick line hidden), the 6px tick margin and 4px to spare, so negative values ("−$26") are
+ * never cut at the chart's edge.
+ */
+function axisWidth(labels: string[], font: string): number {
+  const widest = labels.reduce((m, s) => Math.max(m, labelWidth(s, font)), 0);
+  return Math.max(28, Math.ceil(widest + 6 + 6 + 4));
 }
 
 /**
@@ -199,7 +222,7 @@ export function LineChart<T extends Datum>({
     for (const d of plotted) for (const s of series) values.push(Number(d[s.key]));
     if (extraDomainValues) values.push(...extraDomainValues);
     const { domain, ticks } = niceDomain(values, { includeZero });
-    const yWidth = yAxis === "none" ? 0 : axisWidth(ticks.map(tf));
+    const yWidth = yAxis === "none" ? 0 : axisWidth(ticks.map(tf), t.fontFamily);
     // One tick per distinct label (months on daily data), thinned to ≥64px apart (§13.5). Ticks are always explicit
     // (interval 0) so Recharts never measures tick text (getStringSize forces layout).
     const xf = fmtRef.current.xFormat;
@@ -225,6 +248,11 @@ export function LineChart<T extends Datum>({
   // The chart subtree is cached by identity: a hero readout update (scrub → header re-render) must not re-render the
   // Recharts tree — Recharts' Line calls getTotalLength() on every render, and re-renders re-run tick layout.
   const chartCache = useRef<{ key: unknown[]; el: ReactNode } | null>(null);
+  // Recharts' Tooltip measures its box when it mounts and whenever it changes, which forces a page layout (30-50 ms in
+  // the desktop webview, on a screen's first frame; 3c perf): it mounts on the first pointer or keyboard visit to the
+  // chart, before any tooltip or scrub readout can show.
+  const [armed, setArmed] = useState(false);
+  const arm = () => setArmed(true);
 
   const content = (size: { width: number; height: number }) => {
     const lay = layout(size.width);
@@ -232,7 +260,7 @@ export function LineChart<T extends Datum>({
     const lastIndex = plotted.length - 1;
     const morph = animate && dataMorph && plotted.length <= 500 && !t.reducedMotion;
     const strokeW = visible.length > 1 ? 1.5 : 1.75;
-    const cacheKey = [lay, size.height, t, morph, seriesSig, live, hero, tooltip, !!onScrub, children, startReference, curve, area, yAxis, colorBySign];
+    const cacheKey = [lay, size.height, t, morph, seriesSig, live, hero, tooltip, !!onScrub, children, startReference, curve, area, yAxis, colorBySign, armed];
     const hit = chartCache.current;
     if (hit && hit.key.length === cacheKey.length && hit.key.every((k, i) => k === cacheKey[i])) return hit.el;
 
@@ -256,7 +284,7 @@ export function LineChart<T extends Datum>({
           width={yWidth}
           axisLine={false}
           tickLine={false}
-          tick={tickStyle(t)}
+          tick={plainTick(t, (v) => tf(Number(v)))}
           ticks={ticks}
           domain={domain}
           tickFormatter={tf}
@@ -306,7 +334,7 @@ export function LineChart<T extends Datum>({
             />
           );
         })}
-        {tooltip ? (
+        {!armed ? null : tooltip ? (
           <Tooltip
             cursor={{ stroke: t.textTertiary, strokeWidth: 1 }}
             isAnimationActive={false}
@@ -329,11 +357,17 @@ export function LineChart<T extends Datum>({
         ) : (
           <Tooltip cursor={{ stroke: t.textTertiary, strokeWidth: 1 }} content={() => null} isAnimationActive={false} />
         )}
-        {onScrub ? <ScrubReporter data={plotted} onScrub={(i) => onScrubRef.current?.(i === null ? null : data.indexOf(plotted[i]))} /> : null}
+        {onScrub && armed ? <ScrubReporter data={plotted} onScrub={(i) => onScrubRef.current?.(i === null ? null : data.indexOf(plotted[i]))} /> : null}
       </ComposedChart>
     );
-    chartCache.current = { key: cacheKey, el };
-    return el;
+    // The same wrapper before and after arming, so the chart is not mounted again under the pointer.
+    const wrapped = (
+      <div className="contents" onPointerOver={armed ? undefined : arm} onFocus={armed ? undefined : arm}>
+        {el}
+      </div>
+    );
+    chartCache.current = { key: cacheKey, el: wrapped };
+    return wrapped;
   };
 
   const summary = useMemo(() => {

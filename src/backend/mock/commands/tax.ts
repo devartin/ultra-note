@@ -520,7 +520,27 @@ function taxRecords(ctx: MockCtx, instanceId: Id, year: number): TaxRecords {
     itemized: [...itemized.entries()].filter(([, v]) => v !== 0).sort(([a], [b]) => (a < b ? -1 : 1)).map(([kind, v]) => ({ kind, amount: c2(v) })),
     paidEstimated: c2(paid),
     pulled,
+    ...deductionTotals(deductions),
   };
+}
+
+/** Rust `tax_records`' deduction totals: cents, so exact; categories largest first, ties in row order. */
+function deductionTotals(rows: TaxRecords['deductions']): Pick<TaxRecords, 'deductionsTotal' | 'deductionsItemisable' | 'deductionsByCategory'> {
+  let total = 0;
+  let itemisable = 0;
+  const cats: { key: string; name: string; cents: number; count: number }[] = [];
+  for (const d of rows) {
+    const cents = Math.round(Number(d.deductible) * 100);
+    total += cents;
+    if (d.kind !== null) itemisable += cents;
+    const e = cats.find((c) => c.key === d.key);
+    if (e) {
+      e.cents += cents;
+      e.count += 1;
+    } else cats.push({ key: d.key, name: d.categoryName, cents, count: 1 });
+  }
+  cats.sort((a, b) => b.cents - a.cents);
+  return { deductionsTotal: c2(total), deductionsItemisable: c2(itemisable), deductionsByCategory: cats.map((c) => ({ key: c.key, name: c.name, total: c2(c.cents), count: c.count })) };
 }
 
 export const handlers: MockHandlers = {

@@ -943,6 +943,8 @@ export interface LifeAppInstance {
   upgradeAvailable: boolean;
   detached: boolean;
   checklist: LifeAppChecklistItem[];
+  /** Sample rows the app added are still there (the app menu offers "Remove sample data" instead of "Add"). */
+  hasSampleData?: boolean;
 }
 
 export type GenerationItemKind =
@@ -1245,8 +1247,8 @@ export interface DebtInput {
 
 export interface DebtPlan {
   strategies: { strategy: string; months: number; payoffDate: string; totalInterest: string; interestSavedVsMin: string }[];
-  /** schedule for the requested strategy */
-  schedule: { month: string; balances: Record<string, string>; payments: Record<string, string> }[];
+  /** schedule for the requested strategy (`total`: every balance together, summed in Rust; 3c perf P2-13) */
+  schedule: { month: string; balances: Record<string, string>; payments: Record<string, string>; total?: string }[];
 }
 
 export interface Forecast {
@@ -1772,7 +1774,7 @@ export interface FinanceLedger {
   counts: { txns: number; toReview: number | null; uncategorized: number };
   /** Recurring and goal totals summed by the backend in decimals (goals: each capped at its target; a goal linked
    *  to an account counts that account's balance). */
-  totals?: { monthlyOut: string; monthlyIn: string; subscriptionsYear: string; goalsTarget: string; goalsSaved: string };
+  totals?: { monthlyOut: string; monthlyIn: string; subscriptionsYear: string; goalsTarget: string; goalsSaved: string; /** What the dated goals still ahead need a month, together (3c perf P2-13). */ goalsMonthly?: string };
 }
 
 export type FinanceTxnFilter = 'all' | 'review' | 'uncategorized' | 'transfers' | 'income';
@@ -1821,6 +1823,12 @@ export interface TaxRecords {
   paidEstimated: string;
   /** Portfolio's realised gains and taxable-account dividends of the year. */
   pulled: { label: string; kind: TaxInput['incomes'][number]['kind']; amount: string; source: string }[];
+  /** Every deduction row's deductible amount, summed exactly in Rust (3c perf P2-13). */
+  deductionsTotal?: string;
+  /** The same over the itemisable rows only. */
+  deductionsItemisable?: string;
+  /** Deductible amounts by category, largest first. */
+  deductionsByCategory?: { key: string; name: string; total: string; count: number }[];
 }
 
 // ── Data lane (1.0): card previews and selection statistics

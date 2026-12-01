@@ -25,23 +25,23 @@
         },
         {
           "value": "gtd",
-          "label": "GTD",
-          "description": "Inbox, next actions, weekly review."
+          "label": "Inbox and next steps",
+          "description": "Collect everything in one inbox, pick the next step for each list and look back once a week."
         },
         {
           "value": "time_blocking",
-          "label": "Time-blocking",
-          "description": "Give tasks a place on the calendar."
+          "label": "Plan by the hour",
+          "description": "Give each task a time on your calendar."
         },
         {
           "value": "para",
-          "label": "PARA",
-          "description": "Projects, Areas, Resources, Archive."
+          "label": "Projects and areas",
+          "description": "Sort everything into projects, areas of your life, reference notes and an archive."
         },
         {
           "value": "mix",
-          "label": "Mix",
-          "description": "A bit of everything."
+          "label": "A bit of everything",
+          "description": "An inbox, times on the calendar and areas, together."
         }
       ]
     },
@@ -109,16 +109,18 @@
       "options": [
         {
           "value": "p1_p4",
-          "label": "P1–P4"
+          "label": "Four priority levels",
+          "description": "1 is for today, 2 for this week, 3 for soon and 4 for whenever."
         },
         {
           "value": "eisenhower",
-          "label": "Eisenhower matrix",
-          "description": "Urgent × important."
+          "label": "Urgent and important",
+          "description": "Sort tasks by how urgent and how important they are: do now, schedule, hand off or drop."
         },
         {
           "value": "top3",
-          "label": "Top 3 per day"
+          "label": "Top 3 per day",
+          "description": "Pick the three things that would make today a success."
         }
       ]
     },
@@ -279,7 +281,7 @@
         "blocks": [
           {
             "t": "md",
-            "md": "## Capture everything\nAnything on your mind goes to the **Inbox**. Quick add understands dates like “tomorrow 3pm” and tags like `#home`. Capturing is not committing; it gets things out of your head.\n\n## Clarify and organise\nWhen you process the inbox, decide for each item:\n- **Is it actionable?** No → delete it, file it as a resource, or move it to *Someday*.\n- **Takes under two minutes?** Do it now.\n- **Waiting on someone?** Status *Waiting*, and note who.\n- **Has a date?** Give it a *Due* date only when there is a real deadline; use *Scheduled* for when you plan to do it.\n- **More than one step?** It is a **list**: give it an outcome and one *Next* action.\n\n## Prioritise\n{{if(answers.priority == \"eisenhower\", \"You chose the Eisenhower matrix: do urgent + important now, schedule important, delegate urgent, drop the rest. The Eisenhower board groups tasks by quadrant.\", if(answers.priority == \"top3\", \"You chose Top 3 per day: pick the three tasks that would make today a success in your morning plan; everything else is a bonus.\", \"You chose P1–P4: P1 is today-critical, P2 this week, P3 soon, P4 whenever. Keep P1 to a handful.\"))}}\n\n## Plan the day, then shut down\nEach morning look at **Due** in Tasks, choose your top 3 and give focus work a time block. At the end of the day run the shutdown checklist so work stays at work.\n\n## Weekly review\nOnce a week: get clear (inbox to zero), get current (calendar, lists without a next action, waiting list) and get creative (someday list). This is what keeps the system trusted."
+            "md": "## Capture everything\nAnything on your mind goes to the **Inbox**. Quick add understands dates like “tomorrow 3pm” and tags like `#home`. Capturing is not committing; it gets things out of your head.\n\n## Clarify and organise\nWhen you process the inbox, decide for each item:\n- **Is it actionable?** No → delete it, file it as a resource, or move it to *Someday*.\n- **Takes under two minutes?** Do it now.\n- **Waiting on someone?** Status *Waiting*, and note who.\n- **Has a date?** Give it a *Due* date only when there is a real deadline; use *Scheduled* for when you plan to do it.\n- **More than one step?** It is a **list**: give it an outcome and one *Next* action.\n\n## Prioritise\n{{if(answers.priority == \"eisenhower\", \"You chose urgent and important: do what is both now, schedule what is important, hand off what is only urgent and drop the rest. The Tasks database has an *Urgent and important* board that groups tasks this way.\", if(answers.priority == \"top3\", \"You chose Top 3 per day: pick the three tasks that would make today a success in your morning plan; everything else is a bonus.\", \"You chose four priority levels: 1 is for today, 2 for this week, 3 for soon and 4 for whenever. Keep level 1 to a handful.\"))}}\n\n## Plan the day, then shut down\nEach morning look at **Due** in Tasks, choose your top 3 and give focus work a time block. At the end of the day run the shutdown checklist so work stays at work.\n\n## Weekly review\nOnce a week: get clear (inbox to zero), get current (calendar, lists without a next action, waiting list) and get creative (someday list). This is what keeps the system trusted."
           }
         ]
       }
@@ -412,22 +414,22 @@
             "options": [
               {
                 "key": "p1",
-                "name": "P1",
+                "name": "1 · Today",
                 "color": "red"
               },
               {
                 "key": "p2",
-                "name": "P2",
+                "name": "2 · This week",
                 "color": "orange"
               },
               {
                 "key": "p3",
-                "name": "P3",
+                "name": "3 · Soon",
                 "color": "blue"
               },
               {
                 "key": "p4",
-                "name": "P4",
+                "name": "4 · Whenever",
                 "color": "gray"
               }
             ]
@@ -654,15 +656,49 @@
             "layout": "board",
             "groupBy": {
               "prop": "status"
-            }
+            },
+            "visible": [
+              "title",
+              "status",
+              "priority",
+              "quadrant",
+              "due",
+              "scheduled",
+              "estimate",
+              "area",
+              "project",
+              "context",
+              "energy",
+              "recurrence",
+              "waiting_on",
+              "completed_at",
+              "top3"
+            ]
           },
           {
             "key": "eisenhower",
-            "name": "Eisenhower",
+            "name": "Urgent and important",
             "layout": "board",
             "groupBy": {
               "prop": "quadrant"
-            }
+            },
+            "visible": [
+              "title",
+              "status",
+              "priority",
+              "quadrant",
+              "due",
+              "scheduled",
+              "estimate",
+              "area",
+              "project",
+              "context",
+              "energy",
+              "recurrence",
+              "waiting_on",
+              "completed_at",
+              "top3"
+            ]
           },
           {
             "key": "someday",

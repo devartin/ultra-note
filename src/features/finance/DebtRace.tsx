@@ -79,6 +79,7 @@ export function DebtRace({ plans, debts, minimumLabel }: { plans: Record<string,
     setDone(false);
     clock.set(0);
     // the race runs on one clock: ~2.6s for the full field, eased so the start and the finish read
+    // motion: debtRace (a playback: only on Replay, a click or any key finishes it, reduced motion shows it finished)
     ctl.current = animate(clock, maxMonths, { duration: Math.min(3.2, 1.6 + maxMonths / 40), ease: [0.45, 0, 0.25, 1], delay: 0.25 });
     ctl.current.then(() => setDone(true));
     return () => ctl.current?.stop();

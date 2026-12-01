@@ -178,6 +178,8 @@ export function RecoveryReminder() {
 interface StartAction {
   key: string;
   label: string;
+  /** The name a narrow column shows ("Document" for "New document"). */
+  short: string;
   icon: LucideIcon;
   run: () => void | Promise<void>;
 }
@@ -185,11 +187,11 @@ interface StartAction {
 const fail = (title: string) => (e: unknown) => void notify.fromError(e, title);
 
 const START_ACTIONS: StartAction[] = [
-  { key: "doc", label: "New document", icon: FilePlus2, run: () => createPageAndOpen(null).catch(fail("Couldn't create the document")) },
-  { key: "sheet", label: "New spreadsheet", icon: Sheet, run: () => createSheetAndOpen(null).catch(fail("Couldn't create the spreadsheet")) },
-  { key: "project", label: "New project", icon: FolderPlus, run: () => createProjectAndOpen(null).catch(fail("Couldn't create the project")) },
-  { key: "app", label: "Add an app", icon: LayoutGrid, run: () => navigate({ t: "lifeapps" }) },
-  { key: "import", label: "Import", icon: Upload, run: () => useUi.getState().setImportOpen(true) },
+  { key: "doc", label: "New document", short: "Document", icon: FilePlus2, run: () => createPageAndOpen(null).catch(fail("Couldn't create the document")) },
+  { key: "sheet", label: "New spreadsheet", short: "Spreadsheet", icon: Sheet, run: () => createSheetAndOpen(null).catch(fail("Couldn't create the spreadsheet")) },
+  { key: "project", label: "New project", short: "Project", icon: FolderPlus, run: () => createProjectAndOpen(null).catch(fail("Couldn't create the project")) },
+  { key: "app", label: "Add an app", short: "App", icon: LayoutGrid, run: () => navigate({ t: "lifeapps" }) },
+  { key: "import", label: "Import", short: "Import", icon: Upload, run: () => useUi.getState().setImportOpen(true) },
 ];
 
 /** Start here retires once the workspace has a few pages of its own; returns whether the shortcuts still show. */
@@ -210,7 +212,9 @@ function StartRow() {
       {START_ACTIONS.map((a) => (
         <button key={a.key} type="button" data-home-item="" className="hm-start-tile" onClick={() => void a.run()}>
           <a.icon size={14} strokeWidth={1.75} aria-hidden />
-          <span>{a.label}</span>
+          {/* a narrow column shows the short names, so the five keys stay on one line (home.css, VIS-08) */}
+          <span className="hm-start-full">{a.label}</span>
+          <span className="hm-start-short">{a.short}</span>
         </button>
       ))}
     </div>
@@ -238,8 +242,8 @@ function SetupProgress() {
   if (allDone) {
     return (
       <div className="hm-setup hm-setup-done" aria-label="Your apps are ready">
-        <span className="hm-setup-mark" aria-hidden>
-          <Check size={14} strokeWidth={2} />
+        <span className="hm-check-mark" data-done="" aria-hidden>
+          <Check size={11} strokeWidth={2.5} />
         </span>
         <p className="hm-setup-line">
           <span className="hm-setup-title">Your apps are ready</span>
@@ -259,7 +263,8 @@ function SetupProgress() {
             );
           })}
         </p>
-        <IconButton size="xs" label="Hide" icon={<X size={14} aria-hidden />} onClick={dismiss} />
+        {/* Hides this line only; "Hide" in the block's head puts all of Getting started away. */}
+        <IconButton size="xs" label="Hide “Your apps are ready”" icon={<X size={14} aria-hidden />} onClick={dismiss} />
       </div>
     );
   }
@@ -267,7 +272,7 @@ function SetupProgress() {
     <div className="hm-setup" aria-label="Setting up your apps" aria-busy={running || undefined}>
       <div className="hm-setup-head">
         <span className="hm-setup-title">Setting up your apps</span>
-        {failed && !running ? <IconButton size="xs" label="Hide" icon={<X size={14} aria-hidden />} onClick={dismiss} /> : <span className="hm-row-meta tabular">{finished} of {rows.length}</span>}
+        {failed && !running ? <IconButton size="xs" label="Hide “Setting up your apps”" icon={<X size={14} aria-hidden />} onClick={dismiss} /> : <span className="hm-row-meta tabular">{finished} of {rows.length}</span>}
       </div>
       <ul className="hm-list">
         {rows.map((r) => {
@@ -275,7 +280,13 @@ function SetupProgress() {
           return (
             <li key={r.appId} className="hm-setup-row" data-state={r.state}>
               <span className="hm-setup-mark" aria-hidden>
-                {r.state === "done" ? <Check size={14} strokeWidth={2} /> : r.state === "error" ? <AlertTriangle size={14} /> : null}
+                {r.state === "done" ? (
+                  <span className="hm-check-mark" data-done="">
+                    <Check size={11} strokeWidth={2.5} />
+                  </span>
+                ) : r.state === "error" ? (
+                  <AlertTriangle size={14} />
+                ) : null}
               </span>
               <span className="hm-row-title">{appName(r.appId)}</span>
               {r.state === "running" || r.state === "pending" ? (

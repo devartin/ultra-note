@@ -26,7 +26,7 @@ import { Toaster } from "@/ui/Toast";
 import { TooltipProvider } from "@/ui/Tooltip";
 import { setCelebrationsEnabled } from "@/ui/motion/Celebrate";
 import { MotionProvider } from "@/ui/motion/MotionProvider";
-import { motionSeconds } from "@/ui/motion/register";
+import { motionOutMs, motionSeconds } from "@/ui/motion/register";
 import { ease } from "@/ui/motion/tokens";
 import { useReducedMotionPref } from "@/ui/motion/useReducedEffects";
 import { currentRoute } from "./router";
@@ -163,7 +163,7 @@ function ShellPhase({ from }: { from: AppPhase }) {
       data-phase="shell"
       initial={animated ? { opacity: 0 } : false}
       animate={{ opacity: 1, transition: { duration: dur, ease: ease.out } }}
-      exit={{ opacity: 0, transition: { duration: 0.12 } }}
+      exit={{ opacity: 0, transition: { duration: motionOutMs("dialog") / 1000 } }}
     >
       <Suspense fallback={<ShellSkeleton />}>{sized ? <Shell /> : <ShellSkeleton />}</Suspense>
     </m.div>
@@ -177,8 +177,9 @@ function BootSplash() {
     <m.div
       className="emp-phase flex items-center justify-center bg-canvas"
       initial={{ opacity: 0 }}
-      animate={{ opacity: 1, transition: { delay: 0.35, duration: 0.24 } }}
-      exit={{ opacity: 0, transition: { duration: 0.12 } }}
+      // motion: skeletonSwap (the splash appears only when boot outlasts 350ms)
+      animate={{ opacity: 1, transition: { delay: 0.35, duration: motionSeconds("skeletonSwap") } }}
+      exit={{ opacity: 0, transition: { duration: motionSeconds("skeletonSwap") } }}
       aria-busy
       aria-label="Starting Ultranote"
     >

@@ -193,6 +193,56 @@ pub const DB_COALESCE_QUIET: std::time::Duration = std::time::Duration::from_mil
 /// …but never longer than this after the first one.
 pub const DB_COALESCE_MAX: std::time::Duration = std::time::Duration::from_millis(80);
 
+/// While app upkeep reacts to a write (see [`hold_db_flush`]), the batch waits for it, but never longer than this
+/// after its first event.
+pub const DB_HOLD_MAX: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// A hook that sees every database change as it is queued, on the writing thread and before coalescing (app upkeep
+/// listens here, so its calculated-column writes can join the batch of the edit that caused them). It must not call
+/// back into the store.
+type DbObserver = Box<dyn Fn(&str, Option<&[String]>) + Send + Sync>;
+static DB_OBSERVER: std::sync::OnceLock<DbObserver> = std::sync::OnceLock::new();
+
+/// Installs the [`DbObserver`] (once; later calls are ignored).
+pub fn observe_db_changes(f: impl Fn(&str, Option<&[String]>) + Send + Sync + 'static) {
+    let _ = DB_OBSERVER.set(Box::new(f));
+}
+
+/// The flush hold: until when pending `db:changed` events wait for app upkeep (`None`: no hold).
+static DB_HOLD: parking_lot::Mutex<Option<std::time::Instant>> = parking_lot::Mutex::new(None);
+static DB_HOLD_RELEASED: std::sync::LazyLock<tokio::sync::Notify> =
+    std::sync::LazyLock::new(tokio::sync::Notify::new);
+
+/// Holds the `db:changed` flush while app upkeep reacts to a write: its writes then go out in the same wave as the
+/// edit (3c perf M3: they came 200-290 ms later as a second wave). A hold ends with [`release_db_flush`] or by
+/// itself after [`DB_HOLD_MAX`].
+pub fn hold_db_flush() {
+    let until = std::time::Instant::now() + DB_HOLD_MAX;
+    let mut h = DB_HOLD.lock();
+    if h.is_none_or(|t| t < until) {
+        *h = Some(until);
+    }
+}
+
+/// Ends the hold of [`hold_db_flush`]: pending events go out now.
+pub fn release_db_flush() {
+    *DB_HOLD.lock() = None;
+    DB_HOLD_RELEASED.notify_waiters();
+}
+
+/// The active hold's end, if any.
+fn db_hold() -> Option<std::time::Instant> {
+    let mut h = DB_HOLD.lock();
+    match *h {
+        Some(t) if t > std::time::Instant::now() => Some(t),
+        Some(_) => {
+            *h = None;
+            None
+        }
+        None => None,
+    }
+}
+
 /// One database's pending `db:changed`.
 #[derive(Clone, Debug, PartialEq)]
 struct PendingDb {
@@ -264,6 +314,17 @@ impl DbBatch {
         Some((last + DB_COALESCE_QUIET).min(first + DB_COALESCE_MAX))
     }
 
+    /// [`DbBatch::due`] while app upkeep holds the flush until `hold`: not before the hold ends, and never later
+    /// than [`DB_HOLD_MAX`] after the first event.
+    #[must_use]
+    pub fn due_held(&self, hold: Option<std::time::Instant>) -> Option<std::time::Instant> {
+        let due = self.due()?;
+        Some(match (hold, self.first) {
+            (Some(h), Some(first)) => due.max(h.min(first + DB_HOLD_MAX)),
+            _ => due,
+        })
+    }
+
     /// Takes the merged events (primary changes first, then the dependent ones, each in first-seen order).
     pub fn take(&mut self) -> Vec<crate::commands::db::DbChanged> {
         let order = std::mem::take(&mut self.order);
@@ -312,6 +373,9 @@ impl StoreEventSink {
         row_ids: Option<Vec<String>>,
         dependent: bool,
     ) {
+        if let Some(observe) = DB_OBSERVER.get() {
+            observe(&database_id, row_ids.as_deref());
+        }
         let start = {
             let mut b = self.batch.lock();
             let was_empty = b.order.is_empty();
@@ -332,11 +396,18 @@ impl StoreEventSink {
         let events = self.events.clone();
         tauri::async_runtime::spawn(async move {
             loop {
-                let due = batch.lock().due();
+                // Subscribe before reading the hold, so a release in between still wakes this task.
+                let released = DB_HOLD_RELEASED.notified();
+                tokio::pin!(released);
+                released.as_mut().enable();
+                let due = batch.lock().due_held(db_hold());
                 let Some(due) = due else { return };
                 let now = std::time::Instant::now();
                 if due > now {
-                    tokio::time::sleep(due - now).await;
+                    tokio::select! {
+                        () = tokio::time::sleep(due - now) => {}
+                        () = &mut released => {}
+                    }
                     continue;
                 }
                 let out = batch.lock().take();
@@ -520,5 +591,29 @@ mod tests {
             t0 + Duration::from_millis(70),
         );
         assert_eq!(b.due(), Some(t0 + DB_COALESCE_MAX));
+        // App upkeep holds the batch: it waits for the hold, but at most DB_HOLD_MAX after the first event.
+        assert_eq!(b.due_held(None), b.due());
+        let h = t0 + Duration::from_millis(150);
+        assert_eq!(b.due_held(Some(h)), Some(h));
+        assert_eq!(
+            b.due_held(Some(t0 + Duration::from_secs(5))),
+            Some(t0 + DB_HOLD_MAX)
+        );
+        // A hold that ended before the batch was due changes nothing.
+        assert_eq!(
+            b.due_held(Some(t0 + Duration::from_millis(1))),
+            Some(t0 + DB_COALESCE_MAX)
+        );
+    }
+
+    #[test]
+    fn upkeep_holds_expire_on_their_own() {
+        release_db_flush();
+        assert!(db_hold().is_none());
+        hold_db_flush();
+        let h = db_hold().unwrap();
+        assert!(h > std::time::Instant::now() && h <= std::time::Instant::now() + DB_HOLD_MAX);
+        release_db_flush();
+        assert!(db_hold().is_none());
     }
 }

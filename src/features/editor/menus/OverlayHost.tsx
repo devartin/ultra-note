@@ -12,6 +12,7 @@ import type { CellValue, DateValue } from '@/backend/types';
 import { cn } from '@/lib/cn';
 import { formatDateValue, isoDay } from '@/lib/dates';
 import { parseNatural } from '@/lib/nlp';
+import { regionDayFirst } from '@/features/search/dayOrder';
 import { notify } from '@/stores/toasts';
 import { useTree } from '@/stores/tree';
 import { Button } from '@/ui/Button';
@@ -259,7 +260,7 @@ function DateOverlay({ editor, req, onDone }: { editor: Editor; req: OverlayRequ
         onKeyDown={(e) => {
           if (e.key === 'Enter') {
             e.preventDefault();
-            const p = parseNatural(text);
+            const p = parseNatural(text, new Date(), { dayFirst: regionDayFirst() });
             if (p.start) {
               set(p.hasTime ? { start: p.start.toISOString(), time: true } : { start: isoDay(p.start), time: false });
               setText('');
@@ -267,7 +268,7 @@ function DateOverlay({ editor, req, onDone }: { editor: Editor; req: OverlayRequ
           } else if (e.key === 'Escape') onDone();
         }}
       />
-      {text ? <div className="emp-date-parse">{(() => { const p = parseNatural(text); return p.start ? formatDateValue(p.hasTime ? { start: p.start.toISOString(), time: true } : { start: isoDay(p.start), time: false }) : 'Keep typing…'; })()}</div> : null}
+      {text ? <div className="emp-date-parse">{(() => { const p = parseNatural(text, new Date(), { dayFirst: regionDayFirst() }); return p.start ? formatDateValue(p.hasTime ? { start: p.start.toISOString(), time: true } : { start: isoDay(p.start), time: false }) : 'Keep typing…'; })()}</div> : null}
       <Calendar
         value={date}
         onSelect={(d) => {

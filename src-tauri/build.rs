@@ -29,6 +29,9 @@ const CORE_PERMISSIONS: &[&str] = &[
     "core:window:allow-show",
     "core:app:allow-version",
     "process:allow-restart",
+    // Read-only: the notification plugin's injected script asks it on every page load (isolation/index.js lets
+    // exactly this call through); without the grant every load and reload logged an unhandled rejection.
+    "notification:allow-is-permission-granted",
 ];
 
 /// Extracts the string literals of `pub const ALL_COMMANDS: &[&str] = &[ ... ];`, ignoring `//` comments.

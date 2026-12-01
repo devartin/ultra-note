@@ -460,12 +460,6 @@
     transform: scale(0.98);
   }
 }
-@keyframes emp-tip-in {
-  from {
-    opacity: 0;
-    transform: scale(0.97);
-  }
-}
 @keyframes emp-sub-in {
   from {
     opacity: 0;
@@ -547,4 +541,14 @@
   animation-duration: 0s !important;
   transition-duration: 0s !important;
   scroll-behavior: auto !important;
+}
+
+/* Theme, accent, contrast and number-colour switches (brief §4, register themeSwitch C0): for the one frame in which
+   the colours change, nothing transitions, so buttons, rows and keycaps flip with the canvas instead of cross-fading
+   over their hover transitions (ui/motion/themeTransition.ts withoutTransitions). */
+:root[data-color-switch],
+:root[data-color-switch] *,
+:root[data-color-switch] *::before,
+:root[data-color-switch] *::after {
+  transition: none !important;
 }

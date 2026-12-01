@@ -597,6 +597,8 @@ export interface Commands {
   // ── Performance (3c)
   /** Money's one line on Home from a stored snapshot (no cold ledger on Home's first render); `fresh` builds it. */
   finance_glance: C<{ instanceId: Id; fresh?: boolean }, T.FinanceGlance>;
+  /** The first screen after an unlock has its data and painted: the vault's post-unlock jobs may start. */
+  app_settled: C<Empty, void>;
 }
 
 export type CommandName = keyof Commands;
@@ -910,6 +912,7 @@ export const COMMAND_FLAGS: { readonly [K in CommandName]: CommandFlags & (Comma
   job_list: none,
   job_cancel: none,
   finance_glance: none,
+  app_settled: pre,
 };
 
 /** SPEC §11.3 normative list (must match `src-tauri/src/commands/mod.rs::ALL_COMMANDS`). */

@@ -5,7 +5,7 @@
  */
 export const duration = {
   instant: 0,
-  press: 0.06,
+  press: 0.1,
   micro: 0.06,
   fast: 0.1,
   base: 0.14,

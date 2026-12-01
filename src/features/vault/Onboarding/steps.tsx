@@ -70,6 +70,7 @@ function Reveal({ show, children, id }: { show: boolean; children: ReactNode; id
           key={id}
           className="overflow-hidden"
           initial={reduced ? { opacity: 0 } : { opacity: 0, height: 0 }}
+          // motion: sectionExpand
           animate={reduced ? { opacity: 1, transition: { duration: 0.08 } } : { opacity: 1, height: "auto", transition: { duration: 0.16, ease: [0.2, 0, 0, 1] } }}
           exit={reduced ? { opacity: 0, transition: { duration: 0.06 } } : { opacity: 0, height: 0, transition: { duration: 0.12 } }}
         >
@@ -243,6 +244,7 @@ function ChoosePart({ draft, update, back, creating, opening, error, onCreate, o
                 key="suggested"
                 className="onb-suggest"
                 initial={{ opacity: 0 }}
+                // motion: menuOpen (the name suggestion)
                 animate={{ opacity: 1, transition: { duration: 0.12 } }}
                 exit={{ opacity: 0, transition: { duration: 0.08 } }}
                 role="status"
@@ -296,6 +298,7 @@ function ChoosePart({ draft, update, back, creating, opening, error, onCreate, o
             key="securing"
             className="emp-forge"
             initial={{ opacity: 0 }}
+            // motion: vaultUnlock (the key forge, part of setting up the lock)
             animate={{ opacity: 1, transition: { duration: 0.18 } }}
             exit={{ opacity: 0, transition: { duration: 0.24, delay: 0.1 } }}
             role="status"

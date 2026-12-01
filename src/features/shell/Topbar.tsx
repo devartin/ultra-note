@@ -47,6 +47,7 @@ function EditedIndicator({ pageId }: { pageId: string }) {
           key="edited"
           className="emp-edited"
           initial={{ opacity: 0 }}
+          // motion: rowInsert ("Edited" fades in and out)
           animate={{ opacity: 1, transition: { duration: 0.16 } }}
           exit={{ opacity: 0, transition: { duration: 0.16 } }}
           aria-live="polite"

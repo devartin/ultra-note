@@ -103,6 +103,9 @@ export interface TaxData {
   deductions: DedRow[];
   payments: PayRow[];
   pulled: { label: string; kind: TaxInput["incomes"][number]["kind"]; amount: number; source: string }[];
+  /** Deduction totals summed in Rust (`tax_records`, exact decimals; 3c perf P2-13): every row, the itemisable ones,
+   * and by category (largest first). */
+  deductionTotals: { all: number; itemisable: number; byCategory: [string, { name: string; total: number; n: number }][] };
   input: TaxInput | null;
   estimate: TaxEstimate | undefined;
   estimating: boolean;
@@ -176,7 +179,12 @@ export function useTaxData(instanceId: Id): TaxData {
     const docs: DocRow[] = (r?.docs ?? []).map((d) => ({ id: d.id, name: d.name, issuer: d.issuer, purpose: d.purpose, expected: d.expected, status: d.status, notes: d.notes }));
     const deductions: DedRow[] = (r?.deductions ?? []).map((d) => ({ id: d.id, desc: d.desc, date: d.date, category: d.key, categoryName: d.categoryName, key: d.key, kind: d.kind, amount: num(d.amount), pct: d.pct, deductible: num(d.deductible), payee: d.payee, receipt: d.receipt }));
     const payments: PayRow[] = (r?.payments ?? []).map((p) => ({ id: p.id, period: p.period, due: p.due, amount: num(p.amount), paidOn: p.paidOn }));
-    return { docs, deductions, payments };
+    const deductionTotals: TaxData["deductionTotals"] = {
+      all: num(r?.deductionsTotal),
+      itemisable: num(r?.deductionsItemisable),
+      byCategory: (r?.deductionsByCategory ?? []).map((c) => [c.key, { name: c.name, total: num(c.total), n: c.count }]),
+    };
+    return { docs, deductions, payments, deductionTotals };
   }, [recs.data]);
 
   const pulled = useMemo<TaxData["pulled"]>(() => (recs.data?.pulled ?? []).map((p) => ({ label: p.label, kind: p.kind, amount: num(p.amount), source: p.source })), [recs.data]);

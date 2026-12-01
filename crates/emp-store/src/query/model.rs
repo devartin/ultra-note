@@ -140,8 +140,10 @@ pub struct ComputedValue {
     pub display: String,
 }
 
-/// A typed cell value (SPEC §11.3 `CellValue`).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A typed cell value (SPEC §11.3 `CellValue`). Serialised as `{ "t": <type>, "v": …, ("cur": …) }`; deserialised
+/// by hand (see [`cell_de`]) because the derived form of an internally tagged enum buffers every value first, which
+/// was most of reading Money's 20,000 transactions cold (3c perf P1-6).
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "t", rename_all = "lowercase")]
 #[allow(missing_docs)]
 pub enum CellValue {
@@ -1519,5 +1521,397 @@ mod tests {
         .unwrap();
         assert!(matches!(t.values["d"], TemplateValue::Token(_)));
         assert!(matches!(t.values["n"], TemplateValue::Cell(_)));
+    }
+}
+
+/// [`CellValue`]'s `Deserialize`: the derived form of an internally tagged enum buffers each value into an
+/// intermediate tree before reading it again. Stored cells (and the frontend's) put the tag first, so the fields are
+/// read straight into their types; a value whose tag comes later (a `serde_json::Value` map is sorted, so a money
+/// cell's `cur` comes before `t`) is buffered and read the same way with the tag moved to the front. Accepts and
+/// refuses exactly what the derived form did: unknown fields are ignored, a missing `v` is `null` where the field is
+/// optional and an error where it is not, duplicates and unknown types are errors.
+mod cell_de {
+    use std::fmt;
+
+    use serde::de::{self, IgnoredAny, MapAccess, Visitor};
+    use serde::{Deserialize, Deserializer};
+    use serde_json::Value;
+
+    use super::CellValue;
+
+    const VARIANTS: &[&str] = &[
+        "text",
+        "number",
+        "money",
+        "select",
+        "status",
+        "multi",
+        "date",
+        "check",
+        "url",
+        "email",
+        "phone",
+        "files",
+        "relation",
+        "uid",
+        "rating",
+        "progress",
+        "ticker",
+        "recurrence",
+        "secret",
+        "computed",
+        "ts",
+    ];
+
+    /// A key of a cell object.
+    enum Key {
+        T,
+        V,
+        Cur,
+        Other,
+    }
+
+    impl<'de> Deserialize<'de> for Key {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct K;
+            impl Visitor<'_> for K {
+                type Value = Key;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("a field name")
+                }
+                fn visit_str<E: de::Error>(self, v: &str) -> Result<Key, E> {
+                    Ok(match v {
+                        "t" => Key::T,
+                        "v" => Key::V,
+                        "cur" => Key::Cur,
+                        _ => Key::Other,
+                    })
+                }
+            }
+            d.deserialize_identifier(K)
+        }
+    }
+
+    /// The type name, read without allocating.
+    struct Tag(usize);
+
+    impl<'de> Deserialize<'de> for Tag {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct T;
+            impl Visitor<'_> for T {
+                type Value = Tag;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("a cell type")
+                }
+                fn visit_str<E: de::Error>(self, v: &str) -> Result<Tag, E> {
+                    VARIANTS
+                        .iter()
+                        .position(|x| *x == v)
+                        .map(Tag)
+                        .ok_or_else(|| E::unknown_variant(v, VARIANTS))
+                }
+            }
+            d.deserialize_str(T)
+        }
+    }
+
+    /// Reads the fields after the tag: `v` (as `V`) and, for money, `cur`; other fields are skipped.
+    fn fields<'de, A: MapAccess<'de>, V: Deserialize<'de>>(
+        map: &mut A,
+        money: bool,
+    ) -> Result<(Option<V>, Option<String>), A::Error> {
+        let (mut v, mut cur) = (None, None);
+        while let Some(k) = map.next_key::<Key>()? {
+            match k {
+                Key::V => {
+                    if v.is_some() {
+                        return Err(de::Error::duplicate_field("v"));
+                    }
+                    v = Some(map.next_value()?);
+                }
+                Key::Cur if money => {
+                    if cur.is_some() {
+                        return Err(de::Error::duplicate_field("cur"));
+                    }
+                    cur = Some(map.next_value()?);
+                }
+                Key::T => return Err(de::Error::duplicate_field("t")),
+                Key::Cur | Key::Other => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        Ok((v, cur))
+    }
+
+    /// A required `v`.
+    fn req<'de, A: MapAccess<'de>, V: Deserialize<'de>>(map: &mut A) -> Result<V, A::Error> {
+        fields::<A, V>(map, false)?
+            .0
+            .ok_or_else(|| de::Error::missing_field("v"))
+    }
+
+    /// An optional `v` (missing reads as `null`).
+    fn opt<'de, A: MapAccess<'de>, V: Deserialize<'de>>(
+        map: &mut A,
+    ) -> Result<Option<V>, A::Error> {
+        Ok(fields::<A, Option<V>>(map, false)?.0.flatten())
+    }
+
+    /// The cell of type `VARIANTS[tag]` from the rest of `map`.
+    fn variant<'de, A: MapAccess<'de>>(tag: usize, map: &mut A) -> Result<CellValue, A::Error> {
+        Ok(match VARIANTS[tag] {
+            "text" => CellValue::Text { v: req(map)? },
+            "number" => CellValue::Number { v: opt(map)? },
+            "money" => {
+                let (v, cur) = fields::<A, Option<String>>(map, true)?;
+                CellValue::Money {
+                    v: v.flatten(),
+                    cur: cur.ok_or_else(|| de::Error::missing_field("cur"))?,
+                }
+            }
+            "select" => CellValue::Select { v: opt(map)? },
+            "status" => CellValue::Status { v: opt(map)? },
+            "multi" => CellValue::Multi { v: req(map)? },
+            "date" => CellValue::Date { v: opt(map)? },
+            "check" => CellValue::Check { v: req(map)? },
+            "url" => CellValue::Url { v: opt(map)? },
+            "email" => CellValue::Email { v: opt(map)? },
+            "phone" => CellValue::Phone { v: opt(map)? },
+            "files" => CellValue::Files { v: req(map)? },
+            "relation" => CellValue::Relation { v: req(map)? },
+            "uid" => CellValue::Uid { v: req(map)? },
+            "rating" => CellValue::Rating { v: opt(map)? },
+            "progress" => CellValue::Progress { v: opt(map)? },
+            "ticker" => CellValue::Ticker { v: opt(map)? },
+            "recurrence" => CellValue::Recurrence { v: opt(map)? },
+            "secret" => CellValue::Secret { v: opt(map)? },
+            "computed" => CellValue::Computed { v: req(map)? },
+            _ => CellValue::Ts { v: req(map)? },
+        })
+    }
+
+    struct CellVisitor;
+
+    impl<'de> Visitor<'de> for CellVisitor {
+        type Value = CellValue;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a cell value")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<CellValue, A::Error> {
+            match map.next_key::<KeyOrName>()? {
+                None => Err(de::Error::missing_field("t")),
+                Some(KeyOrName::T) => {
+                    let Tag(tag) = map.next_value()?;
+                    variant(tag, &mut map)
+                }
+                Some(KeyOrName::Name(name)) => {
+                    // The tag comes later: buffer the entries, then read them with the tag first.
+                    let mut entries: Vec<(String, Value)> = vec![(name, map.next_value()?)];
+                    while let Some((k, v)) = map.next_entry::<String, Value>()? {
+                        entries.push((k, v));
+                    }
+                    let at = entries
+                        .iter()
+                        .position(|(k, _)| k == "t")
+                        .ok_or_else(|| de::Error::missing_field("t"))?;
+                    let t = entries.remove(at);
+                    entries.insert(0, t);
+                    let md = de::value::MapDeserializer::<_, serde_json::Error>::new(
+                        entries.into_iter(),
+                    );
+                    CellVisitor.visit_map(md).map_err(de::Error::custom)
+                }
+            }
+        }
+    }
+
+    /// The first key: the tag, or any other name (kept for the buffered path).
+    enum KeyOrName {
+        T,
+        Name(String),
+    }
+
+    impl<'de> Deserialize<'de> for KeyOrName {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct K;
+            impl Visitor<'_> for K {
+                type Value = KeyOrName;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("a field name")
+                }
+                fn visit_str<E: de::Error>(self, v: &str) -> Result<KeyOrName, E> {
+                    Ok(if v == "t" {
+                        KeyOrName::T
+                    } else {
+                        KeyOrName::Name(v.to_owned())
+                    })
+                }
+            }
+            d.deserialize_identifier(K)
+        }
+    }
+
+    impl<'de> Deserialize<'de> for CellValue {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            d.deserialize_map(CellVisitor)
+        }
+    }
+}
+
+#[cfg(test)]
+mod cell_de_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The derived form [`CellValue`] had before its hand-written `Deserialize` (the reference behaviour).
+    #[derive(Debug, PartialEq, Deserialize)]
+    #[serde(tag = "t", rename_all = "lowercase")]
+    enum Derived {
+        Text { v: RichText },
+        Number { v: Option<f64> },
+        Money { v: Option<String>, cur: String },
+        Select { v: Option<Id> },
+        Status { v: Option<Id> },
+        Multi { v: Vec<Id> },
+        Date { v: Option<DateValue> },
+        Check { v: bool },
+        Url { v: Option<String> },
+        Email { v: Option<String> },
+        Phone { v: Option<String> },
+        Files { v: Vec<FileRef> },
+        Relation { v: Vec<Id> },
+        Uid { v: String },
+        Rating { v: Option<f64> },
+        Progress { v: Option<f64> },
+        Ticker { v: Option<String> },
+        Recurrence { v: Option<RecurrenceValue> },
+        Secret { v: Option<SecretMask> },
+        Computed { v: ComputedValue },
+        Ts { v: Ts },
+    }
+
+    fn both(text: &str) -> (Result<Value, String>, Result<Value, String>) {
+        let ours = serde_json::from_str::<CellValue>(text)
+            .map(|c| serde_json::to_value(c).unwrap())
+            .map_err(|e| e.to_string());
+        let derived = serde_json::from_str::<Derived>(text)
+            .map(|d| json!(format!("{d:?}")))
+            .map_err(|e| e.to_string());
+        (ours, derived)
+    }
+
+    #[test]
+    fn accepts_and_refuses_what_the_derived_form_did() {
+        let ok = [
+            r#"{"t":"text","v":[{"text":"Hi"}]}"#,
+            r#"{"t":"number","v":null}"#,
+            r#"{"t":"number","v":3}"#,
+            r#"{"t":"number"}"#,
+            r#"{"t":"money","v":"12.50","cur":"USD"}"#,
+            r#"{"cur":"EUR","t":"money","v":"1.00"}"#,
+            r#"{"v":"1.00","cur":"EUR","t":"money"}"#,
+            r#"{"t":"money","cur":"USD"}"#,
+            r#"{"t":"select","v":"opt1","extra":{"a":[1,2]}}"#,
+            r#"{"t":"multi","v":["a","b"]}"#,
+            r#"{"t":"date","v":{"start":"2026-11-26","time":false}}"#,
+            r#"{"t":"check","v":true}"#,
+            r#"{"t":"files","v":[{"assetId":"x","name":"a.png"}]}"#,
+            r#"{"t":"relation","v":[]}"#,
+            r#"{"t":"uid","v":"T-1"}"#,
+            r#"{"t":"recurrence","v":{"rrule":"FREQ=DAILY","dtstart":"2026-01-01","mode":"schedule"}}"#,
+            r#"{"t":"computed","v":{"kind":"number","value":3,"display":"3"}}"#,
+            r#"{"t":"secret","v":{"masked":"••••1234"}}"#,
+            r#"{"t":"ts","v":1700000000000}"#,
+            r#"{"t":"url","cur":"ignored","v":"https://example.com"}"#,
+        ];
+        for text in ok {
+            let (ours, derived) = both(text);
+            assert!(
+                ours.is_ok() && derived.is_ok(),
+                "{text}: {ours:?} / {derived:?}"
+            );
+            // Same value as the derived form (compared through its serialised shape).
+            let d: Value = serde_json::from_str(text).unwrap();
+            let back: CellValue = serde_json::from_value(d).unwrap();
+            assert_eq!(ours.unwrap(), serde_json::to_value(back).unwrap(), "{text}");
+        }
+        let bad = [
+            r#"{"t":"nope","v":1}"#,
+            r#"{"v":1}"#,
+            r#"{}"#,
+            r#"{"t":"check"}"#,
+            r#"{"t":"multi"}"#,
+            r#"{"t":"money","v":"1"}"#,
+            r#"{"t":"text","v":[],"v":[]}"#,
+            r#"{"t":"check","v":"yes"}"#,
+            r#"["check",true]"#,
+            r#""text""#,
+        ];
+        for text in bad {
+            let (ours, derived) = both(text);
+            assert!(ours.is_err(), "{text} should be refused: {ours:?}");
+            assert!(
+                derived.is_err() || text.starts_with('['),
+                "{text}: the derived form accepted it"
+            );
+        }
+    }
+
+    #[test]
+    fn reads_from_json_values_and_payloads() {
+        // A `serde_json::Value` map iterates sorted: a money cell's `cur` comes before `t`.
+        let v = json!({"t":"money","v":"-12.34","cur":"USD"});
+        assert_eq!(
+            serde_json::from_value::<CellValue>(v).unwrap(),
+            CellValue::Money {
+                v: Some("-12.34".into()),
+                cur: "USD".into()
+            }
+        );
+        let p: RowPayload = serde_json::from_str(
+            r#"{"v":1,"values":{"a":{"t":"text","v":[{"text":"Coffee"}]},"b":{"t":"money","v":"-3.50","cur":"USD"},"c":{"t":"relation","v":["x"]}}}"#,
+        )
+        .unwrap();
+        assert_eq!(p.values.len(), 3);
+        assert_eq!(
+            p.values["c"],
+            CellValue::Relation {
+                v: vec!["x".into()]
+            }
+        );
+    }
+
+    /// `cargo test -p emp-store --release --lib -- --ignored --nocapture cell_decode_speed`
+    #[test]
+    #[ignore = "benchmark"]
+    fn cell_decode_speed() {
+        let rows: Vec<String> = (0..20_000)
+            .map(|i| {
+                format!(
+                    r#"{{"v":1,"values":{{"p1":{{"t":"text","v":[{{"text":"Payee {i}"}}]}},"p2":{{"t":"date","v":{{"start":"2026-01-{:02}","time":false}}}},"p3":{{"t":"money","v":"-{}.25","cur":"USD"}},"p4":{{"t":"relation","v":["01a231f7-c5b7-710b-a439-c3e0ca35f6cc"]}},"p5":{{"t":"relation","v":["01a231f7-c5b7-710b-a439-c3e0ca35f6cd"]}},"p6":{{"t":"select","v":"opt-cleared"}},"p7":{{"t":"check","v":false}},"p8":{{"t":"text","v":[{{"text":"memo"}}]}}}}}}"#,
+                    i % 28 + 1,
+                    i % 900
+                )
+            })
+            .collect();
+        #[derive(Deserialize)]
+        struct DerivedPayload {
+            #[allow(dead_code)]
+            values: BTreeMap<String, Derived>,
+        }
+        let t = std::time::Instant::now();
+        for r in &rows {
+            let _: DerivedPayload = serde_json::from_str(r).unwrap();
+        }
+        let derived = t.elapsed();
+        let t = std::time::Instant::now();
+        for r in &rows {
+            let _: RowPayload = serde_json::from_str(r).unwrap();
+        }
+        let ours = t.elapsed();
+        println!("20k payloads: derived {derived:?}, hand-written {ours:?}");
     }
 }

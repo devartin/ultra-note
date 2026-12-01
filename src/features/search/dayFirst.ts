@@ -4,21 +4,10 @@
  * both read a typed date the same way.
  */
 import * as chrono from "chrono-node";
-import { getFormatLocale } from "@/lib/format";
-import { useSettings } from "@/stores/settings";
+import { regionDayFirst } from "./dayOrder";
 
-/** Whether the region writes the day before the month (the date format setting wins when it says so). */
-export function regionDayFirst(): boolean {
-  const f = useSettings.getState().vault?.dateFormat;
-  if (f === "dmy") return true;
-  if (f === "mdy") return false;
-  try {
-    const parts = new Intl.DateTimeFormat(getFormatLocale(), { day: "numeric", month: "numeric" }).formatToParts(new Date(2026, 11, 25));
-    return parts.findIndex((p) => p.type === "day") < parts.findIndex((p) => p.type === "month");
-  } catch {
-    return false;
-  }
-}
+// The order itself lives in dayOrder.ts (no parser), so callers that only need it stay light.
+export { regionDayFirst };
 
 /** A typed date ("3/12", "next fri", "Dec 3"), read in the region's day/month order. */
 export function parseTypedDate(text: string, ref: Date, opts: { forwardDate?: boolean; dayFirst?: boolean } = {}): Date | null {

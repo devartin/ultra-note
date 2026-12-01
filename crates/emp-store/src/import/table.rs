@@ -293,7 +293,8 @@ pub fn infer_type(values: &[&str]) -> PropType {
             PropType::Number
         };
     }
-    if all(&|v| parse_date_text(v).is_some()) {
+    // A date in either day/month order ("25/12/2026" too); the values are read in the setting's order on import.
+    if all(&|v| parse_date_text(v).is_some() || cells::parse_date_text_order(v, true).is_some()) {
         return PropType::Date;
     }
     if all(&|v| cells::url_allowed(v) && !v.contains(' ')) {
@@ -594,6 +595,8 @@ impl Store {
             }
         };
         let schema = self.db_get_schema(&db_id)?;
+        // "3/12/2026" is read in the date format setting's day/month order (3 December day first).
+        let day_first = self.vault_settings().is_ok_and(|v| v.day_first());
         let mut inserted = 0usize;
         let mut skipped_values = 0usize;
         for (ci, chunk) in rows.chunks(CHUNK).enumerate() {
@@ -612,7 +615,8 @@ impl Store {
                     {
                         continue;
                     }
-                    match cells::from_text(p, text).map(|v| cells::validate(p, v)) {
+                    match cells::from_text_order(p, text, day_first).map(|v| cells::validate(p, v))
+                    {
                         Some(Ok(Some(v))) => {
                             values.insert(pid.clone(), v);
                         }

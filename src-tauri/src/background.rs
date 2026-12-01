@@ -21,6 +21,19 @@ pub const MAX_SLEEP_LOCKED: Duration = Duration::from_secs(15 * 60);
 /// How often `PRAGMA optimize` runs while the app stays open (it also runs after unlock and before close).
 pub const OPTIMIZE_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 
+/// The shortest gap between two passes.
+pub const MIN_GAP: Duration = Duration::from_millis(50);
+
+/// The gap before the next pass after `streak` passes in a row found their next deadline already due. A deadline
+/// that stays in the past after its pass ran did not get handled (a bug, or work that keeps failing), so the gap
+/// doubles from [`MIN_GAP`] up to [`MAX_SLEEP_UNLOCKED`] instead of spinning at 20 passes a second.
+#[must_use]
+pub fn stuck_gap(streak: u32) -> Duration {
+    MIN_GAP
+        .saturating_mul(1u32 << streak.saturating_sub(1).min(16))
+        .min(MAX_SLEEP_UNLOCKED)
+}
+
 /// Wakes the ticker before its deadline: an unlock, a focus change, a written reminder or auto-lock setting.
 static WAKE: LazyLock<tokio::sync::Notify> = LazyLock::new(tokio::sync::Notify::new);
 
@@ -67,6 +80,7 @@ pub fn start(app: AppHandle) {
         let mut last_networth = Instant::now();
         let mut last_optimize = Instant::now();
         let mut net_generation = 0u64;
+        let mut stuck = 0u32;
         let mut next = Instant::now() + MAX_SLEEP_UNLOCKED;
         loop {
             app.state::<AppState>().activity.plan_tick(next);
@@ -96,7 +110,7 @@ pub fn start(app: AppHandle) {
             let res = tauri::async_runtime::spawn_blocking(move || {
                 let state = handle.state::<AppState>();
                 state.check_auto_lock(true);
-                fire_reminders(&handle, &state);
+                let ticked = fire_reminders(&handle, &state);
                 let mut g = generation;
                 if do_net {
                     g = persist_net_log(&state, generation);
@@ -110,7 +124,7 @@ pub fn start(app: AppHandle) {
                 if do_optimize && let Ok(store) = state.session_quiet() {
                     let _ = store.optimize_db();
                 }
-                (g, next_deadline(&state))
+                (g, next_deadline(&state, ticked))
             })
             .await;
             let now = Instant::now();
@@ -125,13 +139,17 @@ pub fn start(app: AppHandle) {
                     net_generation = g;
                     // The net log only needs a wake while it has unsaved entries.
                     let net_pending = app.state::<AppState>().net.log().generation() != g;
-                    next = periodic
+                    let planned = periodic
                         .into_iter()
                         .skip(usize::from(!net_pending))
                         .chain(deadline)
                         .min()
-                        .unwrap_or(now + MAX_SLEEP_LOCKED)
-                        .max(now + Duration::from_millis(50));
+                        .unwrap_or(now + MAX_SLEEP_LOCKED);
+                    stuck = if planned <= now { stuck + 1 } else { 0 };
+                    if stuck > 2 {
+                        tracing::debug!(stuck, "ticker deadline stays due; backing off");
+                    }
+                    next = planned.max(now + stuck_gap(stuck));
                 }
                 Err(_) => {
                     crate::state::PANICKED.store(true, Ordering::SeqCst);
@@ -143,8 +161,9 @@ pub fn start(app: AppHandle) {
 }
 
 /// The next time something is due: the auto-lock decision (encrypted vaults), the next reminder, the next calendar
-/// sync, capped at [`MAX_SLEEP_UNLOCKED`] while unlocked and [`MAX_SLEEP_LOCKED`] otherwise.
-fn next_deadline(state: &AppState) -> Option<Instant> {
+/// sync, capped at [`MAX_SLEEP_UNLOCKED`] while unlocked and [`MAX_SLEEP_LOCKED`] otherwise. `ticked` is this
+/// pass's reminder tick (see [`fire_reminders`]).
+fn next_deadline(state: &AppState, ticked: Option<Ticked>) -> Option<Instant> {
     let now = Instant::now();
     let Ok(store) = state.session_quiet() else {
         return Some(now + MAX_SLEEP_LOCKED);
@@ -158,7 +177,15 @@ fn next_deadline(state: &AppState) -> Option<Instant> {
     let wall = store.now();
     let in_ms =
         |at: i64| now + Duration::from_millis(u64::try_from(at.saturating_sub(wall)).unwrap_or(0));
-    if let Ok(at) = emp_store::Scheduler::new(store.clone()).next_wake() {
+    let scheduler = emp_store::Scheduler::new(store.clone());
+    // After a tick that fired nothing, reminders it saw but left alone (their page or row is in Trash) are not a
+    // reason to wake again: plan for the first one due after it. After a tick that fired something, more may be
+    // waiting (it fires a bounded batch), so plan from every unfired reminder.
+    let wake = match ticked {
+        Some(Ticked { at, fired: 0 }) => scheduler.next_wake_after(at),
+        _ => scheduler.next_wake(),
+    };
+    if let Ok(at) = wake {
         next = next.min(in_ms(at));
     }
     if let Some(at) = crate::commands::google::next_sync_at(&store, state) {
@@ -167,16 +194,27 @@ fn next_deadline(state: &AppState) -> Option<Instant> {
     Some(next)
 }
 
-fn fire_reminders(app: &AppHandle, state: &AppState) {
-    let Some(store) = state.store_opt().filter(emp_store::Store::is_unlocked) else {
-        return;
-    };
+/// A reminder tick: when it started (wall clock, unix ms) and how many reminders it fired.
+#[derive(Clone, Copy, Debug)]
+struct Ticked {
+    at: i64,
+    fired: usize,
+}
+
+/// Fires due reminders; `None` while locked or when the tick failed.
+fn fire_reminders(app: &AppHandle, state: &AppState) -> Option<Ticked> {
+    let store = state.store_opt().filter(emp_store::Store::is_unlocked)?;
+    let at = store.now();
     let fired = match emp_store::Scheduler::new(store).tick() {
         Ok(f) => f,
         Err(e) => {
             tracing::warn!(code = e.code(), "reminder tick failed");
-            return;
+            return None;
         }
+    };
+    let ticked = Ticked {
+        at,
+        fired: fired.len(),
     };
     for f in fired {
         state.events.emit(
@@ -201,6 +239,7 @@ fn fire_reminders(app: &AppHandle, state: &AppState) {
             tracing::debug!(error = %e, "notification failed");
         }
     }
+    Some(ticked)
 }
 
 fn persist_net_log(state: &AppState, last_generation: u64) -> u64 {
@@ -323,6 +362,23 @@ mod tests {
         assert!(snapshot_due(None, 0));
         assert!(!snapshot_due(Some(1_000), 1_000 + SNAPSHOT_INTERVAL_MS - 1));
         assert!(snapshot_due(Some(1_000), 1_000 + SNAPSHOT_INTERVAL_MS));
+    }
+
+    #[test]
+    fn a_deadline_that_stays_due_backs_off() {
+        assert_eq!(stuck_gap(0), MIN_GAP);
+        assert_eq!(stuck_gap(1), MIN_GAP);
+        assert_eq!(stuck_gap(2), MIN_GAP * 2);
+        assert_eq!(stuck_gap(5), MIN_GAP * 16);
+        assert_eq!(stuck_gap(40), MAX_SLEEP_UNLOCKED);
+        // A minute's worth of stuck passes costs about a dozen wakes, not 1,200.
+        let mut t = Duration::ZERO;
+        let mut n = 0;
+        while t < Duration::from_secs(60) {
+            n += 1;
+            t += stuck_gap(n);
+        }
+        assert!(n <= 12, "{n} passes");
     }
 
     #[test]

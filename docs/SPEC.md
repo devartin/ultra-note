@@ -26,7 +26,7 @@ Conventions:
    - The DEK is wrapped by an Argon2id-derived key.
    - With encryption off, payloads are stored as plain JSON.
    - Secrets are always encrypted.
-   - The search index is built in memory after unlock and is never persisted.
+   - The search index lives in memory while the vault is unlocked. At lock and close it is saved as a snapshot in the kv namespace `search.snapshot`, stored like every other record (sealed in an encrypted vault). The next unlock loads it and re-indexes only what changed since; a missing, damaged or older-format snapshot means a full build. A permanent delete (page or row purge) drops the snapshot at once, and each save removes chunks left by a larger earlier one, so purged text does not stay in the vault. (1.0, 3c perf P1-5; replaces "never persisted".)
 3. **Spreadsheets.** The formula engine lives in `emp-sheets` and is reached over IPC. xlsx and csv import and export run in Rust, using calamine and rust_xlsxwriter.
 4. **Google.**
    - OAuth 2.0 with PKCE and a loopback redirect.
@@ -2783,7 +2783,7 @@ search_reindex({ onEvent }) (job) ⇒ void
 #### Life apps
 ```ts
 interface LifeAppSummary { id:string; version:string; title:string; tagline:string; icon:string; color:string; category:string; estMinutes:number; installed:number; v1:boolean }
-interface LifeAppInstance { id:Id; appId:string; version:string; rootPageId:Id; installedAt:Ts; upgradeAvailable:boolean; detached:boolean; checklist:{ id:string; label:string; done:boolean }[] }
+interface LifeAppInstance { id:Id; appId:string; version:string; rootPageId:Id; installedAt:Ts; upgradeAvailable:boolean; detached:boolean; checklist:{ id:string; label:string; done:boolean }[]; hasSampleData?:boolean }   // 1.0 (wave 3c): hasSampleData — sample rows the app added are still there (the app menu offers Remove instead of Add); Rust always sends it
 interface GenerationPlan { items:{ key:string; kind:'page'|'database'|'view'|'dashboard'|'reminder'|'recurring'|'sheet'|'rule'|'goal'; title:string; parentKey?:string; optional:boolean; enabled:boolean; count?:number }[];
   counts:Record<string,number>; recommendations:{ stepId:string; value:unknown; why:string; source:string }[]; warnings:string[] }
 interface PlanDiff { add:GenerationPlan['items']; update:{ key:string; fields:string[]; conflict:boolean }[]; keep:string[] }
@@ -2795,7 +2795,7 @@ lifeapp_install({ appId:string; answers:Record<string,unknown>; mode:'quick'|'gu
 lifeapp_instances({ workspaceId:Id }) → LifeAppInstance[]
 lifeapp_tuneup_preview({ instanceId:Id; answers:Record<string,unknown> }) → PlanDiff
 lifeapp_tuneup_apply({ instanceId:Id; answers:Record<string,unknown>; acceptConflicts:string[]; onEvent }) (job) ⇒ { changed:Id[] }
-lifeapp_detach({ instanceId:Id }) → void
+lifeapp_detach({ instanceId:Id }) → void   // 1.0 (3c-B): INVALID for money-hq, portfolio and tax-organizer (their hub is the app: uninstall with keepContent keeps their pages); a detached hub opens as an ordinary page listing what the app made
 lifeapp_uninstall({ instanceId:Id; keepContent:boolean }) → void
 lifeapp_metrics({ instanceId:Id; names:string[] }) → Record<string,{ value:unknown; display:string; math:{ label:string; value:string; source?:string }[]; asOf:Ts }>
 lifeapp_insights({ instanceId?:Id }) → Insight[]                        // all installed apps if omitted (Home)
@@ -2982,6 +2982,32 @@ Amounts are decimal strings; `stale` says the snapshot is older than the data or
 
 ```ts
 finance_glance({ instanceId:Id; fresh?:boolean }) → { currency:string; month:string; left?:string; toReview:number; reviewKind:'review'|'categorise'; lastImportAt?:Ts; alert?:{ kind:'over'|'bill'; name:string; amount:string; due?:string }; stale:boolean }
+```
+
+The work that follows an unlock (building or resuming the search index, the integrity check, maintenance) waits until
+the first screen after that unlock has its data and has painted, so it does not compete with Home's first load. The
+frontend reports that moment once per unlock; the work then starts once data commands have been quiet for 250 ms (the
+screen's own after-paint reads go first), and without the report it starts by itself 5 s after the unlock. Safe to
+call at any time, locked included.
+
+```ts
+app_settled({}) → void
+```
+
+**Performance (1.0, 3c round 3).** `app_settled` first builds the ledger of every Money HQ instance (the Money screens
+then open warm; a Money read made meanwhile waits for that build instead of starting its own), then lets the
+post-unlock work start as above. A `search_query` or `search_status` made before the index is ready starts that work
+at once. After a full index build (no usable snapshot) the index snapshot is saved right away, not only at lock or
+close. Display totals are summed in Rust (decimal strings) and returned with the data they total; the new fields are
+optional for older readers:
+
+```ts
+// FinanceLedger.totals (finance_ledger): what the dated goals still ahead need a month, together
+totals?: { …; goalsMonthly?: string }
+// TaxRecords (tax_records): every deduction row's deductible amount, the itemisable ones, and by category (largest first)
+deductionsTotal?: string; deductionsItemisable?: string; deductionsByCategory?: { key:string; name:string; total:string; count:number }[]
+// finance_debt_plan schedule rows: every balance together
+schedule: { month:string; balances:Record<string,string>; payments:Record<string,string>; total?:string }[]
 ```
 
 **Normative list.** The commands named above are the complete `ALL_COMMANDS` list. `build.rs` and the isolation hook read it from `src-tauri/src/commands/mod.rs::ALL_COMMANDS`. A unit test checks that this list, the capability file and `contract.ts` all match.

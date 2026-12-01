@@ -106,13 +106,14 @@ export function FormulaAssist({ anchor, state, open, onPick, onHover }: FormulaA
           key={showList ? 'list' : `help-${state.call?.info.name}`}
           className="emp-fa"
           style={pos.above ? { left: pos.left, bottom: window.innerHeight - pos.top, transformOrigin: 'bottom left' } : { left: pos.left, top: pos.top, transformOrigin: 'top left' }}
-          initial={{ opacity: 0, scale: 0.97, y: pos.above ? 4 : -4 }}
-          animate={{ opacity: 1, scale: 1, y: 0, transition: transitions.menuIn }}
+          // Opened by typing a formula (register keyboardOverlay, C0): present at its first frame, in place; it
+          // leaves with an 80ms fade.
+          initial={false}
           exit={{ opacity: 0, transition: transitions.menuOut }}
           onMouseDown={(e) => e.preventDefault()}
         >
           {showList ? (
-            <div className="emp-fa-list-wrap glass-1">
+            <div className="emp-fa-list-wrap layer-1">
               <ul className="emp-fa-list" role="listbox" aria-label="Functions" style={{ maxHeight: Math.min(pos.maxH, 300) }}>
                 <GlideHighlight selector='[aria-selected="true"]' tone="ghost" attributes={['aria-selected']} />
                 {state.items.map((it, i) => (
@@ -120,7 +121,6 @@ export function FormulaAssist({ anchor, state, open, onPick, onHover }: FormulaA
                     key={`${it.kind}:${it.name}`}
                     role="option"
                     aria-selected={i === state.index}
-                    style={{ ['--i' as string]: Math.min(i, 12) }}
                     className={cn('emp-fa-item', i === state.index && 'is-active')}
                     onMouseEnter={() => onHover(i)}
                     onClick={() => onPick(it)}
@@ -152,7 +152,7 @@ export function FormulaAssist({ anchor, state, open, onPick, onHover }: FormulaA
               </div>
             </div>
           ) : state.call ? (
-            <div className="emp-fa-help glass-1">
+            <div className="emp-fa-help layer-1">
               <FunctionHelp info={state.call.info} argIndex={state.call.argIndex} />
             </div>
           ) : null}

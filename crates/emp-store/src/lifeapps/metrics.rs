@@ -1350,6 +1350,9 @@ struct Holding {
     er: f64,
     price_as_of: Option<NaiveDate>,
     taxable: bool,
+    /// Has a last price. Without one (offline, or never quoted) `price` is the average cost, as `portfolio_summary`
+    /// values it, so an unpriced holding counts at what it cost, not at zero.
+    priced: bool,
 }
 
 impl Holding {
@@ -1403,12 +1406,19 @@ fn holdings(d: &MetricData) -> Vec<Holding> {
         if qty.abs() < 1e-9 {
             continue;
         }
+        // No price yet: value at average cost (like `portfolio_summary`), so cash drag, drift bands, concentration and
+        // tax-loss figures don't fire on a holding that only lacks a quote (offline).
+        let last = sec
+            .num(s, "last_price")
+            .filter(|p| p.is_finite() && *p > 0.0);
+        let avg = if qty > 0.0 { cost / qty } else { 0.0 };
         out.push(Holding {
             name: sec.text(s, "sec.ticker"),
             class: sec.opt(s, "sec.class"),
             qty,
             cost,
-            price: sec.num(s, "last_price").unwrap_or(0.0),
+            priced: last.is_some(),
+            price: last.unwrap_or(avg),
             day_pct: sec.num(s, "day_pct").unwrap_or(0.0),
             er: sec.num(s, "sec.expense_ratio").unwrap_or(0.0),
             price_as_of: sec.date(s, "price_as_of"),
@@ -1501,7 +1511,14 @@ fn port_fn(id: &str, d: &MetricData) -> Option<Out> {
                 total,
                 money(total, cur),
                 hs.iter()
-                    .map(|h| line(&h.name, money(h.value(), cur), Some("qty × last price")))
+                    .map(|h| {
+                        let how = if h.priced {
+                            "qty × last price"
+                        } else {
+                            "qty × average cost (no price yet)"
+                        };
+                        line(&h.name, money(h.value(), cur), Some(how))
+                    })
                     .collect(),
             )
         }

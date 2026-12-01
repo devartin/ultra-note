@@ -18,7 +18,9 @@ import { useTree } from "@/stores/tree";
 import { useWorkspace } from "@/stores/workspace";
 import { Button } from "@/ui/Button";
 import { EmptyState } from "@/ui/EmptyState";
-import { useReducedMotionPref } from "@/ui/motion/useReducedEffects";
+import { motionMs } from "@/ui/motion/register";
+import { fadeInOnContent } from "@/ui/motion/steadyFade";
+import { isReducedMotion, useReducedMotionPref } from "@/ui/motion/useReducedEffects";
 import { isViewTransitionActive } from "@/ui/motion/viewTransition";
 import { useNav } from "@/stores/nav";
 import { registerShellPreload } from "./boot";
@@ -243,7 +245,9 @@ function PageDispatch({ id, blockId }: { id: Id; blockId?: string }) {
   if (state.status === "missing") return <PageMissing />;
   if (state.status === "error") return <PageMissing />;
   const meta = state.meta;
-  if (meta.deletedAt) return <PageMissing deleted />;
+  // A document in Trash opens read-only with a "This page is in Trash" banner and Restore (PageView, ED-23); other
+  // kinds and projects say where it is.
+  if (meta.deletedAt && (meta.kind !== "doc" || meta.flags.project)) return <PageMissing deleted />;
   switch (meta.kind) {
     case "database":
       return <DatabasePage.C pageId={meta.id} />;
@@ -354,9 +358,9 @@ function useNavDirection(key: string): DirInfo {
 
 /**
  * The main pane: the current route. A route change is a 120ms fade-in of the content only (1.0 brief §4, register
- * routeChange): the new route is mounted at once (no exit wait) and its host fades in through CSS (shell.css
- * `.emp-route`); the sidebar and top bar never move. Instant under reduced motion (global clamp) and while a View
- * Transition captures (`data-instant`).
+ * routeChange): the new route is mounted at once (no exit wait) and its host fades in (WAAPI, ui/motion/steadyFade.ts)
+ * as soon as it shows real content, so a first visit that mounts a skeleton fades the content, not the skeleton; the
+ * sidebar and top bar never move. Instant under reduced motion and while a View Transition captures (`data-instant`).
  *
  * The host is a plain element, not a motion component with string variants: descendants of a variants parent each
  * run motion's child-stagger bookkeeping when they mount (calcChildStagger → compareDocumentPosition per entering
@@ -379,6 +383,13 @@ export function RouteOutlet({ onRouteChange }: { onRouteChange?: (route: AppRout
   useLayoutEffect(() => {
     document.documentElement.setAttribute("data-nav-dir", dir.dir);
   }, [dir]);
+  // The content fades in when it is there (a first visit mounts a skeleton first), and the ramp stays visible through
+  // a long first frame (steadyFade.ts). Instant under reduced motion and while a View Transition captures.
+  useLayoutEffect(() => {
+    const el = host.current;
+    if (!el || dir.instant || isReducedMotion()) return;
+    return fadeInOnContent(el, motionMs("routeChange"));
+  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <>
       <div key={key} ref={host} className="emp-route" data-route={route.t} data-instant={dir.instant ? "" : undefined}>

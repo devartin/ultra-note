@@ -105,7 +105,7 @@
   --switch-track: var(--bg-surface-3);
   --dome-shadow: 0 0 0 1px var(--key-paper-ring), 0 1px 1px var(--key-paper-drop);
   /* split key (.slab-split): the ink face and edge on the wrapper, so the pair reads as one key */
-  --key-ink-face: linear-gradient(180deg, var(--slab-p-face-a), var(--slab-p-face-b));
+  --key-ink-face: var(--slab-p-face-b);
   --key-ink-split-shadow: inset 0 -1.5px 0 var(--slab-p-lo), 0 1px 1px var(--slab-p-contact);
 
   /* floating layers: opaque paper with a warm ring. No backdrop blur at rest. */
@@ -233,7 +233,8 @@
   --contact: var(--slab-p-contact);
   --fg: var(--slab-p-fg);
   --edge: 1.5px;
-  background: linear-gradient(180deg, var(--fa), var(--fb));
+  /* one flat ink face (brief §4: no gradients) */
+  background: var(--fb);
 }
 /* split key: a primary action plus its menu chevron are ONE ink key — one face, one bottom edge, one contact shadow,
    a hairline between the halves. Opt in with `.slab-split` on the wrapper; two abutting primary keys in one parent
@@ -321,7 +322,7 @@
 }
 .slab:is([data-variant="primary"], .slab-primary):not(:disabled):not([aria-disabled="true"]):hover,
 .slab:is([data-variant="primary"], .slab-primary)[data-force="hover"] {
-  background: linear-gradient(180deg, color-mix(in oklab, var(--fa), white 6%), var(--fb));
+  background: color-mix(in oklab, var(--fb), white 6%);
 }
 .slab:is(.slab-ghost, [data-variant="ghost"], [data-variant="destructive-ghost"]):is(:not(:disabled):hover, [data-force="hover"]) {
   background-color: var(--plate);
@@ -329,8 +330,8 @@
 }
 .slab[data-variant="destructive-ghost"]:not(:disabled):hover { --fg: var(--loss-text); }
 
-/* press: every key, ghost keys too, scales to .98 (--press-scale, brief §4) in 60ms and its bottom edge collapses;
-   it comes back in 100ms */
+/* press: every key, ghost keys too, scales to .98 (--press-scale, brief §4) in 100ms (--dur-press) and its bottom edge
+   collapses; it comes back in 100ms */
 .slab:not(:disabled):not([aria-disabled="true"]):active,
 .slab[data-pressing] {
   transform: scale(var(--press-scale));
@@ -396,7 +397,7 @@
 .keycap[data-down] {
   transform: scale(var(--press-scale));
   border-bottom-color: var(--border-field);
-  transition-duration: 40ms;
+  transition-duration: var(--dur-press); /* motion: kbdPress */
 }
 
 /* ── well: a flat field / bed ── */

@@ -49,3 +49,24 @@ the desktop engine.
 - `waitBoot` also calls `holdDevReloads(s)`: against the dev-server binary, every saved source file makes Vite reload
   the open page and restart the spec halfway; this keeps the page on the code it booted with (no effect on a release
   build). Call it again after the app reloads itself (a lock does).
+
+## Known quirks (read before writing a spec)
+
+- **Ports.** Node's `fetch` refuses a fixed list of "bad ports" (5060, 5061, 6000, 6566, 6665–6669, 6697, 10080, …).
+  `desktopSession()` rejects them up front with a clear message; pick an `E2E_PORT` whose `+1` (the native port) and
+  any offsets your spec adds stay off that list (a base of 5050 puts `+10` on 5060). When the driver does not come up,
+  the session kills it, so a retry on the same port is not blocked by a leftover `tauri-driver`.
+- **One display per runner.** Specs move the pointer, send keys and answer native dialogs with `xdotool`, so two
+  runners on one X display steal each other's focus (spurious Alt+F4, focus and dialog failures). Give each runner its
+  own Xvfb display with its own window manager and D-Bus session, e.g.
+  `Xvfb :143 -screen 0 1440x900x24 & DISPLAY=:143 openbox & eval "$(DISPLAY=:143 dbus-launch --sh-syntax)"`, then export
+  `DISPLAY`, `DBUS_SESSION_BUS_ADDRESS`, `ULTRANOTE_BIN` and `E2E_PORT` for that runner only (one small `env.sh` per
+  runner keeps this repeatable).
+- **`location.reload()` inside a session.** In WebKitWebDriver, after a reload driven by `location.reload()`,
+  element clicks and pointer actions may stop producing `pointerdown` (focus still moves), so Radix menu triggers no
+  longer open. Prefer a route change (`location.hash = …`) to reset a screen; when a reload is the point of the test,
+  open menus afterwards with a dispatched `PointerEvent('pointerdown')` or with the keyboard (focus + Enter), and call
+  `holdDevReloads(s)` and `ui().hookErrors()` again.
+- **Native GTK dialogs** (file open / save, folder pick) are driven with plain XTEST keys; on a busy display they
+  occasionally miss. A spec should report that as a problem and carry on with the rest of its checks rather than
+  throw, and it should answer only its own app's dialog (match the window by title, or by the app's pid).

@@ -1,6 +1,6 @@
 /**
  * S6 landing hand-off. The build stage lives inside the wizard, which unmounts with the route it was opened from, so
- * the last frame of the stage (its glass-3 veil and the app tile) is handed to a plain DOM layer that survives the
+ * the last frame of the stage (its layer-3 veil and the app tile) is handed to a plain DOM layer that survives the
  * route change. The new app page then claims it: the tile flies into the AppHeader tile (FLIP, transform only) while
  * the veil lifts (opacity, 520ms expo). 1.0: the header no longer plays an edge-light sweep afterwards.
  *
@@ -9,6 +9,7 @@
  *
  * Unclaimed hand-offs lift on their own after 2.4s, so nothing can be left covering the app.
  */
+import { motionMs, motionOutMs } from "@/ui/motion/register";
 import { isReducedMotion } from "@/ui/motion/useReducedEffects";
 
 interface Pending {
@@ -32,14 +33,15 @@ function lift(p: Pending, target: HTMLElement | null) {
   const reduced = isReducedMotion();
   const veil = p.veil;
   if (veil) {
-    // motion: lifeAppBuild
-    const veilAnim = veil.animate([{ opacity: 1 }, { opacity: 0 }], { duration: reduced ? 80 : 500, easing: "cubic-bezier(.16,1,.3,1)", fill: "forwards", delay: reduced ? 0 : 90 });
+    // motion: lifeAppBuild (the signature's last step: 90 + 500 ms, inside the C3 600 ms budget; reduced: an 80 ms fade)
+    const veilAnim = veil.animate([{ opacity: 1 }, { opacity: 0 }], { duration: reduced ? motionOutMs("lifeAppBuild", true) : 500, easing: "cubic-bezier(.16,1,.3,1)", fill: "forwards", delay: reduced ? 0 : 90 });
     veilAnim.finished.catch(() => undefined).finally(() => veil.remove());
   }
   const tile = p.tile;
   if (!tile) return;
   if (reduced || !target) {
-    tile.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 160, fill: "forwards" }).finished.catch(() => undefined).finally(() => tile.remove());
+    // Reduced motion (brief §4): an opacity fade of at most 80 ms; with nowhere to land, the C1 row-remove fade.
+    tile.animate([{ opacity: 1 }, { opacity: 0 }], { duration: reduced ? motionOutMs("lifeAppBuild", true) : motionOutMs("rowRemove"), fill: "forwards" }).finished.catch(() => undefined).finally(() => tile.remove());
     return;
   }
   const from = tile.getBoundingClientRect();
@@ -50,7 +52,8 @@ function lift(p: Pending, target: HTMLElement | null) {
   target.style.visibility = "hidden";
   // motion: lifeAppBuild
   const a = tile.animate([{ transform: "translate(0,0) scale(1)" }, { transform: `translate(${dx}px, ${dy}px) scale(${s})` }], {
-    duration: 520,
+    // The signature's flight: inside the C3 budget (motion: lifeAppBuild, in 600 ms).
+    duration: Math.min(520, motionMs("lifeAppBuild")),
     easing: cssVar("--spring-settle", "cubic-bezier(.16,1,.3,1)"),
     fill: "forwards",
   });
@@ -72,7 +75,7 @@ export function beginHandoff({ instanceId, appId, tile, veil: v }: { instanceId:
   let veil: HTMLDivElement | null = null;
   if (v) {
     veil = document.createElement("div");
-    veil.className = "la-handoff la-stage-veil glass-3";
+    veil.className = "la-handoff la-stage-veil layer-3";
     veil.setAttribute("aria-hidden", "true");
     veil.style.cssText = `left:${v.rect.left}px;top:${v.rect.top}px;width:${v.rect.width}px;height:${v.rect.height}px;--app:${v.app};`;
     document.body.appendChild(veil);

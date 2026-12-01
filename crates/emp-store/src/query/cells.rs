@@ -501,25 +501,38 @@ pub fn parse_number(s: &str) -> Option<f64> {
 }
 
 /// Parses a date written by a person or exported by Notion (`2026-11-26`, `11/26/2026`,
-/// `November 26, 2026`, `November 26, 2026 3:00 PM`, `A → B` ranges).
+/// `November 26, 2026`, `November 26, 2026 3:00 PM`, `A → B` ranges), month first.
 #[must_use]
 pub fn parse_date_text(s: &str) -> Option<DateValue> {
+    parse_date_text_order(s, false)
+}
+
+/// [`parse_date_text`] with the day/month order of `3/12/2026`: `day_first` reads it as 3 December (the date
+/// format setting, `VaultSettings::day_first`), otherwise as 12 March. Unambiguous dates read the same either way.
+#[must_use]
+pub fn parse_date_text_order(s: &str, day_first: bool) -> Option<DateValue> {
     let s = s.trim();
     if s.is_empty() {
         return None;
     }
     if let Some((a, b)) = s.split_once('→') {
-        let a = parse_date_text(a)?;
-        let b = parse_date_text(b)?;
+        let a = parse_date_text_order(a, day_first)?;
+        let b = parse_date_text_order(b, day_first)?;
         return Some(DateValue {
             end: Some(b.start),
             time: a.time && b.time,
             ..a
         });
     }
+    let slash: [&str; 2] = if day_first {
+        ["%d/%m/%Y", "%m/%d/%Y"]
+    } else {
+        ["%m/%d/%Y", "%d/%m/%Y"]
+    };
     for f in [
         "%Y-%m-%d",
-        "%m/%d/%Y",
+        slash[0],
+        slash[1],
         "%B %d, %Y",
         "%b %d, %Y",
         "%d.%m.%Y",
@@ -578,6 +591,12 @@ pub fn parse_bool(s: &str) -> Option<bool> {
 /// `None`.
 #[must_use]
 pub fn from_text(p: &Property, s: &str) -> Option<CellValue> {
+    from_text_order(p, s, false)
+}
+
+/// [`from_text`] reading `3/12/2026`-style dates in the given day/month order (`day_first`: 3 December).
+#[must_use]
+pub fn from_text_order(p: &Property, s: &str, day_first: bool) -> Option<CellValue> {
     let t = s.trim();
     let v = match p.kind {
         PropType::Title | PropType::Text => CellValue::Text { v: rich(s) },
@@ -617,7 +636,7 @@ pub fn from_text(p: &Property, s: &str) -> Option<CellValue> {
             CellValue::Multi { v }
         }
         PropType::Date => CellValue::Date {
-            v: Some(parse_date_text(t)?),
+            v: Some(parse_date_text_order(t, day_first)?),
         },
         PropType::Checkbox => CellValue::Check { v: parse_bool(t)? },
         PropType::Url => {
@@ -923,6 +942,21 @@ mod tests {
         let r = parse_date_text("November 1, 2026 → November 3, 2026").unwrap();
         assert_eq!(r.end.as_deref(), Some("2026-11-03"));
         assert_eq!(parse_date_text("11/26/2026").unwrap().start, "2026-11-26");
+        // The day/month order of the date format setting decides an ambiguous date; an unambiguous one reads the
+        // same either way.
+        assert_eq!(parse_date_text("3/12/2026").unwrap().start, "2026-03-12");
+        assert_eq!(
+            parse_date_text_order("3/12/2026", true).unwrap().start,
+            "2026-12-03"
+        );
+        assert_eq!(
+            parse_date_text_order("11/26/2026", true).unwrap().start,
+            "2026-11-26"
+        );
+        assert_eq!(
+            parse_date_text_order("26/11/2026", false).unwrap().start,
+            "2026-11-26"
+        );
         assert_eq!(parse_bool("Yes"), Some(true));
     }
 

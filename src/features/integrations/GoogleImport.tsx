@@ -7,9 +7,10 @@
  *   sheet a database, run the import as a job with progress and Cancel, then open the result. Without a connected
  *   account it explains the one step to connect and opens the connect dialog; a missing permission is asked for on
  *   the way (`google_connect({ feature })`), after the password on an encrypted workspace, and when no browser opens
- *   the sign-in link is offered to copy.
+ *   the sign-in link is offered to copy. Settings shows it as a step inside its own dialog (`inline`: a back link, the
+ *   same content and buttons, and Connect Google as the next step in place), so two dialogs never stack (VIS-12).
  */
-import { CheckCircle2, FileSpreadsheet, FileText, Link2 } from "lucide-react";
+import { ArrowLeft, CheckCircle2, FileSpreadsheet, FileText, Link2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "@/app/router";
 import { api, errorMessage, hasCode, type JobHandle } from "@/backend";
@@ -68,9 +69,12 @@ export interface GoogleImportDialogProps {
   onImported?: (result: ImportedPageResult) => void;
   /** Called after Open navigates to the result (the Import dialog closes itself then). */
   onOpened?: () => void;
+  /** Render as a step inside the host dialog (Settings) with a back link named `backLabel`, not as a dialog. */
+  inline?: boolean;
+  backLabel?: string;
 }
 
-export function GoogleImportDialog({ open, onOpenChange, kind, parentId = null, onImported, onOpened }: GoogleImportDialogProps) {
+export function GoogleImportDialog({ open, onOpenChange, kind, parentId = null, onImported, onOpened, inline = false, backLabel = "Back" }: GoogleImportDialogProps) {
   const c = COPY[kind];
   const { status, refresh } = useGoogleStatus(open);
   const { offline, turnOff } = useOfflineMode();
@@ -82,6 +86,7 @@ export function GoogleImportDialog({ open, onOpenChange, kind, parentId = null, 
   const [connectOpen, setConnectOpen] = useState(false);
   const [password, setPassword] = useState("");
   const job = useRef<JobHandle<unknown> | null>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
 
   // Each opening starts empty: the last link would otherwise import the same file again with one click.
   useEffect(() => {
@@ -91,7 +96,12 @@ export function GoogleImportDialog({ open, onOpenChange, kind, parentId = null, 
     setUrl("");
     setAsDatabase(false);
     setPassword("");
+    setConnectOpen(false);
   }, [open, kind]);
+  // As a step it takes the place of the section: focus moves to its heading, so it is announced and Tab goes on.
+  useEffect(() => {
+    if (open && inline && !connectOpen) titleRef.current?.focus({ preventScroll: true });
+  }, [open, inline, connectOpen]);
 
   const account = primaryAccount(status);
   // An account is no use without the client it signs in with (deleting it under Saved keys leaves the account).
@@ -346,29 +356,41 @@ export function GoogleImportDialog({ open, onOpenChange, kind, parentId = null, 
     );
   }
 
+  const description = kind === "doc" ? "The document becomes a page in this workspace. Headings, lists, tables and links come across." : "The spreadsheet comes across with its sheets and the formulas Ultranote supports.";
+  const onConnected = () => {
+    setConnectOpen(false);
+    setPhase({ t: "form" });
+    void refresh();
+  };
+
+  if (inline) {
+    if (!open) return null;
+    // Connect Google is the next step in the same place; its back link returns here.
+    if (connectOpen) return <GoogleSetupSheet inline open backLabel={c.title} onOpenChange={(o) => !o && setConnectOpen(false)} feature={c.feature} onConnected={onConnected} />;
+    return (
+      <section className="ig-step" aria-labelledby="ig-step-title">
+        <button type="button" className="ig-step-back" onClick={close} disabled={running}>
+          <ArrowLeft size={14} aria-hidden />
+          {backLabel}
+        </button>
+        <header className="ig-step-head">
+          <h2 ref={titleRef} id="ig-step-title" className="ig-step-title" tabIndex={-1}>
+            {c.title}
+          </h2>
+          <p className="ig-step-desc">{description}</p>
+        </header>
+        <div data-google-import={kind}>{body}</div>
+        <div className="ig-step-foot">{footer}</div>
+      </section>
+    );
+  }
+
   return (
     <>
-      <Dialog
-        open={open}
-        onOpenChange={(o) => (o ? onOpenChange(true) : close())}
-        dismissible={!running}
-        size="md"
-        title={c.title}
-        description={kind === "doc" ? "The document becomes a page in this workspace. Headings, lists, tables and links come across." : "The spreadsheet comes across with its sheets and the formulas Ultranote supports."}
-        footer={footer}
-      >
+      <Dialog open={open} onOpenChange={(o) => (o ? onOpenChange(true) : close())} dismissible={!running} size="md" title={c.title} description={description} footer={footer}>
         <div data-google-import={kind}>{body}</div>
       </Dialog>
-      <GoogleSetupSheet
-        open={connectOpen}
-        onOpenChange={setConnectOpen}
-        feature={c.feature}
-        onConnected={() => {
-          setConnectOpen(false);
-          setPhase({ t: "form" });
-          void refresh();
-        }}
-      />
+      <GoogleSetupSheet open={connectOpen} onOpenChange={setConnectOpen} feature={c.feature} onConnected={onConnected} />
     </>
   );
 }

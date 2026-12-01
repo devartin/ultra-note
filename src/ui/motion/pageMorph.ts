@@ -53,10 +53,19 @@ function findHeader(pageId: string): { title: HTMLElement; icon: HTMLElement | n
   if (!location.hash.includes(pageId)) return null;
   const routes = document.querySelectorAll<HTMLElement>(".emp-route");
   const route = routes[routes.length - 1];
-  const title = route?.querySelector<HTMLElement>(".emp-page-head .emp-title");
-  if (!title) return null;
-  return { title, icon: route.querySelector<HTMLElement>(".emp-page-head .emp-page-icon") };
+  if (!route) return null;
+  // A document's header (editor PageHeader) or a full-page database's (DatabasePage).
+  for (const [head, titleSel, iconSel] of HEADERS) {
+    const title = route.querySelector<HTMLElement>(`${head} ${titleSel}`);
+    if (title) return { title, icon: route.querySelector<HTMLElement>(`${head} ${iconSel}`) };
+  }
+  return null;
 }
+
+const HEADERS: [string, string, string][] = [
+  [".emp-page-head", ".emp-title", ".emp-page-icon"],
+  [".edb-page-head", ".edb-page-title", ".edb-page-icon"],
+];
 
 function watchForHeader(src: Source): { stop: () => void } {
   let done = false;
@@ -95,10 +104,10 @@ function run(src: Source, title: HTMLElement, icon: HTMLElement | null): void {
 
   // Title: a one-line copy in the header's own type, scaled down onto the sidebar label.
   const cs = getComputedStyle(title);
+  const text = ((title as HTMLTextAreaElement).value ?? title.textContent ?? "") || (title.getAttribute("placeholder") ?? "");
   const ghost = document.createElement("div");
   ghost.className = "emp-morph-ghost emp-morph-title";
-  ghost.textContent = (title as HTMLTextAreaElement).value ?? title.textContent ?? "";
-  if (!ghost.textContent) ghost.textContent = title.getAttribute("placeholder") ?? "";
+  ghost.textContent = text;
   const lineH = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.2;
   Object.assign(ghost.style, {
     left: `${dest.left}px`,
@@ -118,8 +127,40 @@ function run(src: Source, title: HTMLElement, icon: HTMLElement | null): void {
   const dx = src.title.left - (dest.left + padL * s);
   const dy = src.title.top + src.title.height / 2 - (dest.top + (padT + lineH / 2) * s);
   layer.appendChild(ghost);
-  anims.push(ghost.animate([{ transform: `translate(${dx}px, ${dy}px) scale(${s})` }, { transform: "none" }], { duration: ms, easing: css.easeOut, fill: "both" }));
+  const fly: Keyframe[] = [{ transform: `translate(${dx}px, ${dy}px) scale(${s})` }, { transform: "none" }];
+  anims.push(ghost.animate(fly, { duration: ms, easing: css.easeOut, fill: "both" }));
   hidden.push(title);
+
+  // A title that wraps in the header (two or more lines) cannot come from the one-line sidebar label by a transform
+  // alone: a second ghost, wrapped exactly like the header, flies on the same path and takes over from the one-line
+  // ghost by an opacity crossfade in the middle of the flight, so the last frame is the real title (no snap, no gap).
+  const padB = parseFloat(cs.paddingBottom) || 0;
+  if (dest.height - padT - padB > lineH * 1.5) {
+    const full = document.createElement("div");
+    full.className = "emp-morph-ghost emp-morph-title-wrap";
+    full.textContent = text;
+    Object.assign(full.style, {
+      left: `${dest.left}px`,
+      top: `${dest.top}px`,
+      width: `${dest.width}px`,
+      height: `${dest.height}px`,
+      boxSizing: "border-box",
+      padding: cs.padding,
+      font: cs.font,
+      letterSpacing: cs.letterSpacing,
+      lineHeight: cs.lineHeight,
+      color: cs.color,
+      textAlign: cs.textAlign,
+      whiteSpace: "pre-wrap",
+      overflowWrap: cs.overflowWrap || "break-word",
+      wordBreak: cs.wordBreak,
+    } satisfies Partial<CSSStyleDeclaration>);
+    layer.appendChild(full);
+    const swap = { delay: ms * 0.25, duration: ms * 0.5, easing: "linear", fill: "both" as const };
+    anims.push(full.animate(fly, { duration: ms, easing: css.easeOut, fill: "both" }));
+    anims.push(full.animate([{ opacity: 0 }, { opacity: 1 }], swap));
+    anims.push(ghost.animate([{ opacity: 1 }, { opacity: 0 }], swap));
+  }
 
   // Icon: a copy of the header icon, scaled down onto the sidebar glyph.
   if (icon && src.icon) {

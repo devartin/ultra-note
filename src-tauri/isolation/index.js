@@ -282,11 +282,17 @@
     'job_list',
     'job_cancel',
     'finance_glance',
+    'app_settled',
   ];
   /* END ALL_COMMANDS */
 
   const ALLOWED = new Set(ALL_COMMANDS);
   const PLUGIN_PREFIXES = ['plugin:event|', 'plugin:window|', 'plugin:app|', 'plugin:process|', 'plugin:__TAURI_CHANNEL__|'];
+  // Single read-only plugin calls that Tauri's own injected scripts make on every page load. The notification plugin's
+  // init script asks whether notifications are allowed (to fill in `window.Notification.permission`) and does not
+  // catch a refusal, so rejecting it raised an unhandled rejection on every load and reload. Sending notifications
+  // stays with Rust; `notify` and `request_permission` remain refused here and are not granted in capabilities.
+  const READ_ONLY_PLUGIN_CALLS = new Set(['plugin:notification|is_permission_granted']);
   const MAX_PAYLOAD_BYTES = 8 * 1024 * 1024;
   const REJECTED = '__emp_isolation_rejected__';
   // Rejects a second vault_unlock sent within this window (double submits); Rust serialises unlocks too.
@@ -383,6 +389,7 @@
     // payload, so a payload approved under one name can be replayed under another.
     if (payloadSize(message.payload) > MAX_PAYLOAD_BYTES) return reject(message);
     if (PLUGIN_PREFIXES.some((p) => cmd.indexOf(p) === 0)) return message;
+    if (READ_ONLY_PLUGIN_CALLS.has(cmd)) return message;
     if (!ALLOWED.has(cmd)) return reject(message);
     const req = cmd === 'asset_import_bytes' ? message.payload : message.payload && message.payload.req;
     if (!shapeOk(cmd, req)) return reject(message);

@@ -15,6 +15,7 @@ import type {
   PageMeta, Property, PropType, RichText, RowDTO, RowPreview, RowTemplate, Sort, TipTapDoc, TipTapNode, View, Layout, BlockColor, SelectOptionInput,
 } from '../../types';
 import type { MockCtx, MockHandlers } from '../ctx';
+import { mockDayFirst } from '../lib/settings';
 import { fnv1a } from '@/lib/hash';
 import { compareKeys, generateNKeysBetween } from '@/lib/fractional-index';
 import { aggregate, aggregateNumber } from '@/features/databases/engine/aggregate';
@@ -201,12 +202,21 @@ export function schemaOf(ctx: MockCtx, dbId: Id): DbSchema {
   return { database: info, properties: propsOf(ctx, dbId).map(stripProp), views: viewsOf(ctx, dbId).map(stripView) };
 }
 
-/** Databases whose relations point at `dbId` (their rollups depend on it). */
+/**
+ * Databases that read `dbId` through a relation (relation titles, rollups, formulas), transitively — Rust's
+ * `db_dependents_of`.
+ */
 function dependents(ctx: MockCtx, dbId: Id): Id[] {
   const out = new Set<Id>();
-  for (const p of T.props(ctx).values()) {
-    if (p.deletedAt || p.type !== 'relation' || p.databaseId === dbId) continue;
-    if (p.config.targetDatabaseId === dbId) out.add(p.databaseId);
+  const stack = [dbId];
+  while (stack.length) {
+    const target = stack.pop()!;
+    for (const p of T.props(ctx).values()) {
+      if (p.deletedAt || p.type !== 'relation' || p.databaseId === dbId || out.has(p.databaseId)) continue;
+      if (p.config.targetDatabaseId !== target) continue;
+      out.add(p.databaseId);
+      stack.push(p.databaseId);
+    }
   }
   return [...out];
 }
@@ -222,13 +232,13 @@ function bump(ctx: MockCtx, dbId: Id, what: 'data' | 'schema' | 'both', rowIds?:
   if (rowIds) payload.rowIds = rowIds;
   ctx.emit('db:changed', payload);
   if (what !== 'schema') {
+    // As in Rust (SPEC §11.4): the relation fan-out is `dependent`, with the dependent's own revisions unchanged (its
+    // rows did not change; its views re-query, listeners of its own values skip it). Query caches key on the
+    // related databases' revisions (matKey), so nothing is bumped here.
     for (const dep of dependents(ctx, dbId)) {
       const d = T.dbs(ctx).get(dep);
       if (!d) continue;
-      T.dbs(ctx).update(dep, (x) => {
-        x.dataRev += 1;
-      });
-      ctx.emit('db:changed', { databaseId: dep, dataRev: d.dataRev, schemaRev: d.schemaRev });
+      ctx.emit('db:changed', { databaseId: dep, dataRev: d.dataRev, schemaRev: d.schemaRev, dependent: true });
     }
   }
 }
@@ -1204,7 +1214,7 @@ export function createDatabase(ctx: MockCtx, input: NewDatabase): { page: PageMe
 
 // ───────────────────────────────────────────────────────────────────────────── conversions (§8.2)
 
-function convertCell(from: PropRecord, to: PropRecord, c: CellValue | undefined): CellValue | null {
+function convertCell(from: PropRecord, to: PropRecord, c: CellValue | undefined, dayFirst = false): CellValue | null {
   if (!c) return null;
   const text = formatCell(c, from);
   switch (to.type) {
@@ -1234,7 +1244,7 @@ function convertCell(from: PropRecord, to: PropRecord, c: CellValue | undefined)
     case 'checkbox':
       return { t: 'check', v: c.t === 'check' ? c.v : parseBool(text) };
     case 'date': {
-      const d = parseDateInput(text);
+      const d = parseDateInput(text, dayFirst);
       return d ? { t: 'date', v: d } : null;
     }
     case 'url':
@@ -1377,7 +1387,7 @@ function importValue(ctx: MockCtx, p: PropRecord, raw: string, optCache: Map<Id,
     case 'checkbox':
       return { t: 'check', v: parseBool(s) };
     case 'date': {
-      const d = parseDateInput(s);
+      const d = parseDateInput(s, mockDayFirst(ctx));
       return d ? { t: 'date', v: d } : null;
     }
     case 'url':
@@ -1603,9 +1613,10 @@ export const handlers: MockHandlers = {
     const to = T.props(ctx).require(p.id);
     const total = rows.length;
     let i = 0;
+    const dayFirst = mockDayFirst(ctx);
     for (const r of rows) {
       ctx.checkCancelled();
-      const next = isReadOnlyType(req.to) ? null : convertCell(from, to, r.values[p.id]);
+      const next = isReadOnlyType(req.to) ? null : convertCell(from, to, r.values[p.id], dayFirst);
       T.rows(ctx).update(r.id, (x) => {
         if (next) x.values[p.id] = next;
         else delete x.values[p.id];

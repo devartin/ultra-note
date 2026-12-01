@@ -11,6 +11,7 @@ import type { CellValue, DateValue, Icon, Id, Property, RecurrenceValue, RowDTO 
 import { cn } from '@/lib/cn';
 import { parseMoneyInput } from '@/lib/money';
 import { parseNatural } from '@/lib/nlp';
+import { regionDayFirst } from '@/features/search/dayOrder';
 import { notify } from '@/stores/toasts';
 import { usePrivacy } from '@/stores/privacy';
 import { selectIsEncrypted, useVault } from '@/stores/vault';
@@ -435,7 +436,7 @@ export function DateEditor({ prop, cell, onCommit, onClose }: CellEditorProps) {
   const parseText = () => {
     const s = text.trim();
     if (!s) return;
-    const r = parseNatural(s, new Date());
+    const r = parseNatural(s, new Date(), { dayFirst: regionDayFirst() });
     if (r.start) {
       write({ start: r.hasTime ? r.start.toISOString() : dayStr(r.start), ...(r.end ? { end: r.hasTime ? r.end.toISOString() : dayStr(r.end) } : {}), time: r.hasTime });
       setText('');

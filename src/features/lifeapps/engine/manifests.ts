@@ -404,10 +404,11 @@ const lifeOs: LifeAppManifest = {
       id: 'style', kind: 'choice_cards', title: 'How do you like to plan?', quick: true, skippable: false, default: 'simple',
       options: [
         { value: 'simple', label: 'Simple', description: 'Inbox and next tasks only.', icon: 'sun' },
-        { value: 'gtd', label: 'GTD', description: 'Inbox, next actions, waiting, someday.', icon: 'inbox' },
-        { value: 'timeblock', label: 'Time-blocking', description: 'Schedule tasks into your calendar.', icon: 'calendar-clock' },
-        { value: 'para', label: 'PARA', description: 'Projects, Areas, Resources, Archive.', icon: 'folders' },
-        { value: 'mix', label: 'Mix', description: 'A bit of everything.', icon: 'shuffle' },
+        // Plain words, as in crates/emp-store/lifeapps/life-os.json (EE-27): no GTD, PARA or time-blocking jargon.
+        { value: 'gtd', label: 'Inbox and next steps', description: 'Collect everything in one inbox, pick the next step for each list and look back once a week.', icon: 'inbox' },
+        { value: 'timeblock', label: 'Plan by the hour', description: 'Give each task a time on your calendar.', icon: 'calendar-clock' },
+        { value: 'para', label: 'Projects and areas', description: 'Sort everything into projects, areas of your life, reference notes and an archive.', icon: 'folders' },
+        { value: 'mix', label: 'A bit of everything', description: 'An inbox, times on the calendar and areas, together.', icon: 'shuffle' },
       ],
     },
     {
@@ -418,9 +419,9 @@ const lifeOs: LifeAppManifest = {
     {
       id: 'priority', kind: 'choice_cards', title: 'How do you prioritise?', quick: false, skippable: true, default: 'p1p4',
       options: [
-        { value: 'p1p4', label: 'P1–P4', description: 'Four simple levels.' },
-        { value: 'eisenhower', label: 'Eisenhower', description: 'Urgent × important quadrants.' },
-        { value: 'top3', label: 'Top 3 per day', description: 'Pick three things that matter today.' },
+        { value: 'p1p4', label: 'Four priority levels', description: '1 is for today, 2 for this week, 3 for soon and 4 for whenever.' },
+        { value: 'eisenhower', label: 'Urgent and important', description: 'Sort tasks by how urgent and how important they are: do now, schedule, hand off or drop.' },
+        { value: 'top3', label: 'Top 3 per day', description: 'Pick the three things that would make today a success.' },
       ],
     },
     {
@@ -448,7 +449,7 @@ const lifeOs: LifeAppManifest = {
     tpl('areas_db', 'database', 'Areas', { icon: 'compass' }),
     tpl('resources', 'database', 'Resources', { icon: 'library', when: 'answers.style == "para" or answers.style == "mix"' }),
     tpl('daily', 'database', 'Daily notes', { icon: 'notebook' }),
-    tpl('eisenhower', 'view', 'Eisenhower board', { when: 'answers.priority == "eisenhower"' }),
+    tpl('eisenhower', 'view', 'Urgent and important board', { when: 'answers.priority == "eisenhower"' }),
     tpl('weekly', 'page', 'Weekly review', { icon: 'repeat' }),
     tpl('goals', 'database', 'Goals', { icon: 'mountain', optional: true }),
     tpl('ritual_rem', 'reminder', 'Planning & shutdown reminders', { optional: true, count: 4 }),

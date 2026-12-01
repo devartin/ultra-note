@@ -87,6 +87,19 @@ function preloadShellWhenIdle(): void {
   const cap = window.setTimeout(run, PRELOAD_AFTER_MAX_MS);
 }
 
+/**
+ * Tell Rust when the first screen after this unlock has its data and has painted (`emp:route-ready`): the vault's
+ * post-unlock work (search index, integrity check, maintenance) waits for that, so it does not compete with Home's
+ * first load (3c perf P2-9). Rust starts it by itself after a few seconds if this never comes.
+ */
+function reportSettledOnce(): void {
+  const send = () => {
+    window.removeEventListener(ROUTE_READY_EVENT, send);
+    void api.app.settled({}).catch(() => undefined);
+  };
+  window.addEventListener(ROUTE_READY_EVENT, send);
+}
+
 // ───────────────────────────────────────────────────────────────────────────── lock resume
 
 const RESUME_KEY = 'emp.lockResume';
@@ -207,6 +220,7 @@ export async function enterShell(opts: { route?: AppRoute } = {}): Promise<void>
   // A Home start paints without the editor chunk; any other start route warms it now.
   if (route.t === 'home') preloadShellWhenIdle();
   else void preloadShell();
+  reportSettledOnce();
   useNav.getState().reset(route);
   // The URL shows where the shell opened (first run lands on #/home), so a reload returns there.
   if (typeof window !== 'undefined' && window.location.hash !== formatRoute(route)) {

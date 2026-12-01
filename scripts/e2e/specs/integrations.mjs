@@ -14,8 +14,8 @@
 //   saved secret (it used to erase it); another client ID without a secret is refused in plain words.
 // - The import dialog starts empty each time it opens (it kept the last link, so one click imported a duplicate).
 // - "Google Docs and Google Sheets" is stacked (its label kept a few words per line at the 800 px minimum window) and
-//   "Send to Google…" picks a document, spreadsheet or database and opens the export dialog with the one step to
-//   connect (export can't be reached from the page menus until docs-db mounts it).
+//   says where sending to Google lives: a document's Export menu (top bar) offers "Google Docs…", which opens the
+//   export dialog with the one step to connect (wave 3c: the Connections "Send to Google…" stop-gap is gone).
 // - Encrypted workspace (second session): an account (faked in the UI; no real Google here) without the Docs
 //   permission asks for the password inside the import and export dialogs, says so in plain words for a wrong one,
 //   and never shows "re-authentication required"; an account whose client was deleted says so on the Google row and
@@ -76,6 +76,20 @@ export default async function run({ shots }) {
     await waitFor(`document.querySelector('[role=switch][aria-label="Offline mode"]').getAttribute('aria-checked')==='${on}'`, 5000, 'offline switch did not change');
   };
   const provText = (id) => s.exec(`return document.querySelector('[data-provider="${id}"]')?.innerText ?? ''`);
+  /** A new document, opened, then its top-bar Export menu → "Google Docs…" (the way in to export to Google). */
+  const exportFromPage = async (title) => {
+    const w = (await ipc('workspace_list')).ok?.[0]?.id;
+    const p = (await ipc('page_create', { workspaceId: w, parentId: null, kind: 'doc', title })).ok?.meta;
+    if (!check(!!p, `could not create "${title}"`)) return false;
+    await u.route(`#/page/${p.id}`);
+    await waitFor(`!!document.querySelector('button[aria-label="Export"]')`, 15000, 'the page Export button');
+    await sleep(400);
+    // Radix menus open on pointerdown (a plain click() does not).
+    await s.exec(`document.querySelector('button[aria-label="Export"]').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerType:'mouse'}))`);
+    if (!(await waitFor(`[...document.querySelectorAll('[role=menuitem]')].some(e=>e.textContent.trim()==='Google Docs…')`, 5000, '"Google Docs…" in the page Export menu'))) return false;
+    await s.exec(`[...document.querySelectorAll('[role=menuitem]')].find(e=>e.textContent.trim()==='Google Docs…').click()`);
+    return true;
+  };
 
   try {
     await waitBoot(s, u);
@@ -244,7 +258,7 @@ export default async function run({ shots }) {
       `const r=document.querySelector('[data-setting="google-docs-sheets"]');const t=r?.querySelector('.st-row-text');return r?{stacked:r.classList.contains('is-stacked'),labelW:t.getBoundingClientRect().width,rowW:r.getBoundingClientRect().width,text:r.innerText}:null`,
     );
     check(!!row && row.stacked && row.labelW > row.rowW * 0.8, `Docs and Sheets row layout: ${JSON.stringify(row)}`);
-    check(!!row && row.text.includes('Send to Google') && !/use Export on its page/.test(row.text), `Docs and Sheets row: ${row?.text}`);
+    check(!!row && !row.text.includes('Send to Google') && /choose Export at the top/.test(row.text), `Docs and Sheets row: ${row?.text}`);
 
     // The import dialog starts empty each time (it kept the last link: one click imported a duplicate).
     await u.click('Import a document');
@@ -261,14 +275,12 @@ export default async function run({ shots }) {
     await s.exec(`[...document.querySelectorAll('[role=dialog] button')].filter(b=>/^(Cancel|Not now)$/.test(b.textContent.trim())).pop()?.click()`);
     await sleep(500);
 
-    // Send to Google: pick something, then the export dialog with the one step to connect.
-    await u.click('Send to Google…');
-    await waitFor(`!!document.querySelector('[data-google-export-picker] .ig-pick')`, 10000, 'send picker list');
-    const picker = await dialogText();
-    check(picker.includes('Send to Google') && /Document|Spreadsheet|Database/.test(picker), `send picker: ${picker.slice(0, 300)}`);
-    await u.shot('5b-send-picker');
-    await s.exec(`document.querySelector('[data-google-export-picker] .ig-pick').click()`);
-    await waitFor(`/Export to Google (Docs|Sheets)/.test([...document.querySelectorAll('[role=dialog]')].map(d=>d.innerText).join(' ')) && !!document.querySelector('[data-google-export="connect"]')`, 10000, 'export dialog from the picker');
+    // Export to Google from the page: the document's Export menu, then the export dialog with the one step to connect.
+    await s.exec(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
+    await sleep(400);
+    await exportFromPage('Trip notes');
+    await waitFor(`/Export to Google (Docs|Sheets)/.test([...document.querySelectorAll('[role=dialog]')].map(d=>d.innerText).join(' ')) && !!document.querySelector('[data-google-export="connect"]')`, 10000, 'export dialog from the page Export menu');
+    await u.shot('5b-export-from-page');
     const exp = await dialogText();
     check(/First, connect your Google account|Google opens in your browser/.test(exp) && /Connect Google/.test(exp), `export dialog: ${exp}`);
     check(!RAW.test(exp), `raw export text: ${exp}`);
@@ -366,6 +378,21 @@ async function encrypted({ app, port, shots, check, problems }) {
     problems.push(`encrypted: timed out: ${what}`);
     return false;
   };
+  const call = (cmd, req) =>
+    s.execAsync(`const done=arguments[arguments.length-1];window.__TAURI_INTERNALS__.invoke(arguments[0],{req:arguments[1]}).then(v=>done(v)).catch(()=>done(null))`, [cmd, req]);
+  /** A new document, opened, then its top-bar Export menu → "Google Docs…" (the way in to export to Google). */
+  const exportFromPage = async (title) => {
+    const w = (await call('workspace_list', {}))?.[0]?.id;
+    const p = (await call('page_create', { workspaceId: w, parentId: null, kind: 'doc', title }))?.meta;
+    if (!check(!!p, `encrypted: could not create "${title}"`)) return false;
+    await u.route(`#/page/${p.id}`);
+    await waitFor(`!!document.querySelector('button[aria-label="Export"]')`, 15000, 'the page Export button');
+    await sleep(400);
+    await s.exec(`document.querySelector('button[aria-label="Export"]').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerType:'mouse'}))`);
+    if (!(await waitFor(`[...document.querySelectorAll('[role=menuitem]')].some(e=>e.textContent.trim()==='Google Docs…')`, 5000, '"Google Docs…" in the page Export menu'))) return false;
+    await s.exec(`[...document.querySelectorAll('[role=menuitem]')].find(e=>e.textContent.trim()==='Google Docs…').click()`);
+    return true;
+  };
   /** Answer google_status with `status` (null restores the real one). */
   const fakeStatus = (status) =>
     s.execAsync(
@@ -411,11 +438,10 @@ async function encrypted({ app, port, shots, check, problems }) {
     check(!RAW.test(t) && !/That password isn.t right/.test(t), `import after the password: ${t}`);
     await closeDialogs();
 
-    // ── Export through Send to Google: same account, the window is still open, so no second password prompt.
-    await s.exec(`document.querySelector('.st-pane').scrollTop=0`);
-    await u.click('Send to Google…');
-    await waitFor(`!!document.querySelector('[data-google-export-picker] .ig-pick')`, 10000, 'send picker');
-    await s.exec(`document.querySelector('[data-google-export-picker] .ig-pick').click()`);
+    // ── Export from a page's Export menu: same account, the window is still open, so no second password prompt.
+    await s.exec(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
+    await sleep(400);
+    await exportFromPage('Budget notes');
     await waitFor(`/Export to Google (Docs|Sheets)/.test([...document.querySelectorAll('[role=dialog]')].map(d=>d.innerText).join(' ')) && [...document.querySelectorAll('[role=dialog] button')].some(b=>b.textContent.trim()==='Export'&&!b.disabled)`, 10000, 'export dialog');
     await press('Export');
     await waitFor(`/client ID first|isn.t connected any more|didn.t open|Waiting|Couldn.t reach|browser|password/.test([...document.querySelectorAll('[role=dialog]')].pop()?.innerText ?? '')`, 20000, 'export answer');

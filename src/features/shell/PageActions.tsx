@@ -1,10 +1,11 @@
 /**
- * Top-bar page controls (§6.1): Favorite, the Export menu (print / PDF, Markdown, CSV, XLSX — HTML is P1) and the `…` page
- * menu (page actions plus display options: font, small text, full width, lock page).
+ * Top-bar page controls (§6.1): Favorite, the Export menu (print / PDF, Markdown, CSV, XLSX, Google Docs / Google
+ * Sheets — HTML is P1) and the `…` page menu (page actions plus display options: font, small text, full width, lock
+ * page).
  */
 import "@/features/editor/print.css";
 import { Ellipsis, FileJson, FileSpreadsheet, FileText, LockKeyhole, Printer, Share, Star, Table } from "lucide-react";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { api, hasCode, type JobHandle } from "@/backend";
 import type { FileFilter, PageMeta } from "@/backend/types";
 import { notify } from "@/stores/toasts";
@@ -12,6 +13,7 @@ import { useTree } from "@/stores/tree";
 import { useWorkspace } from "@/stores/workspace";
 import { IconButton } from "@/ui/IconButton";
 import { Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger } from "@/ui/Menu";
+import { googleTarget } from "@/features/integrations/googleTarget";
 import { PageMenuItems, pageActions } from "./PageMenu";
 
 export function FavoriteButton({ meta }: { meta: PageMeta }) {
@@ -92,109 +94,139 @@ function printPage(meta: PageMeta) {
   });
 }
 
+// The Google export dialog (integrations/GoogleExport.tsx) loads the first time it is asked for, so it stays out of
+// the shell's first paint (bundle budget); `googleTarget` is a tiny module of its own for the same reason.
+const GoogleExportDialog = lazy(() => import("@/features/integrations/GoogleExport"));
+
 export function ExportMenu({ meta }: { meta: PageMeta }) {
   const [open, setOpen] = useState(false);
   const isDb = meta.kind === "database";
   const isSheet = meta.kind === "sheet";
   // Sub-pages, spreadsheets and a database's rows are separate files: those exports are saved as one .zip.
   const manyFiles = isDb || meta.hasChildren;
+  // Google Docs (pages) / Google Sheets (spreadsheets and databases): this one entry covers all three kinds. The item
+  // lives in the menu; the dialog lives beside it because the menu unmounts on select.
+  const google = googleTarget(meta.kind);
+  const [googleOpen, setGoogleOpen] = useState(false);
+  const [googleUsed, setGoogleUsed] = useState(false);
   return (
-    <Menu open={open} onOpenChange={setOpen}>
-      <MenuTrigger asChild>
-        <span>
-          <IconButton size="sm" icon={Share} label="Export" active={open} />
-        </span>
-      </MenuTrigger>
-      <MenuContent align="end" width={240}>
-        <MenuLabel>Export</MenuLabel>
-        {/* The system print dialog: "Save as PDF" / "Print to file" is how a page becomes a PDF. */}
-        <MenuItem icon={Printer} onSelect={() => window.setTimeout(() => printPage(meta), 80)}>
-          Print or save as PDF…
-        </MenuItem>
-        {!isSheet ? (
-          <MenuItem
-            icon={FileText}
-            onSelect={() =>
-              void exportWith(
-                meta,
-                manyFiles ? "zip" : "md",
-                manyFiles ? ZIP : { name: "Markdown", extensions: ["md"] },
-                (grantId) => api.export.pages({ pageIds: [meta.id], format: "markdown", includeChildren: true, includeAssets: true, grantId }),
-                (r) => `${(r as { files?: number }).files ?? 1} file${(r as { files?: number }).files === 1 ? "" : "s"}`,
-              )
-            }
-          >
-            {isDb ? "Markdown (.zip)" : meta.hasChildren ? "Markdown with sub-pages (.zip)" : "Markdown"}
+    <>
+      <Menu open={open} onOpenChange={setOpen}>
+        <MenuTrigger asChild>
+          <span>
+            <IconButton size="sm" icon={Share} label="Export" active={open} />
+          </span>
+        </MenuTrigger>
+        <MenuContent align="end" width={240}>
+          <MenuLabel>Export</MenuLabel>
+          {/* The system print dialog: "Save as PDF" / "Print to file" is how a page becomes a PDF. */}
+          <MenuItem icon={Printer} onSelect={() => window.setTimeout(() => printPage(meta), 80)}>
+            Print or save as PDF…
           </MenuItem>
-        ) : null}
-        {!isSheet && !isDb ? (
-          <MenuItem
-            icon={FileJson}
-            onSelect={() =>
-              void exportWith(
-                meta,
-                "json",
-                { name: "JSON", extensions: ["json"] },
-                (grantId) => api.export.pages({ pageIds: [meta.id], format: "json", includeChildren: true, includeAssets: false, grantId }),
-                () => "Page data",
-              )
-            }
-          >
-            JSON
-          </MenuItem>
-        ) : null}
-        {isDb ? (
-          <>
+          {!isSheet ? (
             <MenuItem
-              icon={Table}
+              icon={FileText}
               onSelect={() =>
                 void exportWith(
                   meta,
-                  "csv",
-                  { name: "CSV", extensions: ["csv"] },
-                  (grantId) => api.db.export({ databaseId: meta.id, format: "csv", grantId }),
-                  (r) => `${(r as { rows?: number }).rows ?? 0} rows`,
+                  manyFiles ? "zip" : "md",
+                  manyFiles ? ZIP : { name: "Markdown", extensions: ["md"] },
+                  (grantId) => api.export.pages({ pageIds: [meta.id], format: "markdown", includeChildren: true, includeAssets: true, grantId }),
+                  (r) => `${(r as { files?: number }).files ?? 1} file${(r as { files?: number }).files === 1 ? "" : "s"}`,
                 )
               }
             >
-              CSV
+              {isDb ? "Markdown (.zip)" : meta.hasChildren ? "Markdown with sub-pages (.zip)" : "Markdown"}
             </MenuItem>
+          ) : null}
+          {!isSheet && !isDb ? (
             <MenuItem
-              icon={FileSpreadsheet}
+              icon={FileJson}
               onSelect={() =>
                 void exportWith(
                   meta,
-                  "xlsx",
-                  { name: "Excel spreadsheet", extensions: ["xlsx"] },
-                  (grantId) => api.db.export({ databaseId: meta.id, format: "xlsx", grantId }),
-                  (r) => `${(r as { rows?: number }).rows ?? 0} rows`,
+                  "json",
+                  { name: "JSON", extensions: ["json"] },
+                  (grantId) => api.export.pages({ pageIds: [meta.id], format: "json", includeChildren: true, includeAssets: false, grantId }),
+                  () => "Page data",
                 )
               }
             >
-              XLSX
+              JSON
             </MenuItem>
-          </>
-        ) : null}
-        {isSheet ? (
-          <>
+          ) : null}
+          {isDb ? (
+            <>
+              <MenuItem
+                icon={Table}
+                onSelect={() =>
+                  void exportWith(
+                    meta,
+                    "csv",
+                    { name: "CSV", extensions: ["csv"] },
+                    (grantId) => api.db.export({ databaseId: meta.id, format: "csv", grantId }),
+                    (r) => `${(r as { rows?: number }).rows ?? 0} rows`,
+                  )
+                }
+              >
+                CSV
+              </MenuItem>
+              <MenuItem
+                icon={FileSpreadsheet}
+                onSelect={() =>
+                  void exportWith(
+                    meta,
+                    "xlsx",
+                    { name: "Excel spreadsheet", extensions: ["xlsx"] },
+                    (grantId) => api.db.export({ databaseId: meta.id, format: "xlsx", grantId }),
+                    (r) => `${(r as { rows?: number }).rows ?? 0} rows`,
+                  )
+                }
+              >
+                XLSX
+              </MenuItem>
+            </>
+          ) : null}
+          {isSheet ? (
+            <>
+              <MenuItem
+                icon={FileSpreadsheet}
+                onSelect={() =>
+                  void exportWith(meta, "xlsx", { name: "Excel spreadsheet", extensions: ["xlsx"] }, (grantId) => api.sheet.export({ workbookId: meta.id, format: "xlsx", grantId }), () => "Spreadsheet")
+                }
+              >
+                XLSX
+              </MenuItem>
+              <MenuItem
+                icon={Table}
+                onSelect={() => void exportWith(meta, "csv", { name: "CSV", extensions: ["csv"] }, (grantId) => api.sheet.export({ workbookId: meta.id, format: "csv", grantId }), () => "Sheet")}
+              >
+                CSV
+              </MenuItem>
+            </>
+          ) : null}
+          {google ? (
             <MenuItem
-              icon={FileSpreadsheet}
+              icon={google === "docs" ? FileText : FileSpreadsheet}
               onSelect={() =>
-                void exportWith(meta, "xlsx", { name: "Excel spreadsheet", extensions: ["xlsx"] }, (grantId) => api.sheet.export({ workbookId: meta.id, format: "xlsx", grantId }), () => "Spreadsheet")
+                // The menu closes on select; the dialog opens after it has gone so focus lands in the dialog.
+                window.setTimeout(() => {
+                  setGoogleUsed(true);
+                  setGoogleOpen(true);
+                }, 0)
               }
             >
-              XLSX
+              {google === "docs" ? "Google Docs…" : "Google Sheets…"}
             </MenuItem>
-            <MenuItem
-              icon={Table}
-              onSelect={() => void exportWith(meta, "csv", { name: "CSV", extensions: ["csv"] }, (grantId) => api.sheet.export({ workbookId: meta.id, format: "csv", grantId }), () => "Sheet")}
-            >
-              CSV
-            </MenuItem>
-          </>
-        ) : null}
-      </MenuContent>
-    </Menu>
+          ) : null}
+        </MenuContent>
+      </Menu>
+      {google && googleUsed ? (
+        <Suspense fallback={null}>
+          <GoogleExportDialog open={googleOpen} onOpenChange={setGoogleOpen} meta={meta} />
+        </Suspense>
+      ) : null}
+    </>
   );
 }
 

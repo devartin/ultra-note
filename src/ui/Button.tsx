@@ -161,10 +161,12 @@ export function Button({
             key="ok"
             className="emp-btn-overlay"
             initial={{ opacity: 0 }}
+            // motion: confirmation (the busy → done check)
             animate={{ opacity: 1, transition: { duration: 0.12, ease: ease.out } }}
             exit={{ opacity: 0, transition: { duration: 0.1 } }}
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              {/* motion: confirmation */}
               <m.path d="M5 12.5l4.5 4.5L19 7.5" initial={{ pathLength: 0 }} animate={{ pathLength: 1 }} transition={{ duration: 0.12, ease: ease.out }} />
             </svg>
             <span className="sr-only">Done</span>

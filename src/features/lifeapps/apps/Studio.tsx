@@ -6,22 +6,18 @@
  */
 import { FileSpreadsheet, FileUp, Sheet as SheetIcon } from "lucide-react";
 import { useMemo, useState } from "react";
-import { api, errorMessage } from "@/backend";
+import { api } from "@/backend";
 import type { LifeAppInstance } from "@/backend/types";
 import { navigate } from "@/app/router";
 import { formatRelative } from "@/lib/dates";
 import { notify } from "@/stores/toasts";
 import { useTree } from "@/stores/tree";
 import { useUi } from "@/stores/ui";
-import { useWorkspace } from "@/stores/workspace";
 import { Button } from "@/ui/Button";
 import { Card } from "@/ui/Card";
-import { Dialog } from "@/ui/Dialog";
-import { Input } from "@/ui/Input";
 import { Spinner } from "@/ui/Spinner";
-import { Switch } from "@/ui/Switch";
 import { PageIcon } from "@/features/shell/PageIcon";
-import { GoogleSetupSheet } from "@/features/integrations/GoogleSetupSheet";
+import { GoogleImportDialog } from "@/features/integrations/GoogleImport";
 import { AppHeader } from "../AppHeader";
 import { useManifest } from "../data";
 import { iconByName, identity } from "../identity";
@@ -54,22 +50,9 @@ const ABOUT: Record<string, { icon: string; description: string }> = {
 
 export default function Studio({ instance }: { instance: LifeAppInstance }) {
   const [creating, setCreating] = useState<string | null>(null);
+  // The shared Google Sheets import (link check, connect guidance, the password step on an encrypted workspace,
+  // progress, Cancel and Open).
   const [gsOpen, setGsOpen] = useState(false);
-  const [setupOpen, setSetupOpen] = useState(false);
-  const [url, setUrl] = useState("");
-  const [asDb, setAsDb] = useState(false);
-  const [importing, setImporting] = useState(false);
-  // Whether a Google account is connected: without one the dialog says so up front (a one-time setup) instead of
-  // looking like a one-click import.
-  const [google, setGoogle] = useState<"unknown" | "connected" | "none">("unknown");
-  const openGoogle = () => {
-    setGsOpen(true);
-    api.google
-      .status()
-      .then((st) => setGoogle(st.accounts.length ? "connected" : "none"))
-      .catch(() => setGoogle("none"));
-  };
-  const ws = useWorkspace((s) => s.workspace);
   const color = identity("spreadsheet-studio").color;
   const manifest = useManifest(instance.appId);
   const templates = useMemo(
@@ -109,33 +92,10 @@ export default function Studio({ instance }: { instance: LifeAppInstance }) {
     }
   };
 
-  const importSheet = async () => {
-    if (!ws) return;
-    setImporting(true);
-    try {
-      const status = await api.google.status();
-      const acct = status.accounts[0];
-      if (!acct) {
-        setGsOpen(false);
-        setSetupOpen(true);
-        return;
-      }
-      if (!acct.scopes.includes("https://www.googleapis.com/auth/spreadsheets.readonly")) {
-        const j = await api.google.connect({ feature: "sheets_import", accountId: acct.id });
-        await j.result;
-      }
-      const job = await api.gsheets.import({ accountId: acct.id, url, workspaceId: ws.id, parentId: instance.rootPageId, asDatabase: asDb });
-      const res = await job.result;
-      setGsOpen(false);
-      setUrl("");
-      notify.success("Imported from Google Sheets", { description: res.warnings[0] });
-      navigate({ t: "page", id: res.page.id });
-    } catch (e) {
-      notify.error("Couldn’t import", { description: errorMessage(e) });
-    } finally {
-      setImporting(false);
-    }
-  };
+  // Imported spreadsheets go where Studio's templates go: next to the hub (inside the project that holds it, or at
+  // the top level), so they list under Spreadsheets like any other.
+  const hub = byId.get(instance.rootPageId);
+  const sheetParent = hub?.parentId && byId.get(hub.parentId) && !byId.get(hub.parentId)?.deletedAt ? hub.parentId : null;
 
   return (
     <div className="la-hub">
@@ -148,7 +108,7 @@ export default function Studio({ instance }: { instance: LifeAppInstance }) {
             <Button size="sm" variant="ghost" icon={FileUp} onClick={() => useUi.getState().setImportOpen(true)}>
               Import file
             </Button>
-            <Button size="sm" variant="ghost" icon={FileSpreadsheet} onClick={openGoogle}>
+            <Button size="sm" variant="ghost" icon={FileSpreadsheet} onClick={() => setGsOpen(true)}>
               Google Sheets
             </Button>
           </>
@@ -223,44 +183,7 @@ export default function Studio({ instance }: { instance: LifeAppInstance }) {
           </div>
         </div>
       </div>
-      <Dialog
-        open={gsOpen}
-        onOpenChange={setGsOpen}
-        title="Import from Google Sheets"
-        description={
-          google === "none"
-            ? "This needs your Google account connected first: a one-time setup of about ten minutes, with a guide that walks you through it."
-            : "Paste a link to a spreadsheet you can open. Unsupported functions keep their last value and get an amber corner flag."
-        }
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setGsOpen(false)}>
-              Cancel
-            </Button>
-            {google === "none" ? (
-              <Button
-                variant="primary"
-                onClick={() => {
-                  setGsOpen(false);
-                  setSetupOpen(true);
-                }}
-              >
-                Connect Google
-              </Button>
-            ) : (
-              <Button variant="primary" loading={importing} disabled={!/\/spreadsheets\/d\//.test(url)} onClick={importSheet}>
-                Import
-              </Button>
-            )}
-          </>
-        }
-      >
-        <div className="flex flex-col gap-4">
-          <Input label="Spreadsheet link" placeholder="https://docs.google.com/spreadsheets/d/…" value={url} onChange={(e) => setUrl(e.currentTarget.value)} autoFocus />
-          <Switch checked={asDb} onCheckedChange={setAsDb} label="Import as a database" description="Best for lists with one header row. Keep as a spreadsheet for models with formulas." />
-        </div>
-      </Dialog>
-      <GoogleSetupSheet open={setupOpen} onOpenChange={setSetupOpen} feature="sheets_import" />
+      <GoogleImportDialog open={gsOpen} onOpenChange={setGsOpen} kind="sheet" parentId={sheetParent} />
     </div>
   );
 }

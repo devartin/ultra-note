@@ -136,7 +136,7 @@
   line-height: calc(18 / 13);
 }
 .onb-cards .onb-card:active:not(:disabled) {
-  transform: scale(0.98);
+  transform: scale(var(--press-scale));
 }
 /* Notes and documents is always included: shown checked, not faded. */
 .onb-cards .onb-card:disabled[data-state="checked"] {

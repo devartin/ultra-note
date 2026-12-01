@@ -31,6 +31,10 @@ export function Sankey({ nodes, links, height = 300, format = "money", currency 
   const t = useChartTheme();
   const [hoverLink, setHoverLink] = useState<number | null>(null);
   const [hoverNode, setHoverNode] = useState<number | null>(null);
+  // Recharts' Tooltip measures its box when it mounts (a forced page layout, 30-50 ms in the desktop webview, on the
+  // screen's first frame; 3c perf): it mounts on the first pointer or keyboard visit, before a tooltip can show.
+  const [armed, setArmed] = useState(false);
+  const arm = () => setArmed(true);
   const fmt = valueFormatter(format, currency);
   const colorOf = (i: number) => nodes[i]?.color ?? seriesColor(t, i);
   const data = useMemo(() => ({ nodes: nodes.map((n) => ({ name: n.name })), links: links.map((l) => ({ ...l })) }), [nodes, links]);
@@ -63,6 +67,7 @@ export function Sankey({ nodes, links, height = 300, format = "money", currency 
       table={() => ({ columns: ["From", "To", "Amount"], rows: links.map((l) => [nodes[l.source]?.name ?? "", nodes[l.target]?.name ?? "", fmt(l.value)]), sensitiveCols: [2] })}
     >
       {(size) => (
+        <div className="contents" onPointerOver={armed ? undefined : arm} onFocus={armed ? undefined : arm}>
         <RSankey
           width={size.width}
           height={size.height}
@@ -118,7 +123,7 @@ export function Sankey({ nodes, links, height = 300, format = "money", currency 
             );
           }}
         >
-          <Tooltip
+          {armed ? <Tooltip
             isAnimationActive={false}
             content={(p) => {
               const pp = p as unknown as { active?: boolean; payload?: { payload?: { source?: { name: string }; target?: { name: string }; value?: number; name?: string } }[] };
@@ -128,8 +133,9 @@ export function Sankey({ nodes, links, height = 300, format = "money", currency 
                 return <ChartTooltip privacy={t.privacy} title={`${d.source.name} → ${d.target.name}`} rows={[{ key: "v", label: "Amount", value: fmt(Number(d.value)) }]} />;
               return <ChartTooltip privacy={t.privacy} title={d.name} rows={[{ key: "v", label: "Total", value: fmt(Number(d.value)) }]} />;
             }}
-          />
+          /> : null}
         </RSankey>
+        </div>
       )}
     </ChartFrame>
   );

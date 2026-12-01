@@ -5,8 +5,9 @@
 //! `search.snapshot`, written at lock and close). Unlocking loads it and re-indexes only the pages and rows whose
 //! `updated_at` moved since (and every row of a database whose properties changed), instead of decoding every page
 //! again (3c perf P1-5: ~1.1 s of CPU at 5,000 pages, right while Home loads). A missing, damaged or foreign
-//! snapshot falls back to the full build. This departs from SPEC §0.1 ("never persisted"): the snapshot holds the
-//! same text as the pages it was made from and gets the same protection (encrypted vaults seal it).
+//! snapshot falls back to the full build. SPEC §0.1 (amended for 1.0) describes it: the snapshot holds the same text
+//! as the pages it was made from and gets the same protection (encrypted vaults seal it); a purge drops it at once
+//! and every save removes chunks a larger earlier snapshot left behind.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -86,6 +87,15 @@ const SNAPSHOT_NS: &str = "search.snapshot";
 const SNAPSHOT_VERSION: u32 = 1;
 /// Base64 characters per kv entry (kv values are at most 1 MiB).
 const SNAPSHOT_CHUNK: usize = 700_000;
+/// The chunk size in use ([`SNAPSHOT_CHUNK`]; tests lower it to get several chunks from a small index).
+static SNAPSHOT_CHUNK_SIZE: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(SNAPSHOT_CHUNK);
+
+/// Test hook: the number of characters per snapshot chunk (clamped to 16 ..= [`SNAPSHOT_CHUNK`]).
+#[doc(hidden)]
+pub fn set_snapshot_chunk_size_for_tests(chars: usize) {
+    SNAPSHOT_CHUNK_SIZE.store(chars.clamp(16, SNAPSHOT_CHUNK), Ordering::SeqCst);
+}
 
 /// What the snapshot holds.
 #[derive(Serialize, Deserialize)]
@@ -154,7 +164,7 @@ impl Store {
         let text = base64::engine::general_purpose::STANDARD.encode(&packed);
         let chunks: Vec<&str> = text
             .as_bytes()
-            .chunks(SNAPSHOT_CHUNK)
+            .chunks(SNAPSHOT_CHUNK_SIZE.load(Ordering::SeqCst))
             .filter_map(|c| std::str::from_utf8(c).ok())
             .collect();
         let meta = SnapshotMeta {
@@ -172,6 +182,27 @@ impl Store {
         if crate::repo::kv::put_internal(self, session, SNAPSHOT_NS, "meta", &meta).is_ok() {
             session.index_state.lock().saved_generation = Some(generation);
         }
+        // An earlier, larger snapshot left more chunks: they hold old text (of pages deleted since, too).
+        let _ = self.search_delete_chunks(meta.chunks);
+    }
+
+    /// Deletes snapshot chunks `c{from}`, `c{from + 1}`, … up to the first that is missing (chunks are always
+    /// written from `c0` up, without gaps).
+    fn search_delete_chunks(&self, from: usize) -> Result<()> {
+        for i in from.. {
+            if crate::repo::kv::delete_internal_counted(self, SNAPSHOT_NS, &format!("c{i}"))? == 0 {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Deletes the saved snapshot after a permanent delete, so the vault does not keep the purged text until the
+    /// next lock or close. The indexes in memory are current; the next lock or close saves them again.
+    pub(crate) fn search_drop_snapshot(&self, session: &Arc<Session>) {
+        session.index_state.lock().saved_generation = None;
+        let _ = crate::repo::kv::delete_internal(self, SNAPSHOT_NS, "meta");
+        let _ = self.search_delete_chunks(0);
     }
 
     /// Reads and checks the snapshot (`None`: none, another format, or damaged).
@@ -441,6 +472,11 @@ impl Store {
         let now = self.now();
         let parsed = parse_query(q, filters, now);
         let ready = s.index_state.lock().ready;
+        if !ready {
+            // Someone is searching: the deferred post-unlock jobs (the index build first) start now rather than
+            // after the first screen's quiet spell (3c perf P1-5: typing kept postponing them).
+            self.background_go();
+        }
         let hits = s.search.read().query(&parsed, limit, now);
         Ok(SearchQueryResult {
             req_id,
@@ -458,6 +494,10 @@ impl Store {
     /// `search_status`.
     pub fn search_status(&self) -> Result<SearchStatus> {
         let s = self.session()?;
+        if !s.index_state.lock().ready {
+            // The palette asks this when it opens: build the index now (see `search_query`).
+            self.background_go();
+        }
         let st = s.index_state.lock();
         Ok(SearchStatus {
             ready: st.ready,

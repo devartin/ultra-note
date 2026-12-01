@@ -105,6 +105,47 @@ pub async fn app_ready(
     Ok(())
 }
 
+/// After `app_settled`, the post-unlock jobs wait for this long without a data command (the first screen's own
+/// after-paint reads, such as Home's Money warm-up, go first)...
+pub const SETTLE_QUIET: std::time::Duration = std::time::Duration::from_millis(250);
+/// ...but no longer than this.
+pub const SETTLE_QUIET_MAX: std::time::Duration = std::time::Duration::from_millis(2500);
+
+/// `app_settled({})`: the first screen after an unlock has its data and has painted (`emp:route-ready`). Money's
+/// ledger is built right away (so the Money screens open warm, 3c perf M2), then the vault's post-unlock jobs
+/// (search index, integrity check, maintenance), held back so they do not compete with that screen, start once
+/// data commands have been quiet for [`SETTLE_QUIET`] (at most [`SETTLE_QUIET_MAX`] later; they start by themselves
+/// a few seconds after the unlock otherwise, or at once when a search needs the index). Safe to call at any time.
+#[tauri::command]
+pub async fn app_settled(app: AppHandle, req: Empty) -> ApiResult<()> {
+    let _ = req;
+    tauri::async_runtime::spawn(async move {
+        let h = app.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            // Not user activity: the warm-up must not hold the post-unlock jobs back by itself.
+            if let Ok(store) = h.state::<AppState>().session_quiet() {
+                super::finance::prewarm(&store);
+            }
+        })
+        .await;
+        let deadline = std::time::Instant::now() + SETTLE_QUIET_MAX;
+        loop {
+            let quiet = app.state::<AppState>().activity.last_activity().elapsed();
+            if quiet >= SETTLE_QUIET || std::time::Instant::now() >= deadline {
+                break;
+            }
+            // Sleep until the quiet spell could be over (a command meanwhile pushes it further), not on a fixed tick.
+            tokio::time::sleep((SETTLE_QUIET - quiet).max(std::time::Duration::from_millis(20)))
+                .await;
+        }
+        let state = app.state::<AppState>();
+        if let Some(store) = state.store_opt() {
+            store.background_go();
+        }
+    });
+    Ok(())
+}
+
 /// `app_reveal_data_dir({})`: opens the data directory in the file manager.
 #[tauri::command]
 pub async fn app_reveal_data_dir(
@@ -243,7 +284,8 @@ pub fn compare_release(current: &str, release: &GithubRelease) -> UpdateCheck {
 pub async fn app_check_update(state: State<'_, AppState>, req: Empty) -> ApiResult<UpdateCheck> {
     let _ = req;
     if state.net.is_offline() {
-        return Err(ApiError::new(ErrorCode::Offline, "Offline mode is on"));
+        // The one offline wording (`From<IntegrationError>`; the browser preview says the same).
+        return Err(emp_integrations::IntegrationError::Offline.into());
     }
     let current = env!("CARGO_PKG_VERSION");
     let url =
@@ -287,7 +329,8 @@ pub async fn app_install_update(
 ) -> ApiResult<crate::jobs::JobRef> {
     let _ = req;
     if state.net.is_offline() {
-        return Err(ApiError::new(ErrorCode::Offline, "Offline mode is on"));
+        // The one offline wording (`From<IntegrationError>`; the browser preview says the same).
+        return Err(emp_integrations::IntegrationError::Offline.into());
     }
     Err(ApiError::unsupported(
         "Automatic updates are not available in this build",

@@ -119,10 +119,13 @@ describe('pages and docs', () => {
     await expectCode(api.page.move({ id: p.id, parentId: c.id }), 'INVALID');
 
     await api.page.delete({ ids: [p.id] });
-    await expectCode(api.page.get({ id: c.id }), 'NOT_FOUND');
+    // As Rust: a page in Trash still opens (read-only, with Restore: ED-23), with when it was deleted.
+    expect((await api.page.get({ id: c.id })).meta.deletedAt).toBeTruthy();
     const trash = await api.trash.list({ workspaceId: ws.id });
     expect(trash.map((x) => x.title)).toContain('Root');
     expect(trash.map((x) => x.title)).not.toContain('Child'); // only roots
+    // The root's row says its sub-pages went with it.
+    expect(trash.find((x) => x.title === 'Root')?.hasChildren).toBe(true);
     expect((await api.trash.list({ workspaceId: ws.id, q: 'roo' })).map((x) => x.title)).toEqual(['Root']);
 
     const restored = await api.page.restore({ ids: [p.id] });

@@ -143,6 +143,12 @@ impl ActivityTracker {
         next
     }
 
+    /// The last recorded activity ([`ActivityTracker::touch`]).
+    #[must_use]
+    pub fn last_activity(&self) -> Instant {
+        self.inner.lock().last_activity
+    }
+
     /// Records user activity (`vault_activity_ping`, and every data command).
     pub fn touch(&self, now: Instant) {
         let mut i = self.inner.lock();

@@ -7,7 +7,7 @@
  * field without a blur. A new region that usually uses another currency offers it inline, under the Region row
  * (a toast would sit over the dialog).
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/backend";
 import type { VaultSettings } from "@/backend/types";
 import { fixMinus, numberFormat } from "@/lib/format";
@@ -96,17 +96,20 @@ export function GeneralSection() {
   /** The currency the region just chosen usually uses, offered under the Region row. */
   const [offer, setOffer] = useState<{ currency: string; region: string } | null>(null);
 
-  const regionOptions = useMemo<SelectOption[]>(() => {
-    const tags = REGIONS.includes(vault.locale) ? REGIONS : [vault.locale, ...REGIONS];
-    return tags
-      .map((t) => ({ value: t, label: regionLabel(t, tags), description: sample(t) }))
-      .sort((a, b) => a.label.localeCompare(b.label));
-  }, [vault.locale]);
+  // The region and time-zone lists format a sample for every entry (about 500 Intl formatters, 70–150 ms on desktop):
+  // they are built when their list opens, so Settings renders at once (MOT-13); the trigger needs only the current one.
+  const regionTags = useMemo(() => (REGIONS.includes(vault.locale) ? REGIONS : [vault.locale, ...REGIONS]), [vault.locale]);
+  const regionCurrent = useMemo<SelectOption[]>(() => [{ value: vault.locale, label: regionLabel(vault.locale, regionTags) }], [vault.locale, regionTags]);
+  const regionOptions = useCallback(
+    (): SelectOption[] => regionTags.map((t) => ({ value: t, label: regionLabel(t, regionTags), description: sample(t) })).sort((a, b) => a.label.localeCompare(b.label)),
+    [regionTags],
+  );
   const currencyOptions = useMemo<SelectOption[]>(() => {
     const list = CURRENCIES.includes(vault.baseCurrency) ? CURRENCIES : [vault.baseCurrency, ...CURRENCIES];
     return list.map((c) => ({ value: c, label: `${c} · ${displayName("currency", c)}` }));
   }, [vault.baseCurrency]);
-  const tzOptions = useMemo<SelectOption[]>(() => timeZones(vault.timezone).map((tz) => ({ value: tz, label: tz.replace(/_/g, " "), description: tzOffset(tz) })), [vault.timezone]);
+  const tzCurrent = useMemo<SelectOption[]>(() => [{ value: vault.timezone, label: vault.timezone.replace(/_/g, " ") }], [vault.timezone]);
+  const tzOptions = useCallback((): SelectOption[] => timeZones(vault.timezone).map((tz) => ({ value: tz, label: tz.replace(/_/g, " "), description: tzOffset(tz) })), [vault.timezone]);
   const startOptions = useMemo<SelectOption[]>(() => {
     const opts: SelectOption[] = [
       { value: "home", label: "Home" },
@@ -165,7 +168,7 @@ export function GeneralSection() {
           <Input id="st-name" size="sm" value={name} onChange={(e) => setName(e.currentTarget.value)} onBlur={() => commitName()} onKeyDown={(e) => e.key === "Enter" && (e.currentTarget as HTMLInputElement).blur()} placeholder="Your name" maxLength={80} wrapperClassName="w-[240px]" />
         </Row>
         <Row id="locale" label="Region" description={`${fixMinus(numberFormat({}, vault.locale).format(1234567.89))} · dates and times as people write them there.`}>
-          <Select size="sm" value={vault.locale} onValueChange={(v) => void chooseRegion(v)} options={regionOptions} searchable className="w-[240px]" listWidth={340} aria-label="Region" />
+          <Select size="sm" value={vault.locale} onValueChange={(v) => void chooseRegion(v)} options={regionCurrent} loadOptions={regionOptions} searchable className="w-[240px]" listWidth={340} aria-label="Region" />
         </Row>
         {offer && offer.currency !== vault.baseCurrency ? (
           <Block id="currency-offer" className="st-offer">
@@ -191,7 +194,7 @@ export function GeneralSection() {
           </Block>
         ) : null}
         <Row id="timezone" label="Time zone" description={`It’s ${now.toLocaleTimeString(undefined, { timeZone: vault.timezone, hour: "numeric", minute: "2-digit" })} there · ${tzOffset(vault.timezone)}. “Today” and “this week” in databases and apps use it.`}>
-          <Select size="sm" value={vault.timezone} onValueChange={(v) => void setVault({ timezone: v })} options={tzOptions} searchable className="w-[240px]" listWidth={320} aria-label="Time zone" />
+          <Select size="sm" value={vault.timezone} onValueChange={(v) => void setVault({ timezone: v })} options={tzCurrent} loadOptions={tzOptions} searchable className="w-[240px]" listWidth={320} aria-label="Time zone" />
         </Row>
         <Row id="week-start" label="First day of the week">
           <Segmented
