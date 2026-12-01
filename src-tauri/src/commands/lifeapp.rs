@@ -556,7 +556,11 @@ impl ViewReq {
     }
 
     fn instance_id(&self) -> ApiResult<String> {
-        let id = self.0.get("instanceId").and_then(Value::as_str).unwrap_or("");
+        let id = self
+            .0
+            .get("instanceId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         validate::id("instanceId", id)?;
         Ok(id.to_owned())
     }
@@ -1099,5 +1103,69 @@ mod tests {
             serde_json::from_str(r#"{"databaseId":"d","dataRev":3,"schemaRev":1,"rowIds":["r"]}"#)
                 .unwrap();
         assert_eq!(m.row_ids, Some(vec!["r".to_owned()]));
+    }
+
+    fn view(v: Value) -> ViewReq {
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn field(r: ApiResult<impl std::fmt::Debug>) -> (String, Option<String>, String) {
+        let e = r.unwrap_err();
+        let j = serde_json::to_value(&e).unwrap();
+        (
+            j["code"].as_str().unwrap_or_default().to_owned(),
+            j["details"]["field"].as_str().map(str::to_owned),
+            j["message"].as_str().unwrap_or_default().to_owned(),
+        )
+    }
+
+    #[test]
+    fn view_requests_answer_invalid_with_their_field() {
+        let ok = view(json!({ "instanceId": "abc-1", "today": "2026-11-30", "heatDays": 144 }));
+        assert!(ok.only(&["instanceId", "today", "heatDays"]).is_ok());
+        assert_eq!(ok.instance_id().unwrap(), "abc-1");
+        assert_eq!(ok.heat_days().unwrap(), 144);
+        // A day that does not exist, a missing day, a bad heatmap length, an unknown field: INVALID + field.
+        let bad = view(json!({ "instanceId": "abc-1", "today": "2026-02-30" }));
+        assert_eq!(
+            field(bad.today()),
+            (
+                "INVALID".into(),
+                Some("today".into()),
+                "must be a date (YYYY-MM-DD)".into()
+            )
+        );
+        assert_eq!(
+            field(view(json!({ "instanceId": "abc-1" })).today())
+                .1
+                .as_deref(),
+            Some("today")
+        );
+        for n in [json!(-1), json!(1.5), json!(367), json!("7")] {
+            let (code, f, msg) = field(view(json!({ "heatDays": n })).heat_days());
+            assert_eq!(
+                (code.as_str(), f.as_deref(), msg.as_str()),
+                ("INVALID", Some("heatDays"), HEAT_DAYS_MSG)
+            );
+        }
+        let extra = view(json!({ "instanceId": "abc-1", "extra": 1 }));
+        assert_eq!(
+            field(extra.only(&["instanceId"])).1.as_deref(),
+            Some("extra")
+        );
+        assert_eq!(
+            field(view(json!({ "instanceId": 5 })).instance_id())
+                .1
+                .as_deref(),
+            Some("instanceId")
+        );
+    }
+
+    #[test]
+    fn lock_status_is_read_from_vault_status() {
+        let m: StatusMsg =
+            serde_json::from_str(r#"{"state":"locked","encrypted":true,"failedAttempts":0}"#)
+                .unwrap();
+        assert_eq!(m.state, "locked");
     }
 }

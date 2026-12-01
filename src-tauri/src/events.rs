@@ -187,16 +187,165 @@ impl Events {
     }
 }
 
+/// `db:changed` events wait this long for more of the same write batch (a write and the relation fan-out it
+/// causes, upkeep's calculated columns written right after) before they go out together.
+pub const DB_COALESCE_QUIET: std::time::Duration = std::time::Duration::from_millis(16);
+/// …but never longer than this after the first one.
+pub const DB_COALESCE_MAX: std::time::Duration = std::time::Duration::from_millis(80);
+
+/// One database's pending `db:changed`.
+#[derive(Clone, Debug, PartialEq)]
+struct PendingDb {
+    data_rev: i64,
+    schema_rev: i64,
+    /// `None`: re-query everything.
+    row_ids: Option<std::collections::BTreeSet<String>>,
+    dependent: bool,
+}
+
+/// `db:changed` events of one batch, merged per database in first-seen order (3c perf M3: one Money edit used to
+/// send 27 events in 3 waves).
+#[derive(Debug, Default)]
+pub struct DbBatch {
+    order: Vec<String>,
+    pending: std::collections::HashMap<String, PendingDb>,
+    first: Option<std::time::Instant>,
+    last: Option<std::time::Instant>,
+}
+
+impl DbBatch {
+    /// Adds one event: revisions take the newest, row lists merge (any "everything" wins) and the result is
+    /// `dependent` only while every merged event was.
+    pub fn add(
+        &mut self,
+        database_id: String,
+        data_rev: i64,
+        schema_rev: i64,
+        row_ids: Option<Vec<String>>,
+        dependent: bool,
+        now: std::time::Instant,
+    ) {
+        self.first.get_or_insert(now);
+        self.last = Some(now);
+        let rows = row_ids.map(|v| v.into_iter().collect());
+        match self.pending.get_mut(&database_id) {
+            Some(p) => {
+                p.data_rev = p.data_rev.max(data_rev);
+                p.schema_rev = p.schema_rev.max(schema_rev);
+                p.row_ids = match (p.row_ids.take(), rows) {
+                    (Some(mut a), Some(b)) => {
+                        a.extend(b);
+                        Some(a)
+                    }
+                    _ => None,
+                };
+                p.dependent &= dependent;
+            }
+            None => {
+                self.order.push(database_id.clone());
+                self.pending.insert(
+                    database_id,
+                    PendingDb {
+                        data_rev,
+                        schema_rev,
+                        row_ids: rows,
+                        dependent,
+                    },
+                );
+            }
+        }
+    }
+
+    /// When the batch should go out: [`DB_COALESCE_QUIET`] after the last event, at most [`DB_COALESCE_MAX`] after
+    /// the first. `None` while empty.
+    #[must_use]
+    pub fn due(&self) -> Option<std::time::Instant> {
+        let (first, last) = (self.first?, self.last?);
+        Some((last + DB_COALESCE_QUIET).min(first + DB_COALESCE_MAX))
+    }
+
+    /// Takes the merged events (primary changes first, then the dependent ones, each in first-seen order).
+    pub fn take(&mut self) -> Vec<crate::commands::db::DbChanged> {
+        let order = std::mem::take(&mut self.order);
+        let mut pending = std::mem::take(&mut self.pending);
+        self.first = None;
+        self.last = None;
+        let mut out: Vec<crate::commands::db::DbChanged> = order
+            .into_iter()
+            .filter_map(|id| {
+                pending.remove(&id).map(|p| crate::commands::db::DbChanged {
+                    database_id: id,
+                    data_rev: p.data_rev,
+                    schema_rev: p.schema_rev,
+                    row_ids: p.row_ids.map(|s| s.into_iter().collect()),
+                    dependent: p.dependent,
+                })
+            })
+            .collect();
+        out.sort_by_key(|e| e.dependent);
+        out
+    }
+}
+
 /// Forwards store events to the webview.
 pub struct StoreEventSink {
     events: Events,
+    batch: std::sync::Arc<parking_lot::Mutex<DbBatch>>,
 }
 
 impl StoreEventSink {
     /// A sink emitting through `events`.
     #[must_use]
     pub fn new(events: Events) -> Self {
-        Self { events }
+        Self {
+            events,
+            batch: std::sync::Arc::default(),
+        }
+    }
+
+    /// Queues a `db:changed`; the first event of a batch starts the flush task.
+    fn queue_db(
+        &self,
+        database_id: String,
+        data_rev: i64,
+        schema_rev: i64,
+        row_ids: Option<Vec<String>>,
+        dependent: bool,
+    ) {
+        let start = {
+            let mut b = self.batch.lock();
+            let was_empty = b.order.is_empty();
+            b.add(
+                database_id,
+                data_rev,
+                schema_rev,
+                row_ids,
+                dependent,
+                std::time::Instant::now(),
+            );
+            was_empty
+        };
+        if !start {
+            return;
+        }
+        let batch = std::sync::Arc::clone(&self.batch);
+        let events = self.events.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                let due = batch.lock().due();
+                let Some(due) = due else { return };
+                let now = std::time::Instant::now();
+                if due > now {
+                    tokio::time::sleep(due - now).await;
+                    continue;
+                }
+                let out = batch.lock().take();
+                for e in out {
+                    events.emit(DB_CHANGED, e);
+                }
+                return;
+            }
+        });
     }
 }
 
@@ -244,15 +393,8 @@ impl emp_store::EventSink for StoreEventSink {
                 data_rev,
                 schema_rev,
                 row_ids,
-            } => self.events.emit(
-                DB_CHANGED,
-                crate::commands::db::DbChanged {
-                    database_id,
-                    data_rev,
-                    schema_rev,
-                    row_ids,
-                },
-            ),
+                dependent,
+            } => self.queue_db(database_id, data_rev, schema_rev, row_ids, dependent),
             E::StatusChanged => {
                 // The sink must not call back into the store synchronously: re-read the status on the pool.
                 let app = self.events.app().clone();
@@ -307,5 +449,76 @@ mod tests {
         })
         .unwrap();
         assert_eq!(v["requestId"], "r");
+    }
+
+    #[test]
+    fn db_batches_merge_per_database() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let mut b = DbBatch::default();
+        assert!(b.due().is_none());
+        // A Money edit: the transactions (one row), then the databases relating to it.
+        b.add("txns".into(), 5, 1, Some(vec!["r1".into()]), false, t0);
+        b.add("accounts".into(), 3, 1, None, true, t0);
+        b.add("budgets".into(), 7, 2, None, true, t0);
+        // Upkeep writes calculated columns of one account and one budget line right after.
+        let t1 = t0 + Duration::from_millis(5);
+        b.add("accounts".into(), 4, 1, Some(vec!["a1".into()]), false, t1);
+        b.add("budgets".into(), 8, 2, Some(vec!["b1".into()]), false, t1);
+        b.add("txns".into(), 5, 1, None, true, t1);
+        b.add("txns".into(), 6, 1, Some(vec!["r2".into()]), false, t1);
+        assert_eq!(b.due(), Some(t1 + DB_COALESCE_QUIET));
+        let out = b.take();
+        assert!(b.due().is_none());
+        assert_eq!(out.len(), 3);
+        let by: std::collections::HashMap<&str, &crate::commands::db::DbChanged> =
+            out.iter().map(|e| (e.database_id.as_str(), e)).collect();
+        // A dependent "everything" event merged into a row-limited one widens it to everything.
+        assert_eq!(by["txns"].data_rev, 6);
+        assert_eq!(by["txns"].row_ids, None);
+        assert!(!by["txns"].dependent);
+        // Dependent then primary: primary, with the newest revisions (and "everything" from the fan-out).
+        assert_eq!(by["accounts"].data_rev, 4);
+        assert!(!by["accounts"].dependent);
+        assert_eq!(by["accounts"].row_ids, None);
+        assert_eq!(by["budgets"].schema_rev, 2);
+
+        // Only dependent events stay dependent; primary changes go first.
+        b.add("a".into(), 1, 1, None, true, t0);
+        b.add(
+            "b".into(),
+            1,
+            1,
+            Some(vec!["x".into(), "y".into()]),
+            false,
+            t0,
+        );
+        b.add(
+            "b".into(),
+            1,
+            1,
+            Some(vec!["x".into(), "z".into()]),
+            false,
+            t0,
+        );
+        let out = b.take();
+        assert_eq!(out[0].database_id, "b");
+        assert_eq!(
+            out[0].row_ids,
+            Some(vec!["x".to_owned(), "y".to_owned(), "z".to_owned()])
+        );
+        assert!(out[1].dependent);
+
+        // A steady stream still goes out within the cap.
+        b.add("a".into(), 1, 1, None, false, t0);
+        b.add(
+            "a".into(),
+            2,
+            1,
+            None,
+            false,
+            t0 + Duration::from_millis(70),
+        );
+        assert_eq!(b.due(), Some(t0 + DB_COALESCE_MAX));
     }
 }

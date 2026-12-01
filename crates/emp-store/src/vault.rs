@@ -298,6 +298,10 @@ pub enum StoreEvent {
         schema_rev: i64,
         /// The rows whose values changed, when the change was limited to them (`None`: re-query everything).
         row_ids: Option<Vec<String>>,
+        /// Emitted only because a database this one reads through a relation changed (relation titles, rollups,
+        /// formulas): its own rows and revisions did not change. Listeners that show only the database's own
+        /// values (counts, totals, app views) skip these; table views re-query.
+        dependent: bool,
     },
 }
 
@@ -531,6 +535,9 @@ pub(crate) struct Inner {
     /// Serialises unlock / lock / key-management operations.
     pub keyops: Mutex<()>,
     pub background: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    /// `PRAGMA optimize` ran on the writer since this vault was opened (the first run also looks at tables never
+    /// analysed; see [`crate::db::pragmas::optimize`]).
+    pub optimized: AtomicBool,
 }
 
 /// One open vault. Cheap to clone; all methods are thread-safe.
@@ -818,6 +825,7 @@ impl Store {
                 vault_id,
                 keyops: Mutex::new(()),
                 background: Mutex::new(Vec::new()),
+                optimized: AtomicBool::new(false),
             }),
         })
     }
@@ -1268,7 +1276,16 @@ impl Store {
             c.execute_batch("PRAGMA incremental_vacuum(2000)")?;
             Ok(())
         })?;
-        Ok(())
+        self.optimize_db()
+    }
+
+    /// `PRAGMA optimize` on the write connection (planner statistics; a few milliseconds even on large vaults). Run
+    /// by [`Self::run_maintenance`] after unlock, periodically by the app, and before the vault closes.
+    pub fn optimize_db(&self) -> Result<()> {
+        let first = !self.inner.optimized.swap(true, Ordering::SeqCst);
+        self.inner
+            .writer
+            .run(move |c| crate::db::pragmas::optimize(c, first))
     }
 
     /// `vault_lock`: drops the session (zeroizing keys), wipes `tmp/` and logs the event.
@@ -1295,6 +1312,8 @@ impl Store {
     pub fn close(&self) -> Result<()> {
         self.lock()?;
         self.wait_background();
+        // Statistics for the next start; a failure only means the planner keeps the ones it has.
+        let _ = self.optimize_db();
         self.inner.writer.shutdown();
         Ok(())
     }

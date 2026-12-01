@@ -1403,7 +1403,8 @@ impl Store {
     /// `db:changed`) and `DbChanged {databaseId, dataRev, schemaRev, rowIds?}` with the committed revisions.
     /// `rowIds` is set only when the change touched exactly those rows' values (no inserts, deletes or schema
     /// changes). Databases that read the changed ones through a relation (relation titles, rollups, formulas,
-    /// transitively) get a `DbChanged` without `rowIds` as well, so their open views re-query.
+    /// transitively) get a `DbChanged` without `rowIds` and with `dependent` set, so their open views re-query
+    /// while listeners of the database's own values can skip it.
     pub(crate) fn db_changes(&self, changed: Vec<(String, Option<Vec<String>>)>) {
         if changed.is_empty() {
             return;
@@ -1417,11 +1418,12 @@ impl Store {
         }
         let primary: BTreeSet<String> = changed.iter().map(|(id, _)| id.clone()).collect();
         let dependents = self.db_dependents_of(&primary).unwrap_or_default();
-        let all: Vec<(String, Option<Vec<String>>)> = changed
+        let all: Vec<(String, Option<Vec<String>>, bool)> = changed
             .into_iter()
-            .chain(dependents.into_iter().map(|d| (d, None)))
+            .map(|(id, rows)| (id, rows, false))
+            .chain(dependents.into_iter().map(|d| (d, None, true)))
             .collect();
-        let ids: Vec<String> = all.iter().map(|(id, _)| id.clone()).collect();
+        let ids: Vec<String> = all.iter().map(|(id, _, _)| id.clone()).collect();
         let revs = self.read(|c| {
             let mut st =
                 c.prepare_cached("SELECT data_rev, schema_rev FROM databases WHERE id = ?1")?;
@@ -1440,13 +1442,14 @@ impl Store {
         let Ok(revs) = revs else {
             return;
         };
-        for (database_id, row_ids) in all {
+        for (database_id, row_ids, dependent) in all {
             if let Some(&(data_rev, schema_rev)) = revs.get(&database_id) {
                 self.emit(StoreEvent::DbChanged {
                     database_id,
                     data_rev,
                     schema_rev,
                     row_ids,
+                    dependent,
                 });
             }
         }

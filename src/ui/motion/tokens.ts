@@ -1,7 +1,7 @@
 /**
- * Motion tokens (docs/DESIGN.md §7). Durations are seconds (motion's unit). Every animation belongs to a frequency
- * class in register.ts; these tokens are its building blocks. CSS mirrors live in tokens.css / material.css
- * (`--dur-*`, `--spring-*`, all ease-out without overshoot). Change both together.
+ * Motion tokens (1.0 brief §4; docs/DESIGN.md §7). Durations are seconds (motion's unit). Every animation belongs to a
+ * tier in register.ts; these tokens are its building blocks. CSS mirrors live in tokens.css / material.css
+ * (`--dur-*`, `--spring-*`, all ease-out without overshoot); register.test.ts checks that both sides agree.
  */
 export const duration = {
   instant: 0,
@@ -9,12 +9,15 @@ export const duration = {
   micro: 0.06,
   fast: 0.1,
   base: 0.14,
-  hover: 0,
+  /** Hover fade-in (brief §4: 100ms). */
+  hover: 0.1,
   moderate: 0.2,
   slow: 0.24,
   deliberate: 0.22,
-  chart: 0.3,
-  draw: 0.3,
+  /** Charts: first data load (register chartFirstDraw). */
+  chart: 0.22,
+  draw: 0.22,
+  /** The longest signature (C3). */
   cinematic: 0.6,
 } as const;
 
@@ -35,23 +38,23 @@ const tw = (d: number) => ({ type: "tween" as const, duration: d, ease: [0.2, 0,
  * One curve table. v3 retires overshooting springs outside the three C3 moments (register.ts): every name is now a
  * short ease-out tween, so existing imports keep working and nothing bounces.
  *   release  key release, Kbd release                         C1 100ms
- *   thumb    switch thumb, checkbox, radio, toast in            C1 140ms
- *   pop      confirmations                                     C2 180ms
- *   glide    indicators (kept for API; v3 selection is instant) C1 140ms
- *   settle   dialogs, sheets, peeks                            C2 200ms
+ *   thumb    switch thumb, radio                               C1 140ms
+ *   pop      confirmations, check badges                       C1 160ms
+ *   glide    indicators, tab underline                         C1 140ms
+ *   settle   sheets, peeks, toasts, sidebar                    C2 200ms
  *   morph    shared-element morphs, reorder, layout shifts     C2 220ms
- *   roll     digits after the user's own edit                  C2 240ms
+ *   roll     digits after the user's own edit                  C2 200ms
  *   magnet   retired (tilt / magnet)                           0
  *   drag     drop after a drag                                 C2 200ms
  */
 const table = {
   release: tw(0.1),
   thumb: tw(0.14),
-  pop: tw(0.18),
+  pop: tw(0.16),
   glide: tw(0.14),
   settle: tw(0.2),
   morph: tw(0.22),
-  roll: tw(0.24),
+  roll: tw(0.2),
   magnet: tw(0),
   drag: tw(0.2),
 } as const;

@@ -3,7 +3,7 @@
  * optional right panel (320, 280–480) and the shell-level overlays (side peek, command palette, shortcuts, templates,
  * import, project pickers, link confirmation). Below 900px the sidebar becomes an overlay.
  */
-import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { routeKey, routePageId, useRoute, type AppRoute } from "@/app/router";
 import { CommandPaletteEntry, RouteOutlet } from "@/app/routes";
 import { writeLockIdentity } from "@/features/vault/identity";
@@ -13,7 +13,6 @@ import { useCompactWindow, useUi } from "@/stores/ui";
 import { useWorkspace } from "@/stores/workspace";
 import { ProjectDialogs } from "@/features/projects/ProjectDialogs";
 import { loadIconSet } from "./icons";
-import { ImportDialog } from "./ImportDialog";
 import { OpenExternalPrompt } from "./OpenExternalPrompt";
 import { RightPanel } from "./RightPanel";
 import { ShortcutsDialog } from "./ShortcutsDialog";
@@ -27,6 +26,23 @@ import "./shell.css";
 const SENSITIVE_APPS = new Set(["money-hq", "portfolio", "tax-organizer"]);
 
 const CommandPalette = CommandPaletteEntry.C;
+
+// The Import dialog is loaded the first time it is wanted (opened, or a file dropped on the window), not with Home's
+// first render (3c perf P1-8). Once mounted it stays mounted, so its close animation and state work as before.
+const ImportDialog = lazy(() => import("./ImportDialog").then((m) => ({ default: m.ImportDialog })));
+
+function LazyImportDialog() {
+  const wanted = useUi((s) => s.importOpen || !!s.droppedFiles?.grants.length);
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => {
+    if (wanted) setMounted(true);
+  }, [wanted]);
+  return mounted || wanted ? (
+    <Suspense fallback={null}>
+      <ImportDialog />
+    </Suspense>
+  ) : null;
+}
 
 export default function Shell() {
   const compact = useCompactWindow();
@@ -135,7 +151,7 @@ export default function Shell() {
       <SidePeek />
       <ShortcutsDialog />
       <TemplatesDialog />
-      <ImportDialog />
+      <LazyImportDialog />
       <OpenExternalPrompt />
       <ProjectDialogs />
       <Suspense fallback={null}>

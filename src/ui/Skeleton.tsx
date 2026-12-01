@@ -1,6 +1,7 @@
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { cn } from "@/lib/cn";
+import { transitions } from "./motion/presets";
 
 export interface SkeletonProps {
   width?: number | string;
@@ -56,7 +57,7 @@ export function useSkeletonDelay(loading: boolean, delay = 150, minShow = 300): 
   return show;
 }
 
-/** Skeleton → content crossfade (160ms ease.out) following the delay policy. */
+/** Skeleton → content crossfade (register skeletonSwap: 120ms ease-out; instant under reduced motion) following the delay policy. */
 export function SkeletonSwap({ loading, skeleton, children, className }: { loading: boolean; skeleton: ReactNode; children: ReactNode; className?: string }) {
   const show = useSkeletonDelay(loading);
   const pending = loading && !show;
@@ -64,7 +65,7 @@ export function SkeletonSwap({ loading, skeleton, children, className }: { loadi
     <div className={cn("relative", className)} aria-busy={loading || undefined}>
       <AnimatePresence initial={false} mode="popLayout">
         {show ? (
-          <m.div key="sk" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.16, ease: [0.2, 0, 0, 1] }}>
+          <m.div key="sk" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={transitions.skeleton}>
             {skeleton}
           </m.div>
         ) : pending ? (
@@ -72,7 +73,7 @@ export function SkeletonSwap({ loading, skeleton, children, className }: { loadi
             {skeleton}
           </div>
         ) : (
-          <m.div key="ct" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.16, ease: [0.2, 0, 0, 1] }}>
+          <m.div key="ct" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={transitions.skeleton}>
             {children}
           </m.div>
         )}

@@ -30,7 +30,7 @@ pub fn open_ro(path: &Path) -> Result<Connection> {
         | OpenFlags::SQLITE_OPEN_EXRESCODE;
     let conn = Connection::open_with_flags(path, flags)?;
     pragmas::harden(&conn)?;
-    pragmas::apply(&conn, false)?;
+    pragmas::apply_reader(&conn)?;
     Ok(conn)
 }
 

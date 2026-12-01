@@ -306,11 +306,14 @@ export default async function run({ shots }) {
       await s.exec(`const r=[...document.querySelectorAll('.hb-check')].find(r=>r.textContent.includes(arguments[0]));r.querySelector('.lo-check').click()`, [target.name]);
       await waitFor(async () => (await subtitle(s)).includes(`${h0.done} of ${h0.due} done today`), 3000, 'the check-in undone');
       await sleep(600);
-      // A double click (15 ms apart) checks in once and never errors.
-      await s.execAsync(`const [n,done]=arguments;const b=()=>[...document.querySelectorAll('.hb-check')].find(r=>r.textContent.includes(n))?.querySelector('.lo-check');b().click();setTimeout(()=>{b().click();setTimeout(done,1200)},15)`, [target.name]);
+      // A double click (15 ms apart) never errors: the second click is ignored while the check-in is being written,
+      // or undoes it once it is written; either way the screen and Rust agree afterwards.
+      await s.execAsync(`const [n,done]=arguments;const b=()=>[...document.querySelectorAll('.hb-check')].find(r=>r.textContent.includes(n))?.querySelector('.lo-check');b().click();setTimeout(()=>{b().click();setTimeout(done,1500)},15)`, [target.name]);
       check(!/Couldn.t save the check-in/.test(await toasts(s)), `a double click on a check-in errored: ${await toasts(s)}`);
       const dbl = (await call(s, 'habits_view', { instanceId: hb, today: day, heatDays: 0 })).habits.find((x) => x.id === target.id);
-      check(dbl?.today?.status === 'done' && !!dbl.today.rowId, `after a double click the habit should be checked in once: ${JSON.stringify(dbl?.today)}`);
+      const shownDone = await s.exec(`return !![...document.querySelectorAll('.hb-check')].find(r=>r.textContent.includes(arguments[0]))?.hasAttribute('data-done')`, [target.name]);
+      check(shownDone === (dbl?.today?.status === 'done'), `after a double click the screen (${shownDone ? 'done' : 'not done'}) and Rust (${JSON.stringify(dbl?.today)}) disagree`);
+      check(!dbl?.today || !!dbl.today.rowId, `a check-in without a row id: ${JSON.stringify(dbl?.today)}`);
 
       // Habits tab: the round check starts each card, one tooltip serves the heatmaps, quick to open.
       const habTab = await s.execAsync(

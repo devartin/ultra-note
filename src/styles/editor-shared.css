@@ -1,0 +1,60 @@
+/*
+ * Rules from editor.css that style elements outside the editor (3c perf P1-8). editor.css itself now loads with the
+ * editor chunk (Editor, PageView, RowPage import it), so Home and the other screens no longer parse ~70 KB of editor
+ * rules on first paint. These stay in the global stylesheet at editor.css's old position, so the cascade is unchanged:
+ * find-bar fields (also the spreadsheet find panel), links (Home, side panel, reminders), chips (ui/Tag), drag
+ * ghosts (sidebar and editor) and the spinner.
+ */
+
+/* Find bar fields (the editor's find bar and the spreadsheet find panel) */
+.emp-find-row { display: flex; align-items: center; gap: 2px; }
+.emp-find-field {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 30px;
+  padding: 0 4px 0 10px;
+  border: 1px solid var(--border-field);
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+}
+.emp-find-field:hover { border-color: var(--border-field-hover); }
+.emp-find-field:focus-within { outline: 2px solid var(--ring); outline-offset: 1px; }
+.emp-find-input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--text-primary); font: 400 13px/20px var(--font-ui); }
+.emp-find-input::placeholder { color: var(--text-tertiary); }
+.emp-find-count { color: var(--text-tertiary); font: 500 11px/1 var(--font-ui); font-variant-numeric: tabular-nums; white-space: nowrap; padding: 0 4px; }
+.emp-find-count.is-none { color: var(--loss-text); }
+
+/* Links */
+.emp-link {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in oklab, currentColor 34%, transparent);
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1px;
+  cursor: pointer;
+  transition: text-decoration-color 120ms var(--ease-out);
+}
+.emp-link:hover { text-decoration-color: currentColor; transition-duration: 160ms; }
+
+/* Chips (ui/Tag, editor chip rows) */
+.emp-chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.emp-chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: transparent; color: var(--text-primary); font: 500 13px/1 var(--font-ui); }
+.emp-chip:hover { background: var(--state-hover); }
+.emp-chip-count { color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+
+/* Drag ghosts (base; the sidebar and the editor add their own look) */
+.emp-drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: var(--z-drag);
+  pointer-events: none;
+  opacity: 0.6;
+  will-change: transform;
+}
+
+/* Spinner */
+.emp-spin { animation: emp-spin 700ms linear infinite; }
+@keyframes emp-spin { to { transform: rotate(360deg); } }

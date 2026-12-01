@@ -7,6 +7,7 @@ import { OriginPanel } from "./Dialog";
 import { IconButton } from "./IconButton";
 import { OverlayLayer } from "./layer";
 import { presets } from "./motion/presets";
+import { motionMs } from "./motion/register";
 import { css } from "./motion/tokens";
 import { isReducedMotion } from "./motion/useReducedEffects";
 
@@ -28,8 +29,9 @@ export interface SheetProps {
 }
 
 /**
- * Sheet / side peek (docs/DESIGN.md §6.3): glass-2 from the right, inset 8, radius 14; x 100% → 0 on `settle`, exit
- * 180ms ease-in; content rows rise at 16ms after 120ms. Drag the header right to dismiss (released on `drag`).
+ * Sheet / side peek (docs/DESIGN.md §6.3; register sheet): an opaque layer from the right, inset 8, radius 14; slides in
+ * over 200ms, out over 140ms ease-in. Content is present at once. Drag the header right to dismiss; released short of
+ * the threshold it snaps back over 200ms.
  */
 export function Sheet({ open, onOpenChange, title, description, size = "default", header, footer, children, className, bodyClassName, scrim = true, dismissible = true }: SheetProps) {
   const panel = useRef<HTMLDivElement | null>(null);
@@ -55,7 +57,8 @@ export function Sheet({ open, onOpenChange, title, description, size = "default"
       onOpenChange(false);
       return;
     }
-    el.animate([{ transform: `translateX(${d.dx}px)` }, { transform: "translateX(0)" }], { duration: 420, easing: css.easeOutExpo });
+    // Snap back (register sheet, 200ms ease-out).
+    if (!isReducedMotion()) el.animate([{ transform: `translateX(${d.dx}px)` }, { transform: "translateX(0)" }], { duration: motionMs("sheet"), easing: css.easeOut });
     el.style.transform = "";
   };
 

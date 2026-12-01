@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "@/lib/cn";
 import { formatNumber } from "@/lib/format";
+import { REGISTER } from "./register";
 import { css } from "./tokens";
 import { isReducedMotion, usePrivacy } from "./useReducedEffects";
 
@@ -43,7 +44,7 @@ export interface RollingNumberProps {
 const DIGITS = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
 const LINE = 1.2; // em per glyph
 /** Continuity class C2 (register.ts numberRoll): 200ms, ease-out, no overshoot, no stagger. */
-const ROLL_MS = 200;
+const ROLL_MS = REGISTER.numberRoll.in;
 /** How long a markUserEdit() stays armed: long enough for the edit's own commit / recompute to land. */
 const EDIT_WINDOW_MS = 1200;
 

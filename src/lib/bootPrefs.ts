@@ -5,7 +5,6 @@
  *
  * The inline snippet in index.html performs the same resolution before first paint; keep the two in sync.
  */
-import { crossfadeColors } from "@/ui/motion/themeTransition";
 
 export type ThemePref = "system" | "light" | "dark" | "midnight";
 export type ResolvedTheme = "light" | "dark" | "midnight";
@@ -106,12 +105,8 @@ function setAttr(name: string, value: string) {
 }
 
 /** Apply boot prefs to <html> data-* attributes (§3). Idempotent. */
-let applied = false;
 export function applyBootPrefs(p: BootPrefs): void {
-  const root = document.documentElement;
-  // 240ms colour crossfade on accent change (§3.2): one root View Transition, armed here and picked up in a microtask.
-  if (applied && root.getAttribute("data-accent") !== p.accent) crossfadeColors(240);
-  applied = true;
+  // Theme and accent changes apply at once (brief §4, register.ts themeSwitch).
   current = p;
   setAttr("data-theme", resolveTheme(p.theme));
   setAttr("data-accent", p.accent);

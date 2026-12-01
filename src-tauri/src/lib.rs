@@ -625,6 +625,8 @@ pub fn run() {
             commands::google::gdocs_export,
             commands::google::gsheets_import,
             commands::google::gsheets_export,
+            // ── Performance (3c): Home's Money line from a snapshot
+            commands::finance::finance_glance,
             // ── END DOMAIN COMMANDS ───────────────────────────────────────────────────────────────────────────
         ]);
 

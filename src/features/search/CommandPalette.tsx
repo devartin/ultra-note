@@ -44,7 +44,7 @@ import { useWorkspace } from "@/stores/workspace";
 import { Kbd } from "@/ui/Kbd";
 import { Spinner } from "@/ui/Spinner";
 import { duration, ease } from "@/ui/motion/tokens";
-import { useReducedMotionPref } from "@/ui/motion/useReducedEffects";
+import { motionSeconds, REGISTER } from "@/ui/motion/register";
 import { calc, calcSync, isCurrencyQuery, type CalcResult } from "./calc";
 import { fuzzy, fuzzyAny } from "./fuzzy";
 import { commandIcon } from "./icons";
@@ -304,7 +304,6 @@ export default function CommandPalette() {
   const mode = useUi((s) => s.paletteMode);
   const initialQuery = useUi((s) => s.paletteQuery);
   const close = useUi((s) => s.closePalette);
-  const reduced = useReducedMotionPref();
   /** Esc pops a nested page / scope first; the palette registers the handler here. */
   const escRef = useRef<(() => boolean) | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -321,7 +320,7 @@ export default function CommandPalette() {
     const w = Math.min(640, window.innerWidth - 32);
     const left = (window.innerWidth - w) / 2;
     const top = window.innerHeight * 0.14;
-    return { ox: origin.left + origin.width / 2 - left, oy: origin.top + origin.height / 2 - top, s: Math.max(0.3, Math.min(0.9, origin.width / w)) };
+    return { ox: origin.left + origin.width / 2 - left, oy: origin.top + origin.height / 2 - top };
   }, [origin]);
 
   // modal={false}: a modal Radix dialog sets pointer-events:none (inherited) on <body> and locks scroll, which
@@ -378,17 +377,18 @@ export default function CommandPalette() {
                     next.focus();
                   }}
                   className="cmdk-panel glass-2"
-                  style={grow && !reduced ? { transformOrigin: `${grow.ox}px ${grow.oy}px` } : undefined}
+                  style={grow ? { transformOrigin: `${grow.ox}px ${grow.oy}px` } : undefined}
                   // Opened by keyboard (no origin) the palette is C0: present at its first frame, gone at once. Opened
-                  // by pointer it is C1: a short scale from the control that opened it.
-                  initial={!grow ? false : reduced ? { opacity: 0 } : { opacity: 0, scale: grow.s }}
+                  // by pointer it is C2 (register palette): .98 → 1 + fade over 180ms, towards the control that opened
+                  // it. Reduced motion: instant (MotionGlobalConfig).
+                  initial={!grow ? false : { opacity: 0, scale: 0.98 }}
                   animate={{
                     opacity: 1,
                     scale: 1,
                     y: 0,
-                    transition: !grow ? { duration: 0 } : reduced ? { duration: 0.12 } : { duration: 0.15, ease: ease.out },
+                    transition: !grow ? { duration: 0 } : { duration: motionSeconds("palette"), ease: ease.out },
                   }}
-                  exit={!grow || reduced ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, scale: 0.98, transition: { duration: 0.1, ease: ease.in } }}
+                  exit={!grow ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, scale: 0.98, transition: { duration: REGISTER.palette.out / 1000, ease: ease.in } }}
                 >
                   <RD.Title className="sr-only">Command palette</RD.Title>
                   <Palette initialScope={modeToScope(mode)} initialQuery={initialQuery} onClose={close} escRef={escRef} />

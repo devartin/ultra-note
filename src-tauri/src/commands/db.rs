@@ -50,6 +50,10 @@ pub struct DbChanged {
     /// Changed rows, when known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub row_ids: Option<Vec<String>>,
+    /// Sent only because a database this one reads through a relation changed (its own rows did not); omitted
+    /// when `false`. Listeners of the database's own values skip these.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub dependent: bool,
 }
 
 /// Every row of `database_id` in the order of `view_id` (or manual order), in one pass over the cached world.
@@ -1089,11 +1093,24 @@ mod tests {
             data_rev: 3,
             schema_rev: 2,
             row_ids: None,
+            dependent: false,
         })
         .unwrap();
         assert_eq!(
             v,
             json!({ "databaseId": "d", "dataRev": 3, "schemaRev": 2 })
+        );
+        let v = serde_json::to_value(DbChanged {
+            database_id: "d".into(),
+            data_rev: 3,
+            schema_rev: 2,
+            row_ids: None,
+            dependent: true,
+        })
+        .unwrap();
+        assert_eq!(
+            v,
+            json!({ "databaseId": "d", "dataRev": 3, "schemaRev": 2, "dependent": true })
         );
     }
 
