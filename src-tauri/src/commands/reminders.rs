@@ -1,7 +1,7 @@
 //! Reminders and jobs commands (SPEC §11.3 "Reminders and jobs"). Reminders fire only while the app runs (v1); the
 //! scheduler tick lives in `crate::background`.
 
-use emp_store::repo::reminders::{Reminder, ReminderUpsert};
+use emp_store::repo::reminders::{MAX_EVENT_ID, Reminder, ReminderTarget, ReminderUpsert};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 
@@ -44,12 +44,21 @@ pub struct IdDto {
     id: String,
 }
 
-/// `reminder_upsert({ id?, fireAt, targetKind, targetId, blockId?, text }) → { id }`.
+/// `reminder_upsert({ id?, fireAt, targetKind, targetId, blockId?, text, anchor? }) → { id }`. `anchor` (1.0): the
+/// start of the row's date the reminder is relative to, so it follows that date when it moves.
 #[tauri::command]
 pub async fn reminder_upsert(app: AppHandle, req: ReminderUpsert) -> ApiResult<IdDto> {
     validate::opt_id("id", req.id.as_deref())?;
     validate::ts("fireAt", req.fire_at)?;
-    validate::id("targetId", &req.target_id)?;
+    if req.target_kind == ReminderTarget::Event {
+        // Calendar event ids come from the provider (an .ics UID, a Google event id).
+        validate::bounded("targetId", &req.target_id, MAX_EVENT_ID)?;
+    } else {
+        validate::id("targetId", &req.target_id)?;
+    }
+    if let Some(a) = &req.anchor {
+        validate::bounded("anchor", a, 64)?;
+    }
     if let Some(b) = &req.block_id {
         validate::block_id("blockId", b)?;
     }

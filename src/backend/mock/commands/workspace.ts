@@ -5,6 +5,8 @@ import type { KnownServices, MockCtx, MockHandlers, WorkspaceRecord } from '../c
 import { kvRead } from './kv';
 
 const table = (ctx: MockCtx) => ctx.db.table<WorkspaceRecord>('workspaces');
+/** Favourites kept per workspace (Rust `MAX_FAVORITES`). */
+const MAX_FAVORITES = 500;
 
 export function toWorkspace(r: WorkspaceRecord): Workspace {
   const ws: Workspace = { id: r.id, name: r.name, favorites: [...r.favorites], defaults: { ...r.defaults } };
@@ -57,8 +59,10 @@ export const handlers: MockHandlers = {
         else delete w.icon;
       }
       if (p.favorites) {
+        // As Rust: at most 500, then only live pages of this workspace, each once.
+        if (p.favorites.length > MAX_FAVORITES) throw new BackendError('TOO_LARGE', 'Too many favourites', { field: 'favorites' });
         const live = new Set(ctx.pages.table().filter((pg) => !pg.deletedAt && pg.workspaceId === w.id).map((pg) => pg.id));
-        w.favorites = Array.from(new Set(p.favorites)).filter((id) => live.has(id)).slice(0, 200);
+        w.favorites = Array.from(new Set(p.favorites)).filter((id) => live.has(id));
       }
       if (p.defaults) w.defaults = { ...w.defaults, ...p.defaults };
       w.updatedAt = ctx.clock.now();
@@ -81,8 +85,11 @@ export const handlers: MockHandlers = {
     } catch (err) {
       console.error('[emp mock] lifeapp.instances failed', err);
     }
+    const workspace = toWorkspace(rec);
+    // Favourites saved before their page left are not shown (as Rust).
+    workspace.favorites = workspace.favorites.filter((id) => live.has(id));
     const out: ReturnType<NonNullable<MockHandlers['workspace_open']>> = {
-      workspace: toWorkspace(rec),
+      workspace,
       pages,
       recents: rec.recents.filter((id) => live.has(id)),
       lifeapps,

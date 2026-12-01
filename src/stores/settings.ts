@@ -54,7 +54,7 @@ export function applyDeviceSettings(d: DeviceSettings): void {
 }
 
 function applyVaultSettings(v: VaultSettings): void {
-  setDatePrefs({ dateFormat: v.dateFormat, clock: v.clock, weekStart: v.weekStart });
+  setDatePrefs({ dateFormat: v.dateFormat, clock: v.clock, weekStart: v.weekStart, timeZone: v.timezone || null, locale: v.locale });
   setFormatLocale(v.locale);
 }
 

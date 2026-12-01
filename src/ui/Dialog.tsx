@@ -3,7 +3,6 @@ import { X } from "lucide-react";
 import { animate, AnimatePresence, m, usePresence } from "motion/react";
 import { useEffect, useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactElement, type ReactNode, type Ref, type RefObject } from "react";
 import { cn } from "@/lib/cn";
-import { pauseFrameMonitor } from "@/lib/perf";
 import { IconButton } from "./IconButton";
 import { OverlayLayer } from "./layer";
 import { presets } from "./motion/presets";
@@ -139,10 +138,6 @@ export function Dialog({
 }: DialogProps) {
   const [inner, setInner] = useState(false);
   const open = openProp ?? inner;
-  // Opening an overlay is one-off heavy work (mount, focus, blur layer) — not animation jank (§4.4 frame monitor).
-  useEffect(() => {
-    if (open) pauseFrameMonitor();
-  }, [open]);
   const setOpen = (v: boolean) => {
     if (openProp === undefined) setInner(v);
     onOpenChange?.(v);

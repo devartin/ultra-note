@@ -30,6 +30,13 @@ interface WorkspaceState {
 
 const RECENTS_MAX = 20;
 
+/** `ids` without pages the loaded tree of `workspaceId` doesn't have (left for Trash), each once. */
+function livePages(workspaceId: Id, ids: Id[]): Id[] {
+  const tree = useTree.getState();
+  const loaded = tree.workspaceId === workspaceId && tree.byId.size > 0;
+  return Array.from(new Set(ids)).filter((id) => !loaded || tree.byId.has(id));
+}
+
 export const useWorkspace = create<WorkspaceState>()((set, get) => {
   const patch = async (p: Parameters<typeof api.workspace.update>[0]['patch'], optimistic: Partial<Workspace>) => {
     const ws = get().workspace;
@@ -85,12 +92,15 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => {
     async toggleFavorite(pageId) {
       const ws = get().workspace;
       if (!ws) return;
-      const favorites = ws.favorites.includes(pageId) ? ws.favorites.filter((f) => f !== pageId) : [...ws.favorites, pageId];
+      const favorites = livePages(ws.id, ws.favorites.includes(pageId) ? ws.favorites.filter((f) => f !== pageId) : [...ws.favorites, pageId]);
       await patch({ favorites }, { favorites });
     },
 
     async reorderFavorites(ids) {
-      await patch({ favorites: ids }, { favorites: ids });
+      const ws = get().workspace;
+      if (!ws) return;
+      const favorites = livePages(ws.id, ids);
+      await patch({ favorites }, { favorites });
     },
 
     touchRecent(pageId) {
@@ -123,3 +133,17 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => {
 
 export const selectFavorites = (s: WorkspaceState) => s.workspace?.favorites ?? [];
 export const selectWorkspaceId = (s: WorkspaceState) => s.workspace?.id ?? null;
+
+/**
+ * Favourites follow the page tree (this store is the authority): a page seen leaving the tree (moved to Trash, deleted)
+ * leaves the in-memory favourites too. Rust already keeps only live pages in the stored list; without this the store
+ * would keep the stale id until the next write. Only pages seen leaving count, so a tree that is (re)loading never
+ * empties the list.
+ */
+useTree.subscribe((next, prev) => {
+  if (next.byId === prev.byId || next.workspaceId !== prev.workspaceId) return;
+  const ws = useWorkspace.getState().workspace;
+  if (!ws || ws.id !== next.workspaceId || !ws.favorites.length) return;
+  const favorites = ws.favorites.filter((id) => !(prev.byId.has(id) && !next.byId.has(id)));
+  if (favorites.length !== ws.favorites.length) useWorkspace.setState({ workspace: { ...ws, favorites } });
+});
