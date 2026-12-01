@@ -20,6 +20,8 @@ import { notify } from '@/stores/toasts';
 import { useWorkspace } from '@/stores/workspace';
 import { useDesktopDrop } from '@/features/shell/ImportDialog';
 import { useTree } from '@/stores/tree';
+import { useNav } from '@/stores/nav';
+import { useUi } from '@/stores/ui';
 import { Banner } from '@/ui/Banner';
 import { Button } from '@/ui/Button';
 import { EmptyState } from '@/ui/EmptyState';
@@ -126,6 +128,44 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
   useEffect(() => () => {
     if (titleTimer.current) clearTimeout(titleTimer.current);
   }, []);
+
+  // ── a page left blank goes away (ED-29): a document made moments ago (Ctrl+N, New) and left with no title, text,
+  // icon, cover or sub-pages is removed when you go elsewhere, so the sidebar doesn't fill up with "Untitled".
+  const latest = useRef<{ meta: PageMeta | null; editor: TEditor | null; readOnly: boolean }>({ meta: null, editor: null, readOnly: true });
+  latest.current = { meta, editor, readOnly };
+  useEffect(() => {
+    const id = pageId;
+    return () => {
+      const { meta: m, editor: ed, readOnly: ro } = latest.current;
+      const pendingTitle = titleTimer.current !== null;
+      setTimeout(() => {
+        if (!m || m.id !== id || ro || pendingTitle || !ed || ed.isDestroyed) return;
+        const fresh = useTree.getState().byId.get(id) ?? m;
+        const blank =
+          fresh.kind === 'doc' &&
+          !fresh.title &&
+          !fresh.icon &&
+          !fresh.cover &&
+          !fresh.hasChildren &&
+          !fresh.appInstanceId &&
+          !fresh.deletedAt &&
+          !fresh.flags.project &&
+          !fresh.flags.template &&
+          Date.now() - fresh.createdAt < 30 * 60_000 &&
+          ed.state.doc.childCount <= 1 &&
+          ed.state.doc.textContent.trim() === '' &&
+          !/"type":"(image|file|databaseView|sheetEmbed|chart|kpi|watchlist|divider|mathBlock|toc|pageRef|pageLink|table|columnList)"/.test(JSON.stringify(ed.getJSON()));
+        if (!blank) return;
+        // Still on screen (the same page reopened, or in the side peek): keep it.
+        const shown = (r: { t: string; id?: string } | null) => !!r && r.t === 'page' && r.id === id;
+        if (shown(useNav.getState().route) || shown(useUi.getState().peek)) return;
+        void api.page
+          .delete({ ids: [id] })
+          .then(() => api.page.purge({ ids: [id] }))
+          .catch(() => undefined);
+      }, 0);
+    };
+  }, [pageId]);
 
   // ── remote changes
   useEffect(() => {

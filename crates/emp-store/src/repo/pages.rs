@@ -1144,12 +1144,28 @@ impl Store {
             let Some(meta) = meta.filter(|m| m.deleted_at.is_none()) else {
                 continue;
             };
+            // Page mentions in the snippet read as "@<current title>".
+            let snippet = crate::doc::index::resolve_snippet(&link.snippet, |pid| {
+                let m = cache.entry(pid.to_owned()).or_insert_with(|| {
+                    self.read(|c| load_meta(c, &s.codec, pid)).ok().flatten()
+                });
+                match m {
+                    Some(m) if m.deleted_at.is_none() => {
+                        if m.title.is_empty() {
+                            "Untitled".to_owned()
+                        } else {
+                            m.title.clone()
+                        }
+                    }
+                    _ => "Deleted page".to_owned(),
+                }
+            });
             out.push(Backlink {
                 source_id: source,
                 source_title: meta.title,
                 source_icon: meta.icon,
                 block_id: link.block_id,
-                snippet: link.snippet,
+                snippet,
             });
         }
         Ok(out)
