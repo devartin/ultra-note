@@ -170,7 +170,8 @@ api.lifeapp.install({ /* existing */ parentId?: Id })     // hub page created un
 
 Rust: `PageFlags.project: bool` (`#[serde(default)]`), the optional fields on the request DTOs, and validation that
 `parentId` is a live doc page in the same workspace. Rust refuses a second instance of the same app
-(`ALREADY_INSTALLED`), as the mock does.
+with `CONFLICT` (`details.field = "appId"`, message "X is already set up. Use Tune up to change it."), as the mock
+does; SPEC §11.1's error codes stay fixed.
 
 ## 4. Motion and feel (amends DESIGN.md §7)
 

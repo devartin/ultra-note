@@ -6,7 +6,7 @@
 //
 // Each desktop session gets its own data directory (XDG_DATA_HOME) because tauri-driver is spawned per session.
 import { spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -85,8 +85,26 @@ export const KEY = { enter: '', escape: '', tab: '', backspace: '', 
  * Launch the real desktop binary with a fresh (or given) data directory.
  * Requires DISPLAY (Xvfb + a window manager), tauri-driver and WebKitWebDriver on PATH.
  */
+// Data directories this process created. Each is ~40 MB, and specs that restart the app reuse them across sessions,
+// so they are removed when the process exits rather than when a session ends. Set E2E_KEEP=1 to keep them.
+const createdHomes = new Set();
+process.on('exit', () => {
+  if (process.env.E2E_KEEP === '1') return;
+  for (const dir of createdHomes) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // Best effort: a driver that is still shutting down may hold files open.
+    }
+  }
+});
+
 export async function desktopSession({ app = process.env.ULTRANOTE_BIN || '/usr/bin/ultranote', dataHome, port = 4444, nativePort = 4445, compositing = process.env.E2E_COMPOSITING === '1' } = {}) {
-  const home = dataHome || mkdtempSync(join(tmpdir(), 'ultranote-e2e-'));
+  let home = dataHome;
+  if (!home) {
+    home = mkdtempSync(join(tmpdir(), 'ultranote-e2e-'));
+    createdHomes.add(home);
+  }
   const driver = spawn('tauri-driver', ['--port', String(port), '--native-port', String(nativePort)], {
     // Compositing off is the robust default under Xvfb; pass compositing: true (or E2E_COMPOSITING=1) to run the way
     // most users do and catch launch-time races that only show with it on.
