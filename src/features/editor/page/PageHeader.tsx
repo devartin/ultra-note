@@ -106,9 +106,17 @@ export function PageHeader({ meta, readOnly, status, onTitle, onTitleExit, onIco
   };
   useLayoutEffect(resize, [title, meta.flags.font, meta.flags.fullWidth]);
   useEffect(() => {
-    const ro = new ResizeObserver(resize);
+    // Next frame: resizing the title inside the callback would re-trigger the observer ("ResizeObserver loop").
+    let raf = 0;
+    const ro = new ResizeObserver(() => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(resize);
+    });
     if (ref.current) ro.observe(ref.current.parentElement ?? ref.current);
-    return () => ro.disconnect();
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

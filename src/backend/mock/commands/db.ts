@@ -1450,8 +1450,7 @@ export const handlers: MockHandlers = {
       afterId: req.afterId,
       properties: req.properties?.map((p) => ({ name: p.name, type: p.type, config: p.config })),
     });
-    // A fresh database starts with three empty rows so it's ready to type into.
-    if (!req.properties) for (let i = 0; i < 3; i++) createRow(ctx, db.id, { silent: true });
+    // A fresh database starts empty, as in Rust's db_create ("No rows yet. Press New …").
     bump(ctx, db.id, 'both');
     return { page: ctx.pages.meta(page.id), schema: schemaOf(ctx, db.id) };
   },

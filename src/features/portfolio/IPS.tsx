@@ -17,6 +17,7 @@ import { dayLabel, todayIso } from "../finance/shared/format";
 import { useFlip } from "../finance/shared/hooks";
 import { disclose, Section } from "../finance/shared/ui";
 import { CLASS_ORDER } from "./data";
+import { checklistEvent } from "../finance/shared/checklist";
 
 interface IpsDoc {
   v: 1;
@@ -173,7 +174,14 @@ export default function IPS({ instanceId, summary: s }: { instanceId: Id; summar
               {doc.signedOn ? (
                 <span className="inline-flex items-center gap-1.5 text-body-sm text-secondary"><Check size={14} absoluteStrokeWidth strokeWidth={1.25} /> Signed {dayLabel(doc.signedOn, true)}</span>
               ) : (
-                <Button variant="primary" disabled={!doc.signedBy.trim()} onClick={() => update({ signedOn: todayIso() })}>
+                <Button
+                  variant="primary"
+                  disabled={!doc.signedBy.trim()}
+                  onClick={() => {
+                    update({ signedOn: todayIso() });
+                    checklistEvent("ips.signed");
+                  }}
+                >
                   Sign and date
                 </Button>
               )}

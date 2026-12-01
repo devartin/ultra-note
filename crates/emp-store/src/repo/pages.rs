@@ -1146,9 +1146,9 @@ impl Store {
             };
             // Page mentions in the snippet read as "@<current title>".
             let snippet = crate::doc::index::resolve_snippet(&link.snippet, |pid| {
-                let m = cache.entry(pid.to_owned()).or_insert_with(|| {
-                    self.read(|c| load_meta(c, &s.codec, pid)).ok().flatten()
-                });
+                let m = cache
+                    .entry(pid.to_owned())
+                    .or_insert_with(|| self.read(|c| load_meta(c, &s.codec, pid)).ok().flatten());
                 match m {
                     Some(m) if m.deleted_at.is_none() => {
                         if m.title.is_empty() {

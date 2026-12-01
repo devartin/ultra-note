@@ -773,7 +773,9 @@ export function TableView() {
           )}
           {!grouped && !readOnly ? (
             <button type="button" className="edb-tnew" onClick={() => void newRow()} style={{ width: totalW }}>
-              <Plus size={14} aria-hidden /> New
+              <span className="edb-tnew-label">
+                <Plus size={14} aria-hidden /> New
+              </span>
             </button>
           ) : null}
           {!grouped && snap.ready && snap.total === 0 ? <div className="edb-table-empty">{view.filter || controller.hasSearch() ? 'No rows match.' : `No rows yet. Press New or ${shortcutLabel('alt+shift+n')} to add one.`}</div> : null}

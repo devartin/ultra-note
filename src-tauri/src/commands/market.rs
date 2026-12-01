@@ -312,12 +312,86 @@ pub async fn market_search(app: AppHandle, req: SearchReq) -> ApiResult<SearchDt
             results: Vec::new(),
         });
     }
-    let r = blocking(move || router(&app.state::<AppState>())).await?;
-    let results = r.search(req.q.trim(), limit).await?;
+    let app2 = app.clone();
+    let r = blocking(move || router(&app2.state::<AppState>())).await?;
+    let q = req.q.trim().to_owned();
+    // Offline (or a provider that finds nothing), the securities already in Investments still come up.
+    let results = match r.search(&q, limit).await {
+        Ok(found) if !found.is_empty() => found,
+        found => {
+            let own = blocking(move || {
+                let store = app.state::<AppState>().session()?;
+                owned_securities(&store, &q, limit)
+            })
+            .await
+            .unwrap_or_default();
+            match found {
+                Err(e) if own.is_empty() => return Err(e.into()),
+                _ => own,
+            }
+        }
+    };
     Ok(SearchDto {
         req_id: req.req_id,
         results,
     })
+}
+
+/// The securities of every Investments app in the open workspaces whose ticker or name matches `q` (ticker prefix
+/// first, then name contains), for `market_search` without a provider.
+pub fn owned_securities(store: &Store, q: &str, limit: usize) -> ApiResult<Vec<SearchResult>> {
+    let needle = q.trim_start_matches('$').to_lowercase();
+    if needle.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut hits: Vec<(u8, SearchResult)> = Vec::new();
+    let mut seen = HashSet::new();
+    for ws in store.workspace_list()? {
+        for inst in store.lifeapp_instances(&ws.id)? {
+            if inst.app_id != "portfolio" {
+                continue;
+            }
+            let Ok(data) = super::portfolio::PortfolioData::load(store, &inst.id) else {
+                continue;
+            };
+            for sec in data.securities.values() {
+                let (ticker, mic) = sec
+                    .symbol
+                    .split_once(':')
+                    .unwrap_or((sec.symbol.as_str(), ""));
+                let rank = if ticker.to_lowercase().starts_with(&needle) {
+                    0
+                } else if sec.name.to_lowercase().contains(&needle) {
+                    1
+                } else {
+                    continue;
+                };
+                if !seen.insert(sec.symbol.clone()) {
+                    continue;
+                }
+                hits.push((
+                    rank,
+                    SearchResult {
+                        symbol: sec.symbol.clone(),
+                        name: if sec.name.is_empty() {
+                            ticker.to_owned()
+                        } else {
+                            sec.name.clone()
+                        },
+                        exchange: mic.to_owned(),
+                        kind: if sec.asset_class.eq_ignore_ascii_case("crypto") {
+                            emp_integrations::market::InstrumentType::Crypto
+                        } else {
+                            emp_integrations::market::InstrumentType::Equity
+                        },
+                        currency: data.currency.clone(),
+                    },
+                ));
+            }
+        }
+    }
+    hits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.symbol.cmp(&b.1.symbol)));
+    Ok(hits.into_iter().take(limit).map(|(_, h)| h).collect())
 }
 
 /// `market_quotes` request.

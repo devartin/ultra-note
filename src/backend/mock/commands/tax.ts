@@ -374,7 +374,7 @@ export function estimate(input: TaxInput, today: string): TaxEstimate {
     packVersion: p.version,
     verifiedOn: p.verifiedOn ?? '',
     stale: isStale(p, input.year, today),
-    disclaimer: `Estimates for planning only, based on ${p.name} v${p.version} verified ${p.verifiedOn ?? 'unverified'}. Not tax advice. Verify with official sources or a qualified professional.`,
+    disclaimer: `Estimates for planning only, using the ${p.name} rules${p.verifiedOn ? `, checked on ${p.verifiedOn}` : ', not checked against official figures'}. Not tax advice: check important figures with official sources or a tax professional.`,
     ...(currencyOf(p) ? { currency: currencyOf(p) } : {}),
   };
 }

@@ -269,8 +269,9 @@ function FormulaConfig({ schema, prop, onConfig }: PropertyConfigProps) {
         expression={expr}
         propertyId={prop.id}
         title={prop.name || 'Formula'}
-        onSave={(e) => {
-          onConfig({ expression: e });
+        onSave={(e, resultType) => {
+          // The result kind aligns the column (numbers right) and picks filters and footers (DB-30).
+          onConfig({ expression: e, ...(resultType && resultType !== 'any' ? { resultType } : {}) });
           setOpen(false);
         }}
       />

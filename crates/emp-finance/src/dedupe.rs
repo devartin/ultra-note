@@ -4,6 +4,10 @@
 //!   `sha256(account ‖ date ‖ amount_minor ‖ normalized_payee ‖ occurrence_index)`.
 //! * Fuzzy: same amount, within ±3 days and Jaro-Winkler(payee) ≥ 0.90 → "possible duplicate"
 //!   review lane. Fuzzy matches are never dropped automatically.
+//! * Two more "possible duplicate" signals than SPEC §15.2 lists, because one bank's statement and another
+//!   export of the same account spell payees differently (`WHOLEFDS MKT #10234` / `Whole Foods`, `CHECK 1042` /
+//!   the payee of check 1042): within a day with a shared word stem (4+ letters), or the same day and an amount
+//!   of at least 100. They only ever go to the review lane.
 
 use std::collections::{HashMap, HashSet};
 
@@ -19,6 +23,27 @@ use crate::payee::payee_key;
 pub const FUZZY_DAYS: i64 = 3;
 /// Fuzzy payee similarity threshold.
 pub const FUZZY_JW: f64 = 0.90;
+/// Same-day amounts at least this large are a possible duplicate whatever the payees say.
+pub const SAME_DAY_AMOUNT: i64 = 100;
+
+/// Whether two payees share a word stem: a word of 4+ letters that starts the other's word (`whole` /
+/// `wholefds`), or two words with the same first 5 letters.
+fn shares_stem(a: &str, b: &str) -> bool {
+    let words = |s: &str| -> Vec<String> {
+        s.split(|c: char| !c.is_alphabetic())
+            .filter(|w| w.chars().count() >= 4)
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let (wa, wb) = (words(a), words(b));
+    wa.iter().any(|x| {
+        wb.iter().any(|y| {
+            x.starts_with(y.as_str())
+                || y.starts_with(x.as_str())
+                || x.chars().zip(y.chars()).take_while(|(p, q)| p == q).count() >= 5
+        })
+    })
+}
 
 /// Lower-case hex of a byte slice.
 pub fn hex(bytes: &[u8]) -> String {
@@ -162,8 +187,16 @@ pub fn classify(incoming: &[Incoming], existing: &[Existing]) -> Vec<DedupeVerdi
                     && (e.date - row.date).num_days().abs() <= FUZZY_DAYS
                     && e.import_id.as_deref() != Some(row.import_id.as_str())
             })
-            .map(|(i, e)| (i, strsim::jaro_winkler(&key, &payee_key(&e.payee))))
-            .filter(|(_, s)| *s >= FUZZY_JW)
+            .map(|(i, e)| {
+                let days = (e.date - row.date).num_days().abs();
+                let jw = strsim::jaro_winkler(&key, &payee_key(&e.payee));
+                let likely = jw >= FUZZY_JW
+                    || (days <= 1 && shares_stem(&row.payee, &e.payee))
+                    || (days == 0 && row.amount.abs() >= Decimal::from(SAME_DAY_AMOUNT));
+                (i, jw, likely)
+            })
+            .filter(|(_, _, likely)| *likely)
+            .map(|(i, jw, _)| (i, jw))
             .max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.0.cmp(&a.0)));
         match best {
             Some((i, s)) => {
@@ -275,5 +308,55 @@ mod tests {
         assert!(matches!(&v[1], DedupeVerdict::Possible { of, .. } if of == "e2"));
         assert_eq!(v[2], DedupeVerdict::New, "outside ±3 days");
         assert_eq!(v[3], DedupeVerdict::Duplicate { of: "#2".into() });
+    }
+
+    #[test]
+    fn differently_spelled_payees_of_the_same_payment() {
+        let e = |id: &str, date: &str, amount: &str, payee: &str| Existing {
+            id: id.into(),
+            import_id: Some(format!("ofx:{id}")),
+            date: d(date),
+            amount: amount.parse().unwrap(),
+            payee: payee.into(),
+        };
+        let existing = vec![
+            e(
+                "wf",
+                "2026-01-07",
+                "-82.17",
+                "WHOLEFDS MKT #10234 AUSTIN TX",
+            ),
+            e("chk", "2026-01-03", "-1500", "CHECK 1042"),
+            e("cafe", "2026-01-09", "-4.50", "SQ *BLUE BOTTLE"),
+        ];
+        let i = |id: &str, date: &str, amount: &str, payee: &str| Incoming {
+            import_id: id.into(),
+            date: d(date),
+            amount: amount.parse().unwrap(),
+            payee: payee.into(),
+        };
+        let v = classify(
+            &[
+                i("q1", "2026-01-07", "-82.17", "Whole Foods"),
+                i("q2", "2026-01-03", "-1500", "Riverside Apartments"),
+                // Small, different payee, same day: a new purchase.
+                i("q3", "2026-01-09", "-4.50", "Corner Cafe"),
+                // A shared stem three days apart is not enough.
+                i("q4", "2026-01-10", "-82.17", "Whole Foods"),
+            ],
+            &existing,
+        );
+        assert!(
+            matches!(&v[0], DedupeVerdict::Possible { of, .. } if of == "wf"),
+            "{v:?}"
+        );
+        assert!(
+            matches!(&v[1], DedupeVerdict::Possible { of, .. } if of == "chk"),
+            "{v:?}"
+        );
+        assert_eq!(v[2], DedupeVerdict::New);
+        assert_eq!(v[3], DedupeVerdict::New);
+        assert!(shares_stem("Netflix", "NETFLIX.COM"));
+        assert!(!shares_stem("Shell", "Spotify"));
     }
 }

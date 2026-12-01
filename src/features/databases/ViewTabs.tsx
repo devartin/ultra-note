@@ -56,10 +56,19 @@ export function ViewTabs({ schema, activeId, onSelect, readOnly, compact }: View
   useEffect(() => {
     const el = rootRef.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setAvail(el.clientWidth));
+    // Measured in the next frame: a state change inside the observer callback re-lays out the row it observes, which
+    // WebKit reports as "ResizeObserver loop completed with undelivered notifications" (DB-30).
+    let raf = 0;
+    const ro = new ResizeObserver(() => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => setAvail(el.clientWidth));
+    });
     ro.observe(el);
     setAvail(el.clientWidth);
-    return () => ro.disconnect();
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
   }, []);
   const est = (v: View) => Math.min(220, 34 + v.name.length * 6.2);
   let fit = 0;
@@ -71,8 +80,15 @@ export function ViewTabs({ schema, activeId, onSelect, readOnly, compact }: View
     fit++;
   }
   fit = Math.max(1, Math.min(fit, MAX_TABS + 4));
-  const shown = order.length > fit ? order.slice(0, Math.max(1, fit - 1)) : order;
-  const hidden = order.length > fit ? order.slice(Math.max(1, fit - 1)) : [];
+  let shown = order.length > fit ? order.slice(0, Math.max(1, fit - 1)) : order;
+  let hidden = order.length > fit ? order.slice(Math.max(1, fit - 1)) : [];
+  // The open view is always a visible tab (DB-N13): it takes the last visible place and that view joins "N more".
+  const activeIdx = hidden.findIndex((v) => v.id === activeId);
+  if (activeIdx >= 0 && shown.length) {
+    const bumped = shown[shown.length - 1];
+    shown = [...shown.slice(0, -1), hidden[activeIdx]];
+    hidden = [bumped, ...hidden.filter((_, i) => i !== activeIdx)];
+  }
   const activeHidden = hidden.some((v) => v.id === activeId);
 
   const create = async (layout: Layout) => {
@@ -233,7 +249,19 @@ function TabButton({ v, active, renaming, readOnly, compact, onSelect, onRename,
     if (renaming) requestAnimationFrame(() => input.current?.select());
   }, [renaming]);
   const btn = (
-    <button ref={tab} type="button" role="tab" aria-selected={active} data-state={active ? 'active' : undefined} className={cn('emp-tab edb-tab', active && 'is-active')} onClick={onSelect} onDoubleClick={onStartRename}>
+    <button
+      ref={tab}
+      type="button"
+      role="tab"
+      aria-selected={active}
+      data-state={active ? 'active' : undefined}
+      className={cn('emp-tab edb-tab', active && 'is-active')}
+      onClick={onSelect}
+      onDoubleClick={onStartRename}
+      onFocus={(e) => {
+        if (renaming && e.target === tab.current) input.current?.focus();
+      }}
+    >
       <span className="emp-tab-hover" />
       <I aria-hidden />
       {renaming ? (
@@ -249,11 +277,9 @@ function TabButton({ v, active, renaming, readOnly, compact, onSelect, onRename,
             if (e.key === 'Escape') onRename(v.name);
           }}
           onBlur={(e) => {
-            // The context menu hands focus back to the tab as it closes (DB-24); that is not the user leaving the field.
-            if (e.relatedTarget && e.relatedTarget === tab.current) {
-              requestAnimationFrame(() => input.current?.focus());
-              return;
-            }
+            // The context menu hands focus back to the tab as it closes (DB-24); that is not the user leaving the field
+            // (the tab sends it straight back, see its onFocus).
+            if (e.relatedTarget && e.relatedTarget === tab.current) return;
             onRename(e.target.value);
           }}
           aria-label="View name"

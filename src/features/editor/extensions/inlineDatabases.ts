@@ -22,6 +22,11 @@ interface DbState {
 }
 
 const KEY = new PluginKey<DbState>('empInlineDatabases');
+/**
+ * Databases moved to Trash this way, across editors: a block cut from one page and pasted into another (or brought
+ * back by undo) restores its database wherever it reappears.
+ */
+const trashed = new Set<string>();
 /** Grace period before a removed database is trashed (a cut and paste, or a quick undo, cancels it). */
 const TRASH_DELAY_MS = 1500;
 
@@ -74,8 +79,6 @@ export const InlineDatabases = Extension.create({
   addProseMirrorPlugins() {
     const editor = this.editor;
     const pending = new Map<string, ReturnType<typeof setTimeout>>();
-    /** Databases this editor moved to Trash (restored when their block comes back). */
-    const trashed = new Set<string>();
     const trash = (id: string) => {
       pending.delete(id);
       if (ownedIds(editor.state.doc).has(id) || !ownedByPage(editor, id)) return;

@@ -1,0 +1,224 @@
+// Investments, Taxes and Markets on the real desktop app, offline (holdings without quotes are valued at cost).
+//
+//   trades       Add trade: VTI 10 @ 200 into a new Brokerage, BND 20 @ 70 (its class comes up as Bonds by itself),
+//                sell VTI 4 @ 250 (1,000 stays as cash); a Roth IRA buys and sells AAPL for a 60 gain
+//   edit trade   Edit… a buy (BND 20 → 30: quantity and cost follow); an edit that would leave a later sale without
+//                shares (VTI 10 → 3, 4 sold later) is refused in the dialog and changes nothing
+//   overview     Contributed shows a figure offline; lots show under the holding
+//   rebalance    the cash already in Brokerage is invested by the plan (a buy, "Includes the cash already in
+//                Brokerage"); the after-plan weights add up to 100% with Cash among them; the check ticks
+//                "Run your first rebalance check"; signing the IPS ticks "Write your IPS"
+//   taxes        Investments figures: the Brokerage gain only (the Roth IRA's 60 is tax-free); plain rules wording
+//                (no "pack v1.1.0"); "Confirm filing status" ticks when a status is picked, "Review quarterly plan"
+//                when the plan is opened; the tune-up's country list offers countries
+//   markets      offline: a plain message, SPY by default (no placeholder symbol)
+//
+// Port from E2E_PORT (default 5200).
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
+import { ui } from '../lib/ui.mjs';
+import { endSession, waitBoot } from '../lib/flows.mjs';
+import { choose, onboard, openApp, press, setInput } from './money.mjs';
+
+export const name = 'money-invest';
+const here = dirname(fileURLToPath(import.meta.url));
+const norm = (t) => String(t ?? '').replace(/[‘’]/g, "'").replace(/ /g, ' ').replace(/\s+/g, ' ').trim();
+
+export default async function run({ shots }) {
+  const port = Number(process.env.E2E_PORT || 5200);
+  if (process.env.E2E_DBUS) process.env.DBUS_SESSION_BUS_ADDRESS = process.env.E2E_DBUS;
+  const s = await desktopSession({ app: process.env.ULTRANOTE_BIN || resolve(here, '..', '..', '..', 'target', 'devurl', 'debug', 'emp-app'), port, nativePort: port + 1 });
+  const u = ui(s, { shotsDir: shots, prefix: name });
+  const problems = [];
+  const expect = (ok, what) => {
+    if (!ok) problems.push(what);
+  };
+  const step = async (label, fn) => {
+    try {
+      await fn();
+    } catch (e) {
+      problems.push(`${label}: ${e.message}`);
+      await u.shot(`fail-${label.replace(/\W+/g, '_')}`).catch(() => undefined);
+    }
+  };
+  const inv = async (cmd, req) => {
+    const r = await s.execAsync(`const done=arguments[arguments.length-1];window.__TAURI_INTERNALS__.invoke(arguments[0],{req:arguments[1]}).then(r=>done({ok:r}),e=>done({err:(e&&e.message)||JSON.stringify(e)}))`, [cmd, req]);
+    if (r.err) throw new Error(`${cmd}: ${r.err}`);
+    return r.ok;
+  };
+  const main = async () => norm(await u.text('main'));
+  try {
+    await waitBoot(s, u);
+    await onboard(s, u, ['Money', 'Investments', 'Taxes']);
+    const ws = (await inv('workspace_list', {}))[0].id;
+    const instances = async () => inv('lifeapp_instances', { workspaceId: ws });
+    const pf = (await instances()).find((i) => i.appId === 'portfolio')?.id;
+    const ticked = async (app, item) => (await instances()).find((i) => i.appId === app)?.checklist.find((c) => c.id === item)?.done === true;
+    const trade = async (kind, fields, verb) => {
+      await press(s, 'Add trade', { within: 'main' });
+      await u.waitText('Add a trade');
+      await press(s, kind, { within: '[role=dialog]', selector: '[role=radio],button' });
+      for (const [label, value] of fields) {
+        if (label === 'Date') await setInput(s, 'Date', value, '[role=dialog]');
+        else {
+          await u.fill(label, value);
+          await s.keys(KEY.tab);
+        }
+      }
+      await sleep(400);
+      await press(s, verb, { within: '[role=dialog]' });
+      await u.waitGone('Add a trade', 15000);
+      await sleep(1500);
+    };
+
+    await step('trades', async () => {
+      await openApp(u, ['Investments']);
+      await trade('Buy', [['Ticker', 'VTI'], ['Date', '2026-01-15'], ['Shares', '10'], ['Price per share', '200']], 'Add buy');
+      // BND's class follows its ticker.
+      await press(s, 'Add trade', { within: 'main' });
+      await u.waitText('Add a trade');
+      await u.fill('Ticker', 'BND');
+      await s.keys(KEY.tab);
+      await sleep(500);
+      const cls = await s.exec(`const l=[...document.querySelectorAll('[role=dialog] label')].find(x=>x.textContent.trim()==='Asset class');const b=l&&(document.getElementById(l.getAttribute('for'))||l.parentElement.querySelector('button[aria-haspopup=listbox]'));return b?b.textContent.trim():null`);
+      expect(cls === 'Bonds', `BND's asset class came up as ${cls}`);
+      await setInput(s, 'Date', '2026-02-02', '[role=dialog]');
+      await u.fill('Shares', '20');
+      await s.keys(KEY.tab);
+      await u.fill('Price per share', '70');
+      await s.keys(KEY.tab);
+      await press(s, 'Add buy', { within: '[role=dialog]' });
+      await u.waitGone('Add a trade', 15000);
+      await sleep(1500);
+      await trade('Sell', [['Ticker', 'VTI'], ['Date', '2026-06-15'], ['Shares', '4'], ['Price per share', '250']], 'Add sale');
+      // A Roth IRA sale, tax-free.
+      const roth = (await inv('portfolio_account_create', { instanceId: pf, name: 'Roth IRA', type: 'roth_ira' })).id;
+      await inv('portfolio_trade', { instanceId: pf, date: '2026-01-05', type: 'buy', symbol: 'AAPL', accountId: roth, qty: '3', price: '200' });
+      await inv('portfolio_trade', { instanceId: pf, date: '2026-05-05', type: 'sell', symbol: 'AAPL', accountId: roth, qty: '3', price: '220' });
+      const sum = await inv('portfolio_summary', { instanceId: pf });
+      expect(Number(sum.cash?.amount) === 1660, `cash ${sum.cash?.amount}, expected 1,000 + 660`);
+      expect(sum.allocation.some((a) => a.assetClass === 'Bonds' && a.current > 0), `allocation ${JSON.stringify(sum.allocation.map((a) => [a.assetClass, a.current]))}`);
+    });
+
+    await step('edit trade', async () => {
+      await press(s, 'Holdings', { selector: '[role=tab]' });
+      await sleep(2000);
+      const edit = async (match) => {
+        const ok = await s.exec(`const r=[...document.querySelectorAll('table[aria-label="Recent investment transactions"] tbody tr')].find(x=>arguments[0].every(m=>x.textContent.includes(m)));if(!r)return false;const b=r.querySelector('button');if(!b)return false;const rc=b.getBoundingClientRect();const o={bubbles:true,cancelable:true,button:0,buttons:1,clientX:rc.x+4,clientY:rc.y+4,pointerType:'mouse',pointerId:1,isPrimary:true};b.dispatchEvent(new PointerEvent('pointerdown',o));b.dispatchEvent(new PointerEvent('pointerup',{...o,buttons:0}));b.click();return true`, [match]);
+        if (!ok) throw new Error(`no activity row with ${match.join(' ')}`);
+        await sleep(700);
+        await press(s, 'Edit…', { selector: '[role=menuitem]' });
+        await u.waitText('Edit trade');
+      };
+      await edit(['Buy', 'BND']);
+      await u.fill('Shares', '30');
+      await s.keys(KEY.tab);
+      await press(s, 'Save', { within: '[role=dialog]' });
+      await u.waitGone('Edit trade', 15000);
+      await sleep(1500);
+      let book = await inv('portfolio_book', { instanceId: pf });
+      const bnd = book.lots.filter((l) => /BND/.test(l.symbol)).reduce((a, l) => a + Number(l.qty), 0);
+      expect(bnd === 30, `BND shares after the edit: ${bnd}`);
+      await edit(['Buy', 'VTI']);
+      await u.fill('Shares', '3');
+      await s.keys(KEY.tab);
+      await press(s, 'Save', { within: '[role=dialog]' });
+      await sleep(2000);
+      const d = norm(await u.text('[role=dialog]').catch(() => ''));
+      expect(/held|shares|sale/i.test(d) && d.includes('Edit trade'), `an edit that breaks a later sale was not refused in the dialog: ${d.slice(0, 200)}`);
+      await press(s, 'Cancel', { within: '[role=dialog]' });
+      book = await inv('portfolio_book', { instanceId: pf });
+      const vti = book.lots.filter((l) => /VTI/.test(l.symbol)).reduce((a, l) => a + Number(l.qty), 0);
+      expect(vti === 6, `VTI shares after a refused edit: ${vti}`);
+    });
+
+    await step('overview and lots', async () => {
+      await press(s, 'Overview', { selector: '[role=tab]' });
+      await sleep(2500);
+      const t = await main();
+      expect(/Contributed \$[\d,]+/.test(t), `Contributed: ${(t.match(/Contributed [^ ]+/) || [''])[0]}`);
+      await press(s, 'Holdings', { selector: '[role=tab]' });
+      await sleep(1500);
+      await s.exec(`const r=[...document.querySelectorAll('main tr[data-clickable]')].find(x=>x.textContent.includes('VTI'));r&&r.click()`);
+      await sleep(1200);
+      expect(/Short-term/.test(await main()), 'the VTI lot is not shown under the holding');
+    });
+
+    await step('rebalance', async () => {
+      expect(!(await ticked('portfolio', 'rebalance')), '"Run your first rebalance check" was ticked before a check');
+      await press(s, 'Rebalance', { selector: '[role=tab]' });
+      await sleep(3000);
+      const t = await main();
+      expect(/Includes the cash already in Brokerage/.test(t), `no note about the account's cash: ${t.slice(0, 400)}`);
+      expect(/Buy/.test(t), 'the plan does not invest the cash');
+      const plan = await inv('portfolio_rebalance_plan', { instanceId: pf, newCash: '0', allowTaxableSells: false, minTrade: '0', fractional: true });
+      const total = plan.after.reduce((a, x) => a + x.pct, 0);
+      expect(Math.abs(total - 100) < 0.1, `after-plan weights add up to ${total}`);
+      expect(plan.trades.some((x) => x.side === 'buy'), `trades ${JSON.stringify(plan.trades)}`);
+      await sleep(1000);
+      expect(await ticked('portfolio', 'rebalance'), 'opening the rebalance planner did not tick its checklist step');
+      await u.shot('rebalance');
+      await press(s, 'Investment policy', { selector: '[role=tab]' });
+      await sleep(1500);
+      await u.fill('Signed', 'Alex');
+      await sleep(600);
+      await press(s, 'Sign and date', { within: 'main' });
+      await sleep(1500);
+      expect(await ticked('portfolio', 'ips'), 'signing the IPS did not tick "Write your IPS"');
+    });
+
+    await step('taxes', async () => {
+      await openApp(u, ['Taxes']);
+      await sleep(1500);
+      const head = await main();
+      expect(!/pack v\d|v\d+\.\d+\.\d+/.test(head), `version jargon on Taxes: ${(head.match(/[^.]*v\d+\.\d+\.\d+[^.]*/) || [''])[0]}`);
+      expect(/US Federal rules/.test(head), 'Taxes does not say whose rules it uses');
+      await press(s, 'Estimator', { selector: '[role=tab]' });
+      await u.waitText('Filing status');
+      await sleep(1500);
+      const pulled = norm(await u.text('main .tx-pulled').catch(() => ''));
+      expect(/Short-term|Long-term/.test(pulled) && !/\$60\b/.test(pulled), `Investments figures pulled into Taxes: ${pulled}`);
+      expect(!(await ticked('tax-organizer', 'status')), '"Confirm filing status" was ticked before a status was picked');
+      await choose(s, 'Filing status', 'Single');
+      await sleep(1500);
+      expect(await ticked('tax-organizer', 'status'), 'picking a filing status did not tick "Confirm filing status"');
+      await press(s, 'Quarterly payments', { selector: '[role=tab]' });
+      await sleep(2500);
+      expect(await ticked('tax-organizer', 'quarterly'), 'opening the quarterly plan did not tick "Review quarterly plan"');
+      // The tune-up's first question lists countries (MO-10); tune-ups open from the app gallery.
+      await u.route('#/lifeapps');
+      await sleep(2000);
+      await s.exec(`const b=document.querySelector('button[aria-label="Tune up Taxes"]');b&&b.click()`);
+      await u.waitText('Where and for which year?', 10000);
+      const opened = await s.exec(`const b=[...document.querySelectorAll('[role=dialog] button[aria-haspopup=listbox]')].find(x=>x.offsetParent);if(!b)return false;b.click();return true`);
+      await sleep(800);
+      const options = opened ? await s.exec(`return [...document.querySelectorAll('[role=option]')].map(o=>o.textContent.trim())`) : [];
+      expect(options.length >= 5 && options.some((o) => /United States/.test(o)), `tune-up country list: ${options.slice(0, 6).join(', ')}`);
+      await s.keys(KEY.escape);
+      await sleep(400);
+      await s.keys(KEY.escape);
+    });
+
+    await step('markets offline', async () => {
+      await openApp(u, ['Markets']);
+      await sleep(9000);
+      const t = await main();
+      expect(/SPY/.test(t) && !/EMPX/.test(t), 'Markets opens on a placeholder symbol');
+      expect(/couldn.t be loaded|offline|connection/i.test(t), `offline Markets explains nothing: ${t.slice(0, 200)}`);
+      // Offline, search still finds what you own.
+      await u.fill('Search symbols', 'BN');
+      await sleep(2500);
+      const found = await s.exec(`return [...document.querySelectorAll('.mk-search-item')].map(e=>e.textContent.trim())`);
+      expect(found.some((x) => /^BND/.test(x)), `offline search for "BN": ${found.join(' | ') || norm(await u.text('.mk-search-list').catch(() => ''))}`);
+      await s.keys(KEY.escape);
+      await u.shot('markets');
+    });
+
+    const errs = await u.errors();
+    problems.push(...errs.filter((e) => !/market_|PROVIDER/.test(e)).map((e) => `console: ${e}`));
+  } finally {
+    await endSession(s);
+  }
+  return problems;
+}

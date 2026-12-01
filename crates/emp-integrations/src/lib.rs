@@ -30,8 +30,10 @@ pub mod netlog;
 pub mod oauth;
 mod secret;
 
-#[cfg(test)]
-pub(crate) mod testutil;
+/// A scripted local HTTP server for tests of code that talks to Google or market providers (feature `testing`;
+/// never part of a release build).
+#[cfg(any(test, feature = "testing"))]
+pub mod testutil;
 
 pub use error::{ErrorCode, IntegrationError, Result};
 pub use netguard::{ConnectorId, NetGuard, NetGuardConfig};

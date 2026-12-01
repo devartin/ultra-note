@@ -1401,20 +1401,43 @@ impl PortfolioMarks {
             return self.now_value;
         }
         let pos = super::portfolio::positions_by_day(&self.txns, &[d]);
-        self.cash.total_on(d)
-            + pos.first().map_or(Decimal::ZERO, |p| {
-                p.iter()
-                    .map(|(sym, q)| {
-                        let close = self
-                            .closes
-                            .get(sym)
-                            .and_then(|m| m.range(..=d).next_back().map(|(_, c)| *c));
-                        *q * close
-                            .or_else(|| self.fallback.get(sym).copied())
-                            .unwrap_or_default()
-                    })
-                    .sum()
-            })
+        // Without a close that day a position is worth what its lots cost then (as `portfolio_summary` values
+        // holdings offline), not today's average cost of whatever is held now.
+        let mut basis_then: Option<HashMap<String, Decimal>> = None;
+        let mut v = self.cash.total_on(d);
+        for (sym, q) in pos.first().into_iter().flatten() {
+            let close = self
+                .closes
+                .get(sym)
+                .and_then(|m| m.range(..=d).next_back().map(|(_, c)| *c));
+            v += match close {
+                Some(c) => *q * c,
+                None => basis_then
+                    .get_or_insert_with(|| self.basis_on(d))
+                    .get(sym)
+                    .copied()
+                    .unwrap_or_else(|| *q * self.fallback.get(sym).copied().unwrap_or_default()),
+            };
+        }
+        v
+    }
+
+    /// Cost basis of the open lots per symbol at the end of `d`.
+    fn basis_on(&self, d: NaiveDate) -> HashMap<String, Decimal> {
+        let before: Vec<emp_finance::portfolio::InvTxn> =
+            self.txns.iter().filter(|t| t.date <= d).cloned().collect();
+        let book = emp_finance::portfolio::lots::rebuild(
+            &before,
+            &emp_finance::portfolio::lots::RebuildOptions {
+                long_term_days: emp_finance::portfolio::US_LONG_TERM_DAYS,
+                ..emp_finance::portfolio::lots::RebuildOptions::default()
+            },
+        );
+        let mut m: HashMap<String, Decimal> = HashMap::new();
+        for l in &book.lots {
+            *m.entry(l.security.clone()).or_default() += l.basis;
+        }
+        m
     }
 }
 
@@ -2811,7 +2834,25 @@ fn run_preview(
         other_accounts: &others,
         owned_accounts: &owned,
     };
-    let p = emp_finance::import::preview::preview(&rows, &cx);
+    let mut p = emp_finance::import::preview::preview(&rows, &cx);
+    // A category the file itself carries (QIF `L`, e.g. "Housing:Rent") fills in a row nothing else categorised.
+    let file_cats: HashMap<usize, String> = rows
+        .iter()
+        .filter_map(|r| r.category.clone().map(|c| (r.idx, c)))
+        .collect();
+    for r in &mut p.rows {
+        if r.category_id.is_some() || r.transfer_pair.is_some() || r.duplicate_of.is_some() {
+            continue;
+        }
+        if let Some(c) = file_cats
+            .get(&r.idx)
+            .and_then(|t| category_for_file_text(&l.categories, t, r.amount))
+        {
+            r.category_id = Some(c);
+            r.confidence = emp_finance::import::preview::Confidence::Learned;
+            p.categorized += 1;
+        }
+    }
     let memos: HashMap<usize, String> = rows
         .iter()
         .map(|r| (r.idx, r.memo.clone().unwrap_or_default()))
@@ -2854,6 +2895,51 @@ fn run_preview(
         statement,
     };
     Ok((instance_id, dto, l, fingerprint))
+}
+
+/// The category a statement's own category text names (QIF `L`: `Housing:Rent`, `Income:Salary`,
+/// `Utilities:Electric`): the most specific part first, matched to a category name word for word (`Rent` →
+/// "Rent / Mortgage"); an `Income` part picks an income category for money in. `None` when nothing matches.
+#[must_use]
+pub fn category_for_file_text(
+    categories: &[emp_finance::ledger::Category],
+    text: &str,
+    amount: Decimal,
+) -> Option<String> {
+    let words = |s: &str| -> Vec<String> {
+        s.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let parts: Vec<&str> = text
+        .split(':')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .rev()
+        .collect();
+    for part in &parts {
+        let want = words(part);
+        if want.is_empty() {
+            continue;
+        }
+        let hit = categories.iter().find(|c| {
+            let have = words(&c.name);
+            have == want
+                || have.first() == want.first()
+                || (want.len() == 1 && have.iter().any(|w| *w == want[0]))
+        });
+        if let Some(c) = hit {
+            return Some(c.id.clone());
+        }
+    }
+    if amount > Decimal::ZERO && parts.iter().any(|p| p.eq_ignore_ascii_case("income")) {
+        return categories
+            .iter()
+            .find(|c| c.is_income)
+            .map(|c| c.id.clone());
+    }
+    None
 }
 
 /// `finance_import_preview` request.
@@ -5620,6 +5706,56 @@ pub async fn finance_budget_assign_many(
 }
 
 /// Test helpers shared by the domain command modules.
+#[cfg(test)]
+mod file_categories {
+    use super::*;
+
+    #[test]
+    fn qif_category_text_finds_a_category() {
+        let c = |id: &str, name: &str, income: bool| emp_finance::ledger::Category {
+            id: id.into(),
+            name: name.into(),
+            group: if income {
+                "Income".into()
+            } else {
+                "Needs".into()
+            },
+            is_income: income,
+            essential: false,
+            rollover: false,
+            variable: true,
+            is_saving: false,
+        };
+        let cats = vec![
+            c("pay", "Paycheck", true),
+            c("rent", "Rent / Mortgage", false),
+            c("util", "Utilities", false),
+            c("groc", "Groceries", false),
+        ];
+        let d = |s: &str| s.parse::<Decimal>().unwrap();
+        assert_eq!(
+            category_for_file_text(&cats, "Housing:Rent", d("-1500")).as_deref(),
+            Some("rent")
+        );
+        assert_eq!(
+            category_for_file_text(&cats, "Utilities:Electric", d("-64.20")).as_deref(),
+            Some("util")
+        );
+        assert_eq!(
+            category_for_file_text(&cats, "Income:Salary", d("3100")).as_deref(),
+            Some("pay")
+        );
+        assert_eq!(
+            category_for_file_text(&cats, "groceries", d("-82.17")).as_deref(),
+            Some("groc")
+        );
+        assert_eq!(
+            category_for_file_text(&cats, "Hobbies:Kites", d("-20")),
+            None
+        );
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod test_support {
     /// An unencrypted temporary vault with one workspace.

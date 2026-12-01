@@ -4,7 +4,7 @@
  * shift / ⌘ selection, drag-select with auto-scroll, header selection, column / row resize (double-click to fit),
  * the fill handle (⌥ to copy instead of extending a series), point mode while typing a formula, and the context menu.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { isMac } from '@/lib/platform';
 import { ContextMenu, ContextMenuTrigger } from '@/ui/ContextMenu';
 import { CellEditor } from './CellEditor';
@@ -240,6 +240,37 @@ export function GridView({ ctrl, ui, barRef }: GridViewProps) {
     onPointerDown(Object.assign(e, { pointerId: -1 }) as unknown as React.PointerEvent<HTMLDivElement>);
   };
 
+  // The menu's zone and the selection follow the contextmenu event itself, which always arrives (WebKitGTK can drop
+  // the button-2 pointerdown after a first right-click, and Shift+F10 sends no pointer event at all).
+  const onContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    const { x, y } = local(e);
+    const h = ctrl.hit(x, y);
+    setMenuZone(h.zone === 'corner' ? 'cell' : h.zone);
+    if (ctrl.sel.ranges.some((r) => rectContains(r, h.r, h.c))) return;
+    if (ctrl.edit) void ctrl.commitEdit(null);
+    if (h.zone === 'colhead') ctrl.selectCols(h.c, h.c);
+    else if (h.zone === 'rowhead') ctrl.selectRows(h.r, h.r);
+    else ctrl.select({ r: h.r, c: h.c }, { scroll: false });
+  };
+
+  // Shift+F10 / the Menu key: the cell menu at the active cell.
+  const keyUi = useMemo<GridKeyUi>(
+    () => ({
+      ...ui,
+      openContextMenu: () => {
+        const el = scrollRef.current;
+        if (!el) return;
+        const { r, c } = ctrl.active;
+        const p = ctrl.rectPx(ctrl.mergeAt(r, c) ?? { r0: r, c0: c, r1: r, c1: c });
+        const box = el.getBoundingClientRect();
+        const clientX = box.left + Math.min(Math.max(p.x + Math.min(p.w, 120) / 2, 0), el.clientWidth - 4);
+        const clientY = box.top + Math.min(Math.max(p.y + p.h / 2, 0), el.clientHeight - 4);
+        el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX, clientY, button: 2 }));
+      },
+    }),
+    [ui, ctrl],
+  );
+
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     lastPointerDown.current = performance.now();
     const { x, y } = local(e);
@@ -389,13 +420,14 @@ export function GridView({ ctrl, ui, barRef }: GridViewProps) {
               if (!dragRef.current) canvasRef.current?.setHover(null);
             }}
             onDoubleClick={onDoubleClick}
+            onContextMenu={onContextMenu}
           >
             <div style={{ width: spacerW, height: spacerH }} />
           </div>
         </ContextMenuTrigger>
         <GridContextMenu ctrl={ctrl} zone={menuZone} onCondFormat={ui.openCondFormat} />
       </ContextMenu>
-      <CellEditor ctrl={ctrl} ui={ui} gridRef={rootRef} barRef={barRef} />
+      <CellEditor ctrl={ctrl} ui={keyUi} gridRef={rootRef} barRef={barRef} />
     </div>
   );
 }

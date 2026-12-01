@@ -1687,10 +1687,7 @@
     },
     {
       "id": "preparer",
-      "label": "Choose a preparer path",
-      "autoTick": {
-        "event": "tax.preparer_chosen"
-      }
+      "label": "Choose a preparer path"
     }
   ],
   "migrations": [],

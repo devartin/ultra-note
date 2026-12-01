@@ -752,8 +752,18 @@ export const handlers: MockHandlers = {
     return { tsv: toTSV(rows), html: `<meta charset="utf-8"><table>${html.join('')}</table>`, clip: JSON.stringify(clip) };
   },
 
-  sheet_paste: (req, ctx) => {
+  sheet_paste: async (req, ctx: MockCallCtx) => {
     const { sheet, calc } = requireSheet(ctx, req.sheetId);
+    if (req.grantId && (req.clip || req.tsv || req.html)) throw new BackendError('INVALID', 'paste either a file or clipboard content', { field: 'grantId' });
+    if (req.grantId) {
+      const file = ctx.grants.read(req.grantId);
+      if (file.size > 20 * 1024 * 1024) throw new BackendError('TOO_LARGE', 'That file is too large to insert');
+      const text = (await file.text()).replace(/^\uFEFF/, '');
+      const delim = file.name.toLowerCase().endsWith('.tsv') ? '\t' : sniffDelimiter(text);
+      const rows = parseDelimited(text, delim);
+      if (rows.every((r) => r.every((f) => !f))) throw new BackendError('INVALID', 'the file has no rows', { field: 'grantId' });
+      req = { ...req, tsv: rows.map((r) => r.map((f) => (/[\t\n\r"]/.test(f) ? `"${f.replace(/"/g, '""')}"` : f)).join('\t')).join('\n') };
+    }
     let edits: CellEdit[] = [];
     let label = 'Paste';
     let clip: ClipPayload | null = null;

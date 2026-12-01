@@ -3,7 +3,7 @@
  * due dates and status as ruled rows, and recording a payment into the Estimated payments database.
  */
 import { CalendarCheck, Check, Clock, Info } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "@/backend";
 import type { QuarterlyPlan as Plan } from "@/backend/types";
 import { Badge } from "@/ui/Badge";
@@ -19,6 +19,7 @@ import { useAsync } from "../finance/shared/hooks";
 import { Section } from "../finance/shared/ui";
 import { dueAtFilingText, taxMoney, useTax } from "./data";
 import { noPaymentNeeded, safeHarbourKnown } from "../finance/shared/definitions";
+import { checklistEvent } from "../finance/shared/checklist";
 
 const METHODS = [
   { value: "safe_harbor", label: "Safe harbor", help: "Pay 100% of last year's tax (110% above $150k AGI). No underpayment penalty even if this year is higher." },
@@ -45,6 +46,11 @@ export default function QuarterlyPlan() {
   const p = tx.profile;
   const plan = useQuarterly();
   const [recording, setRecording] = useState<{ period: string; suggested: string; due: string } | null>(null);
+  // Looking at the plan is the "Review quarterly plan" step.
+  const planReady = !!plan.data;
+  useEffect(() => {
+    if (planReady) checklistEvent("tax.quarterly_reviewed");
+  }, [planReady]);
   if (!p) return <Skeleton height={360} radius={10} />;
   const method = METHODS.find((x) => x.value === p.method) ?? METHODS[0];
   const next = plan.data?.due.find((d) => d.status !== "paid" && d.date >= todayIso());

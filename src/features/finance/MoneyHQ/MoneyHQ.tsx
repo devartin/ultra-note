@@ -12,6 +12,7 @@ import { api } from "@/backend";
 import type { FinanceOverview, Id } from "@/backend/types";
 import { navigate } from "@/app/router";
 import { Button } from "@/ui/Button";
+import { Tooltip } from "@/ui/Tooltip";
 import { IconButton } from "@/ui/IconButton";
 import type { TabItem } from "@/ui/Tabs";
 import { addMonths, monthLabel, todayIso } from "../shared/format";
@@ -172,8 +173,15 @@ export default function MoneyHQ({ instanceId, tab }: MoneyHQProps) {
           title={appName("money-hq")}
           subtitle={
             <>
-              {monthSwitcher}
-              {status ? <span className="text-tertiary">{status}</span> : null}
+              {/* The month applies to Overview and Budget; the other tabs show everything, so they don't offer it. */}
+              {current === "overview" || current === "budget" ? monthSwitcher : null}
+              {status ? (
+                <Tooltip content={[toReview ? "To review: transactions you haven't looked over since they came in." : null, uncategorized ? "Uncategorised: transactions without a category, so they count in no budget figure." : null].filter(Boolean).join(" ")}>
+                  <span className="text-tertiary" tabIndex={0}>
+                    {status}
+                  </span>
+                </Tooltip>
+              ) : null}
             </>
           }
           actions={

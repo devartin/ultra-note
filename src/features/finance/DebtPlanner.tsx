@@ -113,6 +113,8 @@ export default function DebtPlanner() {
   const byId = Object.fromEntries(summary.map((s) => [s.strategy, s]));
   const best = summary.filter((s) => s.strategy !== "minimum").sort((a, b) => num(a.totalInterest) - num(b.totalInterest))[0]?.strategy;
   const minimum = byId.minimum;
+  // The simulation stops at 600 months: minimums that never pay the debts off.
+  const minNever = !!minimum && minimum.months >= 600;
   const sel = byId[strategy];
   const plan = plans?.[strategy];
 
@@ -227,8 +229,18 @@ export default function DebtPlanner() {
               value={sel ? isYourPlan ? <Figure id="debtFree.plan" inputs={[{ label: "Strategy", value: STRATS.find((x) => x.id === strategy)?.title ?? strategy, sensitive: false }, { label: "Extra a month", value: fmtWhole(extra) }, { label: "Months", value: String(sel.months), sensitive: false }]}><SlideText text={monthLabel(sel.payoffDate)} order={sel.months} /></Figure> : <SlideText text={monthLabel(sel.payoffDate)} order={sel.months} /> : "—"}
               sub={sel ? `${STRATS.find((x) => x.id === strategy)?.title ?? ""} · ${extra > 0 ? `${fmtWhole(extra)}/mo extra` : "no extra"} · ${sel.months} months` : ""}
             />
-            <BigFact label="Interest saved" value={sel ? <RollingNumber value={num(sel.interestSavedVsMin)} format={(n) => fmtWhole(Math.round(n))} countUp={false} sensitive /> : "—"} sub="vs minimums only" sensitive />
-            <BigFact label="Months sooner" value={sel && minimum ? <RollingNumber value={Math.max(0, minimum.months - sel.months)} format={(n) => String(Math.round(n))} countUp={false} /> : "—"} sub={minimum ? `Debt-free at minimum payments: ${minimum.months >= 600 ? "never" : monthLabel(minimum.payoffDate)}` : ""} />
+            {minNever ? (
+              // Minimums that never clear a balance have no finish line to compare with: say that, not a 50-year sum.
+              <>
+                <BigFact label="At minimum payments" value="Never" sub="The minimums don't cover the interest, so the balance never reaches zero" />
+                <BigFact label="This plan" value={sel ? `${sel.months} months` : "—"} sub="Paying extra is what clears it" />
+              </>
+            ) : (
+              <>
+                <BigFact label="Interest saved" value={sel ? <RollingNumber value={num(sel.interestSavedVsMin)} format={(n) => fmtWhole(Math.round(n))} countUp={false} sensitive /> : "—"} sub="vs minimums only" sensitive />
+                <BigFact label="Months sooner" value={sel && minimum ? <RollingNumber value={Math.max(0, minimum.months - sel.months)} format={(n) => String(Math.round(n))} countUp={false} /> : "—"} sub={minimum ? `Debt-free at minimum payments: ${monthLabel(minimum.payoffDate)}` : ""} />
+              </>
+            )}
           </dl>
           {error ? <div className="text-body-sm text-loss-text">{error}</div> : null}
           <LineChart

@@ -54,14 +54,16 @@ export default function TaxHub({ instanceId, tab }: TaxHubProps) {
     { value: "documents", label: "Documents", count: expected ? expected - received : undefined },
     { value: "deductions", label: "Deductions" },
   ];
-  const disclaimer = data.estimate?.disclaimer ?? (data.pack ? `Estimates for planning only, based on ${data.pack.name} ${data.pack.year} v${data.pack.version} verified ${data.pack.verifiedOn}. Not tax advice. Verify with official sources or a qualified professional.` : "Estimates for planning only. Not tax advice. Verify with official sources or a qualified professional.");
+  const disclaimer = data.pack
+    ? `Estimates for planning only, using the ${data.pack.name} rules${data.pack.verifiedOn ? `, checked on ${dayLabel(data.pack.verifiedOn, true)}` : ", not checked against official figures"}. Not tax advice: check important figures with official sources or a tax professional.`
+    : (data.estimate?.disclaimer ?? "Estimates for planning only. Not tax advice: check important figures with official sources or a tax professional.");
   return (
     <TaxCtx.Provider value={data}>
       <HubPage
         icon={ReceiptText}
         tone="amber"
         title={appName("tax-organizer")}
-        subtitle={data.profile ? <>{data.year} · {STATUS_LABEL[data.profile.filingStatus] ?? data.profile.filingStatus} · {data.pack ? `${data.pack.name} pack v${data.pack.version} · verified ${dayLabel(data.pack.verifiedOn, true)}` : data.profile.packId}{data.pack?.stale ? <Badge tone="warning">Stale pack</Badge> : null}</> : null}
+        subtitle={data.profile ? <>{data.year} · {STATUS_LABEL[data.profile.filingStatus] ?? data.profile.filingStatus} · {data.pack ? `${data.pack.name} rules${data.pack.verifiedOn ? `, checked ${dayLabel(data.pack.verifiedOn, true)}` : ""}` : data.profile.packId}{data.pack?.stale ? <Badge tone="warning">Rules may be out of date</Badge> : null}</> : null}
         actions={
           current === "estimator" ? null : (
             <Button size="sm" variant="secondary" iconRight={ChevronRight} onClick={() => go("estimator")}>
@@ -131,7 +133,7 @@ function Overview({ go, instanceId }: { go: (t: TTab) => void; instanceId: Id })
     if (noReceipt.length) out.push({ id: "rcpt", appInstanceId: instanceId, ruleId: "receipt-missing", severity: "tip", title: `${noReceipt.length} ${noReceipt.length === 1 ? "deduction over $250 has" : "deductions over $250 have"} no receipt`, body: noReceipt.map((d) => d.desc).slice(0, 3).join(", "), actions: [{ label: "Open deductions", route: tab("deductions") }] });
     const late = tx.docs.filter((d) => d.status === "expected" && d.expected && daysBetween(d.expected, todayIso()) > 14);
     if (late.length) out.push({ id: "late", appInstanceId: instanceId, ruleId: "doc-late", severity: "tip", title: `${late.length} expected ${late.length === 1 ? "document is" : "documents are"} late`, body: late.map((d) => `${d.name} (${d.issuer})`).join(", "), actions: [{ label: "Open documents", route: tab("documents") }] });
-    if (tx.pack?.stale) out.push({ id: "stale", appInstanceId: instanceId, ruleId: "pack-stale", severity: "warn", title: "The tax pack may be out of date", body: "Figures come from a pack verified more than 13 months ago or for a different year.", actions: [] });
+    if (tx.pack?.stale) out.push({ id: "stale", appInstanceId: instanceId, ruleId: "pack-stale", severity: "warn", title: "The tax rules may be out of date", body: "The rules these figures use were checked more than 13 months ago, or are for a different year.", actions: [] });
     return out;
   }, [next, nextDays, tx, std, itemized, cmp, instanceId]);
 

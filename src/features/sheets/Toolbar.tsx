@@ -50,12 +50,12 @@ export const NUMBER_FORMATS: { label: string; code: string | null; sample: numbe
   { label: 'Number', code: '#,##0.00', sample: 1234.5 },
   { label: 'Currency', code: '$#,##0.00', sample: 1234.5 },
   { label: 'Currency (rounded)', code: '$#,##0', sample: 1234.5 },
-  { label: 'Accounting', code: '_($* #,##0.00_);_($* (#,##0.00);_($* "-"??_);_(@_)', sample: -1234.5 },
-  { label: 'Financial', code: '#,##0.00;(#,##0.00)', sample: -1234.5 },
+  { label: 'Currency, lined up', code: '_($* #,##0.00_);_($* (#,##0.00);_($* "-"??_);_(@_)', sample: -1234.5 },
+  { label: 'Negatives in brackets', code: '#,##0.00;(#,##0.00)', sample: -1234.5 },
   { label: 'Percent', code: '0.00%', sample: 0.1234 },
-  { label: 'Scientific', code: '0.00E+00', sample: 1234.5 },
-  { label: 'Thousands', code: '#,##0.0,"k"', sample: 1234500 },
-  { label: 'Millions', code: '#,##0.0,,"M"', sample: 1234500 },
+  { label: 'Very large or small (1.2E+03)', code: '0.00E+00', sample: 1234.5 },
+  { label: 'In thousands (k)', code: '#,##0.0,"k"', sample: 1234500 },
+  { label: 'In millions (M)', code: '#,##0.0,,"M"', sample: 1234500 },
 ];
 export const DATE_FORMATS: { label: string; code: string; sample: number }[] = [
   { label: 'Date', code: 'yyyy-mm-dd', sample: 46352.5 },
@@ -64,7 +64,7 @@ export const DATE_FORMATS: { label: string; code: string; sample: number }[] = [
   { label: 'Month and year', code: 'mmm yyyy', sample: 46352.5 },
   { label: 'Time', code: 'h:mm AM/PM', sample: 46352.5625 },
   { label: 'Date and time', code: 'yyyy-mm-dd h:mm', sample: 46352.5625 },
-  { label: 'Duration', code: '[h]:mm:ss', sample: 1.5625 },
+  { label: 'Total hours (duration)', code: '[h]:mm:ss', sample: 1.5625 },
 ];
 
 function Sep() {

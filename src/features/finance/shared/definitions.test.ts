@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 import { mockApi } from "@/test/helpers";
 import type { BudgetLine, SankeyData, TaxEstimate } from "@/backend/types";
-import { allSpending, budgetActivity, budgetLeft, budgetSpent, FIGURES, figureLabel, itemisedComparison, keptFromSankey, noPaymentNeeded, periodReturn, portfolioParts, rangeYears, safeHarbourKnown, twrFigures, vsBenchmarkPts } from "./definitions";
+import { allSpending, budgetActivity, budgetLeft, budgetSpent, FIGURES, figureLabel, itemisedComparison, keptFromSankey, noPaymentNeeded, sankeyWithHub, periodReturn, portfolioParts, rangeYears, safeHarbourKnown, twrFigures, vsBenchmarkPts } from "./definitions";
 import { defaultProfile } from "@/features/taxes/data";
 import { fmtPp } from "./format";
 import { debtsOf, flows, readLedger, resolveSet } from "@/backend/mock/commands/finance";
@@ -59,6 +59,30 @@ describe("Money HQ spending figures", () => {
     };
     expect(keptFromSankey(d)).toEqual({ income: 1000, spending: 400, kept: 600, ratio: 0.6 });
     expect(keptFromSankey(undefined).ratio).toBe(0);
+  });
+
+  it("reads Rust's sankey (sources straight to groups and Saved) the same way, and From savings is not income", () => {
+    // finance_cashflow_sankey on desktop: Paycheck → Bills / Saved, Bills → Rent.
+    const rust: SankeyData = {
+      nodes: [{ name: "Paycheck" }, { name: "Bills" }, { name: "Saved" }, { name: "Rent" }],
+      links: [
+        { source: 0, target: 1, value: 600 },
+        { source: 0, target: 2, value: 400 },
+        { source: 1, target: 3, value: 600 },
+      ],
+    };
+    const hub = sankeyWithHub(rust);
+    const at = (n: string) => hub.nodes.findIndex((x) => x.name === n);
+    expect(hub.links).toContainEqual({ source: at("Paycheck"), target: at("Income"), value: 1000 });
+    expect(hub.links).toContainEqual({ source: at("Income"), target: at("Bills"), value: 600 });
+    expect(hub.links).toContainEqual({ source: at("Income"), target: at("Saved & paid down"), value: 400 });
+    expect(keptFromSankey(rust)).toEqual({ income: 1000, spending: 600, kept: 400, ratio: 0.4 });
+    // A month of uncategorised spending and no income: the balancing source is not income.
+    const over: SankeyData = { nodes: [{ name: "From savings" }, { name: "Uncategorised" }, { name: "Uncategorised" }], links: [{ source: 0, target: 1, value: 250 }, { source: 1, target: 2, value: 250 }] };
+    expect(keptFromSankey(over)).toEqual({ income: 0, spending: 250, kept: -250, ratio: 0 });
+    // The browser preview's hub shape passes through unchanged.
+    const mock: SankeyData = { nodes: [{ name: "Paycheck" }, { name: "Income" }, { name: "Bills" }], links: [{ source: 0, target: 1, value: 10 }, { source: 1, target: 2, value: 5 }] };
+    expect(sankeyWithHub(mock)).toBe(mock);
   });
 
   it("on the demo seed: the three spending numbers are distinct and related exactly as their definitions say", async () => {

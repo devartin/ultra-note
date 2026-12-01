@@ -2,16 +2,19 @@
  * Formula bar (§5.11: 32px, mono 13): the name box (jump to a cell / range / name, or name the selection), an fx
  * button that starts a formula with the function list open, and the input mirrored with the in-cell editor.
  */
-import { ChevronDown, X, Check } from 'lucide-react';
+import { AlertCircle, ChevronDown, X, Check, PenLine, Trash2 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { api } from '@/backend';
 import { notify } from '@/stores/toasts';
 import { IconButton } from '@/ui/IconButton';
 import { Tooltip } from '@/ui/Tooltip';
-import { Menu, MenuContent, MenuItem, MenuLabel, MenuTrigger } from '@/ui/Menu';
+import { Button } from '@/ui/Button';
+import { Dialog } from '@/ui/Dialog';
+import { Input } from '@/ui/Input';
+import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from '@/ui/Menu';
 import { parseRect, splitSheetRef } from './engine/addr';
 import { handleEditKey } from './CellEditor';
-import { formulaSpans } from './formula';
+import { formulaSpans, friendlyFormulaError } from './formula';
 import { acceptCompletion, FormulaAssist, useAssist, type AssistItem } from './FormulaAssist';
 import { useGridVersion, type GridController } from './GridController';
 
@@ -150,6 +153,14 @@ export function FormulaBar({ ctrl, barRef }: FormulaBarProps) {
           }}
         />
       </div>
+      {!edit && ctrl.activeInfo.error ? (
+        <Tooltip content={friendlyFormulaError(ctrl.activeInfo.error)}>
+          <span className="emp-fbar-error" role="note">
+            <AlertCircle size={14} aria-hidden />
+            <span className="emp-fbar-error-text">{friendlyFormulaError(ctrl.activeInfo.error)}</span>
+          </span>
+        </Tooltip>
+      ) : null}
       <FormulaAssist anchor={wrapRef} state={assist} open={editingHere} onPick={pick} onHover={setIndex} />
     </div>
   );
@@ -158,6 +169,7 @@ export function FormulaBar({ ctrl, barRef }: FormulaBarProps) {
 function NameBox({ ctrl }: { ctrl: GridController }) {
   const label = ctrl.selectionLabel;
   const [draft, setDraft] = useState<string | null>(null);
+  const [managing, setManaging] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => setDraft(null), [label]);
 
@@ -261,10 +273,83 @@ function NameBox({ ctrl }: { ctrl: GridController }) {
                 {n.name}
               </MenuItem>
             ))}
+            <MenuSeparator />
+            <MenuItem icon={PenLine} onSelect={() => setManaging(true)}>
+              Rename or remove names…
+            </MenuItem>
           </MenuContent>
         </Menu>
       ) : null}
+      {managing ? <NamesDialog ctrl={ctrl} onClose={() => setManaging(false)} /> : null}
     </div>
+  );
+}
+
+/** Rename or remove the workbook's named ranges (a rename keeps the reference; formulas using the old name show #NAME?). */
+function NamesDialog({ ctrl, onClose }: { ctrl: GridController; onClose: () => void }) {
+  useGridVersion(ctrl);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const save = async (from: string, ref: string) => {
+    const to = (drafts[from] ?? from).trim();
+    if (!to || to === from) return;
+    if (!/^[A-Za-z_][A-Za-z0-9_.]*$/.test(to)) {
+      notify.warning('Names start with a letter and use letters, digits, _ and .');
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.sheet.namedRangeSet({ workbookId: ctrl.workbookId, name: to, ref });
+      await api.sheet.namedRangeSet({ workbookId: ctrl.workbookId, name: from, ref: null });
+      await ctrl.refreshMeta();
+      setDrafts((d) => {
+        const n = { ...d };
+        delete n[from];
+        return n;
+      });
+      notify.success(`Renamed “${from}” to “${to}”`, { description: 'Formulas that use the old name show #NAME? until you change them.' });
+    } catch (e) {
+      notify.fromError(e, 'Couldn’t rename it');
+    } finally {
+      setBusy(false);
+    }
+  };
+  const remove = async (name: string) => {
+    setBusy(true);
+    try {
+      await api.sheet.namedRangeSet({ workbookId: ctrl.workbookId, name, ref: null });
+      await ctrl.refreshMeta();
+      notify.success(`Removed “${name}”`);
+    } catch (e) {
+      notify.fromError(e, 'Couldn’t remove it');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()} title="Named ranges" description="A name stands for a cell or range in formulas, such as =Rate*12." size="sm" footer={<Button variant="secondary" onClick={onClose}>Done</Button>}>
+      {ctrl.names.length ? (
+        <ul className="flex flex-col gap-2">
+          {ctrl.names.map((n) => (
+            <li key={n.name} className="flex items-center gap-2">
+              <Input
+                size="sm"
+                aria-label={`Name for ${n.ref}`}
+                value={drafts[n.name] ?? n.name}
+                onChange={(e) => setDrafts((d) => ({ ...d, [n.name]: e.target.value }))}
+                onBlur={() => void save(n.name, n.ref)}
+                onKeyDown={(e) => e.key === 'Enter' && void save(n.name, n.ref)}
+                wrapperClassName="flex-1"
+              />
+              <span className="emp-namebox-ref emp-names-ref truncate">{n.ref}</span>
+              <IconButton size="sm" icon={Trash2} label={`Remove ${n.name}`} disabled={busy} onClick={() => void remove(n.name)} />
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-body-sm text-tertiary">No named ranges left. Type a name in the box left of the formula bar to name the selection.</p>
+      )}
+    </Dialog>
   );
 }
 

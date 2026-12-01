@@ -168,3 +168,26 @@ export function rankFunctions(list: SheetFunctionInfo[], prefix: string, names: 
   const nm = names.map((n) => ({ kind: 'name' as const, name: n.name, s: score(n.name.toUpperCase()) - 0.25 })).filter((x) => x.s < 99);
   return [...fns, ...nm].sort((a, b) => a.s - b.s || a.name.localeCompare(b.name)).slice(0, 8);
 }
+
+/**
+ * A formula or cell error in plain words: the parser's position spans ("(at 3..4)") are dropped and the common
+ * messages are explained the way a newcomer would understand them.
+ */
+export function friendlyFormulaError(message: string): string {
+  const m = message.replace(/\s*\((?:at\s+)?\d+\.\.\d+\)\s*$/, '').trim();
+  const known: [RegExp, string | ((x: RegExpExecArray) => string)][] = [
+    [/^Unexpected end of formula$/i, 'This formula isn’t finished. Add the missing value or closing bracket.'],
+    [/^Unexpected token$/i, 'Something in this formula is out of place. Check for a missing operator, comma or bracket.'],
+    [/^Expected , or \)$/i, 'A comma or a closing bracket is missing.'],
+    [/^Expected \($/i, 'Add an opening bracket after the function name.'],
+    [/^Expected , ; or \}$/i, 'A list in braces needs commas or semicolons between its values.'],
+    [/^Unexpected character '(.+)'$/i, (x) => `This formula can’t use the character “${x[1]}”.`],
+    [/^Circular reference\.?$/i, 'This formula refers back to its own cell, directly or through other cells.'],
+    [/^Unknown function or name\.?$/i, 'There is no function or named range with that name. Check the spelling.'],
+  ];
+  for (const [re, out] of known) {
+    const x = re.exec(m);
+    if (x) return typeof out === 'string' ? out : out(x);
+  }
+  return m;
+}

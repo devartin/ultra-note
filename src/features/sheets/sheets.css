@@ -413,3 +413,37 @@
 .emp-fh-opt {
   border-radius: var(--radius-xs);
 }
+
+/* the active cell's error, explained (formula bar, right side) */
+.emp-sheet-page .emp-fbar-error {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 45%;
+  padding: 0 10px;
+  color: var(--loss-text);
+  font: 500 12px/16px var(--font-ui);
+}
+.emp-sheet-page .emp-fbar-error-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* a Checks sheet says whether its checks pass: the tab's colour plus a tick or a cross (not colour alone) */
+.emp-sheet-page .emp-sheet-tab-check {
+  display: inline-flex;
+  color: var(--tab-color);
+}
+
+/* the reference beside a name in Named ranges */
+.emp-names-ref {
+  max-width: 150px;
+}
+
+/* While a spreadsheet is open, toasts sit above its sheet tabs instead of covering them. */
+body:has(.emp-sheet-page .emp-wb-footer) .emp-toaster {
+  bottom: 58px;
+}

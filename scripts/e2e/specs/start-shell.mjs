@@ -15,6 +15,7 @@
 //   - a long workspace name ends in an ellipsis inside the 248 px sidebar and shows in full on hover;
 //   - an Obsidian / Markdown folder is chosen in the native folder dialog (xdotool) and imported as pages (FV-10);
 //   - a one-page Notion export through the Import dialog says "Imported 1 page." (FV-26, EE-19);
+//   - an app set up from a project's "Add an app…" lands in the project and its toast says so;
 //   Encrypted workspace
 //   - Change password asks for the password once (FV-21, FV-N11); Turn off encryption is one password and one box;
 //   - a manual lock reloads the page once (not twice), says "You locked Ultranote", and the new password unlocks.
@@ -88,6 +89,14 @@ async function answerFolderDialog(title, path) {
   execFileSync('xdotool', ['key', 'Return']);
   await sleep(900);
   if (xWindow(title)) execFileSync('xdotool', ['key', 'Return']);
+}
+/** Click the enabled, visible button whose own text (shortcut hints left out) is exactly `label`. */
+function clickExact(s, label, within = 'body') {
+  return s.exec(
+    `const root=document.querySelector(arguments[1])||document.body;const own=e=>{const c=e.cloneNode(true);c.querySelectorAll('kbd,.emp-kbd,[class*=kbd]').forEach(k=>k.remove());return c.textContent.replace(/\\s+/g,' ').trim()};` +
+      `const b=[...root.querySelectorAll('button')].find(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&!e.disabled&&own(e)===arguments[0]});if(!b)return false;b.click();return true`,
+    [label, within],
+  );
 }
 /** The pid of the app launched for `dataHome` (its XDG_DATA_HOME). */
 function appPid(dataHome) {
@@ -352,6 +361,34 @@ export default async function run({ shots }) {
       await s.keys(KEY.escape);
       await sleep(500);
     }
+
+    // ── An app set up from a project says where it went (not "under Apps").
+    const project = await call(s, 'page_create', { workspaceId: ws.id, parentId: null, kind: 'doc', title: 'Move to Lisbon', flags: { project: true } });
+    const projectId = project.meta?.id ?? project.id;
+    await u.route(`#/page/${projectId}`);
+    await u.click('Add an app…', { within: 'main' });
+    const listed = await waitFor(async () => s.exec(`return !!document.querySelector('.emp-pick-row[data-app="portfolio"] button')`), 10000, 'the app list').catch(() => false);
+    check(listed, 'Add an app… in a project lists no Investments');
+    if (listed) {
+      await s.exec(`document.querySelector('.emp-pick-row[data-app="portfolio"] button').click()`);
+      let created = false;
+      for (let i = 0; i < 30 && !created; i++) {
+        await sleep(450);
+        if (await clickExact(s, 'Create Investments', '.la-wiz')) created = true;
+        else if (!(await clickExact(s, 'Skip for now', '.la-wiz'))) await clickExact(s, 'Continue', '.la-wiz');
+      }
+      check(created, 'Investments set-up never offered "Create Investments"');
+      const ready = await waitFor(async () => {
+        const t = await toasts(s);
+        return /Investments is ready/.test(t) ? t : null;
+      }, 60000, 'the set-up toast').catch(() => '');
+      check(/Find it in “Move to Lisbon” in the sidebar/.test(ready), `set-up toast for an app in a project: "${ready}"`);
+      const inst = (await call(s, 'lifeapp_instances', { workspaceId: ws.id })).find((a) => a.appId === 'portfolio');
+      const [hub] = inst ? await call(s, 'page_get_meta', { ids: [inst.rootPageId] }) : [];
+      check(hub?.parentId === projectId, 'Investments was not set up inside the project');
+      await u.shot('05-app-in-project');
+    }
+
     const errs = await u.errors();
     check(!errs.length, `console errors: ${errs.join(' | ')}`);
   } finally {

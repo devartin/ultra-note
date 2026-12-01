@@ -32,14 +32,12 @@ export default function ImageView({ node, updateAttributes, editor, getPos, sele
   const remotePolicy = useSettings((s) => s.vault?.remoteImages ?? 'ask');
 
   useEffect(() => setCaptionDraft(caption), [caption]);
-  // The caption is saved while typing (after a short pause), not only on blur: leaving the page with a shortcut
-  // would otherwise lose it.
-  useEffect(() => {
-    if (captionDraft === caption) return;
-    const t = setTimeout(() => updateAttributes({ caption: captionDraft.slice(0, 500) }), 500);
-    return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [captionDraft]);
+  // Each keystroke goes into the document at once (ED-18): the page's autosave then keeps it like any other text,
+  // so leaving with Ctrl+N or Ctrl+[ right after typing loses nothing (a pause timer here died with the page).
+  const setCaption = (v: string) => {
+    setCaptionDraft(v);
+    updateAttributes({ caption: v.slice(0, 500) });
+  };
 
   useEffect(() => {
     let live = true;
@@ -260,8 +258,7 @@ export default function ImageView({ node, updateAttributes, editor, getPos, sele
           value={captionDraft}
           readOnly={readOnly}
           placeholder="Write a caption…"
-          onChange={(e) => setCaptionDraft(e.target.value)}
-          onBlur={() => captionDraft !== caption && updateAttributes({ caption: captionDraft.slice(0, 500) })}
+          onChange={(e) => setCaption(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' || e.key === 'Escape') {
               e.preventDefault();

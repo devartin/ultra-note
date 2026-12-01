@@ -180,7 +180,7 @@ export function ExportMenu({ meta }: { meta: PageMeta }) {
             <MenuItem
               icon={FileSpreadsheet}
               onSelect={() =>
-                void exportWith(meta, "xlsx", { name: "Excel spreadsheet", extensions: ["xlsx"] }, (grantId) => api.sheet.export({ workbookId: meta.id, format: "xlsx", grantId }), () => "Workbook")
+                void exportWith(meta, "xlsx", { name: "Excel spreadsheet", extensions: ["xlsx"] }, (grantId) => api.sheet.export({ workbookId: meta.id, format: "xlsx", grantId }), () => "Spreadsheet")
               }
             >
               XLSX

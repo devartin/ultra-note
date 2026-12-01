@@ -602,8 +602,36 @@ pub struct PasteReq {
     tsv: Option<String>,
     #[serde(default)]
     html: Option<String>,
+    /// A CSV / TSV file to insert at `at` (Import → "CSV into this sheet").
+    #[serde(default)]
+    grant_id: Option<String>,
     mode: PasteMode,
     visible: Rect,
+}
+
+/// Largest CSV / TSV file inserted into a sheet in place (bigger files are imported as a new spreadsheet).
+const MAX_INSERT_FILE: u64 = 20 * 1024 * 1024;
+
+/// A CSV / TSV file as TSV text for [`sheet_paste`]: rows read with the importer's encoding and delimiter sniffing,
+/// fields holding tabs, line breaks or quotes quoted the way the paste parser reads them.
+pub fn delimited_file_to_tsv(bytes: &[u8]) -> ApiResult<String> {
+    let (_, rows) = emp_sheets::io::csv::read_rows(bytes, 1_000_000)
+        .map_err(|e| ApiError::invalid("grantId", e.to_string()))?;
+    if rows.iter().all(|r| r.iter().all(String::is_empty)) {
+        return Err(ApiError::invalid("grantId", "the file has no rows"));
+    }
+    let quote = |f: &str| {
+        if f.contains(['\t', '\n', '\r', '"']) {
+            format!("\"{}\"", f.replace('"', "\"\""))
+        } else {
+            f.to_owned()
+        }
+    };
+    Ok(rows
+        .iter()
+        .map(|r| r.iter().map(|f| quote(f)).collect::<Vec<_>>().join("\t"))
+        .collect::<Vec<_>>()
+        .join("\n"))
 }
 
 fn decode_entities(s: &str) -> String {
@@ -676,8 +704,8 @@ pub fn html_table_to_tsv(html: &str) -> Option<String> {
     (!rows.is_empty()).then(|| rows.join("\n"))
 }
 
-/// `sheet_paste({ sheetId, at, clip?, tsv?, html?, mode, visible }) → { changed, dirtyRects }`. The internal `clip`
-/// wins (formulas and styles), then TSV, then the first HTML table (as text).
+/// `sheet_paste({ sheetId, at, clip?, tsv?, html?, grantId?, mode, visible }) → { changed, dirtyRects }`. The internal
+/// `clip` wins (formulas and styles), then TSV, then the first HTML table (as text), then a CSV / TSV file.
 #[tauri::command]
 pub async fn sheet_paste(app: AppHandle, req: PasteReq) -> ApiResult<EditResult> {
     validate::id("sheetId", &req.sheet_id)?;
@@ -688,9 +716,29 @@ pub async fn sheet_paste(app: AppHandle, req: PasteReq) -> ApiResult<EditResult>
             return Err(ApiError::invalid(f, "clipboard content is too large"));
         }
     }
+    let file_tsv = match &req.grant_id {
+        Some(g) if req.clip.is_none() && req.tsv.is_none() && req.html.is_none() => {
+            let f = take_file(
+                &app.state::<AppState>(),
+                g,
+                &[GrantPurpose::Import],
+                MAX_INSERT_FILE,
+            )?;
+            let bytes = std::sync::Arc::clone(&f.bytes);
+            Some(blocking(move || delimited_file_to_tsv(&bytes)).await?)
+        }
+        Some(_) => {
+            return Err(ApiError::invalid(
+                "grantId",
+                "paste either a file or clipboard content",
+            ));
+        }
+        None => None,
+    };
     let tsv = req
         .tsv
-        .or_else(|| req.html.as_deref().and_then(html_table_to_tsv));
+        .or_else(|| req.html.as_deref().and_then(html_table_to_tsv))
+        .or(file_tsv);
     if req.clip.is_none() && tsv.is_none() {
         return Err(ApiError::invalid("tsv", "nothing to paste"));
     }
@@ -985,9 +1033,16 @@ pub struct CondFormatReq {
 
 /// `sheet_cond_format_set({ sheetId, rules }) → void` (replaces the sheet's rules).
 #[tauri::command]
-pub async fn sheet_cond_format_set(app: AppHandle, req: CondFormatReq) -> ApiResult<()> {
+pub async fn sheet_cond_format_set(app: AppHandle, mut req: CondFormatReq) -> ApiResult<()> {
     validate::id("sheetId", &req.sheet_id)?;
     validate::list_len("rules", req.rules.len(), 500)?;
+    // A colour scale read back from the sheet carries its 25 interned step styles in `values`; they are rebuilt from
+    // `colors` whenever rules are set, so a rule list sent back unchanged (add or remove another rule) is accepted.
+    for r in &mut req.rules {
+        if r.kind == "color_scale" {
+            r.values = None;
+        }
+    }
     for r in &req.rules {
         rect("rules.rect", &r.rect)?;
         if let Some(f) = &r.formula {
@@ -1398,6 +1453,18 @@ mod tests {
             "Name\tQty\nApples\t3\nA & B\t4"
         );
         assert!(html_table_to_tsv("<p>no table</p>").is_none());
+    }
+
+    #[test]
+    fn csv_files_become_quoted_tsv() {
+        let csv = b"Name,Note\nAna,\"4,2\"\nBen,\"two\nlines\"\nCy,\"say \"\"hi\"\"\"\n";
+        assert_eq!(
+            delimited_file_to_tsv(csv).unwrap(),
+            "Name\tNote\nAna\t4,2\nBen\t\"two\nlines\"\nCy\t\"say \"\"hi\"\"\""
+        );
+        let semi = b"a;b\n1;2\n";
+        assert_eq!(delimited_file_to_tsv(semi).unwrap(), "a\tb\n1\t2");
+        assert!(delimited_file_to_tsv(b"").is_err());
     }
 
     #[test]

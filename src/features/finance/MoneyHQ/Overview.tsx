@@ -4,8 +4,8 @@
  * one label and one definition from shared/definitions.ts, with its inputs one click away. Numbers are final from the
  * first frame (K3: no count-up on arrival).
  */
-import { ArrowRight, CalendarClock, CheckCircle2, Repeat } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { ArrowRight, CalendarClock, CheckCircle2, PiggyBank, Repeat } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/backend";
 import type { FinanceOverview, Insight } from "@/backend/types";
 import { LineChart } from "@/charts/Line";
@@ -21,7 +21,7 @@ import { Segmented } from "@/ui/Segmented";
 import { Sensitive } from "@/ui/Sensitive";
 import { Skeleton } from "@/ui/Skeleton";
 import { addMonths, assignColors, dayLabel, fmtPct, monthLabel, num, relDays, toMoney, todayIso, fmtWhole } from "../shared/format";
-import { allSpending, budgetLeft, budgetSpent, figureLabel, keptFromSankey } from "../shared/definitions";
+import { allSpending, budgetLeft, budgetSpent, figureLabel, keptFromSankey, sankeyWithHub } from "../shared/definitions";
 import { isSavingGroup, spendingBudget } from "../shared/figures";
 import { Figure } from "../shared/Figure";
 import { debtFreeKind, loadDebtPlanChoice, STRATEGY_LABEL, useDebtPlanChoice } from "../shared/debtPlanChoice";
@@ -29,7 +29,8 @@ import { useAsync, useDbChanged, useScrubIdx, useScrubStore, type ScrubStore } f
 import { InsightCard, Quiet, Section } from "../shared/ui";
 import { localInsights } from "./insights";
 import { debtInputs, debtPlanStart, useLedgerCtx } from "./ledger";
-import { useMoney } from "./MoneyHQ";
+import { useMoney, type MoneyDest } from "./MoneyHQ";
+import { navigate } from "@/app/router";
 import { Envelope, HeroMoney, MetricCard, TxnLine, type EnvelopeData } from "./widgets";
 
 type Range = "6m" | "1y" | "3y" | "5y";
@@ -261,6 +262,7 @@ export function useDebtFree(debtFreeDate: string | undefined, loaded: boolean): 
 
 function SideMetrics() {
   const { overview: ov, go } = useMoney();
+  const l = useLedgerCtx();
   const debtFree = useDebtFree(ov?.debtFreeDate, !!ov);
   if (!ov) {
     return (
@@ -313,11 +315,16 @@ function SideMetrics() {
       <MetricCard
         label="Kept from income · 3 months"
         value={
-          <Figure id="savingsRate3m" action={{ label: "See cash flow by month", onSelect: () => document.getElementById("fh-cashflow")?.scrollIntoView({ block: "start" }) }}>
-            {fmtPct(rate, 1)}
-          </Figure>
+          // Income counts once it is categorised: until then a 0% would only reflect the missing categories.
+          rate === 0 && l.counts.uncategorized > 0 ? (
+            "—"
+          ) : (
+            <Figure id="savingsRate3m" action={{ label: "See cash flow by month", onSelect: () => document.getElementById("fh-cashflow")?.scrollIntoView({ block: "start" }) }}>
+              {fmtPct(rate, 1)}
+            </Figure>
+          )
         }
-        sub="Income minus spending"
+        sub={rate === 0 && l.counts.uncategorized > 0 ? "Categorise your income to see this" : "Income minus spending"}
       />
       <MetricCard
         label="Emergency fund"
@@ -366,7 +373,7 @@ function Envelopes() {
   const cur = ov?.netWorth.currency;
   return (
     <Section
-      title="Budget envelopes"
+      title="Budget"
       subtitle={
         ov ? (
           <>
@@ -395,6 +402,8 @@ function Envelopes() {
             <Skeleton key={k} height={44} radius={6} />
           ))}
         </div>
+      ) : list.length === 0 ? (
+        <Quiet icon={PiggyBank} title="Nothing assigned to categories this month" body="Give each category an amount on the Budget tab, and its progress shows here." />
       ) : (
         <div className="grid grid-cols-2 gap-x-6 gap-y-0.5 -mx-2">
           {list.map((e, i) => (
@@ -420,10 +429,13 @@ function SpendingDonut() {
   const rows = s.data ?? [];
   // `spending.all` — "All spending" (definitions.ts allSpending): the breakdown's total, uncategorised included.
   const total = allSpending(rows);
-  // Last month's all-spending total, from its own breakdown (not reconstructed from per-category changes).
+  // Last month's all-spending total, from its own breakdown (not reconstructed from per-category changes). While the
+  // month is under way, it is compared with the same days of last month, not with a whole month.
   const prevMonth = addMonths(month, -1);
   const prevLast = new Date(Number(prevMonth.slice(0, 4)), Number(prevMonth.slice(5, 7)), 0).getDate();
-  const ps = useAsync(() => api.finance.spendingBreakdown({ instanceId, from: `${prevMonth}-01`, to: `${prevMonth}-${String(prevLast).padStart(2, "0")}`, by: "category" }), [instanceId, prevMonth]);
+  const partial = month === todayIso().slice(0, 7);
+  const prevTo = partial ? Math.min(Number(todayIso().slice(8, 10)), prevLast) : prevLast;
+  const ps = useAsync(() => api.finance.spendingBreakdown({ instanceId, from: `${prevMonth}-01`, to: `${prevMonth}-${String(prevTo).padStart(2, "0")}`, by: "category" }), [instanceId, prevMonth, prevTo]);
   useDbChanged(l.dbIds, ps.reload, 400);
   const prev = ps.data ? allSpending(ps.data) : 0;
   const slices = useMemo(() => {
@@ -450,7 +462,7 @@ function SpendingDonut() {
               </Figure>{" "}
               all spending in {monthLabel(month, true)}
             </span>
-            {prev > 0 ? <Delta percent={(total - prev) / prev} invert label="vs last month" /> : null}
+            {prev > 0 ? <Delta percent={(total - prev) / prev} invert label={partial ? "vs this point last month" : "vs last month"} /> : null}
           </span>
         ) : (
           "\u00a0"
@@ -487,13 +499,20 @@ function SpendingDonut() {
 // ───────────────────────────────────────────────────────────────────────────── cash flow
 
 function CashFlow() {
-  const { instanceId } = useMoney();
+  const { instanceId, month: shownMonth } = useMoney();
   const l = useLedgerCtx();
   const t = useChartTheme();
-  const [month, setMonth] = useState(() => addMonths(todayIso().slice(0, 7), -1));
+  // Last month by default (this one has barely started); picking a month above shows that month here too.
+  const [month, setMonth] = useState(() => (shownMonth < todayIso().slice(0, 7) ? shownMonth : addMonths(todayIso().slice(0, 7), -1)));
+  const firstMonth = useRef(shownMonth);
+  useEffect(() => {
+    if (shownMonth === firstMonth.current) return;
+    firstMonth.current = shownMonth;
+    setMonth(shownMonth);
+  }, [shownMonth]);
   const s = useAsync(() => api.finance.cashflowSankey({ instanceId, month }), [instanceId, month]);
   useDbChanged(l.dbIds, s.reload, 400);
-  const data = useMemo(() => (s.data ? simplifySankey(s.data) : undefined), [s.data]);
+  const data = useMemo(() => (s.data ? simplifySankey(sankeyWithHub(s.data)) : undefined), [s.data]);
   const nodes = useMemo(() => {
     if (!data) return [];
     const groupColor = new Map<string, string>();
@@ -542,10 +561,10 @@ function CashFlow() {
           value={month}
           onValueChange={setMonth}
           aria-label="Month"
-          options={[-3, -2, -1, 0].map((k) => {
-            const mm = addMonths(todayIso().slice(0, 7), k);
-            return { value: mm, label: monthLabel(mm, true) };
-          })}
+          options={[...new Set([month, ...[-3, -2, -1, 0].map((k) => addMonths(todayIso().slice(0, 7), k))])]
+            .sort()
+            .slice(-5)
+            .map((mm) => ({ value: mm, label: monthLabel(mm, true) }))}
         />
       }
     >
@@ -706,13 +725,35 @@ function addDays7(): string {
 // ───────────────────────────────────────────────────────────────────────────── insights
 
 function Insights() {
-  const { instanceId, overview } = useMoney();
+  const { instanceId, overview, go } = useMoney();
   const l = useLedgerCtx();
+  // Advisor actions open Money's own tabs, not the raw databases behind them; a guide page the setup didn't make
+  // (the route falls back to the hub itself) opens the matching tab instead of doing nothing.
+  const act = (a: Insight["actions"][number]) => {
+    const r = a.route as { t: string; id?: string; instanceId?: string };
+    const byDb: [string | null, MoneyDest][] = [
+      [l.dbs.accounts, "accounts"],
+      [l.dbs.transactions, "transactions"],
+      [l.dbs.budgets, "budget"],
+      [l.dbs.categories, "budget"],
+      [l.dbs.recurring, "recurring"],
+      [l.dbs.goals, "goals"],
+    ];
+    const dest = r.t === "db" ? byDb.find(([id]) => id && id === r.id)?.[1] : undefined;
+    if (dest) return go(dest);
+    if (r.t === "app" && r.instanceId === instanceId) {
+      const label = a.label.toLowerCase();
+      return go(/debt/.test(label) ? "debt" : /goal|emergency/.test(label) ? "goals" : /subscription|bill|recurring/.test(label) ? "recurring" : /budget/.test(label) ? "budget" : /account|reconcil/.test(label) ? "accounts" : /transaction|categor/.test(label) ? "transactions" : "overview");
+    }
+    navigate(a.route);
+  };
   const remote = useAsync(() => api.lifeapp.insights({ instanceId }).catch(() => [] as Insight[]), [instanceId]);
   const fc = useAsync(() => api.finance.forecast({ instanceId, horizonDays: 45, band: false }), [instanceId]);
   const [muted, setMuted] = useState<Set<string>>(new Set());
   const list = useMemo(() => {
-    const r = (remote.data ?? []).filter((i) => i.appInstanceId === instanceId && !i.mutedUntil);
+    // Before any transaction there is nothing to judge: no "emergency fund is low" or "cash may dip" on day one.
+    const needsData = new Set(["ef-below-starter", "ef-below-target", "forecast-breach", "savings-rate-down-3m", "debt-vs-savings"]);
+    const r = (remote.data ?? []).filter((i) => i.appInstanceId === instanceId && !i.mutedUntil && (l.counts.txns > 0 || !needsData.has(i.ruleId)));
     return (r.length ? r : localInsights(instanceId, overview, l, fc.data)).filter((i) => !muted.has(i.ruleId));
   }, [remote.data, overview, l, fc.data, muted, instanceId]);
   const mute = (i: Insight) => {
@@ -732,7 +773,7 @@ function Insights() {
       ) : (
         <div className="fh-insights">
           {list.slice(0, 6).map((i) => (
-            <InsightCard key={i.id} insight={i} onMute={mute} />
+            <InsightCard key={i.id} insight={i} onMute={mute} onAction={act} />
           ))}
         </div>
       )}

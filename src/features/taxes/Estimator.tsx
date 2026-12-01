@@ -31,6 +31,7 @@ import { disclose, Section } from "../finance/shared/ui";
 import { STATUS_LABEL, taxCurrency, taxMoney, useTax } from "./data";
 import { Figure } from "../finance/shared/Figure";
 import type { FigureId } from "../finance/shared/definitions";
+import { checklistEvent } from "../finance/shared/checklist";
 
 const INCOME_KINDS: { value: TaxInput["incomes"][number]["kind"]; label: string }[] = [
   { value: "wages", label: "Wages (W-2)" },
@@ -96,9 +97,15 @@ export default function Estimator() {
   return (
     <div className="fh-grid">
       <div className="fh-span-5 flex flex-col gap-4">
-        <Section title="Household" subtitle={`For ${p.year} · ${tx.pack ? `${tx.pack.name} v${tx.pack.version}` : p.packId}`}>
+        <Section title="Household" subtitle={`For ${p.year} · ${tx.pack ? `${tx.pack.name} rules` : p.packId}`}>
           <div className="grid grid-cols-2 gap-3">
-            <Select label="Filing status" value={p.filingStatus} onValueChange={(v) => tx.setProfile({ filingStatus: v })} options={Object.entries(STATUS_LABEL).map(([value, label]) => ({ value, label }))} />
+            <Select
+              label="Filing status"
+              value={p.filingStatus}
+              onValueChange={(v) => {
+                tx.setProfile({ filingStatus: v });
+                checklistEvent("tax.status_confirmed");
+              }} options={Object.entries(STATUS_LABEL).map(([value, label]) => ({ value, label }))} />
             <NumberField label="Dependents under 17" value={p.dependents} onChange={(v) => tx.setProfile({ dependents: Math.max(0, Math.round(v ?? 0)) })} min={0} max={12} />
           </div>
         </Section>
@@ -261,7 +268,7 @@ export function Result({ est, loading, unsure, compact, scrubbing, live }: { est
               {refund ? "Estimated refund" : "Estimated balance due"}
             </span>
             <Badge tone="outline" icon={Calculator}>Estimate</Badge>
-            {est.stale ? <Badge tone="warning">Pack may be out of date</Badge> : null}
+            {est.stale ? <Badge tone="warning">Rules may be out of date</Badge> : null}
           </div>
           <m.div key={flips} className="tx-big tabular" data-sensitive="" initial={false} animate={flips && !reduced ? { scale: [1, 1.04, 1] } : undefined} transition={{ duration: 0.42, ease: [0.2, 0, 0, 1] }} style={{ originX: 0 }}>
             {est.range || unsure ? <span className="tx-approx">≈</span> : null}

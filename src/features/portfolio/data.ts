@@ -110,6 +110,22 @@ export const ASSET_CLASS_OPTIONS = [
   { value: "other", label: "Other" },
 ];
 
+/** Asset classes of widely held funds, so a first trade in one lands in the right class without a lookup. */
+const KNOWN_CLASSES: Record<string, string> = {
+  BND: "bonds", AGG: "bonds", BNDX: "bonds", BSV: "bonds", BIV: "bonds", BLV: "bonds", VGIT: "bonds", VGSH: "bonds", VGLT: "bonds", IEF: "bonds", TLT: "bonds", SHY: "bonds", LQD: "bonds", VCIT: "bonds", VCSH: "bonds", MUB: "bonds", SCHZ: "bonds", FXNAX: "bonds", VBTLX: "bonds", VTEB: "bonds",
+  TIP: "inflation_linked", SCHP: "inflation_linked", VTIP: "inflation_linked", STIP: "inflation_linked",
+  VXUS: "intl_developed", VEA: "intl_developed", IEFA: "intl_developed", EFA: "intl_developed", SCHF: "intl_developed", VEU: "intl_developed", IXUS: "intl_developed", VTIAX: "intl_developed", FTIHX: "intl_developed", SPDW: "intl_developed",
+  VWO: "emerging", IEMG: "emerging", EEM: "emerging", SCHE: "emerging", SPEM: "emerging",
+  VNQ: "reit", SCHH: "reit", IYR: "reit", XLRE: "reit", VNQI: "reit",
+  BTC: "crypto", ETH: "crypto", "BTC-USD": "crypto", "ETH-USD": "crypto", IBIT: "crypto", FBTC: "crypto",
+  SGOV: "cash", BIL: "cash", VMFXX: "cash", SPAXX: "cash", SWVXX: "cash",
+};
+
+/** The asset class a ticker most likely belongs to (`null` when unknown: stocks and US funds default to US equity). */
+export function guessAssetClass(symbol: string): string | null {
+  return KNOWN_CLASSES[symbol.trim().toUpperCase()] ?? null;
+}
+
 /**
  * How many holdings have no price (offline, never fetched). Their value is their cost, so their gain is unknown —
  * shown as "—", never as $0.
