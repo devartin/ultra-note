@@ -68,4 +68,26 @@ impl Scheduler {
             None => cap,
         })
     }
+
+    /// When to tick next (unix ms) after a [`Scheduler::tick`] that started at `ticked_at` and fired nothing: the
+    /// first unfired reminder due *after* that tick, at most [`MAX_SLEEP_MS`] from now.
+    ///
+    /// Unfired reminders due at or before `ticked_at` were seen by that tick and left alone on purpose (their page or
+    /// row is in Trash: they fire once it is restored, which the [`MAX_SLEEP_MS`] cap or the restore's own wake
+    /// catches). [`Scheduler::next_wake`] would return "now" for them, and a caller that sleeps until then would
+    /// wake over and over without anything to do.
+    pub fn next_wake_after(&self, ticked_at: Ts) -> Result<Ts> {
+        let now = self.store.now();
+        let cap = now + MAX_SLEEP_MS;
+        let next = self.store.read(|c| {
+            Ok(c.prepare_cached(
+                "SELECT min(fire_at) FROM reminders WHERE fired_at IS NULL AND fire_at > ?1",
+            )?
+            .query_row([ticked_at], |r| r.get::<_, Option<i64>>(0))?)
+        })?;
+        Ok(match next {
+            Some(t) => t.clamp(now, cap),
+            None => cap,
+        })
+    }
 }

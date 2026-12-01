@@ -268,6 +268,22 @@ pub struct TaxRecordsDto {
     paid_estimated: String,
     /// Portfolio's realised gains and taxable-account dividends of `year`.
     pulled: Vec<PulledDto>,
+    /// Every deduction row's deductible amount, summed exactly (Deductions' "Total logged", 3c perf P2-13).
+    deductions_total: String,
+    /// The same over the itemisable rows only (the Overview's "Logged so far" fallback).
+    deductions_itemisable: String,
+    /// Deductible amounts by category, largest first.
+    deductions_by_category: Vec<DeductionCategoryDto>,
+}
+
+/// One category's deductions ([`TaxRecordsDto::deductions_by_category`]).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeductionCategoryDto {
+    key: String,
+    name: String,
+    total: String,
+    count: usize,
 }
 
 fn m2(d: Decimal) -> String {
@@ -520,6 +536,24 @@ pub fn records(store: &Store, instance_id: &str, year: i32) -> ApiResult<TaxReco
         }
         payments.sort_by(|a, b| a.period.cmp(&b.period));
     }
+    let (mut ded_total, mut ded_itemisable) = (Decimal::ZERO, Decimal::ZERO);
+    let mut by_cat: Vec<(String, String, Decimal, usize)> = Vec::new();
+    for d in &deductions {
+        let x = d.deductible.parse::<Decimal>().unwrap_or_default();
+        ded_total += x;
+        if d.kind.is_some() {
+            ded_itemisable += x;
+        }
+        match by_cat.iter_mut().find(|(k, _, _, _)| *k == d.key) {
+            Some(e) => {
+                e.2 += x;
+                e.3 += 1;
+            }
+            None => by_cat.push((d.key.clone(), d.category_name.clone(), x, 1)),
+        }
+    }
+    // Largest first; ties keep the order the rows came in.
+    by_cat.sort_by_key(|e| std::cmp::Reverse(e.2));
     Ok(TaxRecordsDto {
         currency,
         dbs: TaxDbsDto {
@@ -541,6 +575,17 @@ pub fn records(store: &Store, instance_id: &str, year: i32) -> ApiResult<TaxReco
             .collect(),
         paid_estimated: m2(paid),
         pulled: pulled_from_portfolio(store, &ws, year)?,
+        deductions_total: m2(ded_total),
+        deductions_itemisable: m2(ded_itemisable),
+        deductions_by_category: by_cat
+            .into_iter()
+            .map(|(key, name, total, count)| DeductionCategoryDto {
+                key,
+                name,
+                total: m2(total),
+                count,
+            })
+            .collect(),
     })
 }
 
@@ -979,6 +1024,33 @@ mod tests {
         assert!(
             !items.contains_key("business"),
             "a business expense is not itemised"
+        );
+        // 3c perf P2-13: the screens' totals come summed from here, exactly.
+        let all: Decimal = r
+            .deductions
+            .iter()
+            .map(|d| d.deductible.parse::<Decimal>().unwrap())
+            .sum();
+        assert_eq!(r.deductions_total, m2(all));
+        let itemisable: Decimal = r
+            .deductions
+            .iter()
+            .filter(|d| d.kind.is_some())
+            .map(|d| d.deductible.parse::<Decimal>().unwrap())
+            .sum();
+        assert_eq!(r.deductions_itemisable, m2(itemisable));
+        assert!(r.deductions_itemisable.parse::<Decimal>().unwrap() < all);
+        let cats: Vec<(&str, &str, usize)> = r
+            .deductions_by_category
+            .iter()
+            .map(|c| (c.key.as_str(), c.total.as_str(), c.count))
+            .collect();
+        assert_eq!(cats.len(), 3);
+        assert_eq!((cats[2].0, cats[2].1, cats[2].2), ("medical", "120.30", 2));
+        assert!(
+            cats.windows(2)
+                .all(|w| w[0].1.parse::<Decimal>().unwrap() >= w[1].1.parse::<Decimal>().unwrap()),
+            "largest first: {cats:?}"
         );
         assert!(deduction_add(&store, &serde_json::from_value(json!({ "instanceId": inst, "desc": "X", "date": "2026-05-01", "category": "yacht", "amount": "1", "year": 2026 })).unwrap()).is_err());
 

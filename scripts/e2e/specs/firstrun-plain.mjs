@@ -53,7 +53,7 @@ async function readyProblems(s, home, label) {
 
 async function openFromHome(s, u, appName) {
   const ok = await s.exec(
-    `const row=[...document.querySelectorAll('.hm-setup-row')].find(r=>r.querySelector('.hm-row-title')?.textContent.trim()===arguments[0]);const b=row&&[...row.querySelectorAll('button')].find(b=>b.textContent.trim()==='Open');if(!b)return false;b.click();return true`,
+    `const row=[...document.querySelectorAll('.hm-setup-row')].find(r=>r.querySelector('.hm-row-title')?.textContent.trim()===arguments[0]);const b=(row&&[...row.querySelectorAll('button')].find(b=>b.textContent.trim()==='Open'))||[...document.querySelectorAll('.hm-setup [data-app-open]')].find(b=>b.textContent.trim()===arguments[0]);if(!b)return false;b.click();return true`,
     [appName],
   );
   if (!ok) throw new Error(`no Open link for ${appName} on Home`);

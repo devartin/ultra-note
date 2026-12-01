@@ -513,7 +513,7 @@ export function WizardSheet() {
               </AnimatePresence>
             </div>
             <aside className="la-wiz-side" aria-label="Preview">
-              {tuneup && diff ? <DiffPreview diff={diff} note={manifest.id === "spreadsheet-studio" ? "These answers shape the spreadsheets you make from now on; existing ones keep their sheets." : undefined} /> : null}
+              {tuneup && diff ? <DiffPreview diff={diff} plan={plan} note={manifest.id === "spreadsheet-studio" ? "These answers shape the spreadsheets you make from now on; existing ones keep their sheets." : undefined} /> : null}
               <PlanPreview manifest={manifest} plan={plan} answers={resolved} disabled={disabled} onToggle={(key, on) => setDisabled((d) => (on ? d.filter((k) => k !== key) : [...d, key]))} currency={currency} />
             </aside>
           </m.div>
@@ -559,8 +559,11 @@ function WhyChip({ text, source }: { text: string; source?: string }) {
   );
 }
 
-function DiffPreview({ diff, note }: { diff: PlanDiff; note?: string }) {
+function DiffPreview({ diff, plan, note }: { diff: PlanDiff; plan: GenerationPlan | null; note?: string }) {
   const conflicts = diff.update.filter((u) => u.conflict);
+  /** An update names the page or database it changes by its title (the plan has it), never by its internal key. */
+  const titleOf = (key: string) => plan?.items.find((i) => i.key === key)?.title;
+  const updates = diff.update.map((u) => ({ ...u, title: titleOf(u.key) }));
   return (
     <div className="la-diff panel" data-flat="">
       <span className="text-caption text-tertiary">Tune-up changes</span>
@@ -571,10 +574,10 @@ function DiffPreview({ diff, note }: { diff: PlanDiff; note?: string }) {
             <span className="truncate">{a.title}</span>
           </li>
         ))}
-        {diff.update.map((u) => (
+        {updates.map((u) => (
           <li key={u.key} className="flex items-center gap-2">
             <span className={cn("la-diff-tag", u.conflict ? "is-conflict" : "is-update")}>{u.conflict ? "Edited by you" : "Update"}</span>
-            <span className="truncate">{u.key.replace(/_db$/, "").replace(/_/g, " ")}</span>
+            <span className="truncate">{u.title ?? "A page set up earlier"}</span>
           </li>
         ))}
         {!diff.add.length && !diff.update.length ? <li className="text-tertiary">{note ?? "No changes yet. Change an answer to see what changes."}</li> : null}

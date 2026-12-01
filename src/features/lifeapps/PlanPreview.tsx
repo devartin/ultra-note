@@ -102,7 +102,7 @@ export function PlanPreview({ manifest, plan, answers, disabled, onToggle, curre
 
 /** A miniature of the hub that reacts to answers (crossfades over 160 ms). */
 function MiniHub({ manifest, answers, currency }: { manifest: LifeAppManifest; answers: Record<string, unknown>; currency: string }) {
-  const content = miniContent(manifest.id, answers, currency);
+  const content = miniContent(manifest, answers, currency);
   return (
     <div className="la-mini panel" style={appVars(manifest.id)}>
       <div className="la-mini-banner" />
@@ -128,7 +128,13 @@ function Kpi({ label, value }: { label: string; value: ReactNode }) {
   );
 }
 
-function miniContent(appId: string, a: Record<string, unknown>, currency: string): { key: string; node: ReactNode; title?: string } {
+/** The label a step gives an option value ("work" → "Work"), so the preview never shows a raw key. */
+function optionLabel(manifest: LifeAppManifest, stepId: string, value: string): string {
+  return manifest.steps.find((s) => s.id === stepId)?.options?.find((o) => o.value === value)?.label ?? humanValue(value);
+}
+
+function miniContent(manifest: LifeAppManifest, a: Record<string, unknown>, currency: string): { key: string; node: ReactNode; title?: string } {
+  const appId = manifest.id;
   switch (appId) {
     case "money-hq": {
       const method = String(a.method ?? "fifty_thirty_twenty");
@@ -243,7 +249,7 @@ function miniContent(appId: string, a: Record<string, unknown>, currency: string
             </div>
             <div className="flex flex-wrap gap-1">
               {areas.slice(0, 6).map((x) => (
-                <span key={x} className="la-mini-chip">{x}</span>
+                <span key={x} className="la-mini-chip">{optionLabel(manifest, "areas", x)}</span>
               ))}
               {areas.length > 6 ? <span className="la-mini-chip">+{areas.length - 6}</span> : null}
             </div>

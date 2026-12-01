@@ -163,7 +163,29 @@ const toDto = (r: ReminderRecord, text = r.text): Reminder => ({
   ...(r.anchorAt ? { anchor: r.anchorAt } : {}),
 });
 
-const unfired = (ctx: MockCtx) => resolve(ctx, reminders(ctx).filter((r) => !r.fired), true);
+/** As Rust (`rearm_moved`): fired anchored reminders of the last 30 days whose row's date moved since follow it, and
+ *  are armed again when their new time is still ahead (an event dragged into the future reminds again). */
+const REARM_LOOKBACK = 30 * DAY;
+function rearmMoved(ctx: MockCtx): void {
+  const now = ctx.clock.now();
+  for (const r of reminders(ctx).filter((x) => x.fired && x.targetKind === 'row' && !!x.anchorProp && !!x.anchorAt && x.fireAt >= now - REARM_LOOKBACK)) {
+    if (targetState(ctx, r) !== 'live') continue;
+    const cell = rowsT(ctx).get(r.targetId)?.values[r.anchorProp as Id];
+    const date = cell && cell.t === 'date' ? cell.v : null;
+    if (!date || date.start === r.anchorAt) continue;
+    const fireAt = shiftedFireAt(r.fireAt, r.anchorAt as string, date.start);
+    reminders(ctx).update(r.id, (x) => {
+      x.fireAt = fireAt;
+      x.anchorAt = date.start;
+      if (fireAt > now) x.fired = false;
+    });
+  }
+}
+
+const unfired = (ctx: MockCtx) => {
+  rearmMoved(ctx);
+  return resolve(ctx, reminders(ctx).filter((r) => !r.fired), true);
+};
 
 function tick(ctx: MockCtx): void {
   if (!ctx.vault.isUnlocked()) return;

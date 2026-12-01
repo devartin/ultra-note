@@ -1,5 +1,6 @@
 /** Compact rule editor for ritual answers `{ rrule, time }`: Daily · Weekdays · Weekly (day chips) · Monthly, plus a time. */
 import type { ReactNode } from "react";
+import { formatTime as formatClockTime } from "@/lib/dates";
 import { Segmented } from "@/ui/Segmented";
 import { describeRRule } from "../engine/recurrence";
 
@@ -105,9 +106,9 @@ export function RecurrencePicker({ value, onChange, label }: { value: Recurrence
   );
 }
 
-function formatTime(t: string): string {
+/** A step's "HH:mm" time the way the Clock setting shows times everywhere ("8:30 AM", or "08:30" on a 24-hour clock). */
+export function formatTime(t: string): string {
   const [h, mm] = t.split(":").map(Number);
   if (!Number.isFinite(h)) return t;
-  const d = new Date(2026, 0, 1, h, mm || 0);
-  return d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  return formatClockTime(new Date(2026, 0, 1, h, mm || 0));
 }

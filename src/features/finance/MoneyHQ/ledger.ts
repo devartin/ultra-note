@@ -9,7 +9,7 @@ import { createContext, useCallback, useContext, useMemo } from "react";
 import { api } from "@/backend";
 import type { FinanceLedger, Id, LedgerAccount, LedgerTxn } from "@/backend/types";
 import { notify } from "@/stores/toasts";
-import { useAsync, useDbChanged } from "../shared/hooks";
+import { readKey, useAsync, useDbChanged } from "../shared/hooks";
 import { addMonths, num, todayIso } from "../shared/format";
 import { debtMinimum } from "../shared/figures";
 
@@ -209,8 +209,17 @@ function wirePatch(id: Id, p: TxnPatch) {
   };
 }
 
+/** The ledger read with its cache key (shared/hooks `useAsync` cacheKey; prefetched by `prefetchOverview`). */
+export function ledgerRead(instanceId: Id) {
+  return { key: readKey("finance_ledger", { instanceId }), fn: async () => parse(await api.finance.ledger({ instanceId })) };
+}
+
+/** Parsed ledgers are the same when their wire views are (the parsed maps are derived from it). */
+const sameLedger = (a: ReturnType<typeof parse>, b: ReturnType<typeof parse>) => JSON.stringify(a.view) === JSON.stringify(b.view);
+
 export function useLedger(instanceId: Id): Ledger {
-  const state = useAsync(async () => parse(await api.finance.ledger({ instanceId })), [instanceId]);
+  const read = ledgerRead(instanceId);
+  const state = useAsync(read.fn, [instanceId], { cacheKey: read.key, same: sameLedger });
   const dbs = state.data?.view.dbs;
   const dbIds = useMemo(() => (dbs ? (Object.values(dbs).filter(Boolean) as Id[]) : []), [dbs]);
   useDbChanged(dbIds, state.reload);

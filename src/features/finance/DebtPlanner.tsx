@@ -25,7 +25,7 @@ import { DebtRace } from "./DebtRace";
 import { StackedAreaChart } from "./shared/charts";
 import { addMonths, monthLabel, num, fmtWhole } from "./shared/format";
 import { Quiet, Section } from "./shared/ui";
-import { debtInputs, debtPlanStart, useLedgerCtx } from "./MoneyHQ/ledger";
+import { debtInputs, debtPlanStart, sumCents, useLedgerCtx } from "./MoneyHQ/ledger";
 import { useMoney } from "./MoneyHQ/MoneyHQ";
 import { Figure } from "./shared/Figure";
 import { choiceToSave, DEFAULT_DEBT_PLAN, loadDebtPlanChoice, saveDebtPlanChoice, useDebtPlanChoice } from "./shared/debtPlanChoice";
@@ -121,11 +121,10 @@ export default function DebtPlanner() {
   const comparison = useMemo(() => {
     if (!plans) return [];
     const len = Math.max(...STRATS.map((s) => plans[s.id].schedule.length));
-    const total = (p: DebtPlan, i: number) => {
-      const row = p.schedule[Math.min(i, p.schedule.length - 1)];
-      return i >= p.schedule.length ? 0 : Object.values(row?.balances ?? {}).reduce((a, v) => a + num(v), 0);
-    };
-    const start = debts?.reduce((a, d) => a + num(d.balance), 0) ?? 0;
+    // Each month's total comes summed from Rust (`PlanRow::total`, 3c perf P2-13).
+    const total = (p: DebtPlan, i: number) => (i >= p.schedule.length ? 0 : num(p.schedule[i]?.total));
+    // The what-if inputs are edited here: summed in whole cents (exact), not floats.
+    const start = sumCents((debts ?? []).map((d) => num(d.balance)));
     const pts = [{ m: addMonths(startMonth, -1), avalanche: start, snowball: start, hybrid: start }];
     for (let i = 0; i < len; i++) pts.push({ m: addMonths(startMonth, i), avalanche: total(plans.avalanche, i), snowball: total(plans.snowball, i), hybrid: total(plans.hybrid, i) });
     return pts;
@@ -160,8 +159,9 @@ export default function DebtPlanner() {
       </Section>
     );
 
-  const totalDebt = debts.reduce((a, d) => a + num(d.balance), 0);
-  const totalMin = debts.reduce((a, d) => a + num(d.minPayment), 0);
+  // The what-if inputs are edited on this screen (no round trip per keystroke): whole cents, exact.
+  const totalDebt = sumCents(debts.map((d) => num(d.balance)));
+  const totalMin = sumCents(debts.map((d) => num(d.minPayment)));
   return (
     <div className="flex flex-col gap-4">
       <div className="fh-grid">

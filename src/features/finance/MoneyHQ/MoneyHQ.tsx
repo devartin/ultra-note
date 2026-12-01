@@ -5,6 +5,7 @@
  * Accounts. The import wizard (the one finance import entry, see ImportWizard/request.ts) and the rules editor open
  * as sheets from the header.
  */
+import { AppMenuFor } from "@/features/lifeapps/AppMenuFor";
 import { appName } from "@/features/lifeapps/identity";
 import { ChevronLeft, ChevronRight, FileUp, ListFilter, Wallet } from "lucide-react";
 import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useState } from "react";
@@ -16,7 +17,7 @@ import { Tooltip } from "@/ui/Tooltip";
 import { IconButton } from "@/ui/IconButton";
 import type { TabItem } from "@/ui/Tabs";
 import { addMonths, monthLabel, todayIso } from "../shared/format";
-import { useAsync, useDbChanged } from "../shared/hooks";
+import { readKey, useAsync, useDbChanged } from "../shared/hooks";
 import { Disclaimer, HubPage, Quiet } from "../shared/ui";
 import { useFinanceImportRequest, type FinanceImportFile } from "../ImportWizard/request";
 import { LedgerContext, useLedger } from "./ledger";
@@ -86,7 +87,7 @@ export default function MoneyHQ({ instanceId, tab }: MoneyHQProps) {
   const [rulesOpen, setRulesOpen] = useState(false);
   const [txnFilter, setTxnFilter] = useState<string | null>(null);
   const ledger = useLedger(instanceId);
-  const overview = useAsync(() => api.finance.overview({ instanceId, month }), [instanceId, month]);
+  const overview = useAsync(() => api.finance.overview({ instanceId, month }), [instanceId, month], { cacheKey: readKey("finance_overview", { instanceId, month }) });
   useDbChanged(ledger.dbIds, overview.reload, 260);
 
   // Old routes: the Net worth tab now lives in Accounts.
@@ -158,7 +159,7 @@ export default function MoneyHQ({ instanceId, tab }: MoneyHQProps) {
 
   if (ledger.error && !ledger.loading && !ledger.dbs.transactions) {
     return (
-      <HubPage icon={Wallet} tone="jade" title={appName("money-hq")}>
+      <HubPage icon={Wallet} tone="jade" title={appName("money-hq")} menu={<AppMenuFor instanceId={instanceId} title={appName("money-hq")} />}>
         <Quiet title="This app's databases are missing" body="Restore them from Trash, or set the app up again from the app gallery." action={<Button variant="primary" onClick={() => navigate({ t: "lifeapps", appId: "money-hq" })}>Open the app gallery</Button>} />
       </HubPage>
     );
@@ -171,6 +172,7 @@ export default function MoneyHQ({ instanceId, tab }: MoneyHQProps) {
           icon={Wallet}
           tone="jade"
           title={appName("money-hq")}
+          menu={<AppMenuFor instanceId={instanceId} title={appName("money-hq")} />}
           subtitle={
             <>
               {/* The month applies to Overview and Budget; the other tabs show everything, so they don't offer it. */}

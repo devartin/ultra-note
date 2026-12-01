@@ -648,16 +648,15 @@ struct StatusMsg {
     state: String,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct DbChangedMsg {
-    database_id: String,
-    #[serde(default)]
-    row_ids: Option<Vec<String>>,
-}
-
-/// Writes coalesce for this long before upkeep runs.
+/// Writes coalesce until none came for this long before upkeep runs (one command's writes arrive within a few ms)...
+const UPKEEP_QUIET: Duration = Duration::from_millis(25);
+/// ...but upkeep waits at most this long after the first one.
 const UPKEEP_DEBOUNCE: Duration = Duration::from_millis(150);
+/// The upkeep worker's thread name (its own writes do not hold the `db:changed` flush).
+const UPKEEP_THREAD: &str = "app-upkeep";
+/// Counts writes from outside upkeep that hold the `db:changed` flush; a pass releases the hold only when none
+/// arrived while it ran (3c perf M3: upkeep's writes go out in the same wave as the edit).
+static HOLD_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Idle wake-up (a new day moves streaks and recurring dates).
 const UPKEEP_IDLE: Duration = Duration::from_secs(600);
 /// Wait before the first pass of an unlocked session (the vault-open upgrade must not wait for an event; an
@@ -677,11 +676,18 @@ const MONEY_REFRESH: Duration = Duration::from_secs(600);
 /// ledger.
 pub fn start_upkeep(app: &AppHandle) {
     let (tx, rx) = std::sync::mpsc::channel::<Upkeep>();
-    let db_tx = tx.clone();
-    app.listen_any(crate::events::DB_CHANGED, move |e| {
-        if let Ok(m) = serde_json::from_str::<DbChangedMsg>(e.payload()) {
-            let _ = db_tx.send(Upkeep::Db(m.database_id, m.row_ids));
+    let db_tx = parking_lot::Mutex::new(tx.clone());
+    // Database writes reach upkeep as they are queued, before `db:changed` goes out, and hold that event until the
+    // pass that reacts to them has written its calculated columns (one wave, not two).
+    crate::events::observe_db_changes(move |database_id, row_ids| {
+        if std::thread::current().name() != Some(UPKEEP_THREAD) {
+            HOLD_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            crate::events::hold_db_flush();
         }
+        let _ = db_tx.lock().send(Upkeep::Db(
+            database_id.to_owned(),
+            row_ids.map(<[String]>::to_vec),
+        ));
     });
     let page_tx = tx.clone();
     app.listen_any(crate::events::PAGE_CHANGED, move |e| {
@@ -700,7 +706,7 @@ pub fn start_upkeep(app: &AppHandle) {
     });
     let app = app.clone();
     if let Err(e) = std::thread::Builder::new()
-        .name("app-upkeep".into())
+        .name(UPKEEP_THREAD.into())
         .spawn(move || run_upkeep(&app, &rx))
     {
         tracing::warn!(error = %e, "app upkeep worker did not start");
@@ -710,6 +716,7 @@ pub fn start_upkeep(app: &AppHandle) {
 fn run_upkeep(app: &AppHandle, rx: &Receiver<Upkeep>) {
     let mut last_day: Option<chrono::NaiveDate> = None;
     let mut money_at: Option<Instant> = None;
+    let mut last_pass: Option<Instant> = None;
     loop {
         let mut changes: BTreeMap<String, Option<BTreeSet<String>>> = BTreeMap::new();
         let mut pages: BTreeSet<String> = BTreeSet::new();
@@ -749,8 +756,15 @@ fn run_upkeep(app: &AppHandle, rx: &Receiver<Upkeep>) {
             Ok(m) => {
                 add(m);
                 let until = Instant::now() + UPKEEP_DEBOUNCE;
+                // After a quiet spell, one edit's writes are gathered once they stop; during a stream of writes
+                // (an import, a bulk paste) passes stay at least UPKEEP_DEBOUNCE apart.
+                let quiet = if last_pass.is_none_or(|t| t.elapsed() >= UPKEEP_DEBOUNCE) {
+                    UPKEEP_QUIET
+                } else {
+                    UPKEEP_DEBOUNCE
+                };
                 while let Some(left) = until.checked_duration_since(Instant::now()) {
-                    match rx.recv_timeout(left) {
+                    match rx.recv_timeout(left.min(quiet)) {
                         Ok(m) => add(m),
                         Err(RecvTimeoutError::Timeout) => break,
                         Err(RecvTimeoutError::Disconnected) => return,
@@ -760,11 +774,19 @@ fn run_upkeep(app: &AppHandle, rx: &Receiver<Upkeep>) {
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
+        let held = HOLD_GEN.load(std::sync::atomic::Ordering::SeqCst);
+        let release = || {
+            if HOLD_GEN.load(std::sync::atomic::Ordering::SeqCst) == held {
+                crate::events::release_db_flush();
+            }
+        };
         let state = app.state::<AppState>();
         let Some(store) = state.store_opt() else {
+            release();
             continue;
         };
         if !store.is_unlocked() {
+            release();
             // Also dropped by the `vault:status` listener; again here in case a view refilled them meanwhile.
             emp_store::repo::lifeapps::drop_caches();
             last_day = None;
@@ -772,6 +794,13 @@ fn run_upkeep(app: &AppHandle, rx: &Receiver<Upkeep>) {
             continue;
         }
         ensure_packs(&store);
+        if status || last_day.is_none() {
+            // The first pass of a session (the vault-open upgrade, which reads every app's databases) and an
+            // unlock's refresh of Money's balances (a cold ledger build) run after the first screen has loaded, not
+            // while it loads (3c perf P2-9).
+            store.wait_background_go(crate::state::POST_UNLOCK_DEFER_MAX);
+        }
+        last_pass = Some(Instant::now());
         let result = crate::jobs::catch_panics(|| {
             upkeep_pass(&store, &changes, status, &mut last_day, &mut money_at);
             if !pages.is_empty() {
@@ -784,6 +813,8 @@ fn run_upkeep(app: &AppHandle, rx: &Receiver<Upkeep>) {
         if result.is_err() {
             tracing::warn!("app upkeep panicked");
         }
+        // Writes that arrived while this pass ran keep the hold: the next pass (at once) reacts to them first.
+        release();
     }
 }
 
@@ -1052,9 +1083,363 @@ fn recurring_next(
     Ok(())
 }
 
+// ───────────────────────────────────────────────────────────────────────────── Investments metrics
+
+/// Investments' value-based metrics (`port.*`), from the very valuation `portfolio_summary` gives the hub: the
+/// market router's cached quotes where there are some (read only, nothing is fetched here), cost basis otherwise.
+/// The built-ins in `emp-store` read the Securities database's "Last price" column, which only sample data fills
+/// and the hub ignores, so offline they judged a sample book at made-up prices and online they never saw a live
+/// quote. With these, an insight ("One position is 56%", "Max drift is 18.7 percentage points") says what the hub
+/// shows. Called by the desktop app's metric provider (`finance.rs`, `FinanceMetrics`); empty for an empty book
+/// (the built-ins then report no value either).
+pub fn portfolio_metric_overrides(
+    store: &Store,
+    instance_id: &str,
+    router: Option<&emp_integrations::market::MarketRouter>,
+) -> ApiResult<BTreeMap<String, MetricValue>> {
+    use emp_finance::Decimal;
+    use emp_finance::money::{from_f64, to_f64};
+    use emp_finance::portfolio::TaxTreatment;
+    use emp_finance::portfolio::holdings::PriceQuote;
+    use emp_store::lifeapps::metrics::{MathLine, format_money, format_pct};
+    use std::collections::HashMap;
+
+    let data = super::portfolio::PortfolioData::load(store, instance_id)?;
+    let book = data.book();
+    let today = super::finance::local_today(store);
+    let mut prices: HashMap<String, PriceQuote> = HashMap::new();
+    if let Some(r) = router {
+        let held = super::portfolio::PortfolioData::held(&book);
+        for k in held.into_keys().take(super::portfolio::MAX_SYMBOLS) {
+            if let Some((q, _)) = r.cached_quote(&k)
+                && q.is_sane()
+                && let Some(as_of) =
+                    chrono::DateTime::from_timestamp_millis(q.as_of).map(|t| t.date_naive())
+            {
+                let prev_close = q
+                    .prev_close
+                    .filter(|x| x.is_finite() && *x > 0.0)
+                    .map(from_f64);
+                prices.insert(
+                    q.symbol.clone(),
+                    PriceQuote {
+                        price: from_f64(q.price),
+                        prev_close,
+                        as_of,
+                    },
+                );
+            }
+        }
+    }
+    let as_of = store.now();
+    let s = serde_json::to_value(super::portfolio::summarize(
+        &data, &book, &prices, today, as_of,
+    ))
+    .unwrap_or(Value::Null);
+    let holdings = s["holdings"].as_array().cloned().unwrap_or_default();
+    let mut out = BTreeMap::new();
+    if holdings.is_empty() {
+        return Ok(out);
+    }
+    let cur = data.currency.clone();
+    let amount = |v: &Value| -> f64 {
+        v["amount"]
+            .as_str()
+            .and_then(|a| a.parse::<f64>().ok())
+            .unwrap_or(0.0)
+    };
+    let fm = |x: f64| format_money(x, &cur);
+    let line = |label: &str, value: String, source: Option<&str>| MathLine {
+        label: label.to_owned(),
+        value,
+        source: source.map(str::to_owned),
+    };
+    let num = |x: f64, display: String, math: Vec<MathLine>| MetricValue {
+        value: json!(x + 0.0),
+        display,
+        math,
+        as_of,
+    };
+    let none = |math: Vec<MathLine>| MetricValue {
+        value: Value::Null,
+        display: "—".into(),
+        math,
+        as_of,
+    };
+    let name = |h: &Value| h["name"].as_str().unwrap_or("").to_owned();
+    let total = amount(&s["totalValue"]);
+    let cash = amount(&s["cash"]);
+
+    // Value, position count, today's move, unrealised gain, dividends, fees and returns: the summary's own figures.
+    let mut value_math: Vec<MathLine> = holdings
+        .iter()
+        .map(|h| {
+            let how = if h["price"].is_number() {
+                "quantity × last price"
+            } else {
+                "at cost (no price yet)"
+            };
+            line(&name(h), fm(amount(&h["value"])), Some(how))
+        })
+        .collect();
+    if cash.abs() > 0.0 {
+        value_math.push(line("Cash", fm(cash), Some("Investment accounts")));
+    }
+    out.insert("port.total_value".into(), num(total, fm(total), value_math));
+    out.insert(
+        "port.position_count".into(),
+        MetricValue {
+            value: json!(holdings.len()),
+            display: holdings.len().to_string(),
+            math: vec![line(
+                "Positions",
+                holdings.len().to_string(),
+                Some("Holdings"),
+            )],
+            as_of,
+        },
+    );
+    for (id, key, label) in [
+        ("port.day_change", "dayChange", "Today's change"),
+        ("port.div_ttm", "divTtm", "Dividends, last 12 months"),
+        ("port.div_fwd_12m", "divFwd12m", "Dividends, next 12 months"),
+        ("port.fees_per_year", "feesPerYear", "Fund fees a year"),
+    ] {
+        let x = amount(&s[key]);
+        out.insert(
+            id.into(),
+            num(x, fm(x), vec![line(label, fm(x), Some("Holdings"))]),
+        );
+    }
+    let cost = amount(&s["totalCost"]);
+    let gain = amount(&s["unrealized"]);
+    out.insert(
+        "port.unrealized".into(),
+        num(
+            gain,
+            fm(gain),
+            vec![
+                line("Holdings value", fm(total - cash), None),
+                line("Cost basis", fm(cost), Some("Lots")),
+            ],
+        ),
+    );
+    for (id, key) in [("port.xirr_ytd", "xirrYtd"), ("port.xirr_all", "xirrAll")] {
+        let v = match s[key].as_f64() {
+            Some(x) => num(
+                x,
+                format_pct(x),
+                vec![line(
+                    "Money-weighted return",
+                    format_pct(x),
+                    Some("Investment transactions"),
+                )],
+            ),
+            None => none(vec![line(
+                "Money-weighted return",
+                "Not enough history yet".into(),
+                None,
+            )]),
+        };
+        out.insert(id.into(), v);
+    }
+
+    // Concentration: the largest holding's share of everything (cash included), as the hub's weights.
+    if let Some(h) = holdings.iter().max_by(|a, b| {
+        a["weight"]
+            .as_f64()
+            .unwrap_or(0.0)
+            .total_cmp(&b["weight"].as_f64().unwrap_or(0.0))
+    }) {
+        let w = h["weight"].as_f64().unwrap_or(0.0);
+        out.insert(
+            "port.max_position_pct".into(),
+            num(
+                w,
+                format_pct(w),
+                vec![line(&name(h), format_pct(w), Some("Holdings"))],
+            ),
+        );
+    }
+
+    // Allocation: drift in percentage points (rounded as the hub shows it), classes outside their band, cash share.
+    let alloc = s["allocation"].as_array().cloned().unwrap_or_default();
+    let alloc_math: Vec<MathLine> = alloc
+        .iter()
+        .map(|a| {
+            let (c, t, d) = (
+                a["current"].as_f64().unwrap_or(0.0),
+                a["target"].as_f64().unwrap_or(0.0),
+                a["drift"].as_f64().unwrap_or(0.0),
+            );
+            line(
+                a["assetClass"].as_str().unwrap_or(""),
+                format!("{c:.1}% vs {t:.1}% target ({d:+.1} pp)"),
+                Some("Target allocation"),
+            )
+        })
+        .collect();
+    let drift = (s["maxDrift"].as_f64().unwrap_or(0.0) * 10.0).round() / 10.0;
+    out.insert(
+        "port.max_drift".into(),
+        num(drift, format!("{drift:.1} pp"), alloc_math.clone()),
+    );
+    let outside = alloc
+        .iter()
+        .filter(|a| a["status"].as_str() == Some("outside_band"))
+        .count();
+    out.insert(
+        "port.out_of_band_count".into(),
+        MetricValue {
+            value: json!(outside),
+            display: outside.to_string(),
+            math: alloc_math,
+            as_of,
+        },
+    );
+    let cash_pct = alloc
+        .iter()
+        .find(|a| {
+            a["assetClass"]
+                .as_str()
+                .is_some_and(|c| c.eq_ignore_ascii_case("cash"))
+        })
+        .and_then(|a| a["current"].as_f64())
+        .unwrap_or(0.0)
+        / 100.0;
+    out.insert(
+        "port.cash_pct".into(),
+        num(
+            cash_pct,
+            format_pct(cash_pct),
+            vec![line("Cash ÷ total", format_pct(cash_pct), Some("Holdings"))],
+        ),
+    );
+
+    // Price age: the oldest quote used; no quote at all → no value (the hub says "No prices yet").
+    let oldest = prices.values().map(|p| p.as_of).min();
+    out.insert(
+        "port.price_age_days".into(),
+        match oldest {
+            Some(d) => {
+                let days = (today - d).num_days().max(0);
+                num(
+                    days as f64,
+                    format!("{days} days"),
+                    vec![line(
+                        "Oldest price",
+                        d.format("%Y-%m-%d").to_string(),
+                        Some("Market data"),
+                    )],
+                )
+            }
+            None => none(vec![line(
+                "Prices",
+                "None yet: holdings are valued at cost".into(),
+                None,
+            )]),
+        },
+    );
+
+    // Losses to harvest: priced lots in taxable accounts below their cost (an unpriced lot is at cost: no loss).
+    let mut losses = Decimal::ZERO;
+    for l in &book.lots {
+        let taxable = data
+            .treatment
+            .get(&l.account_id)
+            .copied()
+            .unwrap_or_default()
+            == TaxTreatment::Taxable;
+        if let (true, Some(p)) = (taxable, prices.get(&l.security)) {
+            let gain = l.qty * p.price - l.basis;
+            if gain < Decimal::ZERO {
+                losses += gain;
+            }
+        }
+    }
+    let losses = to_f64(losses);
+    out.insert(
+        "port.taxable_losses".into(),
+        num(
+            losses,
+            fm(losses),
+            vec![line(
+                "Unrealised losses in taxable accounts",
+                fm(losses),
+                Some("Lots"),
+            )],
+        ),
+    );
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Investments' insights judge the book as the hub does: offline (no quotes), sample "Last price" values are
+    /// ignored and everything is at cost, so concentration and drift match `portfolio_summary` to the digit, the
+    /// drift reads as a rounded number and no loss or price age is invented.
+    #[test]
+    fn investments_metrics_follow_the_hub_valuation() {
+        let (_dir, store) = super::super::finance::test_support::temp_store();
+        super::super::finance::register_metric_provider(&store);
+        let ws = store.workspace_list().unwrap().remove(0).id;
+        let req: emp_store::LifeappInstall = serde_json::from_value(json!({
+            "appId": "portfolio", "answers": {}, "mode": "quick", "disabledKeys": [], "workspaceId": ws, "sampleData": true
+        }))
+        .unwrap();
+        let inst = store
+            .lifeapp_install(&req, &emp_store::NoProgress)
+            .unwrap()
+            .instance_id;
+        let data = super::super::portfolio::PortfolioData::load(&store, &inst).unwrap();
+        let book = data.book();
+        let today = super::super::finance::local_today(&store);
+        let summary = serde_json::to_value(super::super::portfolio::summarize(
+            &data,
+            &book,
+            &std::collections::HashMap::new(),
+            today,
+            0,
+        ))
+        .unwrap();
+        let top = summary["holdings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|h| h["weight"].as_f64())
+            .fold(0.0f64, f64::max);
+        assert!(top > 0.0);
+        let o = portfolio_metric_overrides(&store, &inst, None).unwrap();
+        let v = |k: &str| o[k].value.as_f64();
+        assert!((v("port.max_position_pct").unwrap() - top).abs() < 1e-9);
+        let drift = summary["maxDrift"].as_f64().unwrap();
+        assert!((v("port.max_drift").unwrap() - (drift * 10.0).round() / 10.0).abs() < 1e-9);
+        assert_eq!(v("port.taxable_losses"), Some(0.0));
+        assert_eq!(v("port.unrealized"), Some(0.0));
+        assert!(o["port.price_age_days"].value.is_null());
+        // Through the provider, the insights say the same.
+        let ins = store.lifeapp_insights(Some(&inst)).unwrap();
+        let pct = format!("{:.1}%", top * 100.0);
+        if let Some(c) = ins.iter().find(|i| i.rule_id == "concentration-10") {
+            assert!(c.title.contains(&pct), "{} vs {pct}", c.title);
+        }
+        if let Some(d) = ins.iter().find(|i| i.rule_id == "drift-band") {
+            assert!(
+                d.body.contains(&format!(
+                    "Max drift is {} percentage points",
+                    (drift * 10.0).round() / 10.0
+                )),
+                "{}",
+                d.body
+            );
+        }
+        assert!(
+            !ins.iter()
+                .any(|i| i.rule_id == "harvest-review" || i.rule_id == "stale-prices")
+        );
+    }
 
     #[test]
     fn ids_are_restricted() {
@@ -1099,10 +1484,6 @@ mod tests {
         let w: AddWorkbookReq =
             serde_json::from_value(json!({ "instanceId": "i", "intent": "loan" })).unwrap();
         assert_eq!(w.intent, "loan");
-        let m: DbChangedMsg =
-            serde_json::from_str(r#"{"databaseId":"d","dataRev":3,"schemaRev":1,"rowIds":["r"]}"#)
-                .unwrap();
-        assert_eq!(m.row_ids, Some(vec!["r".to_owned()]));
     }
 
     fn view(v: Value) -> ViewReq {

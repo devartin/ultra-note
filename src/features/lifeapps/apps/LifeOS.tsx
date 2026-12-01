@@ -23,6 +23,7 @@ import { navigate } from "@/app/router";
 import { cn } from "@/lib/cn";
 import { formatTime } from "@/lib/dates";
 import { parseNatural } from "@/lib/nlp";
+import { regionDayFirst } from "@/features/search/dayOrder";
 import { notify } from "@/stores/toasts";
 import { useUi } from "@/stores/ui";
 import { Button } from "@/ui/Button";
@@ -233,11 +234,13 @@ function TaskList({ win, db, today, listNames, leaving, fresh, glide, reveal, on
 function QuickAdd({ db, lists, today, autoFocus, inputRef, onAdded }: { db: AppDb | undefined; lists: LifeOsList[] | null; today: string; autoFocus?: boolean; inputRef: RefObject<HTMLInputElement | null>; onAdded: (list: ListKey, id: Id) => void }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
-  // Tasks lands with focus here once the tasks database is ready.
-  const ready = !!db;
+  // Enter pressed before the tasks database has loaded: the task is added as soon as it has.
+  const [queued, setQueued] = useState(false);
+  // Tasks lands with focus here, and the field takes typing at once: it never waits for the database (keys typed
+  // into a focused field that ignores them would be lost without a sign).
   useEffect(() => {
-    if (autoFocus && ready) inputRef.current?.focus({ preventScroll: true });
-  }, [autoFocus, ready, inputRef]);
+    if (autoFocus) inputRef.current?.focus({ preventScroll: true });
+  }, [autoFocus, inputRef]);
   // "#Plan the move" puts the task in the list with that name; the rest is read for its title, day and priority.
   const named = useMemo(() => (lists?.length && text.includes("#") ? fileInList(text, lists) : null), [text, lists]);
   // A "#name" still being typed that starts a list's name ("#plan th") files the task in that list too (the preview
@@ -245,14 +248,19 @@ function QuickAdd({ db, lists, today, autoFocus, inputRef, onAdded }: { db: AppD
   const completion = useMemo(() => (lists?.length && !named && text.includes("#") ? listCompletion(text, lists) : null), [text, lists, named]);
   const list = named?.list ?? completion?.list ?? null;
   const body = named ? named.rest : completion ? text.slice(0, completion.from) : text;
-  const parsed = useMemo(() => (body.trim() ? parseNatural(body, readFrom(body, today)) : null), [body, today]);
+  // Typed dates read in the date format setting's day/month order ("3/12" is 3 December day-first), as capture does.
+  const parsed = useMemo(() => (body.trim() ? parseNatural(body, readFrom(body, today), { dayFirst: regionDayFirst() }) : null), [body, today]);
   const complete = () => {
     if (!completion) return false;
     setText(`${text.slice(0, completion.from)}#${completion.list.name.trim()} `);
     return true;
   };
   const submit = async () => {
-    if (!db || !parsed || !parsed.title.trim() || busy) return;
+    if (!parsed || !parsed.title.trim() || busy) return;
+    if (!db) {
+      setQueued(true);
+      return;
+    }
     setBusy(true);
     try {
       const values: Record<Id, CellValue> = {};
@@ -282,15 +290,21 @@ function QuickAdd({ db, lists, today, autoFocus, inputRef, onAdded }: { db: AppD
       markUserEdit();
       const row = await api.db.rowCreate({ databaseId: db.id, values });
       setText("");
-      // The new task stays in view: the list switches to the one it landed in.
+      // The new task stays in view: the list switches to the one it landed in, and the row fading in at the top is the
+      // confirmation (VIS-13: no toast for a row you can see).
       onAdded(key, row.id);
-      notify.success(key === "next" ? "Added to Next" : "Added to Inbox");
     } catch (e) {
       notify.fromError(e, "Couldn’t add the task");
     } finally {
       setBusy(false);
     }
   };
+  useEffect(() => {
+    if (!queued || !db) return;
+    setQueued(false);
+    void submit();
+    // `submit` reads this render's text and database; it only runs when the database arrives with Enter pending.
+  }, [queued, db]);
   const meta: string[] = [];
   if (parsed?.start) meta.push(`${parsed.start.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}${parsed.hasTime ? ` ${formatTime(parsed.start)}` : ""}`);
   if (parsed?.priority) meta.push(parsed.priority === "high" ? "High priority" : parsed.priority === "med" ? "Medium priority" : "Low priority");
@@ -319,7 +333,7 @@ function QuickAdd({ db, lists, today, autoFocus, inputRef, onAdded }: { db: AppD
       Press <Kbd keys="enter" size="xs" /> to add it to your Inbox. Add a day (“tomorrow 3pm”) to schedule it{lists?.length ? `, or #${lists[0].name.trim() || "list"} to file it` : ""}.
     </span>
   );
-  return <QuickField id="lo-quickadd" inputRef={inputRef} value={text} onChange={setText} onSubmit={() => void submit()} onTab={complete} busy={busy || !db} placeholder="Add a task, e.g. call the bank tomorrow 3pm" label="Add a task" help={help} ready={!!parsed?.title.trim()} />;
+  return <QuickField id="lo-quickadd" inputRef={inputRef} value={text} onChange={setText} onSubmit={() => void submit()} onTab={complete} busy={busy || queued} placeholder="Add a task, e.g. call the bank tomorrow 3pm" label="Add a task" help={help} ready={!!parsed?.title.trim()} />;
 }
 
 // ───────────────────────────────────────────────────────────────────────────── page
@@ -340,7 +354,8 @@ export default function LifeOS({ instance, tab: tabProp }: { instance: LifeAppIn
   const { lists } = useLifeOsLists(instance.id);
 
   const setTab = (t: Tab) => navigate({ t: "app", instanceId: instance.id, tab: t });
-  // Truth: the counts appear once they have loaded; never "0 open" while they load. They roll after your own edits.
+  // Truth: the counts appear once they have loaded; never "0 open" while they load (the line is kept empty, `null`, so the
+  // quick add below never moves). They roll after your own edits.
   const subtitle = view ? (
     <span>
       <RollingNumber value={view.open} /> open
@@ -363,7 +378,7 @@ export default function LifeOS({ instance, tab: tabProp }: { instance: LifeAppIn
         </>
       ) : null}
     </span>
-  ) : undefined;
+  ) : null;
 
   /**
    * Optimistic header counts after a tick (the refresh that follows brings the same numbers). `list` is the list the

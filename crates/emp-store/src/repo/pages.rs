@@ -479,6 +479,21 @@ impl Store {
         Ok(out)
     }
 
+    /// The live database pages of a workspace (any depth), in no particular order: what callers that look for an
+    /// app's databases need, without decoding every page of the tree (5,000 pages cost ~15-25 ms per call, which
+    /// every finance read paid before its cached ledger could answer, 3c perf).
+    pub fn database_pages(&self, workspace_id: &str) -> Result<Vec<PageMeta>> {
+        let s = self.session()?;
+        let rows: Vec<PageRow> = self.read(|c| {
+            let mut st = c.prepare_cached(&format!(
+                "SELECT {PAGE_COLS} FROM pages p WHERE p.workspace_id = ?1 AND p.kind = 'database' AND p.deleted_at IS NULL"
+            ))?;
+            let rows = st.query_map([workspace_id], page_row)?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })?;
+        rows.iter().map(|r| meta_of(&s.codec, r)).collect()
+    }
+
     /// Live children of a page (or of the workspace root) in order.
     pub fn page_children(
         &self,
@@ -916,6 +931,9 @@ impl Store {
             }
             Ok(out)
         })?;
+        if !removed.is_empty() {
+            self.search_drop_snapshot(&s);
+        }
         for (ws, sub) in removed {
             {
                 let mut idx = s.search.write();
@@ -930,7 +948,8 @@ impl Store {
         Ok(())
     }
 
-    /// `trash_list`: trash roots of a workspace, newest first, optionally filtered by title.
+    /// `trash_list`: trash roots of a workspace, newest first, optionally filtered by title. A root's `hasChildren`
+    /// says whether sub-pages went to Trash with it (they are not listed on their own), so its row can say so.
     pub fn trash_list(&self, workspace_id: &str, q: Option<&str>) -> Result<Vec<PageMeta>> {
         let s = self.session()?;
         let needle = q
@@ -941,8 +960,13 @@ impl Store {
                 "SELECT {PAGE_COLS} FROM pages p WHERE p.workspace_id = ?1 AND p.deleted_at IS NOT NULL AND p.trash_root = 1 ORDER BY p.deleted_at DESC"
             ))?;
             let rows: Vec<PageRow> = st.query_map([workspace_id], page_row)?.collect::<rusqlite::Result<_>>()?;
+            let mut kids = c.prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM pages c WHERE c.workspace_id = ?1 AND c.parent_id = ?2 \
+                 AND c.deleted_at IS NOT NULL AND c.trash_root = 0)",
+            )?;
             let mut out = Vec::new();
-            for r in rows {
+            for mut r in rows {
+                r.has_children = kids.query_row(rusqlite::params![workspace_id, r.id], |x| x.get(0))?;
                 let m = meta_of(&s.codec, &r)?;
                 if needle
                     .as_ref()

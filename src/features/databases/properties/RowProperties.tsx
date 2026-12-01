@@ -9,6 +9,7 @@ import { api } from '@/backend';
 import type { CellValue, DbSchema, Id, Property, RowDTO, View } from '@/backend/types';
 import { cn } from '@/lib/cn';
 import { notify } from '@/stores/toasts';
+import { Collapse } from '@/ui/Disclosure';
 import { transitions } from '@/ui/motion/presets';
 import { cellFor } from '../engine/filter';
 import { isEmptyCell, isReadOnlyType } from '../engine/values';
@@ -40,8 +41,13 @@ export function RowProperties({ schema, row, values, onChange, readOnly, templat
   const hideEmpty = schema.database.hideEmptyProps && !template;
   const props = schema.properties.filter((p) => p.id !== schema.database.primaryPropId && (!template || !isReadOnlyType(p.type)));
   const cellOf = (p: Property) => (row ? cellFor({ ...row, values }, p.type === 'created_time' ? '$created' : p.type === 'updated_time' ? '$updated' : p.id) : values[p.id]);
-  const visible = props.filter((p) => !p.hidden && (!hideEmpty || showHidden || !isEmptyCell(cellOf(p)) || p.type === 'checkbox'));
-  const hiddenCount = props.length - visible.length;
+  // Empty properties (when the database hides them) live in one collapse under the others: it opens and closes in
+  // 160 ms (grid rows + opacity) with the caret (brief §4, register sectionExpand; MOT-11).
+  const listed = props.filter((p) => !p.hidden);
+  const isHiddenEmpty = (p: Property) => hideEmpty && p.type !== 'checkbox' && isEmptyCell(cellOf(p));
+  const visible = listed.filter((p) => !isHiddenEmpty(p));
+  const empties = listed.filter(isHiddenEmpty);
+  const hiddenCount = empties.length;
 
   const open = (p: Property, el: HTMLElement) => {
     if (readOnly || isReadOnlyType(p.type)) return;
@@ -63,43 +69,48 @@ export function RowProperties({ schema, row, values, onChange, readOnly, templat
     }
   };
 
+  const renderProp = (p: Property) => {
+    const c = cellOf(p);
+    const ro = readOnly || isReadOnlyType(p.type);
+    return (
+      <m.div key={p.id} className="edb-rowprop" initial={{ opacity: 0 }} animate={{ opacity: 1, transition: transitions.crossfade }} exit={{ opacity: 0, transition: transitions.menuOut }}>
+        <button type="button" className="edb-rowprop-label" onClick={(e) => !template && setMenu({ prop: p, el: e.currentTarget })} title={p.description || p.name}>
+          <TypeIcon type={p.type} size={14} />
+          <span className="truncate">{p.name}</span>
+        </button>
+        <div
+          className={cn('edb-rowprop-value', ro && 'is-ro', isEmptyCell(c) && p.type !== 'checkbox' && p.type !== 'rating' && 'is-empty')}
+          role={ro ? undefined : 'button'}
+          tabIndex={ro ? -1 : 0}
+          onClick={(e) => open(p, e.currentTarget)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              open(p, e.currentTarget);
+            }
+          }}
+        >
+          {isEmptyCell(c) && p.type !== 'checkbox' && p.type !== 'rating' ? (
+            <span className="edb-empty-hint">{ro ? '—' : 'Empty'}</span>
+          ) : (
+            <CellView prop={p} cell={c} variant="page" wrap onChange={ro ? undefined : (v) => onChange(p.id, v)} readOnly={ro} />
+          )}
+        </div>
+      </m.div>
+    );
+  };
+
   return (
     <div className="edb-rowprops">
-      <AnimatePresence initial={false}>
-        {visible.map((p) => {
-          const c = cellOf(p);
-          const ro = readOnly || isReadOnlyType(p.type);
-          return (
-            <m.div key={p.id} className="edb-rowprop" initial={{ opacity: 0 }} animate={{ opacity: 1, transition: transitions.crossfade }} exit={{ opacity: 0, transition: transitions.menuOut }}>
-              <button type="button" className="edb-rowprop-label" onClick={(e) => !template && setMenu({ prop: p, el: e.currentTarget })} title={p.description || p.name}>
-                <TypeIcon type={p.type} size={14} />
-                <span className="truncate">{p.name}</span>
-              </button>
-              <div
-                className={cn('edb-rowprop-value', ro && 'is-ro', isEmptyCell(c) && p.type !== 'checkbox' && p.type !== 'rating' && 'is-empty')}
-                role={ro ? undefined : 'button'}
-                tabIndex={ro ? -1 : 0}
-                onClick={(e) => open(p, e.currentTarget)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    open(p, e.currentTarget);
-                  }
-                }}
-              >
-                {isEmptyCell(c) && p.type !== 'checkbox' && p.type !== 'rating' ? (
-                  <span className="edb-empty-hint">{ro ? '—' : 'Empty'}</span>
-                ) : (
-                  <CellView prop={p} cell={c} variant="page" wrap onChange={ro ? undefined : (v) => onChange(p.id, v)} readOnly={ro} />
-                )}
-              </div>
-            </m.div>
-          );
-        })}
-      </AnimatePresence>
+      <AnimatePresence initial={false}>{visible.map((p) => renderProp(p))}</AnimatePresence>
+      {hideEmpty && hiddenCount > 0 ? (
+        <Collapse open={showHidden} className="edb-rowprops-empties">
+          <AnimatePresence initial={false}>{empties.map((p) => renderProp(p))}</AnimatePresence>
+        </Collapse>
+      ) : null}
       <div className="edb-rowprops-foot">
         {hideEmpty && hiddenCount > 0 ? (
-          <button type="button" className="edb-f-add" onClick={() => setShowHidden((s) => !s)}>
+          <button type="button" className="edb-f-add" aria-expanded={showHidden} onClick={() => setShowHidden((s) => !s)}>
             <ChevronDown size={14} className="emp-caret" data-flip="" data-open={showHidden ? '' : undefined} aria-hidden />
             {showHidden ? 'Hide empty properties' : `${hiddenCount} empty ${hiddenCount === 1 ? 'property' : 'properties'}`}
           </button>

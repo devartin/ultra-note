@@ -63,7 +63,7 @@ export default async function run({ shots }) {
 
     // The built app works.
     const opened = await s.exec(
-      `const row=[...document.querySelectorAll('.hm-setup-row')].find(r=>r.querySelector('.hm-row-title')?.textContent.trim()==='Tasks');const b=row&&[...row.querySelectorAll('button')].find(b=>b.textContent.trim()==='Open');if(!b)return false;b.click();return true`,
+      `const row=[...document.querySelectorAll('.hm-setup-row')].find(r=>r.querySelector('.hm-row-title')?.textContent.trim()==='Tasks');const b=(row&&[...row.querySelectorAll('button')].find(b=>b.textContent.trim()==='Open'))||[...document.querySelectorAll('.hm-setup [data-app-open]')].find(b=>b.textContent.trim()==='Tasks');if(!b)return false;b.click();return true`,
     );
     check(opened, 'no Open link for Tasks');
     await sleep(2500);

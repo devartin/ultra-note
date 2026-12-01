@@ -688,13 +688,16 @@ pub async fn db_rows_delete(app: AppHandle, req: IdsReq) -> ApiResult<()> {
 pub async fn db_rows_restore(app: AppHandle, req: IdsReq) -> ApiResult<Vec<RowDto>> {
     let ids = req.ids;
     check_rows_window(&ids)?;
-    blocking(move || {
+    let rows = blocking(move || {
         let state = app.state::<AppState>();
         let store = state.session()?;
         let rows = store.db_rows_restore(&ids)?;
         Ok(rows)
     })
-    .await
+    .await;
+    // A restored row's overdue reminder fires now rather than at the ticker's next capped wake (as page_restore).
+    crate::background::wake();
+    rows
 }
 
 /// `db_rows_move` request.

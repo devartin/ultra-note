@@ -5,7 +5,7 @@
  *
  *   C0 instant    typing, caret, selection, scrolling, keyboard navigation in lists, tab panels, the
  *                 keyboard-opened palette, editor menus opened by typing          0ms; content present at frame 1
- *   C1 micro      hover fade-in (100), press .98 (keys and cards), caret rotation (120), expand / collapse (160 grid
+ *   C1 micro      hover fade-in (100), press .98 (keys and cards, 100), caret rotation (120), expand / collapse (160 grid
  *                 rows + opacity), checkbox tick and strike-through (160), row insert / remove (160 fade + 4px),
  *                 menus / popovers / tooltips (.98 → 1 + fade, 120), tab underline slide (140)
  *                                                                  100–160ms; ease-out; opacity / transform only
@@ -27,6 +27,11 @@ export type MotionClass = "C0" | "C1" | "C2" | "C3";
 
 export interface ClassBudget {
   label: string;
+  /**
+   * Shortest allowed entrance, ms, for an entry that animates in at all (in > 0). The brief's micro tier is 100–160ms
+   * (hover and press included); its small tier names 120ms crossfades (route change, skeleton) next to 180–240ms.
+   */
+  minIn: number;
   /** Longest allowed entrance, ms (for C3: including any delay). */
   maxIn: number;
   /** Longest allowed exit, ms (for C3: including any delay). */
@@ -36,10 +41,10 @@ export interface ClassBudget {
 }
 
 export const CLASSES: Record<MotionClass, ClassBudget> = {
-  C0: { label: "instant", maxIn: 0, maxOut: 120, overshoot: false },
-  C1: { label: "micro", maxIn: 160, maxOut: 160, overshoot: false },
-  C2: { label: "small", maxIn: 240, maxOut: 240, overshoot: false },
-  C3: { label: "signature", maxIn: 600, maxOut: 600, overshoot: false },
+  C0: { label: "instant", minIn: 0, maxIn: 0, maxOut: 120, overshoot: false },
+  C1: { label: "micro", minIn: 100, maxIn: 160, maxOut: 160, overshoot: false },
+  C2: { label: "small", minIn: 120, maxIn: 240, maxOut: 240, overshoot: false },
+  C3: { label: "signature", minIn: 0, maxIn: 600, maxOut: 600, overshoot: false },
 };
 
 /** The longest any non-signature animation may take (ms): the top of the brief's "small" tier. */
@@ -68,38 +73,41 @@ export const REGISTER = {
   rowSelect: { cls: "C0", in: 0, out: 0, where: "selection and keyboard highlight in lists, tables, menus, the sidebar ([aria-selected], [aria-current], [data-highlighted])" },
   tabSwitch: { cls: "C0", in: 0, out: 0, where: "tab panels (ui/Tabs.tsx TabPanel, databases/ViewTabs.tsx)" },
   segmented: { cls: "C0", in: 0, out: 0, where: "ui/Segmented.tsx" },
-  keyboardOverlay: { cls: "C0", in: 0, out: 80, where: "the palette opened with ⌘K (CommandPalette.tsx); editor menus opened by typing / or @ (editor/menus/Floating.tsx)" },
+  keyboardOverlay: { cls: "C0", in: 0, out: 80, where: "the palette opened with ⌘K (CommandPalette.tsx); editor menus opened by typing / or @ (editor/menus/Floating.tsx); the formula autocomplete (sheets/FormulaAssist.tsx)" },
   highlightPlate: { cls: "C0", in: 0, out: 0, where: "ui/GlideHighlight.tsx" },
   themeSwitch: { cls: "C0", in: 0, out: 0, where: "theme and accent changes apply at once (lib/bootPrefs.ts, motion/themeTransition.ts)" },
   // ── C1 micro
   hover: { cls: "C1", in: 100, out: 120, where: "--dur-hover in every :hover rule (components.css, material.css, editor.css, grid.css, shell.css, finance.css, markets.css); --dur-hover-out on the base rule" },
   shellHover: { cls: "C1", in: 100, out: 100, where: "shell.css .emp-sb-row / .emp-sb-new, projects.css rows (background fade on :hover only)" },
-  keyPress: { cls: "C1", in: 60, out: 100, where: "scale(var(--press-scale)) .98: material.css .slab:active, .panel[data-raise]:active, components.css .emp-pressable / .emp-choice / .emp-card[data-interactive], databases.css .edb-card, lifeapps.css .lo-check, calendar.css, integrations.css" },
-  kbdPress: { cls: "C1", in: 40, out: 120, where: "motion/keycaps.ts (full-chord matches only)" },
-  checkboxTick: { cls: "C1", in: 160, out: 80, where: "components.css .emp-check-tick (kit checkbox: Home to-dos, editor to-dos, database checkbox cells, Habits)" },
+  keyPress: { cls: "C1", in: 100, out: 100, where: "scale(var(--press-scale)) .98: material.css .slab:active, .keycap[data-down], .panel[data-raise]:active, components.css .emp-pressable / .emp-choice / .emp-card[data-interactive], databases.css .edb-card, home.css .hm-start-tile, calendar.css .cal-chip / .cal-block / .cal-add / .cal-src" },
+  kbdPress: { cls: "C1", in: 100, out: 120, where: "motion/keycaps.ts (full-chord matches only)" },
+  checkboxTick: { cls: "C1", in: 160, out: 80, where: "components.css .emp-check-tick (kit checkbox ui/Checkbox.tsx: Home to-dos, editor to-dos, board cards, Habits; and its grid twin databases/properties/CellView.tsx MiniCheck: database checkbox cells, row selection); the ink cap fades out in 80ms" },
   strikeThrough: { cls: "C1", in: 160, out: 160, where: "components.css [data-celebrate] .emp-check-label::after, editor.css .emp-todo-inline, home.css .hm-todo-title (drawn left to right)" },
   switchThumb: { cls: "C1", in: 140, out: 140, where: ".emp-switch-thumb" },
-  menuOpen: { cls: "C1", in: 120, out: 80, where: ".emp-pop (menus, popovers, selects; pointer or keyboard), editor/menus/Floating.tsx (slash, mention, link, format bar) when opened with the pointer" },
+  menuOpen: { cls: "C1", in: 120, out: 80, where: ".emp-pop (menus, popovers, selects; pointer or keyboard; its first painted frame held to the start by steadyFade.ts installEntranceGuard), editor/menus/Floating.tsx (slash, mention, link, format bar) when opened with the pointer" },
   tooltip: { cls: "C1", in: 120, out: 60, where: ".emp-tip (.98 → 1 + fade)" },
   tabUnderline: { cls: "C1", in: 140, out: 140, where: "ui/TabSlider.tsx .emp-tab-slider (ui/Tabs.tsx, databases/ViewTabs.tsx): one bar slides under the active tab" },
   disclosureCaret: { cls: "C1", in: 120, out: 120, where: ".emp-caret (ui/Disclosure.tsx), shell.css sidebar carets, settings.css .st-more, editor.css .emp-chevron, database group carets" },
   sectionExpand: { cls: "C1", in: 160, out: 160, where: ".emp-collapse (ui/Disclosure.tsx Collapse: grid rows 0fr ↔ 1fr + opacity): sidebar sections, Settings 'More options', editor toggles, database groups, row properties" },
-  rowInsert: { cls: "C1", in: 160, out: 0, where: "shell.css .emp-sb-row[data-fresh] (fade + 4px)" },
-  rowRemove: { cls: "C1", in: 0, out: 160, where: "shell.css .emp-sb-row[data-leaving]; stores/tree.ts trash(); Tasks rows after completion (fade + 4px)" },
+  rowInsert: { cls: "C1", in: 160, out: 0, where: "shell.css .emp-sb-row[data-fresh] (fade + 4px); motion/useHeldOrder.ts: a row that comes into view after a re-sort" },
+  rowRemove: { cls: "C1", in: 0, out: 160, where: "shell.css .emp-sb-row[data-leaving]; stores/tree.ts trash(); Tasks rows after completion; Home's To do (motion/heldOrder.ts: hold for the tick and strike, fade + 4px, the rows that move glide 160ms)" },
   showSidebarButton: { cls: "C1", in: 160, out: 0, where: "shell.css .emp-sb-show (emp-sub-in)" },
   favoritesDropZone: { cls: "C1", in: 120, out: 0, where: "shell.css .emp-sb-favdrop (fades in while a row is dragged and there are no favourites)" },
+  iconSwap: { cls: "C1", in: 120, out: 120, where: "an icon replaced in place crossfades: ui/SecretField.tsx and vault/PasswordField.tsx show / hide" },
   // Tasks (lifeapps lane, 1.0 MOT-06): completing a task ticks and strikes (in), then the row fades and lifts 4px (out).
   taskComplete: { cls: "C1", in: 160, out: 160, where: "lifeapps.css .lo-check tick + .lo-task-text::after strike (in); .lo-task[data-leaving] fade + 4px, rows below glide (out)" },
   // ── C2 small
-  routeChange: { cls: "C2", in: 120, out: 0, where: "app/routes.tsx RouteOutlet: .emp-route fades in (content only; the old route leaves at once)" },
+  routeChange: { cls: "C2", in: 120, out: 0, where: "app/routes.tsx RouteOutlet: .emp-route fades in once it shows real content (motion/steadyFade.ts; content only; the old route leaves at once); calendar period and view changes" },
   skeletonSwap: { cls: "C2", in: 120, out: 0, where: "ui/Skeleton.tsx SkeletonSwap; .emp-route-skeleton" },
   dialog: { cls: "C2", in: 180, out: 100, where: "ui/Dialog.tsx OriginPanel (.98 → 1 + fade, pointer or keyboard)" },
-  palette: { cls: "C2", in: 180, out: 100, where: "search/CommandPalette.tsx when opened with the pointer (.98 → 1 + fade); ⌘K is keyboardOverlay" },
+  palette: { cls: "C2", in: 180, out: 100, where: "search/CommandPalette.tsx when opened with the pointer (.98 → 1 + fade, steadyFade: first frame at its start); ⌘K is keyboardOverlay" },
   toast: { cls: "C2", in: 200, out: 100, where: "ui/Toast.tsx (slide up 8px + fade)" },
   sheet: { cls: "C2", in: 200, out: 140, where: "ui/Sheet.tsx via OriginPanel (slide from the right); drag snap-back" },
   sidePeek: { cls: "C2", in: 200, out: 140, where: "shell side peek" },
   sidebarToggle: { cls: "C2", in: 200, out: 200, where: "shell.css .emp-sidebar[data-motion] (show and hide 200); shellMotion.ts FLIP of the main column / top bar" },
-  pageMorph: { cls: "C2", in: 200, out: 0, where: "motion/pageMorph.ts: the page icon and title fly from the sidebar row to the page header" },
+  pageMorph: { cls: "C2", in: 200, out: 0, where: "motion/pageMorph.ts: the page icon and title fly from the sidebar row to the header of a document or a full-page database (a wrapping title crossfades to its wrapped copy mid-flight)" },
+  firstRunStep: { cls: "C2", in: 180, out: 160, where: "vault/Onboarding: the two first-run screens crossfade; the step body settles 8px" },
+  scrollbarFade: { cls: "C2", in: 200, out: 200, where: "components.css .emp-scrollbar: overlay scrollbars fade in while scrolling and out after" },
   dragDrop: { cls: "C2", in: 200, out: 120, where: "spring.drag; calendar drag ghost (no tilt, scale ≤ 1.02)" },
   reorder: { cls: "C2", in: 220, out: 0, where: "spring.morph (FLIP)" },
   chartMorph: { cls: "C2", in: 200, out: 0, where: "charts: range change" },
@@ -145,3 +153,14 @@ export function motionOutMs(name: MotionName, reduced = false): number {
 
 /** The three signature moments (C3). Nothing else may claim C3. */
 export const SIGNATURE_MOMENTS: MotionName[] = ["vaultUnlock", "lifeAppBuild", "reconcileSuccess"];
+
+/**
+ * Playbacks: content the person asks to watch with a Replay button, outside the tiers because the app never starts
+ * them. Each is skippable by a click or any key, shows its finished state on arrival and under reduced motion, and
+ * stays registered with its longest run (`maxMs`, delay included) so the scanners can hold it to that.
+ */
+export const PLAYBACKS = {
+  debtRace: { maxMs: 3450, where: "finance/DebtRace.tsx: avalanche vs snowball, on Replay only (1.6–3.2s after a 250ms start; a click or any key finishes it)" },
+} as const satisfies Record<string, { maxMs: number; where: string }>;
+
+export type PlaybackName = keyof typeof PLAYBACKS;

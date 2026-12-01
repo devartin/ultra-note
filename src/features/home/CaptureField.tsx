@@ -14,7 +14,7 @@ import { cn } from "@/lib/cn";
 import { appName } from "@/features/lifeapps/identity";
 import { useWorkspace } from "@/stores/workspace";
 import { Kbd } from "@/ui/Kbd";
-import type { MoneyTarget } from "@/features/search/capture";
+import type { MoneyTarget, TaskTags } from "@/features/search/capture";
 import { loadExtras, useExtras } from "@/features/search/useExtras";
 
 export function CaptureField({ autoFocus = false }: { autoFocus?: boolean }) {
@@ -48,7 +48,19 @@ export function CaptureField({ autoFocus = false }: { autoFocus?: boolean }) {
     };
   }, [wantsMoney, target, hasMoney, extras]);
 
-  const preview = parsed && extras ? extras.describeCapture(parsed, { lifeOs: tasks, money: hasMoney, account: account?.name }) : null;
+  // A task's #tags: Tasks' contexts, areas and lists, so the preview says what each one sets (as the palette does).
+  const [taskTags, setTaskTags] = useState<TaskTags | null>(null);
+  const wantsTags = parsed?.kind === "task" && parsed.tags.length > 0;
+  useEffect(() => {
+    if (!wantsTags || taskTags || !tasks || !extras) return;
+    let live = true;
+    void extras.loadTaskTags().then((t) => live && setTaskTags(t));
+    return () => {
+      live = false;
+    };
+  }, [wantsTags, taskTags, tasks, extras]);
+
+  const preview = parsed && extras ? extras.describeCapture(parsed, { lifeOs: tasks, money: hasMoney, account: account?.name, categories: target?.categories, taskTags }) : null;
   // Without Tasks a plain line is a to-do in today's note, so say "To-do", as the placeholder does.
   const previewTitle = parsed?.kind === "task" && !tasks ? `To-do: ${parsed.title}` : preview?.title;
   // An amount ("−12.50 coffee") with no Money app can't be saved anywhere: offer to set Money up instead of Enter.

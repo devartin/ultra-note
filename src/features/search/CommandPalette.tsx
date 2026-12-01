@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { getCommands, isAvailable, openTodayNote, runCommand, subscribeCommands, type AppCommand } from "@/app/commands";
 import { navigate, useRoute, type AppRoute } from "@/app/router";
 import { preloadRoute } from "@/app/routes";
@@ -30,6 +31,7 @@ import { PageIcon } from "@/features/shell/PageIcon";
 import { SECTIONS, SETTING_ENTRIES, settingAvailable } from "@/features/settings/meta";
 import { Sparkline } from "@/charts/Sparkline";
 import { cn } from "@/lib/cn";
+import { cancelIdle, requestIdle } from "@/lib/idle";
 import { formatDate, formatTime, isoDay } from "@/lib/dates";
 import { dayOfStart, eventIdOfHit, focusCalendar } from "@/features/calendar/focus";
 import { formatCurrency } from "@/lib/format";
@@ -44,7 +46,9 @@ import { useWorkspace } from "@/stores/workspace";
 import { Kbd } from "@/ui/Kbd";
 import { Spinner } from "@/ui/Spinner";
 import { duration, ease } from "@/ui/motion/tokens";
-import { motionSeconds, REGISTER } from "@/ui/motion/register";
+import { motionMs, REGISTER } from "@/ui/motion/register";
+import { steadyFade } from "@/ui/motion/steadyFade";
+import { isReducedMotion } from "@/ui/motion/useReducedEffects";
 import { calc, calcSync, isCurrencyQuery, type CalcResult } from "./calc";
 import { fuzzy, fuzzyAny } from "./fuzzy";
 import { commandIcon } from "./icons";
@@ -54,7 +58,7 @@ import { parseTypedDate } from "./dayFirst";
 import { NESTED, remindLabel, type NestedPage, type NestedId } from "./nested";
 import { takePaletteOrigin } from "./origin";
 import type { Place } from "./places";
-import { useExtras } from "./useExtras";
+import { loadExtras, useExtras } from "./useExtras";
 import "./palette.css";
 
 // ───────────────────────────────────────────────────────────────────────────── model
@@ -322,22 +326,75 @@ export default function CommandPalette() {
     const top = window.innerHeight * 0.14;
     return { ox: origin.left + origin.width / 2 - left, oy: origin.top + origin.height / 2 - top };
   }, [origin]);
+  // Opened with the pointer (register palette, C2): the panel settles from .98 and fades over 180ms and the scrim fades
+  // over 100ms, as WAAPI fades whose first painted frame is their start and that keep their frames through the long
+  // first render (steadyFade.ts; MOT-13: a cold open used to show its first frame 90–115ms late, half faded in). Opened
+  // with ⌘K (keyboardOverlay, C0): present at its first frame. Reduced motion: instant.
+  const growRef = useRef(grow);
+  growRef.current = grow;
+  const entered = useRef(new WeakSet<Element>());
+  const enter = useCallback((el: HTMLElement | null, frames: Keyframe[], ms: number) => {
+    if (!el || !growRef.current || isReducedMotion() || entered.current.has(el)) return;
+    entered.current.add(el);
+    steadyFade(el, ms, frames);
+  }, []);
+  const setPanel = useCallback(
+    (el: HTMLDivElement | null) => {
+      panelRef.current = el;
+      enter(el, [{ opacity: 0, transform: "scale(0.98)" }, { opacity: 1, transform: "none" }], motionMs("palette"));
+    },
+    [enter],
+  );
+  const setScrim = useCallback((el: HTMLDivElement | null) => enter(el, [{ opacity: 0 }, { opacity: 1 }], duration.fast * 1000), [enter]);
+  // MOT-13: the first open costs what a later one does. Once the shell is idle, load what opening used to wait for
+  // (the extras chunk with capture and places, which arrived mid-entrance and rendered the list again; the recents
+  // and frequencies), then render the palette once, hidden and off screen, and drop it at the next idle moment: the
+  // first real open then runs warm code (a cold first render took ~45ms more and its first frame came 80–115ms late).
+  const [warm, setWarm] = useState(false);
+  const warmEsc = useRef<(() => boolean) | null>(null);
+  useEffect(() => {
+    const id = requestIdle(
+      () => {
+        void loadExtras().catch(() => undefined);
+        void useSearch.getState().load();
+        setWarm(true);
+      },
+      { timeout: 4000 },
+    );
+    return () => cancelIdle(id);
+  }, []);
+  useEffect(() => {
+    if (!warm) return;
+    const id = requestIdle(() => setWarm(false), { timeout: 2000 });
+    return () => cancelIdle(id);
+  }, [warm]);
 
   // modal={false}: a modal Radix dialog sets pointer-events:none (inherited) on <body> and locks scroll, which
   // restyled the whole document (~2,000 elements, twice) in the opening frame. The scrim already blocks the page,
   // outside presses / focus still dismiss, and the panel declares aria-modal and traps Tab itself.
   return (
     <RD.Root open={open} onOpenChange={(o) => !o && close()} modal={false}>
+      {warm && !open && typeof document !== "undefined"
+        ? createPortal(
+            <div className="cmdk-warm" aria-hidden inert>
+              <div className="cmdk-panel layer-2">
+                <Palette warm initialScope="all" initialQuery="" onClose={() => undefined} escRef={warmEsc} />
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
       <AnimatePresence>
         {open ? (
           <RD.Portal forceMount key="cmdk">
             {/* Our own scrim (a non-modal Radix dialog renders no Overlay): it blocks the page, and a press on it is
                 a press outside the panel, which dismisses. */}
             <m.div
+              ref={setScrim}
               className="cmdk-scrim"
               aria-hidden
-              initial={grow ? { opacity: 0 } : false}
-              animate={{ opacity: 1, transition: { duration: grow ? duration.fast : 0, ease: ease.out } }}
+              initial={false}
+              animate={{ opacity: 1, transition: { duration: 0 } }}
               exit={{ opacity: 0, transition: { duration: grow ? 0.1 : 0, ease: ease.in } }}
             />
             <div className="cmdk-pos">
@@ -364,7 +421,7 @@ export default function CommandPalette() {
                 }}
               >
                 <m.div
-                  ref={panelRef}
+                  ref={setPanel}
                   // Non-modal Radix dialog (see RD.Root): we declare the modality and keep Tab inside ourselves.
                   aria-modal="true"
                   onKeyDown={(e) => {
@@ -379,15 +436,10 @@ export default function CommandPalette() {
                   className="cmdk-panel layer-2"
                   style={grow ? { transformOrigin: `${grow.ox}px ${grow.oy}px` } : undefined}
                   // Opened by keyboard (no origin) the palette is C0: present at its first frame, gone at once. Opened
-                  // by pointer it is C2 (register palette): .98 → 1 + fade over 180ms, towards the control that opened
-                  // it. Reduced motion: instant (MotionGlobalConfig).
-                  initial={!grow ? false : { opacity: 0, scale: 0.98 }}
-                  animate={{
-                    opacity: 1,
-                    scale: 1,
-                    y: 0,
-                    transition: !grow ? { duration: 0 } : { duration: motionSeconds("palette"), ease: ease.out },
-                  }}
+                  // by pointer it is C2 (register palette): its entrance is setPanel's steadyFade (above), towards the
+                  // control that opened it; the exit is motion's. Reduced motion: instant (MotionGlobalConfig).
+                  initial={false}
+                  animate={{ opacity: 1, scale: 1, y: 0, transition: { duration: 0 } }}
                   exit={!grow ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, scale: 0.98, transition: { duration: REGISTER.palette.out / 1000, ease: ease.in } }}
                 >
                   <RD.Title className="sr-only">Command palette</RD.Title>
@@ -402,7 +454,8 @@ export default function CommandPalette() {
   );
 }
 
-function Palette({ initialScope, initialQuery, onClose, escRef }: { initialScope: Scope; initialQuery: string; onClose: () => void; escRef: { current: (() => boolean) | null } }) {
+/** `warm`: the hidden idle render (see CommandPalette): no focus, no held keys, no loading. */
+function Palette({ initialScope, initialQuery, onClose, escRef, warm = false }: { initialScope: Scope; initialQuery: string; onClose: () => void; escRef: { current: (() => boolean) | null }; warm?: boolean }) {
   const [scope, setScope] = useState<Scope>(() => {
     const p = PREFIX[initialQuery.charAt(0)];
     return p && initialScope === "all" ? p : initialScope;
@@ -423,6 +476,7 @@ function Palette({ initialScope, initialQuery, onClose, escRef }: { initialScope
   }, [initialScope]);
 
   useLayoutEffect(() => {
+    if (warm) return;
     held.current = takeHeldKeys();
     inputRef.current?.focus();
     if (held.current) onInput(input + held.current);
@@ -1117,6 +1171,7 @@ function Palette({ initialScope, initialQuery, onClose, escRef }: { initialScope
 
   // Preload the highlighted route's chunk; live-preview nested options.
   useEffect(() => {
+    if (warm) return;
     if (selected?.route) preloadRoute(selected.route);
     if (selected?.preview) selected.preview();
     // eslint-disable-next-line react-hooks/exhaustive-deps

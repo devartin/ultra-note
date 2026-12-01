@@ -12,15 +12,19 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
 import { cssFiles, read, tsFiles } from "../../test/guards/files";
 import { chordOf, eventChord, specChord } from "./keycaps";
-import { ms, scanStylesheet, scanTs } from "./__tests__/motionScan";
+import { hoverInFindings, literalsInStylesheet, literalsInTs, ms, scanStylesheet, scanTs } from "./__tests__/motionScan";
+import { ratchet } from "../../test/guards/ratchet";
+import { CELEBRATE_TOTAL_MS, celebrateTimeline } from "./Celebrate";
 import { CLASSES, motionSeconds, PRESS_SCALE, REDUCED_FADE_MS, REGISTER, SIGNATURE_MOMENTS, type MotionName } from "./register";
 import { RollingNumber } from "./RollingNumber";
 import { duration, spring } from "./tokens";
 
 describe("motion register", () => {
-  test("every entry is inside its tier", () => {
+  test("every entry is inside its tier (no longer than its ceiling, no shorter than its floor)", () => {
     const over = Object.entries(REGISTER).filter(([, e]) => e.in > CLASSES[e.cls].maxIn || e.out > CLASSES[e.cls].maxOut);
     expect(over.map(([k]) => k)).toEqual([]);
+    const under = Object.entries(REGISTER).filter(([, e]) => e.in > 0 && e.in < CLASSES[e.cls].minIn);
+    expect(under.map(([k, e]) => `${k}.in ${e.in}ms < ${e.cls} floor ${CLASSES[e.cls].minIn}ms`)).toEqual([]);
   });
 
   test("exactly three signature moments", () => {
@@ -34,7 +38,8 @@ describe("motion register", () => {
   test("the brief's §4 numbers are the register's numbers", () => {
     const want: [MotionName, "in" | "out", number][] = [
       ["hover", "in", 100],
-      ["keyPress", "in", 60],
+      // Press states sit in the micro tier (100–160ms) with hover; the brief names no other press number.
+      ["keyPress", "in", 100],
       ["disclosureCaret", "in", 120],
       ["sectionExpand", "in", 160],
       ["sectionExpand", "out", 160],
@@ -125,6 +130,23 @@ describe("every duration in src/ is registered and inside its budget", () => {
     expect(bad).toEqual([]);
   });
 
+  test("hover fades in over --dur-hover: every :hover rule over a --dur-hover-out base sets its own in duration", () => {
+    expect(hoverInFindings(cssFiles().map((file) => ({ file, raw: read(file) })))).toEqual([]);
+    // Self-check: a hover over an out-duration base is caught, directly and as a descendant reveal; one that sets the in
+    // duration (or an instant reveal) is not.
+    const sheet = [
+      ".a { transition: background var(--dur-hover-out) var(--ease-out); }",
+      ".a:hover { background: red; }",
+      ".b { opacity: 0; transition: opacity var(--dur-hover-out) var(--ease-out); }",
+      ".row:hover .b { opacity: 1; }",
+      ".c { transition: color var(--dur-hover-out) var(--ease-out); }",
+      ".c:hover { color: red; transition-duration: var(--dur-hover); }",
+      ".d { opacity: 0; transition: opacity var(--dur-hover-out) var(--ease-out); }",
+      ".row:hover .d { opacity: 1; transition-duration: 0ms; }",
+    ].join("\n");
+    expect(hoverInFindings([{ file: "x.css", raw: sheet }]).map((x) => x.replace(/^\S+ /, "").replace(/ \(base .*$/, ""))).toEqual([".a:hover", ".row:hover .b"]);
+  });
+
   test("TS / TSX: motion transitions, WAAPI, springs, staggers, inline CSS, setTimeout-sequenced animation", () => {
     const bad = tsFiles().flatMap((f) => scanTs(f, read(f)));
     // Known findings in another lane's file, tracked as a cross-lane request. A ratchet: an entry that no longer occurs
@@ -138,6 +160,30 @@ describe("every duration in src/ is registered and inside its budget", () => {
     const pendingNow = [...new Set(bad.map(key).filter((k) => PENDING.includes(k)))].sort();
     expect(bad.filter((b) => !PENDING.includes(key(b)))).toEqual([]);
     expect(pendingNow, "a pending entry was fixed: remove it from PENDING").toEqual([...PENDING].sort());
+  });
+
+  test("every literal duration comes from the register (ratchet: new code adds none, the baseline only goes down)", () => {
+    // A literal is a number of ms / s in a transition, animation, motion transition, WAAPI call, inline style or a
+    // setTimeout that sequences an animation, with no `--dur-*` token, no register helper (motionMs, motionSeconds,
+    // REGISTER) and no `motion: <name>` marker. The baseline lists the ones that remain, per file, in other lanes'
+    // files mostly; `GUARDS_UPDATE=1 npx vitest run src/ui/motion/register.test.ts` lowers it after a clean-up.
+    const counts: Record<string, Record<string, number>> = {};
+    const add = (list: string[], metric: string) => {
+      for (const x of list) {
+        const f = x.slice(0, x.indexOf(":"));
+        (counts[f] ??= {})[metric] = (counts[f][metric] ?? 0) + 1;
+      }
+    };
+    add(cssFiles().flatMap((f) => literalsInStylesheet(f, read(f))), "css");
+    add(tsFiles().flatMap((f) => literalsInTs(f, read(f))), "ts");
+    const r = ratchet(
+      "src/ui/motion/__tests__/motion-literal-baseline.json",
+      "Literal animation / transition durations and delays that do not come from the motion register (register.test.ts). Lower only.",
+      { css: "literal durations or delays in a stylesheet", ts: "literal durations or delays in TS / TSX" },
+      counts,
+    );
+    expect(r.increases, "a literal duration was added: use a --dur-* token, motionMs()/motionSeconds(), or a `motion: <name>` marker").toEqual([]);
+    expect(r.decreases.length && !r.wrote ? r.decreases : [], "literals were registered: lower the baseline (GUARDS_UPDATE=1)").toEqual([]);
   });
 
   test("the scanners catch what they should (self-check)", () => {
@@ -165,9 +211,40 @@ describe("every duration in src/ is registered and inside its budget", () => {
         "setTimeout(() => el.classList.remove('x'), 700);",
         "notify.info('x', { duration: 8000 });",
         'const s = <div style={{ transition: "transform 420ms ease" }} />;',
+        "animate(clock, 9, { duration: Math.min(3.2, 1.6 + months / 40) });",
+        'el.animate([{ opacity: 0 }, { opacity: 1, offset: 0.2 }, { opacity: 0 }], { duration: 200, easing: "ease-out" });',
+        "const FADE_MS = 400;\nel.animate([{ opacity: 0 }, { opacity: 1 }], { duration: FADE_MS });",
       ].join("\n"),
     );
-    expect(tsBad.length).toBe(7);
+    // 7 as before, + a computed duration, + offsets under an effect easing, + a named literal over budget.
+    expect(tsBad.length).toBe(10);
+    // Fine: register helpers, parts of a register duration, a marker, offsets on a linear effect.
+    const ok = scanTs(
+      "y.tsx",
+      [
+        'el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: motionMs("menuOpen") });',
+        'const t = motionSeconds("reconcileSuccess");\nconst x = { transition: { duration: t * 0.6, delay: t * 0.4 } };',
+        "// motion: lifeAppBuild\nconst y = { transition: { duration: Math.min(0.52, 0.6) } };",
+        'el.animate([{ opacity: 0, easing: "ease-out" }, { opacity: 1, offset: 0.2 }, { opacity: 0 }], { duration: 200, easing: "linear" });',
+      ].join("\n"),
+    );
+    expect(ok).toEqual([]);
+    // Literals: plain numbers count, tokens / helpers / markers do not.
+    expect(literalsInStylesheet("z.css", ".a { transition: opacity 120ms; }\n.b { transition: opacity var(--dur-hover); }\n/* motion: hover */\n.c { transition: opacity 100ms; }").length).toBe(1);
+    expect(literalsInTs("z.tsx", 'const a = { transition: { duration: 0.12 } };\nconst b = { transition: { duration: motionSeconds("menuOpen") } };').length).toBe(1);
+  });
+
+  test("Celebrate: each fade takes its register time (no keyframe offsets under an effect easing)", () => {
+    for (const reduced of [false, true]) {
+      const [fadeIn, fadeOut] = celebrateTimeline(reduced);
+      const limit = reduced ? REDUCED_FADE_MS : REGISTER.confirmation.in;
+      expect(fadeIn.options.duration).toBeLessThanOrEqual(limit);
+      expect(fadeOut.options.duration).toBeLessThanOrEqual(reduced ? REDUCED_FADE_MS : REGISTER.confirmation.out);
+      // The fade-out ends when the badge's life does, and neither animation uses keyframe offsets.
+      expect(Number(fadeOut.options.delay) + Number(fadeOut.options.duration)).toBe(CELEBRATE_TOTAL_MS);
+      for (const a of [fadeIn, fadeOut]) expect(a.frames.some((f) => "offset" in f)).toBe(false);
+      if (reduced) for (const a of [fadeIn, fadeOut]) expect(a.frames.some((f) => "transform" in f)).toBe(false);
+    }
   });
 });
 

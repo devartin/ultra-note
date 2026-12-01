@@ -1,5 +1,5 @@
 /**
- * S6 — "Life-app install builds the workspace" (docs/DESIGN.md §7). A glass-3 veil covers the content area and the
+ * S6 — "Life-app install builds the workspace" (docs/DESIGN.md §7). A layer-3 veil covers the content area and the
  * plan builds itself in front of the user: the app tile flies in from the wizard header, then every plan item drops in
  * as a wireframe slab (`settle`) and fills with its real content (crossfade). Cadence is 90ms per item, capped at
  * 2.4s, and the reveal can never run ahead of the real install progress. The progress groove is driven by real
@@ -173,7 +173,7 @@ export function BuildStage({ appId, title, items, progress, label, done, error, 
       }}
     >
       {/* motion: lifeAppBuild */}
-      <m.div className="la-stage-veil glass-3" initial={{ opacity: 0 }} animate={{ opacity: 1, transition: { duration: reduced ? 0.08 : 0.32, ease: [0.2, 0, 0, 1] } }} />
+      <m.div className="la-stage-veil layer-3" initial={{ opacity: 0 }} animate={{ opacity: 1, transition: { duration: reduced ? 0.08 : 0.32, ease: [0.2, 0, 0, 1] } }} />
       <div className="la-stage-inner">
         <m.header className="la-stage-head panel" initial={reduced ? { opacity: 0 } : { opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0, transition: { ...spring.settle, delay: 0.06 } }}>
           <span ref={flyRef} className="relative inline-flex flex-none">

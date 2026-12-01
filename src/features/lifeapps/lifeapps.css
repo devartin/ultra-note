@@ -23,7 +23,7 @@
 .la-tile-hero { width: 72px; height: 72px; border-radius: var(--radius-xl); }
 
 /* ════════ Gallery ════════ */
-.la-gallery { width: 100%; max-width: 720px; margin: 0 auto; padding: 56px 24px 96px; }
+.la-gallery { width: 100%; max-width: calc(var(--page-reading) + 2 * var(--page-gutter)); margin: 0 auto; padding: 48px var(--page-gutter) 96px; }
 .la-gallery-head h1 { margin: 0; font-size: calc(30rem / 14); line-height: calc(39 / 30); font-weight: 600; letter-spacing: -0.01em; color: var(--text-primary); }
 .la-gallery-head p { margin-top: 4px; font-size: calc(14rem / 14); line-height: calc(20 / 14); color: var(--text-secondary); }
 .la-picked { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 20px; font-size: calc(13rem / 14); color: var(--text-secondary); }
@@ -142,7 +142,7 @@
 .la-review-edit { margin-left: auto; width: 26px; height: 26px; flex: none; border-radius: var(--radius-sm); display: flex; align-items: center; justify-content: center; color: var(--text-tertiary); opacity: 0; transition: opacity var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out); }
 .la-review-row:hover .la-review-edit, .la-review-edit:focus-visible { opacity: 1; }
 .la-review-edit:hover { background: var(--ghost-hover, var(--state-hover)); color: var(--text-primary); }
-.la-review-edit:active { transform: scale(0.98); }
+.la-review-edit:active { transform: scale(var(--press-scale)); }
 
 /* ─── preview column ─── */
 .la-preview { display: flex; flex-direction: column; gap: 16px; }
@@ -268,13 +268,15 @@
 
 /* ════════ App hub ════════ */
 .la-hub { position: relative; min-height: 100%; }
-.la-hero { position: relative; padding: 0 48px; }
-.la-hero-inner { position: relative; max-width: 1120px; margin: 0 auto; padding-top: 40px; }
+.la-hero { position: relative; padding: 0 var(--page-gutter); }
+/* the wide column, gutter and page title every screen shares (tokens.css page anatomy, VIS-04) */
+.la-hero-inner { position: relative; max-width: var(--page-wide); margin: 0; padding-top: calc(var(--page-top) - 4px); }
 .la-hero-row { position: relative; isolation: isolate; display: flex; align-items: center; gap: 16px; padding: 4px 0 6px; }
 .la-hero-glyph { display: inline-flex; flex: none; color: var(--text-secondary); }
-.la-hero h1 { font-size: calc(28rem / 14); line-height: 1.2; font-weight: 700; letter-spacing: -0.024em; color: var(--text-primary); }
-/* Same content box as .la-hero-inner (1120px inside the hero's 48px gutters), so KPIs, tabs and tab panels share one left edge. */
-.la-hub-body { max-width: calc(1120px + 96px); margin: 0 auto; padding: 24px 48px 96px; }
+.la-hero h1 { font-size: var(--page-title-size); line-height: var(--page-title-leading); font-weight: var(--page-title-weight); letter-spacing: var(--page-title-tracking); color: var(--text-primary); }
+/* Same content box as .la-hero-inner (1120px inside the hero's 48px gutters), so KPIs, tabs and tab panels share one left edge.
+   Both are anchored at the left gutter, not centred, so the hubs start where databases and Calendar start (VIS-04). */
+.la-hub-body { max-width: calc(var(--page-wide) + 2 * var(--page-gutter)); margin: 0; padding: 24px var(--page-gutter) 96px; }
 .la-tabs { margin-top: 24px; }
 .la-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-top: 26px; }
 @media (max-width: 1100px) { .la-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .la-kpis .emp-kpi:not([data-spark]) { min-height: 88px; } }
@@ -441,3 +443,16 @@
   transition-duration: 0ms !important;
 }
 :root[data-motion="reduced"] .lo-task-text::after { transition-duration: 0ms !important; }
+
+/* A hub kept after its app was uninstalled (AppPage KeptHub): the lede, then ruled rows like a project's contents. */
+.la-kept-lede { max-width: 640px; margin-top: 6px; font-size: var(--text-body-sm); line-height: 1.5; color: var(--text-secondary); }
+.la-kept-list { max-width: 720px; margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--border-subtle); }
+.la-kept-list li { border-bottom: 1px solid var(--border-subtle); }
+.la-kept-list button { display: flex; width: 100%; min-width: 0; align-items: center; gap: 10px; min-height: var(--row-list); padding: 0 4px; text-align: left; color: var(--text-primary); outline: none; transition: background-color var(--dur-fast) var(--ease-out); }
+.la-kept-list button:hover { background: var(--state-hover); }
+.la-kept-list button:active { background: var(--state-active); }
+.la-kept-list button:focus-visible { outline: 1.5px solid var(--ring); outline-offset: -1.5px; }
+.la-kept-list .glyph { display: flex; flex: none; color: var(--text-secondary); }
+.la-kept-list .title { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.la-kept-list .kind { flex: none; font-size: calc(12rem / 14); color: var(--text-tertiary); }
+.la-kept-actions { margin-top: 20px; }

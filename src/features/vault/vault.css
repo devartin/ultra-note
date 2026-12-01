@@ -500,6 +500,11 @@
 .emp-lock-card[data-wide] {
   width: 520px;
 }
+/* The password card's top is anchored where centring puts it at rest (about 400px tall, inside the stage's 24px
+   padding), so a wrong-password or tries line grows it downwards and the field never jumps (VIS-13). */
+.emp-stage > .emp-lock-card:not([data-wide]) {
+  margin: max(0px, calc(50vh - 224px)) auto auto;
+}
 
 /* Lock avatar: a 64px squircle in the inverse surface (monochrome), or the workspace emoji on surface-2. */
 .emp-lock-avatar {

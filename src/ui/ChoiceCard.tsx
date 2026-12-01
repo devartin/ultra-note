@@ -46,6 +46,7 @@ export function ChoiceCard({ selected, onSelect, title, description, icon, previ
       {description ? <span className="emp-choice-desc">{description}</span> : null}
       <AnimatePresence>
         {selected ? (
+          // motion: checkboxTick (the chosen badge)
           <m.span key="b" className="emp-choice-badge" initial={{ opacity: 0 }} animate={{ opacity: 1, transition: { duration: 0.1 } }} exit={{ opacity: 0, transition: { duration: 0.08 } }}>
             <Check aria-hidden />
           </m.span>

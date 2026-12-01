@@ -1,8 +1,7 @@
 /* Home = the day (PROGRAMME-v3 K4, DESIGN v3 §5): the reading column (VIS-04: the same column, gutter and title as a
    document), ruled not boxed, 36px rows with a hairline between, no containers, no motion on arrival (C0). The
-   scrollbar's gutter is kept so the column never shifts when Home grows past the window (VIS-13). Tokens only. */
-.hm-page { box-sizing: content-box; max-width: var(--page-reading); margin: 0 auto; padding: 48px var(--page-gutter) 96px; }
-.emp-content:has(.hm-page) { scrollbar-gutter: stable; }
+   content area keeps the scrollbar's gutter here (shell.css), so the column never shifts (VIS-13). Tokens only. */
+.hm-page { width: 100%; max-width: calc(var(--page-reading) + 2 * var(--page-gutter)); margin: 0 auto; padding: var(--page-top) var(--page-gutter) 96px; }
 /* The body appears whole once every section has its data (HomePage useSettled): a 120 ms fade, no jumps. */
 .hm-body { opacity: 0; }
 .hm-body[data-settled] { opacity: 1; transition: opacity 120ms var(--ease-out); }
@@ -151,9 +150,20 @@ button.hm-row:hover .hm-row-title { text-decoration: underline; text-decoration-
 .hm-reminder-text strong { font-weight: 600; }
 
 /* Getting started (VIS-08): one compact block after the day. Start here is one line of small keys after a quiet
-   label (wraps when narrow); the press is a .98 scale. */
-.hm-start { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 10px 0; border-bottom: 1px solid var(--border-subtle); }
+   label; the press is a .98 scale. A narrow column (a 900px window with the sidebar shown) keeps the five keys on one
+   line: they show their short names ("Document"), and where even that is too wide the label takes its own line above
+   them, so nothing wraps under the label. The widths are in em (the column's text size), so a larger text size
+   switches earlier: the full row needs about 679px at 14px, the short one about 551px. */
+.hm-start { container: hm-start / inline-size; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 10px 0; border-bottom: 1px solid var(--border-subtle); }
 .hm-start-label { margin-right: 6px; font-size: calc(13rem / 14); color: var(--text-tertiary); white-space: nowrap; }
+.hm-start-short { display: none; }
+@container hm-start (max-width: 48.5em) {
+  .hm-start-full { display: none; }
+  .hm-start-short { display: inline; }
+}
+@container hm-start (max-width: 39.5em) {
+  .hm-start-label { flex-basis: 100%; margin: 0 0 2px; }
+}
 .hm-start-tile {
   display: inline-flex;
   align-items: center;

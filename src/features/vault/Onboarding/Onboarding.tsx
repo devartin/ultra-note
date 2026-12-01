@@ -117,6 +117,7 @@ export default function Onboarding() {
       className="emp-stage emp-vault-stage onb-stage"
       onScroll={(e) => e.currentTarget.scrollLeft && (e.currentTarget.scrollLeft = 0)}
       initial={{ opacity: 0 }}
+      // motion: firstRunStep
       animate={{ opacity: 1, transition: { duration: reduced ? 0 : 0.16 } }}
       exit={{ opacity: 0, transition: { duration: reduced ? 0 : 0.16 } }}
       onKeyDown={onKeyDown}
@@ -136,6 +137,7 @@ export default function Onboarding() {
           <m.div
             key={step}
             initial={{ opacity: 0, x: reduced ? 0 : 8 }}
+            // motion: firstRunStep
             animate={{ opacity: 1, x: 0, transition: { duration: reduced ? 0 : 0.18, ease: [0.2, 0, 0, 1] } }}
             exit={{ opacity: 0, transition: { duration: reduced ? 0 : 0.1 } }}
           >

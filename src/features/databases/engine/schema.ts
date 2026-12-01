@@ -217,8 +217,9 @@ export const DEFAULT_STATUS_OPTIONS = [
 /** Default config for a new property of `type` (the mock adds ids to options). */
 export function defaultConfig(type: PropType): Record<string, unknown> {
   switch (type) {
+    // A new number reads 1,250 (VIS-09); Rust's create_prop_tx fills the same format when none is given.
     case 'number':
-      return { format: 'number', display: 'number' };
+      return { format: 'comma', display: 'number' };
     case 'money':
       return { currency: 'USD', perRowCurrency: false, decimals: 2 };
     case 'select':

@@ -67,6 +67,21 @@ export function iconByName(name: string | undefined): LucideIcon | undefined {
 /** Apps whose hub renders this feature's AppHeader (the others are the finance feature's hubs). */
 export const OWN_HUBS: ReadonlySet<string> = new Set(["life-os", "habits", "spreadsheet-studio"]);
 
+/**
+ * Apps that have sample rows to add: the ones `crates/emp-store/src/lifeapps/sample.rs` `generate()` fills (and the
+ * mock's `lifeapp_sample_data`). Spreadsheet Studio has none (its sheets are made from its templates), so neither
+ * its wizard nor its app menu offers sample data (1.0 brief §6: no dead buttons).
+ */
+export const SAMPLE_APPS: ReadonlySet<string> = new Set(["money-hq", "portfolio", "tax-organizer", "life-os", "habits"]);
+
+/**
+ * Apps that can be detached from their hub. The finance hubs (Money, Investments, Taxes) are the app itself: they
+ * find their databases through the app link that detaching removes, so a detached one would be an empty hub. Rust
+ * refuses to detach them (`lifeapp_detach`); "Uninstall… → Keep my pages and databases" is how their data outlives
+ * the app.
+ */
+export const DETACHABLE_APPS: ReadonlySet<string> = new Set(["life-os", "habits", "spreadsheet-studio"]);
+
 /** CSS custom properties that tint a subtree with an app's colour. */
 export function appVars(appId: string): Record<string, string> {
   const c = identity(appId).color;

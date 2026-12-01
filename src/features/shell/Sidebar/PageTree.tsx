@@ -19,6 +19,7 @@ import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/ui/Contex
 import { Menu, MenuContent, MenuTrigger } from "@/ui/Menu";
 import { Tooltip } from "@/ui/Tooltip";
 import { armPageMorph } from "@/ui/motion/pageMorph";
+import { watchListMargin } from "./listMargin";
 import { useRootAttr } from "@/ui/motion/useReducedEffects";
 import { PageIcon } from "../PageIcon";
 import { PageContextItems, PageMenuItems, pageActions, routeForPage, type PageAction } from "../PageMenu";
@@ -84,30 +85,7 @@ export function PageTree({ section, label, apps, scrollEl, renameId, onRenameDon
   // it runs after the whole commit, when the parent's scroll-container ref is attached too (a layout effect here runs
   // before it, children first). The list element arrives through a callback ref, so a section that gains its first
   // row is measured when that row mounts. Nothing polls: an empty section schedules no frames (1.0 brief §4/§5).
-  useEffect(() => {
-    const list = listEl;
-    const sc = scrollEl();
-    if (!list || !sc) return;
-    // Layout offsets, not rects: a section above may be mid-collapse, and a rect read would bake its transition into
-    // the virtualiser's scroll margin.
-    const measure = () => {
-      let top = 0;
-      let el: HTMLElement | null = list;
-      while (el && el !== sc) {
-        top += el.offsetTop;
-        const parent = el.offsetParent as HTMLElement | null;
-        if (!parent || !sc.contains(parent)) break;
-        el = parent;
-      }
-      if (el !== sc) top = list.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop;
-      setMargin((m) => (Math.abs(m - top) > 0.5 ? top : m));
-    };
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(sc);
-    if (sc.firstElementChild) ro.observe(sc.firstElementChild);
-    return () => ro.disconnect();
-  }, [scrollEl, listEl]);
+  useEffect(() => watchListMargin(listEl, scrollEl(), setMargin), [scrollEl, listEl]);
 
   const virtualizer = useVirtualizer({
     count: rows.length,
@@ -332,7 +310,7 @@ const TreeItem = memo(function TreeItem({ row, selected, tabbable, renaming, dra
     if (e.shiftKey || e.metaKey || e.ctrlKey) useUi.getState().openPeek(route);
     else {
       // A document opened with the pointer: its icon and title fly from this row to the page header (brief §4).
-      if (!hub && !selected && meta.kind === "doc") armPageMorph(e.currentTarget as HTMLElement, meta.id);
+      if (!hub && !selected && (meta.kind === "doc" || meta.kind === "database")) armPageMorph(e.currentTarget as HTMLElement, meta.id);
       navigate(route);
     }
   };

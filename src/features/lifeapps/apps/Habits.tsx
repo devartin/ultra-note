@@ -286,7 +286,8 @@ export default function Habits({ instance, tab: tabProp }: { instance: LifeAppIn
   };
 
   const setTab = (t: Tab) => navigate({ t: "app", instanceId: instance.id, tab: t });
-  const subtitle = !view ? undefined : view.due ? (
+  // `null` while loading keeps the subtitle's line, so the check-ins below don't shift when it arrives.
+  const subtitle = !view ? null : view.due ? (
     <span>
       <RollingNumber value={view.done} /> of {view.due} done today · <RollingNumber value={Math.round(view.week * 100)} />% of this week’s check-ins
     </span>

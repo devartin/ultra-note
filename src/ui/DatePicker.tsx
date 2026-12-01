@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNod
 import { cn } from "@/lib/cn";
 import { formatDateValue, getWeekStart, isoDay, monthGrid, toDate } from "@/lib/dates";
 import { parseNatural } from "@/lib/nlp";
+import { regionDayFirst } from "@/features/search/dayOrder";
 import { Button } from "./Button";
 import { Field } from "./Field";
 import { IconButton } from "./IconButton";
@@ -144,7 +145,8 @@ export function DatePicker({ value, onChange, placeholder = "Pick a date", label
   const [text, setText] = useState("");
   const z = floatingZ(useInOverlay());
   const date = value ? toDate(value) : null;
-  const parsed = text.trim() ? parseNatural(text) : null;
+  // "3/12" is 3 December where the day comes first (the date format setting, else the region).
+  const parsed = text.trim() ? parseNatural(text, new Date(), { dayFirst: regionDayFirst() }) : null;
   const preview = parsed?.start ?? null;
 
   const commit = (d: Date | null) => {

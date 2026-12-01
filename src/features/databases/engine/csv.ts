@@ -121,7 +121,8 @@ export function parseMoney(s: string): string | null {
   return (neg ? '-' : '') + t;
 }
 
-export function parseDateInput(s: string): { start: string; time: boolean } | null {
+/** `dayFirst`: "3/12/2026" is 3 December (the date format setting's order, as Rust's `parse_date_text_order`). */
+export function parseDateInput(s: string, dayFirst = false): { start: string; time: boolean } | null {
   const t = s.trim();
   if (!t) return null;
   if (/^\d{4}-\d{2}-\d{2}$/.test(t)) return { start: t, time: false };
@@ -132,7 +133,11 @@ export function parseDateInput(s: string): { start: string; time: boolean } | nu
   const m = /^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/.exec(t);
   if (m) {
     const y = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
-    return { start: `${y}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`, time: false };
+    // The setting's order first; the other one when that can't be a date ("26/11/2026" month first).
+    let [mo, da] = dayFirst ? [m[2], m[1]] : [m[1], m[2]];
+    if (Number(mo) > 12 && Number(da) <= 12) [mo, da] = [da, mo];
+    if (Number(mo) < 1 || Number(mo) > 12 || Number(da) < 1 || Number(da) > 31) return null;
+    return { start: `${y}-${mo.padStart(2, '0')}-${da.padStart(2, '0')}`, time: false };
   }
   const d = new Date(t);
   if (Number.isFinite(d.getTime())) {

@@ -125,6 +125,9 @@ pub struct LifeAppInstance {
     pub detached: bool,
     /// Checklist.
     pub checklist: Vec<ChecklistState>,
+    /// Sample rows added by the app (at install or with "Add sample data") are still there: the app menu offers
+    /// "Remove sample data" instead of "Add sample data".
+    pub has_sample_data: bool,
 }
 
 /// `lifeapp_tuneup_apply` result.
@@ -275,6 +278,9 @@ pub fn drop_caches() {
 /// Metric functions that read the clock (not only the day): their results move every minute.
 const CLOCK_FNS: &[&str] = &["port.days_since_install"];
 
+/// Apps whose hub is the app itself (Money, Investments, Taxes): they can't be detached (see `lifeapp_detach`).
+const FINANCE_HUBS: &[&str] = &["money-hq", "portfolio", "tax-organizer"];
+
 fn reads_clock(m: &LifeAppManifest) -> bool {
     m.metrics
         .iter()
@@ -353,6 +359,18 @@ pub(crate) fn list_instances(
         }
     }
     Ok(out)
+}
+
+/// Whether any of `ids` is a row that is still there (not in Trash, not purged). Stops at the first one.
+fn any_live_row(conn: &Connection, ids: &[String]) -> Result<bool> {
+    let mut st =
+        conn.prepare_cached("SELECT 1 FROM db_rows WHERE id = ?1 AND deleted_at IS NULL")?;
+    for id in ids {
+        if st.exists([id])? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(crate) fn save_instance(
@@ -1223,10 +1241,20 @@ impl Store {
     pub fn lifeapp_instances(&self, workspace_id: &str) -> Result<Vec<LifeAppInstance>> {
         let s = self.session()?;
         self.lifeapp_ensure_upgraded();
-        let rows = self.read(|c| list_instances(c, &s.codec, Some(workspace_id)))?;
+        // Whether each instance's sample rows are still there: rows deleted by hand don't count, so the app menu
+        // offers "Add sample data" again instead of removing nothing.
+        let rows = self.read(|c| {
+            let rows = list_instances(c, &s.codec, Some(workspace_id))?;
+            let mut out = Vec::with_capacity(rows.len());
+            for r in rows {
+                let live = any_live_row(c, &r.payload.sample_rows)?;
+                out.push((r, live));
+            }
+            Ok(out)
+        })?;
         Ok(rows
             .into_iter()
-            .filter_map(|r| {
+            .filter_map(|(r, has_sample_data)| {
                 let m = la::manifest(&r.app_id)?;
                 Some(LifeAppInstance {
                     id: r.id.clone(),
@@ -1245,6 +1273,7 @@ impl Store {
                             done: r.payload.checklist.contains_key(&c.id),
                         })
                         .collect(),
+                    has_sample_data,
                 })
             })
             .collect())
@@ -1587,6 +1616,15 @@ impl Store {
     pub fn lifeapp_detach(&self, instance_id: &str) -> Result<()> {
         let s = self.session()?;
         let inst = self.instance(&s, instance_id)?;
+        // The finance hubs are the app itself: they find their databases through the app link this removes, so a
+        // detached Money, Investments or Taxes would be an empty hub for good. Uninstalling with "keep" is how their
+        // pages and databases outlive the app (the app menu offers that instead).
+        if FINANCE_HUBS.contains(&inst.app_id.as_str()) {
+            let name = manifest_of(&inst.app_id).map_or("This app", |m| m.title.as_str());
+            return Err(StoreError::invalid(format!(
+                "{name} can't be detached. To keep its pages and databases without the app, uninstall it and keep them."
+            )));
+        }
         let now = self.now();
         let (sess, iid) = (Arc::clone(&s), instance_id.to_owned());
         let metas = self.write(move |tx| {
@@ -2163,15 +2201,21 @@ impl Store {
                 let mut n = 0;
                 let mut dbs = BTreeSet::new();
                 for id in &inst.payload.sample_rows {
-                    let db: Option<String> = tx
-                        .query_row("SELECT database_id FROM db_rows WHERE id = ?1", [id], |r| {
-                            r.get(0)
-                        })
+                    let row: Option<(String, Option<i64>)> = tx
+                        .query_row(
+                            "SELECT database_id, deleted_at FROM db_rows WHERE id = ?1",
+                            [id],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )
                         .optional()?;
-                    if let Some(db) = db {
-                        n += tx
+                    if let Some((db, deleted_at)) = row {
+                        // A sample row already in Trash goes too, but only the rows still there are counted.
+                        let gone = tx
                             .prepare_cached("DELETE FROM db_rows WHERE id = ?1")?
                             .execute([id])?;
+                        if deleted_at.is_none() {
+                            n += gone;
+                        }
                         dbs.insert(db);
                     }
                 }
@@ -2185,6 +2229,11 @@ impl Store {
             })?;
             self.invalidate_metrics(instance_id);
             return Ok(SampleResult { rows: n });
+        }
+        // Sample rows are already there: adding again would double them (the mock answers the same way). When they
+        // were all deleted by hand, new ones are added (the ids of the old ones are replaced below).
+        if self.read(|c| any_live_row(c, &inst.payload.sample_rows))? {
+            return Ok(SampleResult { rows: 0 });
         }
         let m = manifest_of(&inst.app_id)?;
         let (_, pack) = pack_for(
@@ -2216,13 +2265,22 @@ impl Store {
                 let mut last = rows.iter().map(|r| r.sort_key.clone()).max();
                 let mut changed = false;
                 for r in d.rows.iter().filter(|r| r.source == "sample") {
-                    let present: bool = tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM db_rows WHERE id = ?1)",
-                        [&r.id],
-                        |x| x.get(0),
-                    )?;
-                    if present {
-                        continue;
+                    // Sample ids are the same every time: one still there is kept; one the person moved to Trash is
+                    // replaced by a fresh copy (it was sample data, never theirs).
+                    let deleted_at: Option<Option<i64>> = tx
+                        .query_row(
+                            "SELECT deleted_at FROM db_rows WHERE id = ?1",
+                            [&r.id],
+                            |x| x.get(0),
+                        )
+                        .optional()?;
+                    match deleted_at {
+                        Some(None) => continue,
+                        Some(Some(_)) => {
+                            tx.prepare_cached("DELETE FROM db_rows WHERE id = ?1")?
+                                .execute([&r.id])?;
+                        }
+                        None => {}
                     }
                     let k = key_between(last.as_deref(), None)?;
                     insert_row(tx, codec, &d.id, &r.id, &k, &r.payload, now)?;

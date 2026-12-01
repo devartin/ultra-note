@@ -63,6 +63,35 @@ function useRowInfo(rowId: Id | null): { databaseId: Id; title: string } | null 
 }
 
 /**
+ * A page the tree doesn't hold (a document in Trash opened from the Trash list, ED-23) and the pages above it that
+ * are in Trash too (a sub-page of a deleted page reads "Trash / Garden plan / Tomatoes"), read once. Top first; the
+ * page itself last.
+ */
+function useOutsideChain(pageId: Id | null, wanted: boolean): PageMeta[] {
+  const [chain, setChain] = useState<PageMeta[]>([]);
+  useEffect(() => {
+    if (!pageId || !wanted) return;
+    let live = true;
+    (async () => {
+      const out: PageMeta[] = [];
+      let id: Id | null = pageId;
+      // A handful of levels at most: deeper trashed parents still show the page and its nearest ones.
+      for (let depth = 0; id && depth < 6; depth++) {
+        const m: PageMeta | undefined = (await api.page.getMeta({ ids: [id] })).find((x) => x.id === id);
+        if (!m || (depth > 0 && !m.deletedAt)) break;
+        out.unshift(m);
+        id = m.parentId && !useTree.getState().byId.has(m.parentId) ? m.parentId : null;
+      }
+      if (live) setChain(out);
+    })().catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [pageId, wanted]);
+  return chain.length && chain[chain.length - 1].id === pageId ? chain : [];
+}
+
+/**
  * One crumb per page of the real parent chain (brief §2.3): a project's contents show the project, and an app's
  * pages show the app (by its display name, opening the app) and whatever holds it.
  */
@@ -92,9 +121,20 @@ function useCrumbs(): Crumb[] {
   const app = lifeapps.find((i) => route.t === "app" && i.id === route.instanceId);
   // An app's hub can live inside a project (or any page): those come first.
   const appParents = useTree(useShallow((s) => (app ? selectAncestors(s, app.rootPageId) : ([] as PageMeta[]))));
+  const outsideChain = useOutsideChain(pageId, !!pageId && !chain.length && route.t === "page");
+  const outside = outsideChain[outsideChain.length - 1];
 
   if (pageId) {
-    if (!chain.length) return [{ key: "loading", label: "…", icon: null }];
+    if (!chain.length) {
+      // A page in Trash: "Trash / <title>" (Trash opens the list it was opened from).
+      if (outside?.deletedAt)
+        return [
+          { key: "trash", label: "Trash", icon: <Trash2 size={15} className="text-tertiary" aria-hidden />, route: { t: "trash" } },
+          // Trashed pages above it open read-only too; the page itself is the last crumb.
+          ...outsideChain.map((m, i): Crumb => ({ key: m.id, label: m.title || "Untitled", icon: <PageIcon icon={m.icon} kind={m.kind} size={16} />, route: i < outsideChain.length - 1 ? { t: "page", id: m.id } : undefined })),
+        ];
+      return [{ key: "loading", label: "…", icon: null }];
+    }
     const pages = chain.map((m, i) => pageCrumb(m, apps, route.t !== "row" && i === chain.length - 1));
     return route.t === "row" ? [...pages, { key: "row", label: row?.title || "Untitled", icon: null }] : pages;
   }
@@ -236,5 +276,7 @@ export default Breadcrumbs;
 const TAB_LABELS: Record<string, string> = { networth: "Net worth", ips: "Investment policy", checkin: "Check-in" };
 
 function tabLabel(tab: string): string {
+  // A holding page (`holding:<SYMBOL>:<MIC>`, or `holding:<SYMBOL>`) is named by its ticker, as the page itself is.
+  if (tab.startsWith("holding:")) return tab.slice(8).split(":")[0] || "Holding";
   return TAB_LABELS[tab] ?? tab.replace(/[-_]/g, " ").replace(/^\w/, (c) => c.toUpperCase());
 }

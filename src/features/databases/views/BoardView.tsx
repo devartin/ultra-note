@@ -8,16 +8,21 @@
 import { animate, AnimatePresence, m, useMotionValue, useReducedMotion } from 'motion/react';
 import { ChevronsLeft, ChevronsRight, Columns3, EyeOff, MoreHorizontal, Plus } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Id, Property, RowDTO } from '@/backend/types';
+import type { CellValue, Id, Property, RowDTO } from '@/backend/types';
 import { cn } from '@/lib/cn';
+import { api } from '@/backend';
+import { notify } from '@/stores/toasts';
+import { Button } from '@/ui/Button';
 import { EmptyState } from '@/ui/EmptyState';
 import { IconButton } from '@/ui/IconButton';
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/ui/Menu';
 import { Tag } from '@/ui/Tag';
 import { spring } from '@/ui/motion/tokens';
-import { RollingNumber } from '@/ui/motion/RollingNumber';
+import { markUserEdit, RollingNumber } from '@/ui/motion/RollingNumber';
 import { useDbView } from '../context';
 import { NO_VALUE } from '../engine/group';
+import { defaultConfig } from '../engine/schema';
+import { reloadSchema } from '../store';
 import { rt } from '../engine/values';
 import { useController, type GroupState } from '../ViewController';
 import { Card } from './Card';
@@ -128,7 +133,11 @@ export function BoardView() {
         const d = dragRef.current;
         if (!started || !d) return;
         document.body.classList.remove('edb-dragging');
-        window.addEventListener('click', (ce) => ce.stopPropagation(), { capture: true, once: true });
+        // Swallow the click that ends the drag, if one comes: WebKit sends none when the pointer is released over
+        // another element, and the person's next real click must not be eaten.
+        const swallow = (ce: MouseEvent) => ce.stopPropagation();
+        window.addEventListener('click', swallow, { capture: true, once: true });
+        window.setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 0);
         setDropping(true);
         const ph = scrollRef.current?.querySelector<HTMLElement>('[data-placeholder]');
         const dest = cancel || !ph ? d.origin : ph.getBoundingClientRect();
@@ -136,6 +145,7 @@ export function BoardView() {
         void animate(x, dest.left, spring.drag).then(() => {
           if (!cancel && (d.to !== d.from || d.index !== (colRects.current.find((c) => c.key === d.from)?.cards.findIndex((c) => c.id === d.id) ?? -1))) {
             const value = gp ? groupCellValue(gp, d.to) : undefined;
+            markUserEdit(); // the person's own move: the column counts roll (brief §4)
             void controller.moveCard(d.id, d.from, d.to, d.index, gp && value !== undefined && value !== null ? { prop: gp.id, value } : gp && value === null ? { prop: gp.id, value: { t: gp.type === 'select' ? 'select' : 'status', v: null } as never } : undefined);
           }
           dragRef.current = null;
@@ -155,6 +165,7 @@ export function BoardView() {
 
   const newCard = async (g: GroupState) => {
     const value = gp ? groupCellValue(gp, g.key) : undefined;
+    markUserEdit(); // a card the person added: its column count rolls
     const row = await controller.createRow({ values: value && gp ? { [gp.id]: value } : undefined, group: g.key });
     if (row) setEditTitle(row.id);
   };
@@ -171,9 +182,43 @@ export function BoardView() {
   };
 
   if (!gp) {
+    // Offer the properties that can group the board, or add a Status when there is none (never a dead end).
+    const groupable = schema.properties.filter((p) => p.type === 'select' || p.type === 'status' || p.type === 'checkbox');
+    const addStatus = async () => {
+      try {
+        const p = await api.db.propertyCreate({ databaseId: schema.database.id, name: 'Status', type: 'status', config: defaultConfig('status') });
+        patchView({ groupBy: { prop: p.id } });
+        await reloadSchema(schema.database.id);
+      } catch (e) {
+        notify.fromError(e, "Couldn't add the Status property");
+      }
+    };
     return (
       <div className="edb-empty-rows">
-        <EmptyState icon={Columns3} title="Choose how to group the board" body="Pick a select, status or checkbox property under Group in the toolbar, and each of its values becomes a column." />
+        <EmptyState
+          icon={Columns3}
+          title="Choose how to group the board"
+          body={
+            groupable.length
+              ? 'Each value of the property you pick becomes a column.'
+              : 'A board needs a status, select or checkbox property to make columns. Add a status to start with Not started, In progress and Done.'
+          }
+          actions={
+            readOnly
+              ? undefined
+              : groupable.length
+                ? groupable.slice(0, 4).map((p) => (
+                    <Button key={p.id} size="sm" variant="secondary" onClick={() => patchView({ groupBy: { prop: p.id } })}>
+                      Group by {p.name}
+                    </Button>
+                  ))
+                : (
+                    <Button size="sm" variant="secondary" icon={Plus} onClick={() => void addStatus()}>
+                      Add a status property
+                    </Button>
+                  )
+          }
+        />
       </div>
     );
   }
@@ -202,7 +247,7 @@ export function BoardView() {
               setEditTitle(null);
               if (t.trim()) void controller.updateCells(rowId, { [titleProp.id]: { t: 'text', v: rt(t.trim()) } }, { undo: false });
             }}
-            onToggle={readOnly ? undefined : (rowId, p, v) => void controller.updateCells(rowId, { [p.id]: { t: 'check', v } })}
+            onToggle={readOnly ? undefined : (rowId, values) => void controller.updateCells(rowId, values)}
             onOpen={(id) => openRow(id)}
             onDragStart={startDrag}
             onNew={() => void newCard(g)}
@@ -256,7 +301,7 @@ interface ColumnProps {
   readOnly: boolean;
   editTitle: Id | null;
   onTitle: (id: Id, t: string) => void;
-  onToggle?: (id: Id, prop: Property, value: boolean) => void;
+  onToggle?: (id: Id, values: Record<Id, CellValue>) => void;
   onOpen: (id: Id) => void;
   onDragStart: (e: React.PointerEvent<HTMLDivElement>, row: RowDTO, from: string) => void;
   onNew: () => void;
@@ -317,7 +362,7 @@ function Column({ g, ids, rows, gpName, layoutOn, drag, titleProp, cardProps, al
                 onPointerDown={(e) => onDragStart(e, row, g.key)}
                 editTitle={editTitle === id}
                 onTitle={(t) => onTitle(id, t)}
-                onToggle={onToggle ? (p, v) => onToggle(id, p, v) : undefined}
+                onToggle={onToggle ? (values) => onToggle(id, values) : undefined}
               />
             </m.div>
           );

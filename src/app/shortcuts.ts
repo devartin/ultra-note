@@ -259,8 +259,11 @@ export function handleKeydown(e: KeyboardEvent): boolean {
   bound ??= SHORTCUTS.filter((s) => s.scope === 'app').map((def) => ({ def, combos: keysOf(def).map(parseCombo) }));
   const editable = isEditableTarget(e.target);
   for (const { def, combos } of bound) {
-    if (!combos.some((c) => matchesCombo(e, c))) continue;
-    const isModCombo = combos.some((c) => c.mod || c.alt);
+    const hit = combos.find((c) => matchesCombo(e, c));
+    if (!hit) continue;
+    // Whether the binding that was pressed has a modifier: '?' types a question mark in a field even though the
+    // same shortcut's other binding (mod+/) works there.
+    const isModCombo = hit.mod || hit.alt;
     if (editable && !(def.inEditable ?? isModCombo)) continue;
     if ((def.id === 'app.undo' || def.id === 'app.redo') && (editable || inOwnUndoScope(e.target))) continue;
     const override = overrides.get(def.id);

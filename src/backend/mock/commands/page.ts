@@ -136,10 +136,12 @@ export const handlers: MockHandlers = {
     window.setTimeout(() => window.print(), 50);
   },
 
+  // As Rust: a page in Trash still opens (read-only, with Restore: ED-23); only a purged one is NOT_FOUND.
   page_get: (req, ctx) => {
-    const rec = ctx.pages.require(req.id);
+    const rec = ctx.pages.get(req.id);
+    if (!rec) throw new BackendError('NOT_FOUND', 'Page not found');
     const { doc, rev } = pageDocOrNull(ctx, rec);
-    if (!ctx.seeding && !rec.flags.template) pushRecent(ctx, rec.workspaceId, rec.id);
+    if (!ctx.seeding && !rec.flags.template && !rec.deletedAt) pushRecent(ctx, rec.workspaceId, rec.id);
     return { meta: ctx.pages.toMeta(rec), doc, docRev: rev, breadcrumbs: breadcrumbs(ctx, rec) };
   },
 

@@ -115,6 +115,7 @@ export function PasswordField({
                   className="emp-caps-chip"
                   role="status"
                   initial={{ opacity: 0, scale: 0.9 }}
+                  // motion: confirmation (the strength chip)
                   animate={{ opacity: 1, scale: 1, transition: { duration: 0.12 } }}
                   exit={{ opacity: 0, transition: { duration: 0.08 } }}
                 >
@@ -137,6 +138,7 @@ export function PasswordField({
                     initial={{ opacity: 0 }}
                     animate={{ opacity: 1 }}
                     exit={{ opacity: 0 }}
+                    // motion: iconSwap
                     transition={{ duration: 0.12 }}
                     style={{ display: "flex" }}
                   >

@@ -14,8 +14,7 @@ import { cancelIdle, requestIdle } from "@/lib/idle";
 import { useTree } from "@/stores/tree";
 import { useWorkspace } from "@/stores/workspace";
 import { localDay } from "@/features/lifeapps/cells";
-import { useAppDatabases, useDbEvents, useInstanceDbIds } from "@/features/lifeapps/data";
-import { dueOn, useHabitData } from "@/features/lifeapps/habitData";
+import { useDbEvents, useInstanceDbIds } from "@/features/lifeapps/data";
 
 export function useAppInstance(appId: string) {
   return useWorkspace((s) => s.lifeapps.find((i) => i.appId === appId && !i.detached));
@@ -23,18 +22,20 @@ export function useAppInstance(appId: string) {
 
 /**
  * Runs `fn` now and again (debounced) after a database change that can move what it reads: never for `dependent`
- * events (a relation fan-out: the database's own rows did not change) or for revisions already seen (3c perf M3:
- * one Money edit used to send 27 events in 3 waves and Home refetched on each).
+ * events (a relation fan-out: the database's own rows did not change), for revisions already seen (3c perf M3:
+ * one Money edit used to send 27 events in 3 waves and Home refetched on each) or for databases `reads` rules out.
  */
-function useRefetch(fn: () => void, deps: unknown[]) {
+function useRefetch(fn: () => void, deps: unknown[], reads: (databaseId: Id) => boolean = () => true) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const cb = useCallback(fn, deps);
+  const readsRef = useRef(reads);
+  readsRef.current = reads;
   useEffect(() => {
     cb();
     let t: ReturnType<typeof setTimeout> | null = null;
     const seen = new Map<Id, string>();
     const off = listen("db:changed", (e) => {
-      if (e.dependent) return;
+      if (e.dependent || !readsRef.current(e.databaseId)) return;
       const rev = `${e.dataRev}:${e.schemaRev}`;
       if (seen.get(e.databaseId) === rev) return;
       seen.set(e.databaseId, rev);
@@ -48,8 +49,12 @@ function useRefetch(fn: () => void, deps: unknown[]) {
   }, [cb]);
 }
 
-/** Resolves after Home's first `emp:route-ready` and an idle moment (or after `cap` ms), whichever comes first. */
-function afterFirstPaint(run: () => void, cap = 3000): () => void {
+/**
+ * Runs `run` after Home's first `emp:route-ready` and an idle moment (or after `cap` ms), whichever comes first;
+ * `atReady` runs at the route-ready itself (work that must not wait for idle, such as fetching a likely next route's
+ * code).
+ */
+function afterFirstPaint(run: () => void, cap = 3000, atReady?: () => void): () => void {
   let idle = 0;
   let done = false;
   const go = () => {
@@ -57,6 +62,7 @@ function afterFirstPaint(run: () => void, cap = 3000): () => void {
     done = true;
     window.removeEventListener(ROUTE_READY_EVENT, go);
     window.clearTimeout(timer);
+    atReady?.();
     idle = requestIdle(run, { timeout: 1500 });
   };
   window.addEventListener(ROUTE_READY_EVENT, go);
@@ -71,6 +77,49 @@ function afterFirstPaint(run: () => void, cap = 3000): () => void {
 
 // ───────────────────────────────────────────────────────────────────────────── agenda
 
+/**
+ * Apps whose databases put items on the calendar, through the roles Rust reads (`google.rs` ROLE_SOURCES:
+ * `task.scheduled`, `task.due`, `deadline.date`; data.test.ts checks the manifests). Other apps' databases never do;
+ * databases outside apps do when they have a calendar view.
+ */
+export const CALENDAR_APPS: ReadonlySet<string> = new Set(["life-os", "tax-organizer"]);
+
+/** Whether a change to `databaseId` can move the calendar (unknown databases count: they may be new sources). */
+export function feedsCalendar(databaseId: Id): boolean {
+  const instanceId = useTree.getState().byId.get(databaseId)?.appInstanceId;
+  if (!instanceId) return true;
+  const app = useWorkspace.getState().lifeapps.find((i) => i.id === instanceId)?.appId;
+  return app === undefined || CALENDAR_APPS.has(app);
+}
+
+/**
+ * "Now" for the agenda: the page's `base` (which moves on input and at midnight), and in between it moves by itself
+ * at the next start or end of a timed event, the only moments the agenda changes (the now line moves, a row becomes
+ * live or past). One timeout to that moment, none when nothing is left today: no clock ticking while Home sits idle.
+ */
+export function useAgendaNow(base: Date, events: readonly CalendarEvent[]): Date {
+  const [own, setOwn] = useState(base);
+  const now = own.getTime() >= base.getTime() ? own : base;
+  const t = now.getTime();
+  useEffect(() => {
+    const next = nextAgendaChange(events, t);
+    if (next === null) return;
+    const id = window.setTimeout(() => setOwn(new Date()), Math.min(Math.max(0, next - Date.now()) + 50, 2_147_000_000));
+    return () => window.clearTimeout(id);
+  }, [t, events]);
+  return now;
+}
+
+/** The first start or end of a timed event after `t` (ms), or `null` when none is left. */
+export function nextAgendaChange(events: readonly CalendarEvent[], t: number): number | null {
+  let next = Infinity;
+  for (const e of events) {
+    if (e.allDay) continue;
+    for (const x of [Date.parse(e.start), Date.parse(e.end)]) if (x > t && x < next) next = x;
+  }
+  return Number.isFinite(next) ? next : null;
+}
+
 /** Today's events: all-day first, then by start. Task due dates (db all-day items) belong to To do, not here. */
 export function useTodayEvents(today: string): CalendarEvent[] | null {
   const [events, setEvents] = useState<CalendarEvent[] | null>(null);
@@ -83,7 +132,7 @@ export function useTodayEvents(today: string): CalendarEvent[] | null {
         setEvents(own);
       })
       .catch(() => setEvents([]));
-  }, [today]);
+  }, [today], feedsCalendar);
   return events;
 }
 
@@ -190,24 +239,10 @@ export function useNoteTodos(note: PageMeta | null) {
 // ───────────────────────────────────────────────────────────────────────────── habits
 
 /**
- * "2 of 4 done" for today: habits due today (by schedule) and how many are checked in, counted from the Habits
- * databases exactly as the Habits hub counts them. `undefined` without Habits or with nothing due, `null` while loading.
+ * "2 of 4 done" for today: Habits' read model (`habits_view` without a heatmap, computed in Rust), so Home never
+ * pages the habit log (3c perf). `undefined` without Habits or with nothing due, `null` while loading.
  */
-export function useHabitsToday(today: string): { instanceId: Id; done: number; total: number } | null | undefined {
-  const habits = useAppInstance("habits");
-  const { byRole, dbs } = useAppDatabases(habits?.id);
-  const habitsDb = byRole("habit.name");
-  const logDb = byRole("log.date");
-  const { habits: list, entries, loading } = useHabitData(habitsDb, logDb);
-  return useMemo(() => {
-    if (!habits) return undefined;
-    if (!dbs) return null;
-    if (!habitsDb || !logDb) return undefined;
-    if (loading) return null;
-    const { due, done } = dueOn(list, entries, today);
-    return due.length ? { instanceId: habits.id, done, total: due.length } : undefined;
-  }, [habits, dbs, habitsDb, logDb, loading, list, entries, today]);
-}
+export { useHabitsToday } from "@/features/lifeapps/views";
 
 // ───────────────────────────────────────────────────────────────────────────── money
 
@@ -235,10 +270,11 @@ let ledgerWarmed = false;
 
 /**
  * Money's one-line glance (r2_money §2.4), computed in Rust (`finance_glance`, 3c perf M2). The first answer comes
- * from a snapshot stored with the vault, so Home's first render never builds the 20k-transaction ledger. After
- * Home's first paint, at idle, it asks once more with `fresh` — that builds (or reuses) the ledger, so the Money
- * screens open warm, and replaces a stale answer. Money's own database changes refresh it (fresh: the ledger
- * updates in place). `undefined` without Money, `null` while loading.
+ * from a snapshot stored with the vault, so Home's first render never builds the 20k-transaction ledger. Rust builds
+ * the ledger as soon as Home settled (`app_settled`); after Home's first paint this loads Money's code and asks once
+ * more with `fresh` (which waits for that build rather than starting another, and replaces a stale answer), and only
+ * then prefetches the Overview's reads, so they meet a warm ledger instead of queueing behind its build. Money's own
+ * database changes refresh it (fresh: the ledger updates in place). `undefined` without Money, `null` while loading.
  */
 export function useMoneyGlance(today: string): MoneyGlance | null | undefined {
   const money = useAppInstance("money-hq");
@@ -246,34 +282,52 @@ export function useMoneyGlance(today: string): MoneyGlance | null | undefined {
   const [state, setState] = useState<{ id: Id; g: FinanceGlance | null } | null>(null);
   const seq = useRef(0);
   const load = useCallback(
-    (fresh: boolean) => {
-      if (!instanceId) return;
+    (fresh: boolean): Promise<void> => {
+      if (!instanceId) return Promise.resolve();
       const n = ++seq.current;
-      api.finance
+      return api.finance
         .glance({ instanceId, fresh })
-        .then((g) => n === seq.current && setState((prev) => (prev?.id === instanceId && prev.g && JSON.stringify(prev.g) === JSON.stringify(g) ? prev : { id: instanceId, g })))
-        .catch(() => n === seq.current && setState((prev) => (prev?.id === instanceId && prev.g ? prev : { id: instanceId, g: null })));
+        .then((g) => {
+          if (n === seq.current) setState((prev) => (prev?.id === instanceId && prev.g && JSON.stringify(prev.g) === JSON.stringify(g) ? prev : { id: instanceId, g }));
+        })
+        .catch(() => {
+          if (n === seq.current) setState((prev) => (prev?.id === instanceId && prev.g ? prev : { id: instanceId, g: null }));
+        });
     },
     [instanceId],
   );
-  useEffect(() => load(false), [load, today]);
+  useEffect(() => void load(false), [load, today]);
   const stale = state?.id === instanceId && !!state.g?.stale;
   useEffect(() => {
     if (!instanceId || (ledgerWarmed && !stale)) return;
-    return afterFirstPaint(() => {
-      const first = !ledgerWarmed;
-      ledgerWarmed = true;
-      load(true);
-      // Money opens warm too: its code, and the insights its Overview shows (computed once per data revision).
-      if (first) {
-        preloadRoute({ t: "app", instanceId });
-        void api.lifeapp.insights({ instanceId }).catch(() => undefined);
-      }
-    });
+    const first = !ledgerWarmed;
+    return afterFirstPaint(
+      () => {
+        ledgerWarmed = true;
+        // Money opens warm too: once the ledger is built, its Overview's reads for this month, insights included,
+        // so it opens with its figures on the first frame (3c perf). A Money screen opened while these run shares
+        // them (shared/hooks `prefetchRead`) rather than asking twice.
+        void load(true).then(() => {
+          if (!first) return;
+          void import("@/features/finance/MoneyHQ/Overview")
+            .then((m) => m.prefetchOverview(instanceId))
+            .catch(() => undefined);
+        });
+      },
+      3000,
+      // Its code (the hub and its Overview tab) as soon as Home settled: a visit right after Home must not wait for
+      // an idle moment to fetch and compile it.
+      first
+        ? () => {
+            preloadRoute({ t: "app", instanceId });
+            void import("@/features/finance/MoneyHQ/Overview").catch(() => undefined);
+          }
+        : undefined,
+    );
   }, [instanceId, stale, load]);
   useDbEvents(
     useInstanceDbIds(instanceId),
-    useCallback(() => load(true), [load]),
+    useCallback(() => void load(true), [load]),
     300,
   );
 

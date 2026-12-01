@@ -531,10 +531,11 @@ export async function commitCapture(
   c: Exclude<Capture, { kind: "error" }>,
   opts: { view: (r: { t: "row"; id: Id } | { t: "page"; id: Id; blockId?: string }) => void; accountId?: Id | null },
 ): Promise<Committed> {
+  const done = await (c.kind === "task" ? commitTask(c, opts.view) : c.kind === "note" ? commitNote(c, opts.view) : commitMoney(c, opts.accountId ?? null, opts.view));
+  // Home's Getting started ticks "Add a task or a note" only once something was actually written (Home's field, the
+  // palette's capture row, Ctrl+Shift+Space): a capture that failed (no Money, a write error) doesn't count.
   void api.kv.set({ ns: "ui.gettingStarted", key: "capture", value: Date.now() }).catch(() => undefined);
-  if (c.kind === "task") return commitTask(c, opts.view);
-  if (c.kind === "note") return commitNote(c, opts.view);
-  return commitMoney(c, opts.accountId ?? null, opts.view);
+  return done;
 }
 
 /** One-line description of what Enter will do, for the capture row and the Home field. */

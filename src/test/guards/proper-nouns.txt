@@ -34,6 +34,13 @@ Projects
 Portfolio
 Markets
 Backups
+# The 1.0 app names (brief §1): a label that names an app keeps its capital ("Open Money", "Add Habits")
+Tasks
+Lists
+Money
+Investments
+Taxes
+Habits
 Notion
 Google
 Gmail

@@ -34,9 +34,9 @@
   text-underline-offset: 3px;
   text-decoration-thickness: 1px;
   cursor: pointer;
-  transition: text-decoration-color 120ms var(--ease-out);
+  transition: text-decoration-color var(--dur-hover-out) var(--ease-out);
 }
-.emp-link:hover { text-decoration-color: currentColor; transition-duration: 160ms; }
+.emp-link:hover { text-decoration-color: currentColor; transition-duration: var(--dur-hover); }
 
 /* Chips (ui/Tag, editor chip rows) */
 .emp-chip-row { display: flex; flex-wrap: wrap; gap: 6px; }

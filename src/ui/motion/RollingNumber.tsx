@@ -92,24 +92,51 @@ function Column({ from, to, dir }: { from: number; to: number; dir: number }) {
   );
 }
 
-/** The aria-hidden, unselectable roll overlay: `to` set right-aligned over `from`, only changed digits move. */
-function Overlay({ from, to, dir }: { from: string; to: string; dir: number }) {
+/** One glyph of the overlay: a digit column that rolls `from` → `to`, or a static symbol. */
+export type OverlayGlyph = { roll: true; from: number; to: number; key: string } | { roll: false; ch: string; key: string };
+
+/** The overlay's glyphs: `to` right-aligned over `from`; only digits that changed roll, everything else stays. */
+export function overlayPlan(from: string, to: string): OverlayGlyph[] {
   const f = Array.from(from);
   const t = Array.from(to);
+  return t.map((ch, i) => {
+    const fromRight = t.length - 1 - i;
+    const prev = f[f.length - 1 - fromRight];
+    const d = ch.charCodeAt(0) - 48;
+    const p = prev === undefined ? NaN : prev.charCodeAt(0) - 48;
+    if (d >= 0 && d <= 9 && p >= 0 && p <= 9 && p !== d) return { roll: true, from: p, to: d, key: `d${fromRight}` };
+    return { roll: false, ch, key: `s${fromRight}` };
+  });
+}
+
+/**
+ * What a value change shows: a roll from the old text to the new one, or nothing (the text is rewritten in place).
+ * Rolls only for a changed text within the markUserEdit() window (or roll="always"), never while scrubbing, masked by
+ * Hide numbers or under reduced motion.
+ */
+export function rollFor(
+  was: { text: string; value: number },
+  now: { text: string; value: number },
+  opts: { roll?: "edit" | "always" | "never"; scrubbing?: boolean; masked?: boolean; reduced?: boolean },
+): { from: string; to: string; dir: number } | null {
+  if (was.text === now.text) return null;
+  if (!wantsRoll(opts.roll) || opts.scrubbing || opts.masked || opts.reduced) return null;
+  return { from: was.text, to: now.text, dir: now.value === was.value ? 0 : now.value > was.value ? 1 : -1 };
+}
+
+/** The aria-hidden, unselectable roll overlay: `to` set right-aligned over `from`, only changed digits move. */
+export function Overlay({ from, to, dir }: { from: string; to: string; dir: number }) {
   return (
     <span className="emp-roll-overlay" aria-hidden>
-      {t.map((ch, i) => {
-        const fromRight = t.length - 1 - i;
-        const prev = f[f.length - 1 - fromRight];
-        const d = ch.charCodeAt(0) - 48;
-        const p = prev === undefined ? NaN : prev.charCodeAt(0) - 48;
-        if (d >= 0 && d <= 9 && p >= 0 && p <= 9 && p !== d) return <Column key={`d${fromRight}`} from={p} to={d} dir={dir} />;
-        return (
-          <span key={`s${fromRight}`} className="emp-roll-sym">
-            {ch}
+      {overlayPlan(from, to).map((g) =>
+        g.roll ? (
+          <Column key={g.key} from={g.from} to={g.to} dir={dir} />
+        ) : (
+          <span key={g.key} className="emp-roll-sym">
+            {g.ch}
           </span>
-        );
-      })}
+        ),
+      )}
     </span>
   );
 }
@@ -138,13 +165,13 @@ export function RollingNumber({ value, format = defaultFormat, scrubbing, roll =
     prev.current = { text, value };
     if (was.text === text) return;
     changed.current = true;
-    const wants = wantsRoll(roll);
-    if (!wants || scrubbing || masked || isReducedMotion()) {
+    const next = rollFor(was, { text, value }, { roll, scrubbing, masked, reduced: isReducedMotion() });
+    if (!next) {
       setAnim(null);
       return;
     }
     const id = (anim?.id ?? 0) + 1;
-    setAnim({ from: was.text, to: text, dir: value === was.value ? 0 : value > was.value ? 1 : -1, id });
+    setAnim({ ...next, id });
     const t = window.setTimeout(() => setAnim((a) => (a && a.id === id ? null : a)), ROLL_MS + 20);
     return () => window.clearTimeout(t);
     // anim is read for its id only

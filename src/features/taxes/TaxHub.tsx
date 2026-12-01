@@ -3,6 +3,7 @@
  * payments, deductions vs standard, insights and the persistent disclaimer; plus Estimator, Quarterly plan,
  * Documents and Deductions tabs. Copy never says "you owe" — every figure is an estimate.
  */
+import { AppMenuFor } from "@/features/lifeapps/AppMenuFor";
 import { appName } from "@/features/lifeapps/identity";
 import { AlertTriangle, Check, ChevronRight, FileCheck2, FileText, Plus, ReceiptText, ShieldAlert } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
@@ -63,6 +64,7 @@ export default function TaxHub({ instanceId, tab }: TaxHubProps) {
         icon={ReceiptText}
         tone="amber"
         title={appName("tax-organizer")}
+        menu={<AppMenuFor instanceId={instanceId} title={appName("tax-organizer")} />}
         subtitle={data.profile ? <>{data.year} · {STATUS_LABEL[data.profile.filingStatus] ?? data.profile.filingStatus} · {data.pack ? `${data.pack.name} rules${data.pack.verifiedOn ? `, checked ${dayLabel(data.pack.verifiedOn, true)}` : ""}` : data.profile.packId}{data.pack?.stale ? <Badge tone="warning">Rules may be out of date</Badge> : null}</> : null}
         actions={
           current === "estimator" ? null : (
@@ -115,7 +117,7 @@ function Overview({ go, instanceId }: { go: (t: TTab) => void; instanceId: Id })
   const est = tx.estimate;
   // `tax.itemised` (definitions.ts): the engine's own itemised total, floors and caps applied (the 7.5% of AGI medical
   // floor, the SALT cap). The raw organiser sum is only a fallback, under its own label "Logged so far".
-  const logged = tx.deductions.filter((d) => d.kind !== null).reduce((a, d) => a + Math.round(d.deductible * 100), 0) / 100;
+  const logged = tx.deductionTotals.itemisable;
   const cmp = itemisedComparison(est, logged);
   const itemized = cmp?.itemised ?? 0;
   const std = cmp?.standard ?? 0;
@@ -126,7 +128,8 @@ function Overview({ go, instanceId }: { go: (t: TTab) => void; instanceId: Id })
     const out: Insight[] = [];
     const tab = (t: string) => ({ t: "app" as const, instanceId, tab: t });
     if (next && nextDays !== null && nextDays <= 14) out.push({ id: "dl", appInstanceId: instanceId, ruleId: nextDays <= 3 ? "deadline-3" : "deadline-14", severity: nextDays <= 3 ? "warn" : "tip", title: `${next.name} in ${nextDays} days`, body: `Due ${dayLabel(next.date, true)}.`, actions: [{ label: "See plan", route: tab("quarterly") }] });
-    const se = tx.input?.incomes.filter((i) => i.kind === "self_employment").reduce((a, i) => a + num(i.amount), 0) ?? 0;
+    // Whole cents (decimal strings summed without float drift, 3c perf P2-13).
+    const se = tx.input?.incomes.filter((i) => i.kind === "self_employment").reduce((a, i) => a + Math.round(num(i.amount) * 100), 0) ?? 0;
     if (se > 0 && !tx.payments.some((p) => p.paidOn)) out.push({ id: "se", appInstanceId: instanceId, ruleId: "se-no-estimates", severity: "warn", title: "Self-employment income but no estimated payments yet", body: "The US pack expects quarterly payments when you'll owe $1,000 or more beyond withholding.", actions: [{ label: "Plan payments", route: tab("quarterly") }] });
     if (std && itemized >= std * 0.9 && itemized < std) out.push({ id: "item", appInstanceId: instanceId, ruleId: "itemize-close", severity: "info", title: "Itemised deductions are close to the standard deduction", body: `${fmtWhole(itemized)} itemised against ${fmtWhole(std)} standard.`, math: [{ label: cmp ? figureLabel(cmp.id) : "Itemised", value: fmtWhole(itemized) }, { label: "Standard deduction", value: fmtWhole(std) }], actions: [{ label: "Open deductions", route: tab("deductions") }] });
     const noReceipt = tx.deductions.filter((d) => d.amount > 250 && !d.receipt);
@@ -328,17 +331,9 @@ function Deductions() {
   const tx = useTax();
   const { whole: fmtWhole, money: fmtMoney } = taxMoney(tx.currency);
   const [adding, setAdding] = useState(false);
-  const byCat = useMemo(() => {
-    const m = new Map<string, { name: string; total: number; n: number }>();
-    for (const d of tx.deductions) {
-      const e = m.get(d.category) ?? { name: d.categoryName, total: 0, n: 0 };
-      e.total = Math.round(e.total * 100 + d.deductible * 100) / 100;
-      e.n++;
-      m.set(d.category, e);
-    }
-    return [...m.entries()].sort((a, b) => b[1].total - a[1].total);
-  }, [tx.deductions]);
-  const total = tx.deductions.reduce((a, d) => a + Math.round(d.deductible * 100), 0) / 100;
+  // Summed in Rust in decimals (`tax_records`, 3c perf P2-13).
+  const byCat = tx.deductionTotals.byCategory;
+  const total = tx.deductionTotals.all;
   return (
     <div className="fh-grid">
       <Section className="fh-span-4" title="By category" subtitle={<>Total logged <Sensitive>{fmtWhole(total)}</Sensitive></>}>

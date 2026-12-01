@@ -15,9 +15,8 @@
  * Other empty sections are omitted. Not customisable by design. j/k (or ↓/↑) move through the rows from the moment Home
  * opens, x ticks the focused to-do, Enter or Space opens it. Home's first render never pulls in the editor.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { api } from "@/backend";
-import type { CalendarEvent, Id, RowDTO } from "@/backend/types";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import type { CalendarEvent, Id } from "@/backend/types";
 import { openTodayNote } from "@/app/commands";
 import { navigate } from "@/app/router";
 import { cn } from "@/lib/cn";
@@ -26,12 +25,13 @@ import { notify } from "@/stores/toasts";
 import { useUi } from "@/stores/ui";
 import { Amount } from "@/ui/Amount";
 import { Checkbox } from "@/ui/Checkbox";
+import { useHeldOrder } from "@/ui/motion/useHeldOrder";
 import { PageIcon } from "@/features/shell/PageIcon";
-import { optionId, read, write } from "@/features/lifeapps/cells";
-import { useAppDatabases, useRows, useStableNow, type AppDb } from "@/features/lifeapps/data";
+import { useStableNow } from "@/features/lifeapps/data";
+import { useTodayTasks } from "@/features/lifeapps/views";
 import { CaptureField } from "./CaptureField";
 import { GettingStartedBlock, RecoveryReminder, useFirstRun } from "./firstRun";
-import { useAppInstance, useHabitsToday, useMoneyGlance, useNoteTodos, useRecentPages, useTodayEvents, useTodayNoteMeta } from "./data";
+import { useAgendaNow, useHabitsToday, useMoneyGlance, useNoteTodos, useRecentPages, useTodayEvents, useTodayNoteMeta } from "./data";
 import "./home.css";
 
 // ───────────────────────────────────────────────────────────────────────────── pieces
@@ -97,8 +97,6 @@ const clock = (v: Date | string) => {
   return /^\d{1,2} \S+$/.test(s) ? s.replace(" ", ":00 ") : s;
 };
 
-const daysLate = (due: string, today: string) => Math.round((Date.parse(`${today}T12:00:00`) - Date.parse(`${due}T12:00:00`)) / 86_400_000);
-
 // ───────────────────────────────────────────────────────────────────────────── agenda
 
 function NowLine({ now }: { now: Date }) {
@@ -109,7 +107,9 @@ function NowLine({ now }: { now: Date }) {
   );
 }
 
-function Agenda({ events, now, taskIds }: { events: CalendarEvent[]; now: Date; taskIds: ReadonlySet<Id> }) {
+function Agenda({ events, now: shown, taskIds }: { events: CalendarEvent[]; now: Date; taskIds: ReadonlySet<Id> }) {
+  // Moves when an event starts or ends while Home sits idle (the page's own "now" waits for input).
+  const now = useAgendaNow(shown, events);
   const t = now.getTime();
   // Tasks that To do lists (time blocks included) are not listed twice; other Life OS rows stay on the agenda.
   const timed = events.filter((e) => !e.allDay && !(e.source === "db" && e.link?.t === "row" && taskIds.has(e.link.id)));
@@ -156,91 +156,36 @@ interface TodoItem {
   open: () => void;
 }
 
-function useLifeOsTodos(today: string): { db: AppDb | undefined; items: TodoItem[] | null; instanceId: Id | undefined; ids: ReadonlySet<Id> } {
-  const lifeos = useAppInstance("life-os");
-  const { byRole, dbs } = useAppDatabases(lifeos?.id);
-  const db = byRole("task.status");
-  const { rows, setRows } = useRows(db?.id);
-  // Rows ticked during this visit stay in place (struck through) until you leave Home, and remember the status they
-  // had, so unticking puts a Scheduled or Waiting task back where it was.
-  const kept = useRef(new Map<Id, string | null>());
-  const complete = useCallback(
-    async (r: RowDTO, done: boolean) => {
-      if (!db) return;
-      const status = db.p("task.status");
-      if (!status) return;
-      const current = r.values[status.id];
-      const before = current && current.t === "status" ? current.v : null;
-      if (done && !kept.current.get(r.id)) kept.current.set(r.id, before);
-      const next = done ? optionId(status, "Done") : (kept.current.get(r.id) ?? optionId(status, "Next"));
-      if (!next) return;
-      setRows((list) => list.map((x) => (x.id === r.id ? { ...x, values: { ...x.values, [status.id]: write.status(next) } } : x)));
-      const values: Record<Id, ReturnType<typeof write.status> | null> = { [status.id]: write.status(next) };
-      const completed = db.p("task.completed");
-      if (completed) values[completed.id] = done ? write.date(today) : null;
-      try {
-        await api.db.rowsUpdate({ updates: [{ id: r.id, values }] });
-      } catch (e) {
-        notify.fromError(e, "Couldn’t update the task");
-      }
-    },
-    [db, setRows, today],
-  );
-  const picked = useMemo(() => {
-    if (!lifeos) return [];
-    if (!dbs || (db && !rows)) return null;
-    if (!db || !rows) return [];
-    const isDone = (r: RowDTO) => read.opt(r, db.p("task.status"))?.name === "Done";
-    const day = (r: RowDTO, role: string) => read.date(r, db.p(role))?.start?.slice(0, 10);
-    const starred = (r: RowDTO) => read.bool(r, db.p("task.top3"));
-    const list = rows.filter((r) => {
-      if (kept.current.has(r.id)) return true;
-      if (isDone(r)) return false;
-      const d = day(r, "task.due");
-      return starred(r) || (!!d && d <= today) || day(r, "task.scheduled") === today;
-    });
-    // The time a row shows: its time block today, else the due time.
-    const at = (r: RowDTO) => {
-      const sched = read.date(r, db.p("task.scheduled"));
-      const due = read.date(r, db.p("task.due"));
-      return sched?.time && sched.start?.slice(0, 10) === today ? sched.start : due?.time && due.start ? due.start : null;
-    };
-    const rank = (r: RowDTO) => {
-      const d = day(r, "task.due");
-      return starred(r) ? 0 : d && d < today ? 1 : 2;
-    };
-    const ms = (r: RowDTO) => {
-      const t = at(r);
-      return t ? Date.parse(t) : Number.POSITIVE_INFINITY;
-    };
-    list.sort((x, y) => rank(x) - rank(y) || ms(x) - ms(y) || (day(x, "task.due") ?? "9999").localeCompare(day(y, "task.due") ?? "9999"));
-    return list.map((r) => ({ r, at: at(r), late: (day(r, "task.due") ?? "9999") < today, done: isDone(r) }));
-  }, [lifeos, dbs, db, rows, today]);
+/**
+ * Home's tasks from Tasks' read model (`lifeos_today`, computed in Rust: starred, overdue and due-today tasks, at most
+ * 20), so Home never pages every task row (3c perf). `more` counts the due tasks beyond those 20.
+ */
+function useLifeOsTodos(today: string): { items: TodoItem[] | null; instanceId: Id | undefined; ids: ReadonlySet<Id>; more: number } {
+  const { instanceId, tasks, total, toggle } = useTodayTasks(today);
   const items = useMemo(
     () =>
-      picked?.map(({ r, at, late, done }): TodoItem => {
-        const n = late ? daysLate(day10(read.date(r, db?.p("task.due"))?.start), today) : 0;
-        return {
-          key: r.id,
-          title: read.text(r, db?.p("task.title")) || "Untitled task",
-          meta: late ? (n === 1 ? "Yesterday" : `${n} days late`) : at ? clock(at) : "",
-          late: late && !done,
-          checked: done,
-          toggle: (v) => void complete(r, v),
-          open: () => useUi.getState().openPeek({ t: "row", id: r.id }),
-        };
-      }) ?? null,
-    [picked, db, today, complete],
+      tasks?.map(
+        (t): TodoItem => ({
+          key: t.id,
+          title: t.title || "Untitled task",
+          meta: t.late ? (t.daysLate === 1 ? "Yesterday" : `${t.daysLate} days late`) : t.at ? clock(t.at) : "",
+          late: t.late && !t.checked,
+          checked: t.checked,
+          toggle: (v) => toggle(t, v),
+          open: () => useUi.getState().openPeek({ t: "row", id: t.id }),
+        }),
+      ) ?? null,
+    [tasks, toggle],
   );
   // Only the tasks To do lists leave the agenda; any other Life OS time block stays there.
-  const ids = useMemo(() => new Set((picked ?? []).map((x) => x.r.id)), [picked]);
-  return { db, items, instanceId: lifeos?.id, ids };
+  const ids = useMemo(() => new Set((tasks ?? []).map((t) => t.id)), [tasks]);
+  const listed = (tasks ?? []).filter((t) => !t.checked).length;
+  return { items, instanceId, ids, more: Math.max(0, total - listed) };
 }
-
-const day10 = (v: string | undefined) => (v ?? "").slice(0, 10);
 
 /** To do shows this many rows at first; the rest open in place. */
 const TODO_FIRST = 5;
+const todoKey = (t: TodoItem) => t.key;
 
 function Todo({ today, noteId, lifeos }: { today: string; noteId: Id | null; lifeos: ReturnType<typeof useLifeOsTodos> }) {
   const { items: tasks, instanceId } = lifeos;
@@ -249,8 +194,7 @@ function Todo({ today, noteId, lifeos }: { today: string; noteId: Id | null; lif
   const kept = useRef(new Set<string>());
   const habits = useHabitsToday(today);
   const [all_, setAll] = useState(false);
-  if (tasks === null || todos === null || habits === null) return <Loading />;
-  const noteItems: TodoItem[] = todos
+  const noteItems: TodoItem[] = (todos ?? [])
     .filter((t) => !t.checked || kept.current.has(t.blockId))
     .map((t) => ({
       key: `note:${t.blockId}`,
@@ -264,7 +208,11 @@ function Todo({ today, noteId, lifeos }: { today: string; noteId: Id | null; lif
       },
       open: () => noteId && navigate({ t: "page", id: noteId, blockId: t.blockId }),
     }));
-  const all = [...tasks, ...noteItems];
+  // A ticked row keeps its place while its tick and strike draw, leaves with a 160 ms fade + 4 px, and only then does
+  // the list re-sort, the rows that move gliding (brief §4, motion/heldOrder.ts; MOT-06).
+  const order = useHeldOrder(tasks && todos ? [...tasks, ...noteItems] : null, todoKey);
+  if (tasks === null || todos === null || habits === null || order.items === null) return <Loading />;
+  const all = order.items;
   const habitLine = habits ?? null;
   // With Tasks set up the section stays, so the day says plainly that nothing is due (VIS-07).
   if (!all.length && !habitLine && !instanceId) return null;
@@ -274,15 +222,23 @@ function Todo({ today, noteId, lifeos }: { today: string; noteId: Id | null; lif
   const shown = hidden ? all.slice(0, TODO_FIRST) : all;
   return (
     <Section title="To do" link={instanceId ? { label: "Tasks", go: () => navigate({ t: "app", instanceId }) } : undefined}>
-      <ul className="hm-list">
+      <ul className="hm-list" ref={order.listRef}>
         {!all.length ? (
           <li className="hm-row hm-empty-line" data-home-empty="">
             Nothing due today
           </li>
         ) : null}
         {shown.map((t) => (
-          <li key={t.key} className={cn("hm-row hm-todo", t.checked && "is-done")}>
-            <Checkbox shape="round" checked={t.checked} onCheckedChange={t.toggle} aria-label={t.checked ? `Mark “${t.title}” not done` : `Complete “${t.title}”`} />
+          <li key={t.key} data-key={t.key} className={cn("hm-row hm-todo", t.checked && "is-done")}>
+            <Checkbox
+              shape="round"
+              checked={t.checked}
+              onCheckedChange={(v) => {
+                order.touch(t.key);
+                t.toggle(v);
+              }}
+              aria-label={t.checked ? `Mark “${t.title}” not done` : `Complete “${t.title}”`}
+            />
             <button type="button" data-home-item="" data-toggle="" className="hm-row-title hm-todo-title" onClick={t.open} aria-keyshortcuts="x">
               {t.title}
             </button>
@@ -292,7 +248,13 @@ function Todo({ today, noteId, lifeos }: { today: string; noteId: Id | null; lif
         {hidden ? (
           <li className="hm-row">
             <button type="button" data-home-item="" className="hm-quiet-link" onClick={() => setAll(true)}>
-              {hidden} more
+              {hidden + lifeos.more} more
+            </button>
+          </li>
+        ) : lifeos.more && instanceId ? (
+          <li className="hm-row">
+            <button type="button" data-home-item="" className="hm-quiet-link" onClick={() => navigate({ t: "app", instanceId })}>
+              See {lifeos.more} more
             </button>
           </li>
         ) : null}
@@ -346,7 +308,17 @@ function MoneyLine({ today }: { today: string }) {
         last import {g.importedDaysAgo === 0 ? "today" : g.importedDaysAgo === 1 ? "yesterday" : `${g.importedDaysAgo} days ago`}
       </button>,
     );
-  if (!parts.length) return null;
+  // Money with nothing to sum yet (no budget, no imports, nothing to review) still has its line on Home (brief §2.6):
+  // the two first steps, each opening the tab that does it.
+  if (!parts.length)
+    parts.push(
+      <button key="budget" type="button" data-home-item="" className="hm-money-part" onClick={() => navigate({ t: "app", instanceId: g.instanceId, tab: "budget" })}>
+        Set a budget for {g.month}
+      </button>,
+      <button key="import" type="button" data-home-item="" className="hm-money-part" onClick={() => navigate({ t: "app", instanceId: g.instanceId, tab: "accounts" })}>
+        import a bank file
+      </button>,
+    );
   const alert = g.alert;
   return (
     <Section title="Money" link={{ label: "Money", go: () => navigate({ t: "app", instanceId: g.instanceId }) }}>

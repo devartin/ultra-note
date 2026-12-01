@@ -35,13 +35,6 @@
 .ig-signin-link { width: 100%; min-width: 0; height: 32px; padding: 0 10px; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); background: var(--bg-surface-2); color: var(--text-secondary); font-family: var(--font-mono-code); font-size: 12px; text-overflow: ellipsis; }
 .ig-signin-link:focus-visible { outline: none; box-shadow: var(--focus-ring); color: var(--text-primary); }
 
-/* "Send to Google": pick a document, spreadsheet or database. */
-.ig-pick-list { display: flex; flex-direction: column; gap: 2px; max-height: 300px; overflow-y: auto; margin: 0 -6px; padding: 2px 6px; }
-.ig-pick { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 6px 8px; border-radius: var(--radius-sm); text-align: left; color: var(--text-primary); transition: background-color var(--dur-hover) var(--ease-out); }
-.ig-pick:hover { background: var(--state-hover); }
-.ig-pick:focus-visible { background: var(--state-hover); outline: none; box-shadow: var(--focus-ring); }
-.ig-pick-kind { margin-left: auto; flex: none; font-size: var(--text-caption-size, calc(12rem / 14)); color: var(--text-tertiary); }
-
 /* The Google mark, used by Calendar's source list: a plain monochrome tile. */
 .ig-g { width: 32px; height: 32px; border-radius: 10px; flex: none; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 15px; color: var(--text-primary); background: var(--bg-surface-2); border: 1px solid var(--border-subtle); }
 

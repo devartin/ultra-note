@@ -432,6 +432,50 @@ fn uninstall_without_content_trashes_and_detach_unlinks() {
 }
 
 #[test]
+fn finance_hubs_refuse_detach_and_keep_their_link() {
+    let e = env(false);
+    let ws = e.workspace();
+    register_tax_pack(&e.store);
+    for (app, name) in [
+        ("money-hq", "Money"),
+        ("portfolio", "Investments"),
+        ("tax-organizer", "Taxes"),
+    ] {
+        let r = e
+            .store
+            .lifeapp_install(
+                &LifeappInstall {
+                    app_id: app.into(),
+                    answers: answers(app),
+                    mode: Mode::Quick,
+                    disabled_keys: vec![],
+                    workspace_id: ws.clone(),
+                    sample_data: false,
+                },
+                &NoProgress,
+            )
+            .unwrap();
+        let err = e.store.lifeapp_detach(&r.instance_id).unwrap_err();
+        assert_eq!(err.code(), "INVALID", "{app}");
+        let msg = err.to_string();
+        assert!(msg.contains(&format!("{name} can't be detached")), "{msg}");
+        assert!(msg.contains("uninstall it and keep them"), "{msg}");
+        // Nothing changed: still attached, its hub still linked to it.
+        let inst = e.store.lifeapp_instances(&ws).unwrap();
+        assert!(inst.iter().any(|i| i.id == r.instance_id && !i.detached));
+        assert_eq!(
+            e.store
+                .page_get(&r.root_page_id)
+                .unwrap()
+                .meta
+                .app_instance_id
+                .as_deref(),
+            Some(r.instance_id.as_str())
+        );
+    }
+}
+
+#[test]
 fn ids_are_deterministic_per_instance_and_locked_vault_refuses() {
     let e = env(true);
     let ws = e.workspace();

@@ -27,7 +27,7 @@ These five rules are the identity. Token values can be copied by any theme gener
    selection, checked fills, the primary key and the chart line. Gain and loss colour appears **only** on deltas and
    over-budget amounts.
 2. **Keys answer your hands.** The only raised objects are keys: one ink key per view (the primary action), paper keys
-   for secondary actions, Kbd hints and the thumbs of switches and segmented controls. A key presses 0.5px when you
+   for secondary actions, Kbd hints and the thumbs of switches and segmented controls. A key presses to .98 when you
    press it. A Kbd hint goes down only when its exact shortcut fires, never while you type.
 3. **Statement numerals.** IBM Plex Sans with tabular figures, the currency symbol at full size, a true minus,
    dimmed cents in ledgers, deltas written as text. Scrubbing a chart rewrites the header figure.
@@ -138,7 +138,7 @@ Tailwind `text-*` utilities (`theme.css`) carry the same values (`text-h1` = 30/
 | E4 | `0 24px 48px rgba(25,25,25,.16), 0 4px 12px rgba(25,25,25,.08), 0 0 0 1px …` | full-height sheets |
 
 Dark themes use the same structure with a `rgba(255,255,240,.09)` ring and heavier blur alphas. Floating layers are
-**opaque**; there is no backdrop blur at rest (`--glass-blur: none`).
+**opaque**; there is no backdrop blur at all (the v2 `--glass-blur` token resolves to `none`).
 
 ### 2.6 Keys
 
@@ -146,8 +146,8 @@ Dark themes use the same structure with a `rgba(255,255,240,.09)` ring and heavi
 |---|---|
 | **Ink key** (`.slab` primary) | face `linear-gradient(#3b3b38, #262624)` (dark: `#f4f3f0 → #dcdad5`), `inset 0 -1.5px 0 rgba(0,0,0,.38), 0 1px 1.5px rgba(30,25,10,.22)`. No pseudo-elements. ≤ 1 per view. |
 | **Paper key** (`.slab` secondary) | `--key-paper` face (`#fff` / `#2e2e2c`), `inset 0 0 0 1px` ring at 13%, `inset 0 -1px 0` bottom edge, `0 1px 1px` contact |
-| **Press** | `translateY(.5px)`, the bottom edge and contact collapse in 60ms; release 100ms ease-out, no overshoot |
-| **Kbd chip** (`.keycap`) | 18px, radius 4, 11/500, a 1px `--border-field` outline with a darker bottom edge; goes down 0.5px for 120ms when its shortcut fires |
+| **Press** | `scale(var(--press-scale))` (.98) while the bottom edge and contact collapse, in 100ms (`--dur-press`); release 100ms ease-out, no overshoot |
+| **Kbd chip** (`.keycap`) | 18px, radius 4, 11/500, a 1px `--border-field` outline with a darker bottom edge; presses to .98 (100ms) and stays down for 120ms when its shortcut fires |
 | **Thumbs** | paper face, 1px ring, 1px shadow (`--dome-shadow`) |
 
 ---
@@ -162,7 +162,7 @@ Feature code still uses v2 class and token names. They resolve to v3:
 | `--slab-s-*`, `--slab-p-*`, `--slab-d-*` | paper key, ink key, loss key (gradients collapse to one colour; sides become the bottom edge) |
 | `.well`, `--well-*` | a flat field / bed (`--well-bg` = surface-2, no inset shadow) |
 | `.panel`, `--panel-*` | a quiet container: hairline border, radius 10, no shadow. **A panel or card inside a panel loses its frame.** |
-| `.glass-1/2/3`, `--glass-*` | opaque floating layers (E2 / E3 / scrim). No blur. |
+| `.layer-1/2/3` (v2 aliases `.glass-1/2/3`, `--glass-*`, kept until 1.1) | opaque floating layers (E2 / E3 / scrim). No blur. New code uses `.layer-*`. |
 | `.groove-*`, `--groove-*` | 1px hairlines |
 | `.dome`, `.dome-lit`, `--lit-*` | paper thumb; ink fill |
 | `.canvas-halo`, `--canvas-bg`, `.stage-canvas`, `.emp-aurora`, `.grain` | flat paper (halo, grain and aurora retired) |
@@ -275,13 +275,16 @@ The 1.0 brief (`docs/design/ULTRANOTE-1.0.md` §4) sets these numbers; this sect
 belongs to exactly one tier and is named in `REGISTER`. `register.test.ts` fails when an entry leaves its tier, when
 anything but the three signatures claims C3, when an entry disagrees with the brief, when reduced motion is longer than
 80ms anywhere, when the CSS and TS tokens drift apart, and — scanning every stylesheet and every TS/TSX file in `src/`
-— when a duration over 240ms, a spring, a stagger, an inline CSS timing or a `setTimeout`-sequenced animation is not
-registered with a `motion: <name>` comment.
+— when a duration over its budget, a spring, a stagger, a duration computed from literal numbers, or WAAPI keyframe
+offsets under an effect-level easing are not registered. **Every duration comes from the register**: a `--dur-*` token,
+`motionMs()` / `motionSeconds()` / `REGISTER`, or a `motion: <name>` comment naming the entry it belongs to. Literal
+durations without one are counted per file in a ratchet (`src/ui/motion/__tests__/motion-literal-baseline.json`):
+new code adds none, and the count only goes down.
 
 | Tier | What | Budget |
 |---|---|---|
 | **C0 instant** | typing, caret, selection, scrolling (programmatic jumps too), keyboard navigation in lists, tab panels, theme and accent changes, the ⌘K palette, editor menus opened by typing | 0ms; content present at frame 1 |
-| **C1 micro** | hover fade-in (100ms), press .98 on keys and cards (60ms in, 100ms back), caret rotation (120ms), expand / collapse (160ms grid rows + opacity), checkbox tick and strike-through (160ms), row insert / remove (160ms fade + 4px), menus, popovers and tooltips (.98 → 1 + fade, 120ms, pointer or keyboard), tab underline slide (140ms) | 100–160ms; ease-out; opacity / transform only |
+| **C1 micro** | hover fade-in (100ms), press .98 on keys and cards (100ms in, 100ms back), caret rotation (120ms), expand / collapse (160ms grid rows + opacity), checkbox tick and strike-through (160ms), row insert / remove (160ms fade + 4px), menus, popovers and tooltips (.98 → 1 + fade, 120ms, pointer or keyboard), tab underline slide (140ms) | 100–160ms; ease-out; opacity / transform only |
 | **C2 small** | sidebar hide / show (200ms), dialogs (180ms, .98 → 1 + fade, pointer or keyboard), the pointer-opened palette (180ms), toasts (200ms slide-up), route change (120ms fade of the content only), skeleton → content (120ms), the page icon and title morph from the sidebar to the page header (200ms), sheets and the side peek (200ms), reorder and chart morphs, a number rolling after your own edit (200ms), the confirmation check (180ms in / out), the highlight after a jump (held, then 240ms out) | ≤ 240ms; no overshoot; interruptible |
 | **C3 signature** | exactly three: **vault unlock** (the card leaves in 360ms, the stage by 440ms, no blur), **app build** (its length is the real work), **reconcile success** | ≤ 600ms including delays |
 
@@ -292,12 +295,29 @@ registered with a `motion: <name>` comment.
   (material.css) mirror `spring.*` in `motion/tokens.ts`.
 - **Hover fades in only on `:hover`.** Selection, the current page, `[data-highlighted]` and keyboard focus change at
   once, so moving through a list from the keyboard never fades.
-- **Route change** is a 120ms fade of `.emp-route` (CSS); the old route leaves at once and the sidebar and top bar
-  never move. The route host is a plain element: it hands no motion variants to its descendants (a variants parent
-  made every row of a long list pay for motion's child-stagger bookkeeping).
+- **Route change** is a 120ms fade of `.emp-route` that starts when the route shows real content
+  (`motion/steadyFade.ts`): a first visit that mounts a skeleton fades the content in when it arrives, not the empty
+  skeleton, and a long first frame (a document building its editor) winds the fade back so its frames are seen. The
+  old route leaves at once and the sidebar and top bar never move. The route host is a plain element: it hands no
+  motion variants to its descendants (a variants parent made every row of a long list pay for motion's child-stagger
+  bookkeeping). Calendar period and view changes use the same 120ms content fade.
+- **Lists that re-sort after a tick** (Home's To do; `motion/useHeldOrder.ts`): the ticked row keeps its place while its
+  tick and strike draw (160ms), fades and lifts 4px (160ms), then the rows that move glide to their new place and the
+  rows that come into view fade in. Tasks' own list does the same with its virtualised rows.
+- **Theme, accent, contrast and number colours** change at once: `withoutTransitions()` (themeTransition.ts) turns
+  every transition off for the frame in which the colours change, so hover transitions do not cross-fade buttons and
+  rows while the canvas flips.
+- **An entrance is seen from its start.** WebKit starts an animation's clock at the frame before the long task that
+  mounts it, so a menu, a dialog or the palette used to show its first frame 40–85% through its entrance. The stall
+  guard (`motion/steadyFade.ts`) holds the first painted frame of every WAAPI entrance (dialogs, sheets, the
+  pointer-opened palette, the route fade) to its start and winds a stalled frame back to one frame after what was seen;
+  `installEntranceGuard()` (MotionProvider) does the same for the kit's CSS menu / popover / tooltip entrance
+  (`emp-pop-in`). The palette renders once, hidden, at idle so its first open runs warm code.
 - **Tab underline** is one bar per tab row (`<TabSlider>`), moved with translate + scaleX.
 - **The page morph** (`motion/pageMorph.ts`) is a FLIP with ghosts in a fixed layer, because WebKitGTK — the Linux
-  desktop — has no View Transitions. Pointer only; skipped for keyboard navigation and when the row is not visible.
+  desktop — has no View Transitions; documents and full-page databases. A title that wraps in the header flies as two
+  ghosts on one path (the one-line label crossfades into the wrapped title mid-flight), so the last frame is the real
+  title. Pointer only; skipped for keyboard navigation and when the row is not visible.
 - **Only the palette and typing stay instant from the keyboard.** Dialogs and menus animate whichever way they were
   opened.
 - **Input never waits on motion.** Nothing delays focus, typing or a click target.
@@ -318,7 +338,12 @@ registered with a `motion: <name>` comment.
 - **Retired:** arrival choreography and staggers, count-up on view, the word-blur greeting, the 8-ray burst
   (`burst()` is a no-op), confetti (`confetti()` is a no-op), velocity squash, tilt, magnet, sheen, pointer edge light,
   halo pulses, the chart pen, blur in exits, the 480ms clip-path theme reveal and the 240ms accent crossfade.
-- `celebrate(el)` is the C2 confirmation: an ink check fades in and out over 900ms in total (180ms in, 180ms out).
+- `celebrate(el)` is the C2 confirmation: an ink check fades in (180ms), holds, and fades out (180ms), 900ms in all;
+  80ms fades under reduced motion. Two plain animations: a single WAAPI effect with keyframe offsets and an ease-out
+  effect easing stretched the fade-out to ~500ms (the effect easing applies to the whole iteration).
+- **Playbacks** (`PLAYBACKS` in register.ts) are content the person asks to watch with a Replay button — the debt
+  race. They are outside the tiers because the app never starts them; each is skippable by a click or any key, shows
+  its finished state on arrival and under reduced motion, and is registered with its longest run.
 
 **Gates:** `src/ui/motion/register.test.ts` (every duration in `src/`), `scripts/e2e/specs/motion.mjs` (frame-sampled
 timings on the desktop app, full and reduced motion), `scripts/e2e/specs/motion-idle.mjs` (0 animation frames and no

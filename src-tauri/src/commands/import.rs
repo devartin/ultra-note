@@ -398,7 +398,15 @@ fn markdown_files(state: &AppState, grant_id: &str) -> ApiResult<Vec<ImportFile>
     }
     let mut total = 0u64;
     let mut out = Vec::new();
+    // The folder itself becomes the top page, named after it, with its notes and sub-folders under it (as a Notion
+    // import lands as one page): a vault of hundreds of notes doesn't spill into the top of Documents.
+    let top = name.trim().trim_matches('/');
     for (rel, p) in walk_folder(&path, caps::MARKDOWN_FOLDER_FILES)? {
+        let rel = if top.is_empty() || top == "." || top == ".." {
+            rel
+        } else {
+            format!("{top}/{rel}")
+        };
         let len = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
         total += len;
         if total > caps::MARKDOWN_FOLDER {

@@ -6,7 +6,8 @@
  *
  * The first visible frame is already in its final place: the panel stays invisible until floating-ui has positioned
  * it and measured it once more in the next frame (the anchor can still move in the frame it opens), and the
- * content-size observer skips its initial notification, which used to move the panel again after it had appeared.
+ * content-size observer skips its initial notification, which used to move the panel again after it had appeared. The
+ * pointer entrance starts at that first visible frame, so all of its 120ms is seen.
  * Closes on outside pointer down and Esc when `onClose` is given.
  */
 import { autoUpdate, flip, offset, shift, size, useFloating, type Placement } from '@floating-ui/react';
@@ -136,18 +137,25 @@ export function Floating({ open, anchor, context, placement = 'bottom-start', of
     };
   }, [open, passive, onClose, refs]);
 
+  // The entrance starts when the panel becomes visible (positioned and settled), not when it mounts: otherwise the
+  // first visible frame came a frame or two into the 120ms animation (opacity .46–.78), showing only its tail.
+  const shown = isPositioned && settled;
   const side = final.split('-')[0];
   const origin = `${side === 'top' ? 'bottom' : side === 'bottom' ? 'top' : 'center'} ${final.endsWith('end') ? 'right' : 'left'}`;
 
   return createPortal(
     <AnimatePresence>
       {open ? (
-        <div ref={refs.setFloating} style={{ ...floatingStyles, zIndex, minWidth, opacity: isPositioned && settled ? undefined : 0 }} role={role} aria-label={ariaLabel} data-floating-keep="">
+        <div ref={refs.setFloating} style={{ ...floatingStyles, zIndex, minWidth, opacity: shown ? undefined : 0 }} role={role} aria-label={ariaLabel} data-floating-keep="">
           <m.div
             className={cn('emp-floating', className)}
             style={{ transformOrigin: origin, ...style }}
             initial={instant ? false : { opacity: 0, scale: 0.98 }}
-            animate={{ opacity: 1, scale: 1, transition: { duration: motionSeconds('menuOpen'), ease: [...ease.out] as [number, number, number, number] } }}
+            animate={
+              instant || shown
+                ? { opacity: 1, scale: 1, transition: { duration: instant ? 0 : motionSeconds('menuOpen'), ease: [...ease.out] as [number, number, number, number] } }
+                : { opacity: 0, scale: 0.98 }
+            }
             exit={{ opacity: 0, transition: { duration: instant ? 0 : REGISTER.menuOpen.out / 1000, ease: [...ease.in] as [number, number, number, number] } }}
           >
             {children}

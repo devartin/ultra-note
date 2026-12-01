@@ -984,7 +984,22 @@ pub fn merge_events(
     by_id.into_values().collect()
 }
 
+/// Syncs one account's calendars and records the outcome for the retry back-off (a lock is not a failure).
 async fn sync_account(app: &AppHandle, account_id: &str, totals: &mut SyncTotals) -> ApiResult<()> {
+    let res = sync_account_once(app, account_id, totals).await;
+    match &res {
+        Ok(()) => note_sync_result(account_id, true),
+        Err(e) if e.code != ErrorCode::Locked => note_sync_result(account_id, false),
+        Err(_) => {}
+    }
+    res
+}
+
+async fn sync_account_once(
+    app: &AppHandle,
+    account_id: &str,
+    totals: &mut SyncTotals,
+) -> ApiResult<()> {
     let (store, s) = session_async(app, account_id).await?;
     let (st, id) = (store.clone(), account_id.to_owned());
     let mut cfg = blocking(move || settings(&st, &id)).await?;
@@ -1063,7 +1078,47 @@ pub fn sync_due(last_sync: Option<i64>, interval_min: u32, now_ms: i64, nudge: b
     last_sync.is_none_or(|t| now_ms.saturating_sub(t) >= needed)
 }
 
-/// Accounts with a calendar sync due (connected, calendar scope granted, not awaiting re-consent).
+/// The first retry after a failed calendar sync waits this long; each further failure in a row doubles it, up to the
+/// account's own interval. A sync that fails without the offline switch on (no network, a DNS failure, a Google
+/// error) keeps `lastSync` in the past, so without this the background ticker would retry at once, over and over.
+pub const SYNC_RETRY_FIRST_MS: i64 = 30_000;
+
+/// Calendar syncs that failed, per account: when the last one failed and how many failed in a row. In memory only:
+/// a relaunch starts afresh.
+static SYNC_FAILURES: LazyLock<Mutex<HashMap<String, (i64, u32)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// When an account may be synced again after `failures` failed syncs in a row, the last at `failed_at` (unix ms).
+#[must_use]
+pub fn sync_retry_at(failed_at: i64, failures: u32, interval_min: u32) -> i64 {
+    let interval = i64::from(interval_min.max(1)) * 60_000;
+    let backoff = SYNC_RETRY_FIRST_MS
+        .saturating_mul(1i64 << failures.saturating_sub(1).min(16))
+        .min(interval.max(SYNC_RETRY_FIRST_MS));
+    failed_at.saturating_add(backoff)
+}
+
+/// The earliest time a scheduled or nudged sync may retry `account_id` after failures (`None`: no failure pending).
+fn retry_not_before(account_id: &str, interval_min: u32) -> Option<i64> {
+    SYNC_FAILURES
+        .lock()
+        .get(account_id)
+        .map(|&(at, n)| sync_retry_at(at, n, interval_min))
+}
+
+/// Records the outcome of a sync of `account_id` for the retry back-off.
+fn note_sync_result(account_id: &str, ok: bool) {
+    let mut failures = SYNC_FAILURES.lock();
+    if ok {
+        failures.remove(account_id);
+    } else {
+        let e = failures.entry(account_id.to_owned()).or_insert((0, 0));
+        *e = (now_ms(), e.1.saturating_add(1));
+    }
+}
+
+/// Accounts with a calendar sync due (connected, calendar scope granted, not awaiting re-consent, not waiting out a
+/// retry after a failure).
 fn due_accounts(store: &Store, now: i64, nudge: bool) -> ApiResult<Vec<String>> {
     let mut out = Vec::new();
     for (id, d) in accounts(store)? {
@@ -1071,7 +1126,9 @@ fn due_accounts(store: &Store, now: i64, nudge: bool) -> ApiResult<Vec<String>> 
             continue;
         }
         let cfg = settings(store, &id)?;
-        if sync_due(cfg.last_sync, cfg.interval_min, now, nudge) {
+        if sync_due(cfg.last_sync, cfg.interval_min, now, nudge)
+            && retry_not_before(&id, cfg.interval_min).is_none_or(|t| now >= t)
+        {
             out.push(id);
         }
     }
@@ -1079,7 +1136,8 @@ fn due_accounts(store: &Store, now: i64, nudge: bool) -> ApiResult<Vec<String>> 
 }
 
 /// When the next scheduled calendar sync is due (unix ms), for the background ticker's sleep: the earliest
-/// `lastSync + intervalMin` of the accounts a scheduled sync would consider. `None` while offline, without a Google
+/// `lastSync + intervalMin` of the accounts a scheduled sync would consider, or, after a failed sync, the end of its
+/// retry back-off ([`sync_retry_at`]). `None` while offline, without a Google
 /// client or without such accounts.
 pub fn next_sync_at(store: &Store, state: &AppState) -> Option<i64> {
     if state.net.is_offline() || !matches!(client(store), Ok(Some(_))) {
@@ -1093,9 +1151,11 @@ pub fn next_sync_at(store: &Store, state: &AppState) -> Option<i64> {
         let Ok(cfg) = settings(store, &id) else {
             continue;
         };
-        let at = cfg
+        let due = cfg
             .last_sync
             .map_or(0, |t| t + i64::from(cfg.interval_min.max(1)) * 60_000);
+        // A failed sync leaves `lastSync` in the past: wait out the retry back-off instead.
+        let at = retry_not_before(&id, cfg.interval_min).map_or(due, |r| due.max(r));
         next = Some(next.map_or(at, |n| n.min(at)));
     }
     next
@@ -2455,6 +2515,25 @@ mod tests {
         assert!(sync_due(Some(now - 2 * 60_000), 30, now, true));
         assert!(!sync_due(Some(now - 30_000), 30, now, true));
         assert!(!sync_due(Some(now - 2 * 60_000), 30, now, false));
+    }
+
+    #[test]
+    fn failed_syncs_back_off_up_to_the_interval() {
+        let t = 1_000_000;
+        assert_eq!(sync_retry_at(t, 1, 15), t + SYNC_RETRY_FIRST_MS);
+        assert_eq!(sync_retry_at(t, 2, 15), t + 2 * SYNC_RETRY_FIRST_MS);
+        assert_eq!(sync_retry_at(t, 3, 15), t + 4 * SYNC_RETRY_FIRST_MS);
+        // Capped at the account's interval...
+        assert_eq!(sync_retry_at(t, 9, 15), t + 15 * 60_000);
+        assert_eq!(sync_retry_at(t, u32::MAX, 15), t + 15 * 60_000);
+        // ...but never under the first retry.
+        assert_eq!(sync_retry_at(t, 4, 0), t + SYNC_RETRY_FIRST_MS * 2);
+        note_sync_result("acct-backoff-test", false);
+        note_sync_result("acct-backoff-test", false);
+        let r = retry_not_before("acct-backoff-test", 15).unwrap();
+        assert!(r - now_ms() > SYNC_RETRY_FIRST_MS && r - now_ms() <= 2 * SYNC_RETRY_FIRST_MS);
+        note_sync_result("acct-backoff-test", true);
+        assert!(retry_not_before("acct-backoff-test", 15).is_none());
         assert_eq!(default_interval(), 5);
     }
 

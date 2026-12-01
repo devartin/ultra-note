@@ -1,6 +1,7 @@
 import { LazyMotion, MotionConfig, MotionGlobalConfig } from "motion/react";
 import { useEffect, useLayoutEffect, type ReactNode } from "react";
 import { installKeycaps } from "./keycaps";
+import { installEntranceGuard } from "./steadyFade";
 import { ease } from "./tokens";
 import { isReducedMotion, useRootAttr } from "./useReducedEffects";
 
@@ -8,6 +9,7 @@ import { isReducedMotion, useRootAttr } from "./useReducedEffects";
  * The default for any `m.*` animation that names no transition: a C2 ease-out tween (motion's own default is a spring
  * for transforms, which overshoots, and 300ms for opacity).
  */
+// motion: dialog (the default for a motion component without its own transition)
 const DEFAULT_TRANSITION = { type: "tween", duration: 0.18, ease: [...ease.out] as [number, number, number, number] } as const;
 
 /**
@@ -47,7 +49,8 @@ function installInputModality(): () => void {
  * App-wide motion context (brief §4): MotionConfig mirrors the resolved html[data-motion] ("reduced" → "always",
  * "full" → "never") and, under reduced motion, MotionGlobalConfig.instantAnimations makes every motion animation
  * instant; LazyMotion lazily loads domMax so only `m.*` components are used.
- * Also installs the global listeners once: the Kbd chip listener (full-chord matches only) and input modality.
+ * Also installs the global listeners once: the Kbd chip listener (full-chord matches only), input modality and the
+ * entrance guard (kit menus and tooltips show the start of their entrance at their first painted frame).
  */
 export function MotionProvider({ children, strict = false }: { children: ReactNode; strict?: boolean }) {
   const motion = useRootAttr("data-motion");
@@ -56,9 +59,11 @@ export function MotionProvider({ children, strict = false }: { children: ReactNo
   useEffect(() => {
     const a = installInputModality();
     const b = installKeycaps();
+    const c = installEntranceGuard();
     return () => {
       a();
       b();
+      c();
     };
   }, []);
   return (

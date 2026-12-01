@@ -332,6 +332,7 @@ pub const ALL_COMMANDS: &[&str] = &[
     "job_cancel",
     // ── Performance (3c)
     "finance_glance",
+    "app_settled",
 ];
 
 /// The request of commands that take `{}`.
@@ -360,7 +361,7 @@ mod tests {
                 "{c}"
             );
         }
-        assert_eq!(ALL_COMMANDS.len(), 271);
+        assert_eq!(ALL_COMMANDS.len(), 272);
     }
 
     /// The command names in SPEC §11.3 code blocks (`name(` at the start of a line).

@@ -87,3 +87,17 @@ export function patchVaultSettings(ctx: MockCtx, patch: Partial<VaultSettings>):
   ctx.db.setMeta('settings.vault', next);
   return next;
 }
+
+/** Whether "3/12/2026" is day first (3 December), as Rust's `VaultSettings::day_first`: the date format setting when
+ *  it says so, otherwise the locale's region. */
+export function mockDayFirst(ctx: MockCtx): boolean {
+  const v = vaultSettings(ctx);
+  if (v.dateFormat === 'dmy') return true;
+  if (v.dateFormat === 'mdy') return false;
+  try {
+    const parts = new Intl.DateTimeFormat(v.locale || 'en-US', { day: 'numeric', month: 'numeric' }).formatToParts(new Date(2026, 11, 25));
+    return parts.findIndex((p) => p.type === 'day') < parts.findIndex((p) => p.type === 'month');
+  } catch {
+    return false;
+  }
+}

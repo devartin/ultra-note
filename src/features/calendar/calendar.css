@@ -1,10 +1,15 @@
 /* Calendar — v3 sweep (1.0 brief §4 "Visual consistency"): flat surfaces, 1px lines, radius ≤ 12, no gradients,
-   grain or grooves, no staggered arrivals. Month cells are at least 112px tall (SPEC §5; six rows fit at 1280×820, and
-   a month shows only the weeks it needs); today is an accent circle; chips are 20px at radius 4, and a span that goes
+   grain or grooves, no staggered arrivals. Month cells are at least 112px tall (SPEC §5; a month shows only the weeks it
+   needs); today is an accent circle; chips are 20px at radius 4, and a span that goes
    on from an earlier day is a thin bar; the week's now-line is a 1px loss line. Transform / opacity only. */
-.cal-page { display: flex; flex-direction: column; height: calc(100vh - 44px); min-height: 520px; padding: 14px var(--page-gutter) 12px; }
-.cal-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 12px; min-width: 0; }
-.cal-title-wrap { position: relative; display: grid; min-width: 0; }
+/* The title sits --page-top below the top bar like every page's (VIS-04), at any window size and in every view. Month
+   cells keep SPEC §5.11's 112px: five weeks fit a window from about 750px tall, six from about 860px; on a shorter one a
+   six-week month scrolls inside its plate. (Giving back the top space on short windows did not make six weeks fit at
+   820px either, measured on desktop, so the title no longer moves.) */
+.cal-page { display: flex; flex-direction: column; height: calc(100vh - 44px); min-height: 520px; padding: var(--page-top) var(--page-gutter) 12px; }
+.cal-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 12px; min-width: 0; }
+/* the month never shrinks under its arrows; on a narrow window the view switch and New event wrap to a second line */
+.cal-title-wrap { position: relative; display: grid; flex: none; }
 .cal-title-wrap > * { grid-area: 1 / 1; }
 /* the page title every screen shares (tokens.css page anatomy, VIS-04) */
 .cal-title { font-size: var(--page-title-size); line-height: var(--page-title-leading); font-weight: var(--page-title-weight); letter-spacing: var(--page-title-tracking); color: var(--text-primary); white-space: nowrap; }
@@ -40,8 +45,9 @@
 .cal-cell:nth-child(7n) { border-right: 0; }
 .cal-cell:hover { background: var(--state-hover); }
 .cal-cell[data-over] { background: var(--accent-soft); box-shadow: var(--shadow-none); outline: 1.5px solid var(--ring); outline-offset: -2px; }
-/* weekends recede by a 2% shade in every theme (VIS-13: a surface tint read as highlighted in dark) */
-.cal-cell.is-weekend { background: color-mix(in oklab, var(--bg-canvas), black 2%); }
+/* weekends recede by a faint wash of the ink colour, so they differ in every theme, Midnight's black included (VIS-13: a
+   surface tint read as highlighted in dark). Mixed in sRGB: an OKLab mix of 3% stays at rgb(0,0,0) on black. */
+.cal-cell.is-weekend { background: color-mix(in srgb, var(--bg-canvas), var(--text-primary) 3.5%); }
 .cal-cell.is-weekend:hover { background: var(--state-hover); }
 .cal-cell.is-out .cal-daynum { color: var(--text-disabled); }
 .cal-cell-head { display: flex; flex: none; align-items: center; justify-content: space-between; height: 24px; }
@@ -60,7 +66,7 @@
 .cal-chip.is-allday { background: var(--c-bg); }
 .cal-chip.is-allday:hover { filter: brightness(0.97); }
 .cal-chip.is-cont { border-top-left-radius: 0; border-bottom-left-radius: 0; opacity: 0.85; }
-.cal-chip.is-bar { height: 4px; padding: 0; border-radius: 0 2px 2px 0; opacity: 1; background: color-mix(in srgb, var(--c-fg) 40%, transparent); }
+.cal-chip.is-bar { height: 4px; padding: 0; border-radius: 0 var(--radius-xs) var(--radius-xs) 0; opacity: 1; background: color-mix(in srgb, var(--c-fg) 40%, transparent); }
 .cal-chip.is-bar:hover { filter: none; background: color-mix(in srgb, var(--c-fg) 65%, transparent); }
 .cal-chip.is-timed { color: var(--text-primary); flex-wrap: wrap; align-content: flex-start; overflow: hidden; column-gap: 4px; row-gap: 0; padding: 0 4px; }
 .cal-chip.is-timed > * { height: 20px; }

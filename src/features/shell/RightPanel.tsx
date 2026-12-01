@@ -46,6 +46,7 @@ export function RightPanel() {
           className="h-full flex-none"
           initial={{ opacity: 0, x: 16 }}
           animate={{ opacity: 1, x: 0, transition: spring.ui }}
+          // motion: sidePeek
           exit={{ opacity: 0, x: 16, transition: { duration: 0.12 } }}
         >
           <Resizable side="left" width={live} min={280} max={480} defaultWidth={320} onWidthChange={setLive} onResizeEnd={(w) => useUi.getState().setRightPanelWidth(w)} className="h-full" aria-label="Resize panel">

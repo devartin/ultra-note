@@ -141,21 +141,31 @@ const PARALLEL_DECODE_MIN: usize = 2_000;
 /// Reading from SQLite is sequential; decrypting and parsing the payloads (most of the cold cost at 20k rows:
 /// Money's transactions after unlock or a write) is spread over the available cores, keeping the order.
 pub(crate) fn load_rows(conn: &Connection, codec: &Codec, db_id: &str) -> Result<Vec<RowRec>> {
-    let mut st = conn.prepare_cached(&format!(
-        "SELECT {ROW_COLS} FROM db_rows r WHERE r.database_id = ?1 AND r.deleted_at IS NULL ORDER BY r.sort_key, r.id"
-    ))?;
+    let mut st = conn.prepare_cached(
+        "SELECT r.id, r.sort_key, r.created_at, r.updated_at, r.rev, r.enc, r.payload FROM db_rows r \
+         WHERE r.database_id = ?1 AND r.deleted_at IS NULL ORDER BY r.sort_key, r.id",
+    )?;
+    // Rows with a body, in one pass (few rows have one): a per-row EXISTS probe cost ~10 ms on 20,000 rows.
+    let bodies: HashSet<String> = conn
+        .prepare_cached(
+            "SELECT d.owner_id FROM page_docs d JOIN db_rows r ON r.id = d.owner_id \
+             WHERE r.database_id = ?1 AND r.deleted_at IS NULL",
+        )?
+        .query_map([db_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
     let mut q = st.query([db_id])?;
     let mut raw = Vec::new();
     while let Some(r) = q.next()? {
+        let id: String = r.get(0)?;
         raw.push(RawRow {
-            id: r.get(0)?,
+            has_body: bodies.contains(&id),
+            id,
             sort_key: r.get(1)?,
             created_at: r.get(2)?,
             updated_at: r.get(3)?,
             rev: r.get(4)?,
             enc: r.get(5)?,
             payload: r.get(6)?,
-            has_body: r.get(7)?,
         });
     }
     let threads = std::thread::available_parallelism()
@@ -204,6 +214,45 @@ pub(crate) fn load_rows(conn: &Connection, codec: &Codec, db_id: &str) -> Result
             .collect()
     });
     let mut out = Vec::new();
+    for p in parts {
+        out.extend(p?);
+    }
+    Ok(out)
+}
+
+/// Every row of database `ord` of `world` as a [`RowDto`], in order. Large databases are materialised on several
+/// threads, one evaluator each (3c perf P1-6: 20,000 Money transactions took ~60-110 ms on one thread, a third of a
+/// cold ledger build).
+fn row_dtos(world: &World, ord: usize, ctx: DateCtx) -> Result<Vec<RowDto>> {
+    let n = world.at(ord).rows.len();
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(8);
+    let range = |from: usize, to: usize| {
+        let ev = Evaluator::new(world, ctx);
+        (from..to)
+            .filter_map(|i| ev.row_dto(ord, i, None))
+            .collect::<Vec<_>>()
+    };
+    if n < PARALLEL_DECODE_MIN || threads < 2 {
+        return Ok(range(0, n));
+    }
+    let per = n.div_ceil(threads);
+    let parts: Vec<Result<Vec<RowDto>>> = std::thread::scope(|sc| {
+        let handles: Vec<_> = (0..threads)
+            .map(|k| (k * per, ((k + 1) * per).min(n)))
+            .filter(|(a, b)| a < b)
+            .map(|(a, b)| sc.spawn(move || range(a, b)))
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| {
+                h.join()
+                    .map_err(|_| StoreError::Internal("row materialise thread".into()))
+            })
+            .collect()
+    });
+    let mut out = Vec::with_capacity(n);
     for p in parts {
         out.extend(p?);
     }
@@ -1464,6 +1513,9 @@ impl Store {
                 idx.remove(id);
             }
         }
+        if !touched.is_empty() {
+            self.search_drop_snapshot(&s);
+        }
         self.notify_dbs(touched);
         Ok(())
     }
@@ -1892,10 +1944,7 @@ impl Store {
             .ord(database_id)
             .ok_or(StoreError::NotFound("database"))?;
         let data = Arc::clone(&world.dbs()[ord]);
-        let ev = Evaluator::new(&world, ctx);
-        let rows = (0..data.rows.len())
-            .filter_map(|i| ev.row_dto(ord, i, None))
-            .collect();
+        let rows = row_dtos(&world, ord, ctx)?;
         Ok((rows, RowsMark(data)))
     }
 

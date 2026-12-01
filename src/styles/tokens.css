@@ -174,7 +174,7 @@
   --dur-base: 140ms;
   --dur-moderate: 200ms;
   --dur-slow: 240ms;
-  --dur-press: 60ms;
+  --dur-press: 100ms; /* press .98 on keys and cards (brief §4 micro: 100–160ms) */
   --dur-hover: 100ms; /* hover fade-in; :hover rules only, never selection or keyboard highlight */
   --dur-hover-out: 120ms;
   --dur-deliberate: 220ms;
@@ -496,13 +496,16 @@
 
 /* ─── Page anatomy (VIS-04): every screen shares one gutter, one title and three widths ─── */
 /* Reading: Home, documents, projects, Trash, the app gallery (a centred column of this text width).
-   Wide: the apps (Tasks, Habits, Money, Investments, Taxes, Markets) and Calendar, at most this wide.
-   Full: databases and spreadsheets use the whole width. Every page keeps --page-gutter at its sides, so wide and full
-   pages start at the same left edge. The page title is the same size and weight everywhere. */
+   Wide: the apps (Tasks, Habits, Money, Investments, Taxes, Markets), at most this wide and anchored at the left gutter
+   (never centred). Full: databases, Calendar and spreadsheets use the whole width. Every page keeps --page-gutter at
+   its sides, so wide and full pages start at the same left edge at any window width, sidebar shown or hidden. The page
+   title is the same size and weight everywhere. It sits --page-top below the top bar, or --page-top + 48 on pages with
+   an icon band (documents, rows opened as pages, databases and spreadsheets), icon or not, at any window size. */
 :root {
   --page-reading: 720px;
   --page-wide: 1120px;
   --page-gutter: 48px;
+  --page-top: 48px;
   --page-title-size: calc(30rem / 14);
   --page-title-leading: calc(39 / 30);
   --page-title-weight: 600;

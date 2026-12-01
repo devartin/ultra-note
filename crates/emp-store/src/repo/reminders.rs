@@ -7,7 +7,9 @@
 //!   date property it hangs on and the start it was set against; when the row's date moves (a drag in the Calendar,
 //!   an edit in Tasks or a database), the next list or scheduler tick moves the reminder by the same amount (whole
 //!   days when either side is all-day) and its text names the row's current title and date. The stored text of an
-//!   anchored reminder is only the fallback title.
+//!   anchored reminder is only the fallback title. A reminder that has already fired is armed again when its row's
+//!   date moves so that the reminder's new time is still ahead (an event dragged from this morning to next week
+//!   reminds again); one whose new time has passed stays fired, at its new time.
 //! * **Target checks.** A reminder whose page or row is in Trash neither fires nor lists (it comes back with a
 //!   restore); one whose target was deleted for good is removed.
 //! * `event` targets: reminders on read-only calendar events (imported .ics, Google). Their id is the event id.
@@ -37,6 +39,8 @@ pub const MAX_LIST: usize = 1_000;
 pub const MAX_EVENT_ID: usize = 512;
 /// Most unfired reminders examined per pass (target checks and anchors).
 const MAX_SCAN: usize = 5_000;
+/// How far back fired reminders are checked for a moved anchor (their row's date moved after they fired).
+const REARM_LOOKBACK_MS: i64 = 30 * 86_400_000;
 
 /// Reminder target kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -390,6 +394,15 @@ enum Fix {
     },
 }
 
+/// A fired anchored reminder whose row's date has moved since: its new time, and whether that is still ahead.
+struct Rearm {
+    id: String,
+    rev: i64,
+    fire_at: i64,
+    armed: bool,
+    p: Stored,
+}
+
 impl Store {
     fn reminder_ctx(&self) -> Result<Ctx> {
         let settings = self.vault_settings()?;
@@ -504,8 +517,80 @@ impl Store {
         Ok(out)
     }
 
-    /// Every unfired reminder, resolved (targets checked, anchors followed).
+    /// Fired anchored reminders (of the last [`REARM_LOOKBACK_MS`]) whose row's date moved after they fired move with
+    /// it, like unfired ones; those whose new time is still ahead are armed again (`fired_at` cleared), so moving an
+    /// event into the future reminds again. A row in Trash or a date that was cleared leaves them as they are.
+    fn rearm_moved(&self) -> Result<()> {
+        let s = self.session()?;
+        let now = self.now();
+        let recs = self.read(|c| {
+            query(
+                c,
+                &s.codec,
+                &format!("SELECT {COLS} FROM reminders WHERE fired_at IS NOT NULL AND fire_at >= ?1 ORDER BY fire_at, id LIMIT {MAX_SCAN}"),
+                [now - REARM_LOOKBACK_MS],
+            )
+        })?;
+        let recs: Vec<Rec> = recs
+            .into_iter()
+            .filter(|r| r.p.anchor.is_some() && r.p.base.target_kind == ReminderTarget::Row)
+            .collect();
+        if recs.is_empty() {
+            return Ok(());
+        }
+        let tz = self.reminder_ctx()?.tz;
+        let fixes = self.read(|c| {
+            let mut fixes = Vec::new();
+            for r in recs {
+                let Some(a) = r.p.anchor.clone() else {
+                    continue;
+                };
+                if target_state(c, ReminderTarget::Row, &r.p.base.target_id)? != TargetState::Live {
+                    continue;
+                }
+                let Some((_, Some(d))) = row_now(c, &s.codec, &r.p.base.target_id, &a.prop)? else {
+                    continue;
+                };
+                if d.start == a.at {
+                    continue;
+                }
+                let fire_at = shifted(r.fire_at, &a.at, &d.start, tz).unwrap_or(r.fire_at);
+                let mut p = r.p.clone();
+                p.anchor = Some(Anchor {
+                    prop: a.prop,
+                    at: d.start,
+                });
+                fixes.push(Rearm {
+                    id: r.id,
+                    rev: r.rev,
+                    fire_at,
+                    armed: fire_at > now,
+                    p,
+                });
+            }
+            Ok(fixes)
+        })?;
+        if fixes.is_empty() {
+            return Ok(());
+        }
+        self.write(move |tx| {
+            for f in fixes {
+                let e = s.codec.encode(&loc(&f.id, f.rev + 1), &f.p)?;
+                // Only if nobody changed it meanwhile (the next pass sees the new row otherwise).
+                tx.prepare_cached(
+                    "UPDATE reminders SET fire_at = ?3, fired_at = CASE WHEN ?4 THEN NULL ELSE fired_at END, \
+                     rev = ?5, enc = ?6, payload = ?7 WHERE id = ?1 AND rev = ?2 AND fired_at IS NOT NULL",
+                )?
+                .execute(params![f.id, f.rev, f.fire_at, f.armed, f.rev + 1, e.enc, e.payload])?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Every unfired reminder, resolved (targets checked, anchors followed; fired ones whose row moved ahead are
+    /// armed again first).
     fn unfired_resolved(&self, recurring: bool) -> Result<Vec<Reminder>> {
+        self.rearm_moved()?;
         let s = self.session()?;
         let recs = self.read(|c| {
             query(

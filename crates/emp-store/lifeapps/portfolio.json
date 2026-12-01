@@ -1675,7 +1675,7 @@
       "when": "metrics.out_of_band_count > 0",
       "severity": "warn",
       "title": "{{metrics.out_of_band_count}} {{if(metrics.out_of_band_count == 1, \"asset class\", \"asset classes\")}} drifted outside the band",
-      "body": "Max drift is {{metrics.max_drift}} percentage points. Put new contributions into the underweight class first.",
+      "body": "Max drift is {{round(metrics.max_drift, 1)}} percentage points. Put new contributions into the underweight class first.",
       "mathMetrics": [
         "max_drift",
         "out_of_band_count"
@@ -1773,7 +1773,7 @@
       "when": "metrics.month == 12 and metrics.taxable_losses < 0 and metrics.price_age_days <= 30",
       "severity": "info",
       "title": "Tax-loss harvesting check",
-      "body": "Taxable accounts hold {{fmt_money(metrics.taxable_losses)}} of unrealised losses. Losses realised before year-end can offset gains; wash-sale rules apply.",
+      "body": "Taxable accounts hold {{fmt_money(abs(metrics.taxable_losses))}} of unrealised losses. Losses realised before year-end can offset gains; wash-sale rules apply.",
       "mathMetrics": [
         "taxable_losses"
       ],

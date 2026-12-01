@@ -65,7 +65,7 @@ export const presets = {
     animate: { opacity: 1, scale: 1, transition: transitions.menuIn },
     exit: { opacity: 0, transition: transitions.menuOut },
   },
-  /** @deprecated route changes are instant (C0). Kept as a no-op. */
+  /** @deprecated route changes are a 120ms content fade run by the route outlet (routes.tsx, steadyFade.ts). A no-op. */
   page: { initial: still, animate: still, exit: { opacity: 1 } },
   /** @deprecated arrival choreography is retired. Kept as a no-op. */
   rise: { initial: still, animate: still },

@@ -50,6 +50,7 @@ export function SortableList<T extends { id: string }>({
 }
 
 function SortableItem<T extends { id: string }>({ item, render }: { item: T; render: (item: T, sortable: SortableBits) => ReactNode }) {
+  // motion: reorder
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: item.id, transition: { duration: 220, easing: "var(--ease-out)" } });
   return render(item, {
     ref: setNodeRef,

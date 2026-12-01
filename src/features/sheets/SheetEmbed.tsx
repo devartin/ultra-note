@@ -14,6 +14,8 @@ import { Skeleton } from '@/ui/Skeleton';
 import { useRootAttr } from '@/ui/motion/useReducedEffects';
 import { cellKey, colName, parseRect, rectName, splitSheetRef } from './engine/addr';
 import { adaptFill, adaptText } from './GridCanvas';
+// Spreadsheet chrome loads with the embed (3c perf P1-8).
+import '@/styles/grid.css';
 
 export interface SheetEmbedProps {
   pageId: Id;

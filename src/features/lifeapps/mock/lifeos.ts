@@ -14,10 +14,10 @@ export const TASK_STATUSES = [
   { name: 'Done', color: 'green', group: 'complete' as const },
 ];
 const PRIORITIES = [
-  { name: 'P1', color: 'red' },
-  { name: 'P2', color: 'orange' },
-  { name: 'P3', color: 'blue' },
-  { name: 'P4', color: 'gray' },
+  { id: 'p1', name: '1 · Today', color: 'red' },
+  { id: 'p2', name: '2 · This week', color: 'orange' },
+  { id: 'p3', name: '3 · Soon', color: 'blue' },
+  { id: 'p4', name: '4 · Whenever', color: 'gray' },
 ];
 const QUADRANTS = [
   { name: 'Do now', color: 'red' },
@@ -105,8 +105,10 @@ export async function installLifeOs(env: Env): Promise<void> {
     visibleProps: F.visible(tasks, ['Title', prioName, 'Due', 'Scheduled', 'Project']),
   });
   env.view(tasks, 'Upcoming', 'calendar', { calendar: { dateProp: tasks.props.Due.id, showWeekends: true } });
-  env.view(tasks, 'Board', 'board', { groupBy: { prop: tasks.props.Status.id }, filter: F.noneOf(tasks, 'Status', ['Done']) });
-  if (env.on('eisenhower')) env.view(tasks, 'Eisenhower', 'board', { groupBy: { prop: tasks.props.Quadrant?.id ?? tasks.props.Status.id }, filter: F.noneOf(tasks, 'Status', ['Done']) });
+  // As in life-os.json: the boards keep a Done column (a ticked card moves there) and leave Source off the cards (VIS-10).
+  const boardProps = F.visible(tasks, ['Title', 'Status', prioName, 'Due', 'Scheduled', 'Estimate (min)', 'Area', 'Project', 'Context', 'Energy', 'Repeat', 'Waiting on', 'Completed at', 'Top 3']);
+  env.view(tasks, 'Board', 'board', { groupBy: { prop: tasks.props.Status.id }, visibleProps: boardProps });
+  if (env.on('eisenhower')) env.view(tasks, 'Urgent and important', 'board', { groupBy: { prop: tasks.props.Quadrant?.id ?? tasks.props.Status.id }, visibleProps: boardProps });
   env.view(tasks, 'Someday', 'list', { filter: F.eq(tasks, 'Status', 'Someday') });
   env.view(tasks, 'Waiting', 'table', { filter: F.eq(tasks, 'Status', 'Waiting'), visibleProps: F.visible(tasks, ['Title', 'Waiting on', 'Due', 'Project']) });
   env.view(tasks, 'Completed', 'table', { filter: F.eq(tasks, 'Status', 'Done'), sorts: [F.sort(tasks, 'Completed at', 'desc')], visibleProps: F.visible(tasks, ['Title', 'Completed at', 'Project', 'Area']) });
@@ -232,7 +234,7 @@ export function sampleLifeOs(
   const rnd = prng(606);
   const day = (n: number) => isoDay(env.now + n * DAY);
   const area = (name: string) => areaIds[name] ?? areaIds[Object.keys(areaIds)[0]] ?? null;
-  const pr = (p: 1 | 2 | 3 | 4) => (prioName === 'Quadrant' ? sel(['Do now', 'Schedule', 'Delegate', 'Drop'][p - 1]) : sel(`P${p}`));
+  const pr = (p: 1 | 2 | 3 | 4) => (prioName === 'Quadrant' ? sel(['Do now', 'Schedule', 'Delegate', 'Drop'][p - 1]) : sel(PRIORITIES[p - 1].name));
 
   const proj = (name: string, areaName: string, status: string, outcome: string, deadline: number | null, icon: string) =>
     env.row(projects, { Name: c.text(name), Area: c.rel([area(areaName)]), Status: sel(status), Outcome: c.text(outcome), Deadline: deadline === null ? null : c.date(day(deadline)), 'Review date': c.date(day(3)) }, { icon: lucide(icon) });

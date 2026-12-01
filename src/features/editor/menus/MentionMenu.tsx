@@ -12,6 +12,7 @@ import type { DateValue, Icon, SearchHit } from '@/backend/types';
 import { cn } from '@/lib/cn';
 import { formatDateValue, isoDay } from '@/lib/dates';
 import { parseNatural } from '@/lib/nlp';
+import { regionDayFirst } from '@/features/search/dayOrder';
 import { useTree } from '@/stores/tree';
 import { useWorkspace } from '@/stores/workspace';
 import { currentBlock, isEmptyParagraph } from '../lib/blocks';
@@ -118,7 +119,8 @@ export function MentionMenu({ editor, state }: { editor: Editor; state: SuggestS
         { label: 'Yesterday', value: toDateValue(inDays(-1), false), typedOnly: true },
       ];
       if (q) {
-        const parsed = parseNatural(q);
+        // Day/month order as the date format setting (else the region) says: "@3/12" is 3 December day-first.
+        const parsed = parseNatural(q, new Date(), { dayFirst: regionDayFirst() });
         if (parsed.start) dates.push({ label: q, value: toDateValue(parsed.start, parsed.hasTime) });
         // A word still being typed ("@tom") already offers the date it is on its way to.
         const lq = q.toLowerCase();

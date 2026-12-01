@@ -250,7 +250,8 @@ export function createEnv(input: {
 
 // ───────────────────────────────────────────────────────────────────────────── property builders
 
-type Opt = string | { name: string; color?: string; group?: 'todo' | 'in_progress' | 'complete' };
+/** An option; `id` is its manifest key when code reads it by key (as Rust's generated options are). */
+type Opt = string | { id?: string; name: string; color?: string; group?: 'todo' | 'in_progress' | 'complete' };
 const opts = (list: Opt[]) => list.map((o) => (typeof o === 'string' ? { name: o } : o));
 
 export const P = {

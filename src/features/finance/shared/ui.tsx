@@ -130,9 +130,12 @@ export interface HubPageProps<T extends string> {
   children: ReactNode;
   footer?: ReactNode;
   wide?: boolean;
+  /** The app's menu (lifeapps/AppMenu: sample data, detach, uninstall): it ends the header's actions. Passed in by
+   *  the hubs, so this module (which Home also loads) doesn't pull the menu and its dialogs into Home's chunks. */
+  menu?: ReactNode;
 }
 
-export function HubPage<T extends string>({ title, subtitle, actions, tabs, tab, onTab, children, footer, wide }: HubPageProps<T>) {
+export function HubPage<T extends string>({ title, subtitle, actions, tabs, tab, onTab, children, footer, wide, menu }: HubPageProps<T>) {
   // Tab changes are constant-class (K3 C0): the new panel is present at frame 1, no slide or fade.
   return (
     <div className={cn("fh-page", wide && "fh-page-wide")}>
@@ -141,7 +144,12 @@ export function HubPage<T extends string>({ title, subtitle, actions, tabs, tab,
           <h1 className="fh-title">{title}</h1>
           {subtitle ? <div className="fh-subtitle">{subtitle}</div> : null}
         </div>
-        {actions ? <div className="fh-head-actions">{actions}</div> : null}
+        {actions || menu ? (
+          <div className="fh-head-actions">
+            {actions}
+            {menu}
+          </div>
+        ) : null}
       </header>
       {tabs && tab !== undefined && onTab ? <Tabs value={tab} onValueChange={onTab} items={tabs} className="fh-tabs" aria-label="Sections" /> : null}
       <div key={String(tab ?? "")} className="fh-body">

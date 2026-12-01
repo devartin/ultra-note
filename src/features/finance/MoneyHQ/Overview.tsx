@@ -7,7 +7,7 @@
 import { ArrowRight, CalendarClock, CheckCircle2, PiggyBank, Repeat } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/backend";
-import type { FinanceOverview, Insight } from "@/backend/types";
+import type { FinanceOverview, Id, Insight, SpendingSlice } from "@/backend/types";
 import { LineChart } from "@/charts/Line";
 import { Sankey } from "@/charts/Sankey";
 import { useChartTheme, seriesColor } from "@/charts/theme";
@@ -25,15 +25,57 @@ import { allSpending, budgetLeft, budgetSpent, figureLabel, keptFromSankey, sank
 import { isSavingGroup, spendingBudget } from "../shared/figures";
 import { Figure } from "../shared/Figure";
 import { debtFreeKind, loadDebtPlanChoice, STRATEGY_LABEL, useDebtPlanChoice } from "../shared/debtPlanChoice";
-import { useAsync, useDbChanged, useScrubIdx, useScrubStore, type ScrubStore } from "../shared/hooks";
+import { prefetchRead, readKey, useAsync, useDbChanged, useScrubIdx, useScrubStore, type ScrubStore } from "../shared/hooks";
 import { InsightCard, Quiet, Section } from "../shared/ui";
 import { localInsights } from "./insights";
-import { debtInputs, debtPlanStart, useLedgerCtx } from "./ledger";
+import { debtInputs, debtPlanStart, ledgerRead, useLedgerCtx } from "./ledger";
 import { useMoney, type MoneyDest } from "./MoneyHQ";
 import { navigate } from "@/app/router";
 import { Envelope, HeroMoney, MetricCard, TxnLine, type EnvelopeData } from "./widgets";
 
 type Range = "6m" | "1y" | "3y" | "5y";
+
+// ───────────────────────────────────────────────────────────────────────────── reads
+
+/**
+ * The Overview's reads with their cache keys (shared/hooks `useAsync` cacheKey): the cards and `prefetchOverview`
+ * build the same requests, so a prefetched answer is found by the card that shows it (3c perf: Money Overview
+ * opened in three or four renders as its reads came back; remembered, it opens in one).
+ */
+const nwReq = (instanceId: Id, range: Range) => ({ instanceId, range });
+const spendReq = (instanceId: Id, month: string) => ({ instanceId, ...monthSpan(month), by: "category" as const });
+/** Last month's spending, to the same day while `month` is under way. */
+function prevSpendReq(instanceId: Id, month: string) {
+  const prevMonth = addMonths(month, -1);
+  const prevLast = new Date(Number(prevMonth.slice(0, 4)), Number(prevMonth.slice(5, 7)), 0).getDate();
+  const prevTo = month === todayIso().slice(0, 7) ? Math.min(Number(todayIso().slice(8, 10)), prevLast) : prevLast;
+  return { instanceId, from: `${prevMonth}-01`, to: `${prevMonth}-${String(prevTo).padStart(2, "0")}`, by: "category" as const };
+}
+/** Cash flow shows last month while this one is under way. */
+const cashflowMonth = (shown: string) => (shown < todayIso().slice(0, 7) ? shown : addMonths(todayIso().slice(0, 7), -1));
+const forecastReq = (instanceId: Id) => ({ instanceId, horizonDays: 45, band: false });
+
+/**
+ * Asks Money's Overview reads for this month ahead of a visit (Home calls it at idle after its first paint), so the
+ * Overview opens with its figures on the first frame. Each card still asks again when it mounts.
+ */
+export function prefetchOverview(instanceId: Id): Promise<void> {
+  const month = todayIso().slice(0, 7);
+  const ledger = ledgerRead(instanceId);
+  const read = <R,>(cmd: string, req: R, fn: (req: R) => Promise<unknown>) => prefetchRead(readKey(cmd, req), () => fn(req));
+  return Promise.all([
+    prefetchRead(ledger.key, ledger.fn),
+    read("finance_overview", { instanceId, month }, api.finance.overview),
+    read("finance_networth_series", nwReq(instanceId, "1y"), api.finance.networthSeries),
+    read("finance_spending_breakdown", spendReq(instanceId, month), api.finance.spendingBreakdown),
+    read("finance_spending_breakdown", prevSpendReq(instanceId, month), api.finance.spendingBreakdown),
+    read("finance_cashflow_sankey", { instanceId, month: cashflowMonth(month) }, api.finance.cashflowSankey),
+    read("lifeapp_insights", { instanceId }, api.lifeapp.insights),
+    read("finance_forecast", forecastReq(instanceId), api.finance.forecast),
+    // The Debt-free figure waits for the saved planner choice (kept in memory once loaded).
+    loadDebtPlanChoice(instanceId).catch(() => undefined),
+  ]).then(() => undefined);
+}
 
 export function Overview() {
   return (
@@ -97,7 +139,7 @@ function NetWorthHero() {
   const { instanceId, overview, go } = useMoney();
   const l = useLedgerCtx();
   const [range, setRange] = useState<Range>("1y");
-  const s = useAsync(() => api.finance.networthSeries({ instanceId, range }), [instanceId, range]);
+  const s = useAsync(() => api.finance.networthSeries(nwReq(instanceId, range)), [instanceId, range], { cacheKey: readKey("finance_networth_series", nwReq(instanceId, range)) });
   useDbChanged(l.dbIds, s.reload, 400);
   const data = useMemo<NwPoint[]>(() => (s.data ? s.data.t.map((t, i) => ({ t, net: s.data!.net[i], assets: s.data!.assets[i], liabilities: s.data!.liabilities[i] })) : []), [s.data]);
   const long = range === "3y" || range === "5y";
@@ -418,25 +460,80 @@ function Envelopes() {
 
 // ───────────────────────────────────────────────────────────────────────────── spending donut
 
+/** The first and last day of a month ("2026-09" → 2026-09-01 … 2026-09-30). */
+function monthSpan(month: string): { from: string; to: string } {
+  const last = new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).getDate();
+  return { from: `${month}-01`, to: `${month}-${String(last).padStart(2, "0")}` };
+}
+
+/** How far back the Spending card looks for the latest month with spending. */
+const SPENDING_LOOKBACK_MONTHS = 12;
+
+/**
+ * The latest month before `thisMonth` with money going out, and its breakdown; `null` when the last
+ * {@link SPENDING_LOOKBACK_MONTHS} months had none. With a `hint` (from the ledger's newest rows) that month is read
+ * directly. Otherwise one read covers the whole look-back window (nothing there: done), then months are read back
+ * from last month until one has spending, usually the first.
+ */
+async function latestSpending(instanceId: Id, thisMonth: string, hint: string | null): Promise<{ month: string; rows: SpendingSlice[] } | null> {
+  if (hint) {
+    const rows = await api.finance.spendingBreakdown(spendReq(instanceId, hint));
+    if (allSpending(rows) > 0) return { month: hint, rows };
+  }
+  const oldest = addMonths(thisMonth, -SPENDING_LOOKBACK_MONTHS);
+  const whole = await api.finance.spendingBreakdown({ instanceId, from: monthSpan(oldest).from, to: monthSpan(addMonths(thisMonth, -1)).to, by: "category" });
+  if (allSpending(whole) <= 0) return null;
+  for (let k = 1; k <= SPENDING_LOOKBACK_MONTHS; k++) {
+    const month = addMonths(thisMonth, -k);
+    if (month === hint) continue;
+    const rows = await api.finance.spendingBreakdown(spendReq(instanceId, month));
+    if (allSpending(rows) > 0) return { month, rows };
+  }
+  return null;
+}
+
 function SpendingDonut() {
-  const { instanceId, month } = useMoney();
+  const { instanceId, month: chosen } = useMoney();
   const l = useLedgerCtx();
   const t = useChartTheme();
-  const from = `${month}-01`;
-  const last = new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).getDate();
-  const to = `${month}-${String(last).padStart(2, "0")}`;
-  const s = useAsync(() => api.finance.spendingBreakdown({ instanceId, from, to, by: "category" }), [instanceId, month]);
-  useDbChanged(l.dbIds, s.reload, 400);
-  const rows = s.data ?? [];
+  const thisMonth = todayIso().slice(0, 7);
+  // A hint for the latest earlier month with money going out: the ledger's newest transactions (newest first). When
+  // one of them is spending from an earlier month, no later month can have any (every newer row is in the list too).
+  const hint = useMemo(() => l.recent.find((x) => x.amount < 0 && !x.transferId && x.date.slice(0, 7) < thisMonth)?.date.slice(0, 7) ?? null, [l.recent, thisMonth]);
+  // The chosen month is asked at once. Only when it is this month with nothing spent yet does the card wait for the
+  // ledger and cover the latest month that has spending (and say so), so it never flashes "No spending yet this
+  // month" before that fallback. A statement imported from an earlier period shows there, not as "$0 spent" in a
+  // month that has barely started (FV-15, FV-N13), however many income, transfer or future rows came after it.
+  const firstReq = spendReq(instanceId, chosen);
+  const first = useAsync(() => api.finance.spendingBreakdown(firstReq), [instanceId, chosen], { cacheKey: readKey("finance_spending_breakdown", firstReq) });
+  const wantEarlier = !!first.data && chosen === thisMonth && allSpending(first.data) <= 0;
+  const earlierKey = readKey("money_latest_spending", { instanceId, thisMonth, hint });
+  const earlier = useAsync(() => latestSpending(instanceId, thisMonth, hint), [instanceId, thisMonth, hint], { enabled: wantEarlier && !l.loading, cacheKey: earlierKey });
+  const s = useMemo(() => {
+    if (!first.data) return { data: undefined, loading: true };
+    if (!wantEarlier) return { data: { month: chosen, rows: first.data, fallback: false }, loading: false };
+    if (l.loading || (earlier.data === undefined && !earlier.error)) return { data: undefined, loading: true };
+    const e = earlier.data;
+    return { data: e ? { month: e.month, rows: e.rows, fallback: true } : { month: chosen, rows: first.data, fallback: false }, loading: false };
+  }, [first.data, wantEarlier, chosen, l.loading, earlier.data, earlier.error]);
+  const reloadFirst = first.reload;
+  const reloadEarlier = earlier.reload;
+  useDbChanged(l.dbIds, () => {
+    reloadFirst();
+    reloadEarlier();
+  }, 400);
+  const month = s.data?.month ?? chosen;
+  const rows = s.data?.rows ?? [];
   // `spending.all` — "All spending" (definitions.ts allSpending): the breakdown's total, uncategorised included.
   const total = allSpending(rows);
   // Last month's all-spending total, from its own breakdown (not reconstructed from per-category changes). While the
   // month is under way, it is compared with the same days of last month, not with a whole month.
   const prevMonth = addMonths(month, -1);
   const prevLast = new Date(Number(prevMonth.slice(0, 4)), Number(prevMonth.slice(5, 7)), 0).getDate();
-  const partial = month === todayIso().slice(0, 7);
+  const partial = month === thisMonth;
   const prevTo = partial ? Math.min(Number(todayIso().slice(8, 10)), prevLast) : prevLast;
-  const ps = useAsync(() => api.finance.spendingBreakdown({ instanceId, from: `${prevMonth}-01`, to: `${prevMonth}-${String(prevTo).padStart(2, "0")}`, by: "category" }), [instanceId, prevMonth, prevTo]);
+  const psReq = prevSpendReq(instanceId, month);
+  const ps = useAsync(() => api.finance.spendingBreakdown(psReq), [instanceId, prevMonth, prevTo], { cacheKey: readKey("finance_spending_breakdown", psReq) });
   useDbChanged(l.dbIds, ps.reload, 400);
   const prev = ps.data ? allSpending(ps.data) : 0;
   const slices = useMemo(() => {
@@ -458,10 +555,12 @@ function SpendingDonut() {
         s.data ? (
           <span className="inline-flex items-center gap-2 flex-wrap">
             <span>
-              <Figure id="spending.all" inputs={[{ label: "Spent in budget", value: fmtWhole(budgetSpent(ov?.budget)) }, ...rows.filter((x) => x.key === "uncategorized").map((x) => ({ label: "Uncategorised", value: fmtWhole(x.amount) })), { label: "All spending", value: fmtWhole(total) }]}>
+              {/* "Spent in budget" is the chosen month's budget: it only sits beside the month it belongs to. */}
+              <Figure id="spending.all" inputs={[...(s.data.fallback ? [] : [{ label: "Spent in budget", value: fmtWhole(budgetSpent(ov?.budget)) }]), ...rows.filter((x) => x.key === "uncategorized").map((x) => ({ label: "Uncategorised", value: fmtWhole(x.amount) })), { label: "All spending", value: fmtWhole(total) }]}>
                 <Sensitive>{fmtWhole(total)}</Sensitive>
               </Figure>{" "}
               all spending in {monthLabel(month, true)}
+              {s.data.fallback ? <span data-spending-fallback="">, your latest month with spending (nothing spent in {monthLabel(chosen, true)} yet)</span> : null}
             </span>
             {prev > 0 ? <Delta percent={(total - prev) / prev} invert label={partial ? "vs this point last month" : "vs last month"} /> : null}
           </span>
@@ -473,7 +572,7 @@ function SpendingDonut() {
       {s.loading && !s.data ? (
         <div className="flex flex-col gap-3 h-[222px]">{[0, 1, 2, 3, 4].map((k) => <Skeleton key={k} height={24} radius={4} />)}</div>
       ) : slices.length === 0 ? (
-        <Quiet icon={CheckCircle2} title="No spending yet this month" />
+        <Quiet icon={CheckCircle2} title={month === thisMonth ? "No spending yet this month" : `No spending in ${monthLabel(month)}`} />
       ) : (
         <ul className="fh-share" aria-label={`Spending by category, ${monthLabel(month)}`}>
           {slices.map((x) => (
@@ -504,14 +603,14 @@ function CashFlow() {
   const l = useLedgerCtx();
   const t = useChartTheme();
   // Last month by default (this one has barely started); picking a month above shows that month here too.
-  const [month, setMonth] = useState(() => (shownMonth < todayIso().slice(0, 7) ? shownMonth : addMonths(todayIso().slice(0, 7), -1)));
+  const [month, setMonth] = useState(() => cashflowMonth(shownMonth));
   const firstMonth = useRef(shownMonth);
   useEffect(() => {
     if (shownMonth === firstMonth.current) return;
     firstMonth.current = shownMonth;
     setMonth(shownMonth);
   }, [shownMonth]);
-  const s = useAsync(() => api.finance.cashflowSankey({ instanceId, month }), [instanceId, month]);
+  const s = useAsync(() => api.finance.cashflowSankey({ instanceId, month }), [instanceId, month], { cacheKey: readKey("finance_cashflow_sankey", { instanceId, month }) });
   useDbChanged(l.dbIds, s.reload, 400);
   const data = useMemo(() => (s.data ? simplifySankey(sankeyWithHub(s.data)) : undefined), [s.data]);
   const nodes = useMemo(() => {
@@ -751,8 +850,8 @@ function Insights() {
     }
     navigate(a.route);
   };
-  const remote = useAsync(() => api.lifeapp.insights({ instanceId }).catch(() => [] as Insight[]), [instanceId]);
-  const fc = useAsync(() => api.finance.forecast({ instanceId, horizonDays: 45, band: false }), [instanceId]);
+  const remote = useAsync(() => api.lifeapp.insights({ instanceId }).catch(() => [] as Insight[]), [instanceId], { cacheKey: readKey("lifeapp_insights", { instanceId }) });
+  const fc = useAsync(() => api.finance.forecast(forecastReq(instanceId)), [instanceId], { cacheKey: readKey("finance_forecast", forecastReq(instanceId)) });
   const [muted, setMuted] = useState<Set<string>>(new Set());
   const list = useMemo(() => {
     // Before any transaction there is nothing to judge: no "emergency fund is low" or "cash may dip" on day one.

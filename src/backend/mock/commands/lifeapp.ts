@@ -53,6 +53,9 @@ function requireManifest(id: string) {
   return m;
 }
 
+/** Apps whose hub is the app itself: they can't be detached (Rust `FINANCE_HUBS`). */
+const FINANCE_HUBS: ReadonlySet<string> = new Set(['money-hq', 'portfolio', 'tax-organizer']);
+
 function requireInstance(ctx: MockCtx, id: Id): InstanceRecord {
   const inst = instancesTable(ctx).get(id);
   if (!inst) throw new BackendError('NOT_FOUND', 'app not found');
@@ -135,7 +138,15 @@ function toInstance(ctx: MockCtx, inst: InstanceRecord): LifeAppInstance {
     upgradeAvailable: !!m && m.version !== inst.version,
     detached: inst.detached,
     checklist: (m?.checklist ?? []).map((c2) => ({ id: c2.id, label: c2.label, done: !!inst.checklist[c2.id] || !!auto[c2.id] })),
+    // Sample rows that are still there (as Rust answers): deleting them by hand turns "Remove sample data" back
+    // into "Add sample data".
+    hasSampleData: !!inst.sampleData && liveSampleRows(ctx, inst),
   };
+}
+
+function liveSampleRows(ctx: MockCtx, inst: InstanceRecord): boolean {
+  const dbs = new Set(Object.values(inst.keyMap));
+  return !!ctx.db.table<RowRecord>('db_rows').find((r) => !!r.sample && !r.deletedAt && dbs.has(r.databaseId));
 }
 
 function listInstances(ctx: MockCtx, workspaceId?: Id): LifeAppInstance[] {
@@ -582,23 +593,34 @@ export const handlers: MockHandlers = {
   },
   lifeapp_detach: (req, ctx) => {
     const inst = requireInstance(ctx, req.instanceId);
+    // As Rust: the finance hubs are the app itself (they find their databases through the app link), so they can't
+    // be detached; uninstalling with "keep" keeps their pages and databases.
+    if (FINANCE_HUBS.has(inst.appId)) {
+      throw new BackendError('INVALID', `${manifestById(inst.appId)?.title ?? 'This app'} can't be detached. To keep its pages and databases without the app, uninstall it and keep them.`);
+    }
     instancesTable(ctx).update(inst.id, (x) => void (x.detached = true));
     reminders(ctx).deleteWhere((r) => r.instanceId === inst.id && !!r.everyMs);
+    // As Rust (`strip_app`): what the app made becomes ordinary pages, the hub included (AppPage then lists them).
+    const stripped: Id[] = [];
+    for (const id of [inst.rootPageId, ...inst.created]) {
+      const p = ctx.pages.get(id);
+      if (p && p.appInstanceId === inst.id) {
+        ctx.pages.update(id, { appInstanceId: undefined });
+        stripped.push(id);
+      }
+    }
+    if (stripped.length) ctx.pages.emitTree(inst.workspaceId, stripped);
   },
   lifeapp_uninstall: (req, ctx) => {
     const inst = requireInstance(ctx, req.instanceId);
     reminders(ctx).deleteWhere((r) => r.instanceId === inst.id);
     if (!req.keepContent) removeInstanceContent(ctx, inst);
     else {
+      // As Rust (`strip_app`): every page the app made, the hub included, stays where it is as an ordinary page (the
+      // hub keeps its pages and databases under it); nothing moves and nothing goes to Trash.
       for (const id of [inst.rootPageId, ...inst.created]) {
         const p = ctx.pages.get(id);
-        if (p && !p.deletedAt && p.appInstanceId === inst.id && p.kind !== 'app' && p.kind !== 'dashboard') ctx.pages.update(id, { appInstanceId: undefined });
-      }
-      const root = ctx.pages.get(inst.rootPageId);
-      if (root && !root.deletedAt) {
-        // Keep the content: lift the hub's children to the top level, then the (now empty) hub goes to Trash.
-        for (const child of ctx.pages.children(root.id)) ctx.pages.move(child.id, null);
-        ctx.pages.trash([root.id]);
+        if (p && p.appInstanceId === inst.id) ctx.pages.update(id, { appInstanceId: undefined });
       }
     }
     instancesTable(ctx).delete(inst.id);
@@ -633,12 +655,14 @@ export const handlers: MockHandlers = {
     if (!req.on) {
       const rows = ctx.db.table<RowRecord>('db_rows');
       let n = 0;
-      for (const id of dbIds) n += rows.deleteWhere((r) => r.databaseId === id && !!r.sample);
+      // Rows already in Trash go too, but only the ones still there count.
+      for (const id of dbIds) n += rows.filter((r) => r.databaseId === id && !!r.sample && !r.deletedAt).length;
+      for (const id of dbIds) rows.deleteWhere((r) => r.databaseId === id && !!r.sample);
       for (const id of dbIds) db.emitChanged(ctx, id);
       instancesTable(ctx).update(inst.id, (x) => void (x.sampleData = false));
       return { rows: n };
     }
-    if (inst.sampleData) return { rows: 0 };
+    if (inst.sampleData && liveSampleRows(ctx, inst)) return { rows: 0 };
     const before = dbIds.reduce((s2, id) => s2 + db.rows(ctx, id).length, 0);
     const m = requireManifest(inst.appId);
     const plan = buildPlan(m, inst.answers, 'guided', [], isoDay(ctx.clock.now()));

@@ -138,6 +138,117 @@ fn run(encrypted: bool) {
     assert_eq!(hits(&e.store, "porto").len(), 1);
 }
 
+/// A smaller snapshot replaces every chunk of a larger one, and a permanent delete drops the snapshot at once (it
+/// must not keep the purged text in the vault until the next lock).
+fn stale_chunks_and_purges(encrypted: bool) {
+    let mut e = env(encrypted);
+    let mut pages = Vec::new();
+    for i in 0..12 {
+        let p = e.page(None, &format!("Notes {i}"));
+        e.save_text(
+            &p,
+            &[&format!(
+                "Quarterly planning note number {i} about the zeppelin{i} hangar"
+            )],
+        );
+        pages.push(p);
+    }
+    assert!(
+        e.store
+            .wait_index_ready(std::time::Duration::from_secs(10))
+            .unwrap()
+    );
+    // Tiny chunks: many entries.
+    emp_store::search::service::set_snapshot_chunk_size_for_tests(64);
+    e.store.lock().unwrap();
+    let many = snapshot_rows(&e);
+    assert!(many > 4, "{many} entries");
+    unlock(&e, encrypted);
+    assert!(e.store.search_index_resumed().unwrap());
+    // Big chunks: one entry and the meta; the old chunks are gone.
+    emp_store::search::service::set_snapshot_chunk_size_for_tests(usize::MAX);
+    e.save_text(&pages[0], &["Zeppelin0 hangar moved"]);
+    e.store.lock().unwrap();
+    assert_eq!(snapshot_rows(&e), 2, "meta and one chunk");
+
+    // A purge drops the saved snapshot right away; the next lock saves one without the purged page.
+    unlock(&e, encrypted);
+    assert_eq!(hits(&e.store, "zeppelin5"), vec![pages[5].clone()]);
+    e.store
+        .page_delete(std::slice::from_ref(&pages[5]))
+        .unwrap();
+    e.store.page_purge(std::slice::from_ref(&pages[5])).unwrap();
+    assert_eq!(snapshot_rows(&e), 0);
+    assert!(hits(&e.store, "zeppelin5").is_empty());
+    e.store.lock().unwrap();
+    assert_eq!(snapshot_rows(&e), 2);
+    e.reopen();
+    unlock(&e, encrypted);
+    assert!(e.store.search_index_resumed().unwrap());
+    assert!(hits(&e.store, "zeppelin5").is_empty());
+    assert_eq!(hits(&e.store, "zeppelin6"), vec![pages[6].clone()]);
+}
+
+/// A session that ends in a crash or a kill never reaches the save at lock or close: after a full build the index
+/// is saved at once, so the next start resumes from it (3c perf P1-5).
+#[test]
+fn a_full_build_saves_the_index_without_waiting_for_a_lock() {
+    for encrypted in [false, true] {
+        let e = env(encrypted);
+        let a = e.page(None, "Kitchen remodel");
+        e.save_text(&a, &["Order the walnut countertop"]);
+        e.store.lock().unwrap();
+        // No snapshot: the next unlock builds from scratch.
+        e.db()
+            .execute("DELETE FROM kv WHERE ns = 'search.snapshot'", [])
+            .unwrap();
+        unlock(&e, encrypted);
+        assert!(!e.store.search_index_resumed().unwrap());
+        assert!(
+            snapshot_rows(&e) >= 2,
+            "saved right after the build, before any lock or close"
+        );
+        assert_eq!(hits(&e.store, "walnut"), vec![a]);
+    }
+}
+
+/// The post-unlock jobs wait for the first screen to settle; a search (or the palette asking whether the index is
+/// ready) starts them at once instead of postponing them (3c perf P1-5).
+#[test]
+fn a_search_starts_the_deferred_index_build() {
+    let mut e = env(false);
+    let a = e.page(None, "Kitchen remodel");
+    e.save_text(&a, &["Order the walnut countertop"]);
+    let dir = e.vault_dir();
+    e.store.close().unwrap();
+    let mut o = e.opts();
+    o.background_indexing = true;
+    o.defer_background = Some(std::time::Duration::from_secs(120));
+    e.store = emp_store::Store::open(&dir, o).unwrap();
+    e.store.unlock_device().unwrap();
+    // Nothing started yet: the jobs wait for `background_go` (two minutes at most).
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(!e.store.search_status().unwrap().ready);
+    // The first query (the index is not ready: it answers with what it has) starts them.
+    let first = e.store.search_query("walnut", None, 20, 1).unwrap();
+    assert!(!first.index_ready);
+    assert!(
+        e.store
+            .wait_index_ready(std::time::Duration::from_secs(20))
+            .unwrap(),
+        "the build started on the search, long before the two-minute fallback"
+    );
+    assert_eq!(hits(&e.store, "walnut"), vec![a]);
+    e.store.lock().unwrap();
+    e.store.wait_background();
+}
+
+#[test]
+fn snapshots_leave_no_stale_chunks_and_purges_drop_them() {
+    stale_chunks_and_purges(false);
+    stale_chunks_and_purges(true);
+}
+
 #[test]
 fn the_index_resumes_from_its_snapshot_plain() {
     run(false);

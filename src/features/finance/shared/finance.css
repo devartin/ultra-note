@@ -2,22 +2,26 @@
 
 .fh-page {
   width: 100%;
-  /* the wide column and the gutter every page shares (tokens.css page anatomy, VIS-04) */
+  /* the wide column and the gutter every page shares (tokens.css page anatomy, VIS-04): anchored at the left gutter,
+     not centred, so it starts where databases and Calendar start at any window width, sidebar shown or hidden */
   max-width: calc(var(--page-wide) + 2 * var(--page-gutter));
-  margin: 0 auto;
-  padding: 28px var(--page-gutter) 56px;
+  margin: 0;
+  padding: var(--page-top) var(--page-gutter) 56px;
   display: flex;
   flex-direction: column;
   min-width: 0;
 }
-.fh-page-wide { max-width: 1320px; }
-@media (max-width: 900px) { .fh-page { padding: 20px var(--page-gutter) 48px; } }
+/* Markets (HubPage wide) shares the one wide column: a wider literal gave it a third left edge (VIS-04). */
+@media (max-width: 900px) { .fh-page { padding-bottom: 48px; } }
 
 .fh-head { display: flex; align-items: center; gap: 16px; margin-bottom: 20px; }
-.fh-title { margin: 0; font-size: calc(30rem / 14); line-height: calc(39 / 30); font-weight: 600; letter-spacing: -0.01em; color: var(--text-primary); }
+/* the page title every screen shares, --page-top below the top bar (tokens.css page anatomy, VIS-04) */
+.fh-title { margin: 0; font-size: var(--page-title-size); line-height: var(--page-title-leading); font-weight: var(--page-title-weight); letter-spacing: var(--page-title-tracking); color: var(--text-primary); }
 .fh-subtitle { margin-top: 2px; font-size: calc(13rem / 14); color: var(--text-tertiary); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .fh-head-actions { display: flex; align-items: center; gap: 6px; flex: none; }
-.fh-tabs { margin-bottom: 24px; }
+.fh-tabs { margin-bottom: 24px; container: fh-tabs / inline-size; }
+/* a narrow hub (a 900px window with the sidebar shown) keeps every tab in view: the gap closes from 20 to 14px */
+@container fh-tabs (max-width: 600px) { .fh-tabs .emp-tabs-list > [role="tablist"] { gap: 14px; } }
 .fh-body { display: flex; flex-direction: column; gap: 32px; min-width: 0; }
 
 /* Grids */
@@ -119,8 +123,8 @@
 }
 .fh-table td { height: 40px; padding: 0 10px; border-bottom: 1px solid color-mix(in oklab, var(--groove-dark) 70%, transparent); color: var(--text-primary); white-space: nowrap; }
 .fh-table tr:last-child td { border-bottom: 0; }
-.fh-table tbody tr { transition: background-color 160ms var(--ease-out); }
-.fh-table tbody tr:hover { background: var(--ghost-hover); transition-duration: 120ms; }
+.fh-table tbody tr { transition: background-color var(--dur-hover-out) var(--ease-out); }
+.fh-table tbody tr:hover { background: var(--ghost-hover); transition-duration: var(--dur-hover); }
 .fh-table .num { text-align: right; font-variant-numeric: tabular-nums; }
 .fh-table th.num { text-align: right; }
 .fh-table td:first-child, .fh-table th:first-child { padding-left: 0; }
@@ -140,7 +144,7 @@
 .fh-link:hover { color: var(--text-primary); }
 
 /* Hover lift rows (lists of cards) */
-.fh-row { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-radius: 6px; transition: background-color 120ms var(--ease-out); min-width: 0; }
+.fh-row { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-radius: 6px; transition: background-color var(--dur-hover-out) var(--ease-out); min-width: 0; }
 .fh-row:hover { background: var(--ghost-hover); transition-duration: var(--dur-hover); }
 button.fh-row:active { background: var(--ghost-press); transition-duration: 0ms; }
 button.fh-row:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
@@ -157,7 +161,7 @@ button.fh-row:focus-visible { outline: 2px solid var(--ring); outline-offset: 1p
 /* Money HQ widgets */
 .fh-envelope {
   display: flex; align-items: center; gap: 12px; padding: 8px; border-radius: 6px; min-width: 0; text-align: left;
-  transition: background-color 120ms var(--ease-out);
+  transition: background-color var(--dur-hover-out) var(--ease-out);
 }
 .fh-envelope:hover { background: var(--ghost-hover); transition-duration: var(--dur-hover); }
 .fh-envelope:active { background: var(--ghost-press); }
@@ -194,11 +198,12 @@ button.fh-row:focus-visible { outline: 2px solid var(--ring); outline-offset: 1p
 .fh-txn { border-top: 1px solid transparent; }
 .fh-txn.is-newday { border-top-color: color-mix(in oklab, var(--groove-dark) 80%, transparent); }
 .fh-txn:first-child { border-top-color: transparent; }
-.fh-txn-main { min-height: 52px; transition: background-color 160ms var(--ease-out); }
-.fh-txn-main:hover { background: var(--ghost-hover); transition-duration: 120ms; }
-.fh-txn.is-selected .fh-txn-main { background: var(--state-selected); }
-.fh-txn-more { opacity: 0; transition: opacity 120ms var(--ease-out); }
-.fh-txn-main:hover .fh-txn-more, .fh-txn-more[data-state="open"], .fh-txn-more:focus-visible { opacity: 1; }
+.fh-txn-main { min-height: 52px; transition: background-color var(--dur-hover-out) var(--ease-out); }
+.fh-txn-main:hover { background: var(--ghost-hover); transition-duration: var(--dur-hover); }
+/* Keyboard selection (↑↓) is instant (register rowSelect C0). */
+.fh-txn.is-selected .fh-txn-main { background: var(--state-selected); transition-duration: 0ms; }
+.fh-txn-more { opacity: 0; transition: opacity var(--dur-hover-out) var(--ease-out); }
+.fh-txn-main:hover .fh-txn-more, .fh-txn-more[data-state="open"], .fh-txn-more:focus-visible { opacity: 1; transition-duration: var(--dur-hover); }
 .fh-txn-split { display: flex; align-items: center; gap: 10px; padding: 6px 12px 6px 140px; min-height: 34px; background: var(--well-bg);  }
 .fh-txn-foot { display: flex; align-items: center; gap: 12px; height: 40px; padding: 0 18px; border-top: 1px solid var(--border); font-size: calc(12rem / 14); }
 
@@ -206,9 +211,9 @@ button.fh-row:focus-visible { outline: 2px solid var(--ring); outline-offset: 1p
 .fh-chip {
   position: relative; display: inline-flex; align-items: center; gap: 5px; height: 22px; max-width: 100%; padding: 0 6px; border-radius: 4px;
   font-size: calc(12rem / 14); font-weight: 500; color: var(--text-secondary); white-space: nowrap; background: var(--bg-surface-2);
-  transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out);
+  transition: background-color var(--dur-hover-out) var(--ease-out), color var(--dur-hover-out) var(--ease-out);
 }
-button.fh-chip:hover { background: var(--bg-surface-3); color: var(--text-primary); }
+button.fh-chip:hover { background: var(--bg-surface-3); color: var(--text-primary); transition-duration: var(--dur-hover); }
 button.fh-chip:active, button.fh-chip[data-state="open"] { background: var(--bg-surface-3); color: var(--text-primary); }
 button.fh-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 /* Uncategorised is a quiet invitation, not a warning: a dozen amber chips in a ledger read as alarm. The review count lives in the tab. */
@@ -229,7 +234,7 @@ button.fh-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2
 .fh-catpick-list { max-height: 320px; overflow: auto; padding: 4px; }
 .fh-catpick-group { padding: 8px 8px 4px; font-size: calc(11rem / 14); font-weight: 600;   color: var(--text-tertiary); }
 .fh-catpick-item { display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 8px; border-radius: 6px; font-size: calc(13rem / 14); color: var(--text-primary); text-align: left; }
-.fh-catpick-item { transition: background-color 120ms var(--ease-out); }
+.fh-catpick-item { transition: background-color var(--dur-hover-out) var(--ease-out); }
 .fh-catpick-item[data-hi] { background: var(--ghost-hover);  }
 .fh-catpick-clear { width: 100%; height: 34px; border-top: 1px solid var(--border); font-size: calc(12rem / 14); color: var(--text-secondary); }
 .fh-catpick-clear:hover { background: var(--ghost-hover); color: var(--text-primary); }
@@ -239,8 +244,8 @@ button.fh-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2
 .fh-budget-hero > :first-child { flex: 1; }
 .fh-budget-figs { display: flex; gap: 28px; padding: 0 24px; border-left: 1px solid var(--border-subtle); }
 @media (max-width: 1100px) { .fh-budget-figs { display: none; } }
-.fh-bud-row { display: flex; align-items: center; gap: 14px; min-height: 36px; padding: 0 18px; border-bottom: 1px solid color-mix(in oklab, var(--groove-dark) 70%, transparent); transition: background-color 140ms var(--ease-out); }
-.fh-bud-row:not(.fh-bud-head):not(.fh-bud-group):hover { background: var(--ghost-hover); }
+.fh-bud-row { display: flex; align-items: center; gap: 14px; min-height: 36px; padding: 0 18px; border-bottom: 1px solid color-mix(in oklab, var(--groove-dark) 70%, transparent); transition: background-color var(--dur-hover-out) var(--ease-out); }
+.fh-bud-row:not(.fh-bud-head):not(.fh-bud-group):hover { background: var(--ghost-hover); transition-duration: var(--dur-hover); }
 .fh-bud-head { min-height: 34px; font-size: calc(11rem / 14); font-weight: 600;   color: var(--text-tertiary); }
 .fh-bud-group { min-height: 36px; background: color-mix(in oklab, var(--well-bg) 70%, transparent); border-top: 1px solid var(--border); font-size: calc(12rem / 14); font-weight: 600; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .fh-bud-group:hover { color: var(--text-primary); }
@@ -252,10 +257,10 @@ button.fh-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2
    "$" sits beside the digits; engines without field-sizing fall back to a full-width field. */
 .fh-bud-input { width: calc(100% + 8px); margin-right: -8px; justify-content: flex-end; gap: 1px; }
 .fh-bud-input input { flex: 0 1 auto; field-sizing: content; min-width: 3ch; height: calc(18.57rem / 14); line-height: inherit; text-align: right; font-variant-numeric: tabular-nums; }
-.emp-input.fh-bud-input { border-color: transparent; background: transparent; box-shadow: none; transition: background-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out); }
+.emp-input.fh-bud-input { border-color: transparent; background: transparent; box-shadow: none; transition: background-color var(--dur-hover-out) var(--ease-out), box-shadow var(--dur-hover-out) var(--ease-out); }
 .emp-input.fh-bud-input .emp-input-affix { color: var(--text-tertiary); }
 @supports not (field-sizing: content) { .fh-bud-input input { flex: 1 1 auto; } }
-.fh-bud-row:hover .emp-input.fh-bud-input { background: var(--well-bg);  }
+.fh-bud-row:hover .emp-input.fh-bud-input { background: var(--well-bg); transition-duration: var(--dur-hover); }
 .emp-input.fh-bud-input:focus-within { background: color-mix(in oklab, var(--well-bg), var(--panel-top) 55%);  }
 /* Available is a ledger figure: ink text, no chip. Colour appears only when the category is over budget (DESIGN §2.2). */
 .fh-avail {
@@ -268,13 +273,13 @@ button.fh-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2
 /* a non-rollover category carrying last month's overspending (Budget) */
 .fh-carry-over { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 6px; color: var(--warning-text); background: var(--well-bg); }
 .fh-bud-note { margin: 0; padding: 10px 16px 12px; color: var(--text-tertiary); font-size: var(--text-caption, 12px); line-height: 1.45; }
-.fh-target-hint { height: 20px; padding: 0 7px; border-radius: 9999px; font-size: calc(11rem / 14); font-weight: 600; color: var(--text-primary); background: var(--bg-surface-2);  opacity: 0; transition: opacity 120ms var(--ease-out); }
-.fh-bud-row:hover .fh-target-hint, .fh-target-hint:focus-visible { opacity: 1; transform: none; }
+.fh-target-hint { height: 20px; padding: 0 7px; border-radius: 9999px; font-size: calc(11rem / 14); font-weight: 600; color: var(--text-primary); background: var(--bg-surface-2);  opacity: 0; transition: opacity var(--dur-hover-out) var(--ease-out); }
+.fh-bud-row:hover .fh-target-hint, .fh-target-hint:focus-visible { opacity: 1; transform: none; transition-duration: var(--dur-hover); }
 
 /* Accounts */
-.fh-acct { display: flex; align-items: center; gap: 14px; padding: 12px 18px; transition: background-color 160ms var(--ease-out); }
+.fh-acct { display: flex; align-items: center; gap: 14px; padding: 12px 18px; transition: background-color var(--dur-hover-out) var(--ease-out); }
 .fh-acct + .fh-acct { border-top: 1px solid color-mix(in oklab, var(--groove-dark) 70%, transparent); }
-.fh-acct:hover { background: var(--ghost-hover); transition-duration: 120ms; }
+.fh-acct:hover { background: var(--ghost-hover); transition-duration: var(--dur-hover); }
 .fh-acct-spark { width: 120px; flex: none; }
 .fh-acct-mid { width: 160px; flex: none; display: flex; justify-content: flex-start; }
 @media (max-width: 1100px) { .fh-acct-spark, .fh-acct-mid { display: none; } }
@@ -283,9 +288,9 @@ button.fh-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2
 .fh-recon .text-body-sm { color: var(--text-primary); }
 
 /* Recurring */
-.fh-sub { display: flex; align-items: center; gap: 12px; padding: 10px 18px; transition: background-color 160ms var(--ease-out); }
+.fh-sub { display: flex; align-items: center; gap: 12px; padding: 10px 18px; transition: background-color var(--dur-hover-out) var(--ease-out); }
 .fh-sub + .fh-sub { border-top: 1px solid color-mix(in oklab, var(--groove-dark) 70%, transparent); }
-.fh-sub:hover { background: var(--ghost-hover); }
+.fh-sub:hover { background: var(--ghost-hover); transition-duration: var(--dur-hover); }
 .fh-sub-logo {
   width: 24px; height: 24px; border-radius: 6px; flex: none; display: inline-flex; align-items: center; justify-content: center;
   font-size: calc(12rem / 14); font-weight: 500; color: var(--text-secondary); background: var(--bg-surface-2);
@@ -295,8 +300,8 @@ button.fh-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2
 /* Detected series: ruled rows like every other list on the page, not filled plates. */
 .fh-detect { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-top: 1px solid var(--border); overflow: hidden; }
 .fh-cal { display: grid; grid-template-columns: repeat(30, minmax(0, 1fr)); gap: 4px; }
-.fh-cal-day { display: flex; flex-direction: column; align-items: center; gap: 6px; border-radius: 6px; padding: 4px 0; outline-offset: 1px; transition: background-color 120ms var(--ease-out); }
-.fh-cal-day:hover { background: var(--ghost-hover); }
+.fh-cal-day { display: flex; flex-direction: column; align-items: center; gap: 6px; border-radius: 6px; padding: 4px 0; outline-offset: 1px; transition: background-color var(--dur-hover-out) var(--ease-out); }
+.fh-cal-day:hover { background: var(--ghost-hover); transition-duration: var(--dur-hover); }
 .fh-cal-bars { position: relative; width: 100%; height: 64px; display: flex; align-items: flex-end; justify-content: center; gap: 2px; }
 .fh-cal-in, .fh-cal-out { width: 6px; border-radius: 4px; transform-origin: bottom; min-height: 3px; }
 /* Two series: money out in ink, money in as the first muted data hue (colour only inside multi-series charts). */
@@ -327,9 +332,9 @@ button.fh-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2
 /* Strategy choice = raised plate that latches (ChoiceCard recipe) */
 .fh-strat {
   position: relative; display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 10px; text-align: left;
-  border: 1px solid var(--border); background: transparent; transition: background-color 120ms var(--ease-out);
+  border: 1px solid var(--border); background: transparent; transition: background-color var(--dur-hover-out) var(--ease-out);
 }
-.fh-strat:hover { background: var(--state-hover); }
+.fh-strat:hover { background: var(--state-hover); transition-duration: var(--dur-hover); }
 .fh-strat:active { background: var(--state-active); }
 .fh-strat[data-selected] { border-color: transparent; outline: 2px solid var(--text-primary); outline-offset: -1px; }
 .fh-strat:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
@@ -382,8 +387,8 @@ button.fh-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2
 .fh-import-stat[data-tone="accent"] .tabular { color: var(--text-primary); }
 .fh-import-stat[data-tone="warning"] { background: color-mix(in oklab, var(--warning) 10%, var(--well-bg)); }
 .fh-review { max-height: 52vh; overflow: auto; border-radius: 10px; border: 1px solid var(--border); }
-.fh-review-row { display: flex; align-items: center; gap: 10px; min-height: 50px; padding: 0 12px; border-bottom: 1px solid color-mix(in oklab, var(--groove-dark) 70%, transparent); transition: opacity 160ms var(--ease-out), background-color 160ms var(--ease-out); }
-.fh-review-row:hover { background: var(--ghost-hover); }
+.fh-review-row { display: flex; align-items: center; gap: 10px; min-height: 50px; padding: 0 12px; border-bottom: 1px solid color-mix(in oklab, var(--groove-dark) 70%, transparent); transition: opacity 160ms var(--ease-out), background-color var(--dur-hover-out) var(--ease-out); }
+.fh-review-row:hover { background: var(--ghost-hover); transition-duration: 160ms, var(--dur-hover); }
 .fh-review-row[data-skipped] { opacity: 0.5; }
 .fh-conf { margin-left: 2px; padding: 0 5px; border-radius: 4px; font-size: calc(11rem / 14); font-weight: 500;   background: color-mix(in oklab, currentColor 14%, transparent); }
 .fh-conf:empty { display: none; }
@@ -391,13 +396,13 @@ button.fh-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2
 /* Rules editor */
 .fh-rules { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 20px; min-height: 420px; }
 .fh-rules-list { padding-right: 16px; border-right: 1px solid var(--border); }
-.fh-rule-item { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 8px; border-radius: 10px; transition: background-color 160ms var(--ease-out); }
-.fh-rule-item:hover { background: var(--ghost-hover); }
+.fh-rule-item { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 8px; border-radius: 10px; transition: background-color var(--dur-hover-out) var(--ease-out); }
+.fh-rule-item:hover { background: var(--ghost-hover); transition-duration: var(--dur-hover); }
 .fh-rule-item.is-sel { background: var(--bg-surface-2);  }
 .fh-rule-n { width: 20px; height: 20px; border-radius: 6px; flex: none; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 600; color: var(--text-secondary); background: var(--well-bg);  font-variant-numeric: tabular-nums; }
 .fh-rule-item.is-sel .fh-rule-n { color: var(--lit-fg); background: var(--lit-a);  }
-.fh-rule-move { display: flex; flex-direction: column; opacity: 0; transition: opacity 120ms var(--ease-out); }
-.fh-rule-item:hover .fh-rule-move, .fh-rule-item:focus-within .fh-rule-move { opacity: 1; }
+.fh-rule-move { display: flex; flex-direction: column; opacity: 0; transition: opacity var(--dur-hover-out) var(--ease-out); }
+.fh-rule-item:hover .fh-rule-move, .fh-rule-item:focus-within .fh-rule-move { opacity: 1; transition-duration: var(--dur-hover); }
 .fh-rule-move button { height: 16px !important; }
 .fh-rules-h { margin-bottom: 8px; font-size: calc(11rem / 14); font-weight: 600;   color: var(--text-tertiary); }
 .fh-cond { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px; border-radius: 10px; background: var(--well-bg);  }
@@ -420,7 +425,7 @@ button.fh-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2
 
 /* Share bars: the sorted list that replaces the donut (DESIGN v3 §6.3). */
 .fh-share { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-.fh-share-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 12px; row-gap: 6px; width: 100%; padding: 7px 8px; margin: 0 -8px; border-radius: 6px; text-align: left; font-size: calc(13rem / 14); color: var(--text-secondary); box-sizing: content-box; transition: background-color 120ms var(--ease-out); }
+.fh-share-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 12px; row-gap: 6px; width: 100%; padding: 7px 8px; margin: 0 -8px; border-radius: 6px; text-align: left; font-size: calc(13rem / 14); color: var(--text-secondary); box-sizing: content-box; transition: background-color var(--dur-hover-out) var(--ease-out); }
 .fh-share-row:hover { background: var(--ghost-hover); color: var(--text-primary); transition-duration: var(--dur-hover); }
 .fh-share-row:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 .fh-share-label { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }

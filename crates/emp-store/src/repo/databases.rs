@@ -1252,6 +1252,10 @@ fn create_prop_tx(tx: &Connection, codec: &Codec, np: NewProp<'_>) -> Result<Vec
                 db_dirty = true;
             }
         }
+        // A new number reads 1,250, not 1250, unless another format is asked for (VIS-09; the mock's defaultConfig).
+        PropType::Number if !config.contains_key("format") => {
+            config.insert("format".into(), json!("comma"));
+        }
         _ => {}
     }
     let payload = PropertyPayload {

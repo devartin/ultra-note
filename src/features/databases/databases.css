@@ -22,8 +22,9 @@
 .edb-root:not(.is-inline) { --pad-x: var(--pad, 0px); }
 .edb-root.is-inline { --pad-x: 0px; margin: 4px 0 8px; }
 
+/* the icon line starts 10px above --page-top, so the title lands where a document's does (96px, under its icon) */
 .edb-page-head {
-  padding: 32px var(--pad) 8px;
+  padding: calc(var(--page-top) - 10px) var(--pad) 8px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -317,7 +318,7 @@ textarea.edb-input { height: auto; padding: 6px 8px; resize: none; line-height: 
 .edb-table-wrap.is-empty .edb-table-scroll { flex: none; }
 .edb-empty-rows { display: flex; justify-content: center; margin: 0 var(--pad-x); padding: 16px 0 32px; }
 .edb-empty-rows .emp-empty { padding: 32px 0; }
-.edb-list .edb-empty-rows { margin: 0; }
+.edb-list .edb-empty-rows, .edb-gallery-wrap .edb-empty-rows { margin: 0; }
 
 .edb-tfoot {
   position: sticky; bottom: 0; z-index: 11; display: flex; height: var(--row-table); box-sizing: border-box; background: var(--bg-canvas);
@@ -519,9 +520,11 @@ textarea.edb-input { height: auto; padding: 6px 8px; resize: none; line-height: 
 /* ─── Board ──────────────────────────────────────────────────────────────────────────────────────────── */
 .edb-board-wrap { position: relative; flex: 1; min-height: 0; display: flex; }
 .edb-board-wrap.is-inline { min-height: 220px; }
-.edb-board { flex: 1; min-width: 0; display: flex; align-items: flex-start; gap: 16px; overflow: auto; padding: 12px var(--pad-x) 24px; overscroll-behavior: contain; }
+.edb-board { flex: 1; min-width: 0; display: flex; align-items: flex-start; gap: 16px; overflow: auto; padding: 12px 0 24px var(--pad-x); overscroll-behavior: contain; }
 .edb-board-wrap.is-inline .edb-board { max-height: 560px; padding-left: 0; }
-.edb-board-pad { flex: none; width: 1px; height: 1px; }
+/* The right gutter is this spacer, not padding (a scroller's end padding is not always scrollable): it cancels the
+   last gap, so when the columns fit, the last one ends exactly at the toolbar's right edge (VIS-10). */
+.edb-board-pad { flex: none; width: var(--pad-x); height: 1px; margin-left: -16px; }
 /* columns are ruled, not boxed: no fill, no frame; only the drop target gets an ink wash while dragging */
 /* columns share the width (VIS-10: the last column ends at the toolbar's right edge when they fit), 260–400px each */
 .edb-col { width: 260px; flex: 1 0 260px; max-width: 400px; display: flex; flex-direction: column; border-radius: var(--radius-lg); padding: 0 0 6px; background: transparent; }
@@ -557,7 +560,9 @@ body.edb-dragging * { cursor: grabbing !important; }
 .edb-card:hover { background: color-mix(in oklab, var(--text-primary) 3%, var(--bg-canvas)); transition-duration: var(--dur-hover), var(--dur-release); }
 /* cards press like keys (brief §4: .98) */
 .edb-card:active { transform: scale(var(--press-scale)); transition-duration: var(--dur-hover), var(--dur-press); }
-.edb-card:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+.edb-card:focus-visible, .edb-card:has(> .edb-card-open:focus-visible) { outline: 2px solid var(--ring); outline-offset: 1px; }
+/* the card's keyboard and screen-reader "open" control (Card.tsx): invisible, under the content, never hit by a pointer */
+.edb-card-open { position: absolute; inset: 0; margin: 0; padding: 0; border: 0; background: transparent; opacity: 0; pointer-events: none; }
 .edb-card.is-placeholder { opacity: 0; }
 .edb-card-body { display: flex; flex-direction: column; gap: 6px; padding: 10px; min-width: 0; }
 .edb-card.size-s .edb-card-body { padding: 8px; gap: 4px; }
@@ -692,29 +697,32 @@ body.edb-dragging * { cursor: grabbing !important; }
 .edb-chart-toggles { display: flex; flex-direction: column; gap: 8px; padding-top: 4px; border-top: 1px solid var(--border-subtle); }
 
 /* ─── Row page / peek ────────────────────────────────────────────────────────────────────────────────── */
-.edb-rowpage { --pad: 96px; display: flex; flex-direction: column; min-height: 100%; }
+/* A row opened as a page is a document: the reading column, gutter and title every document has (tokens.css page
+   anatomy, VIS-04). Under its 40px bar the title lands where a document's does (--page-top + 48 = 96 below the top
+   bar); an icon takes the 56px band above it, as a database's does. The peek keeps a compact 24px top. */
+.edb-rowpage { --pad: var(--page-gutter); display: flex; flex-direction: column; min-height: 100%; }
 .edb-rowpage.is-peek { --pad: 48px; }
-@media (max-width: 1279px) { .edb-rowpage { --pad: 48px; } }
-@media (max-width: 899px) { .edb-rowpage { --pad: 24px; } }
+@media (max-width: 899px) { .edb-rowpage.is-peek { --pad: 24px; } }
 .edb-rowpage-bar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 2px; height: 40px; padding: 0 12px; background: var(--bg-canvas); border-bottom: 1px solid var(--border-subtle); }
 .edb-rowpage.is-peek .edb-rowpage-bar { background: var(--bg-overlay); }
 .edb-rowpage-db { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; margin-left: 6px; border-radius: var(--radius-sm); border: 0; background: transparent; color: var(--text-secondary); font-size: calc(13rem / 14); max-width: 260px; }
 .edb-rowpage-db:hover { background: var(--state-hover); color: var(--text-primary); }
-.edb-rowpage-inner { width: 100%; max-width: calc(720px + 2 * var(--pad)); margin: 0 auto; padding: 24px var(--pad) 96px; }
-.edb-rowpage.is-peek .edb-rowpage-inner { max-width: none; }
-.edb-rowpage-head { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }
-.edb-rowpage-icon { width: 52px; height: 52px; display: inline-flex; align-items: center; color: var(--text-primary); }
+.edb-rowpage-inner { width: 100%; max-width: calc(var(--page-reading) + 2 * var(--pad)); margin: 0 auto; padding: calc(var(--page-top) + 8px) var(--pad) 96px; }
+.edb-rowpage-inner:has(> .edb-rowpage-head > .edb-rowpage-icon) { padding-top: 0; }
+.edb-rowpage.is-peek .edb-rowpage-inner { max-width: none; padding-top: 24px; }
+.edb-rowpage-head { display: flex; flex-direction: column; gap: 4px; margin-bottom: 16px; }
+.edb-rowpage-icon { width: 52px; height: 52px; margin-left: -6px; display: inline-flex; align-items: center; justify-content: center; color: var(--text-primary); }
 .edb-rowpage-title {
-  font-size: calc(40rem / 14); line-height: calc(48 / 40); letter-spacing: -0.02em; font-weight: 700;
+  font-size: var(--page-title-size); line-height: var(--page-title-leading); letter-spacing: var(--page-title-tracking); font-weight: var(--page-title-weight);
   border: 0; outline: 0; resize: none; background: transparent; color: var(--text-primary); padding: 0; overflow: hidden; width: 100%;
 }
-.edb-rowpage.is-peek .edb-rowpage-title { font-size: calc(30rem / 14); line-height: calc(39 / 30); letter-spacing: -0.01em; }
 .edb-rowpage-title::placeholder { color: var(--text-disabled); }
 .edb-rowpage-divider { height: 1px; background: var(--border-subtle); margin: 16px 0 8px; }
 .edb-rowpage-doc { margin: 0 calc(-1 * var(--page-pad, 0px)); }
 .edb-rowpage-doc .emp-prose { min-height: 160px; }
 
 .edb-rowprops { display: flex; flex-direction: column; gap: 1px; }
+.edb-rowprops-empties > .emp-collapse-inner { display: flex; flex-direction: column; gap: 1px; }
 .edb-rowprop { display: flex; align-items: flex-start; gap: 8px; min-height: 34px; }
 .edb-rowprop-label {
   width: 172px; flex: none; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 6px; border-radius: var(--radius-sm); border: 0; background: transparent;
@@ -751,8 +759,8 @@ body.edb-dragging * { cursor: grabbing !important; }
 .edb-inline .edb-table-scroll { padding: 0; margin-left: -44px; }
 .edb-inline .edb-tnew { padding-left: 52px; }
 
-/* lightweight grid checkbox (same skin as .emp-check) */
-.edb-minicheck { display: inline-flex; align-items: center; justify-content: center; padding: 0; transition: background-color 100ms var(--ease-out), border-color 100ms var(--ease-out); }
+/* lightweight grid checkbox (CellView MiniCheck): the kit's .emp-check skin and motion (cap fade, 160ms tick draw) */
+.edb-minicheck { display: inline-flex; align-items: center; justify-content: center; padding: 0; }
 
 
 /* ─── Structure (formerly in the v2 layer) ────────────────────────────────────────────────────────────── */

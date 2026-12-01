@@ -90,6 +90,7 @@ function fmtWait(s: number): string {
 function rise(reduced: boolean, scaleFrom = 1) {
   return {
     hidden: reduced ? { opacity: 0 } : { opacity: 0, y: 8, scale: scaleFrom },
+    // motion: vaultUnlock
     show: { opacity: 1, y: 0, scale: 1, transition: reduced ? { duration: REDUCED_FADE_MS / 1000 } : { ...spring.settle, opacity: { duration: 0.2, ease: ease.out } } },
   };
 }
@@ -163,6 +164,7 @@ export default function LockScreen() {
       className="emp-stage emp-vault-stage"
       onScroll={(e) => e.currentTarget.scrollLeft && (e.currentTarget.scrollLeft = 0)}
       initial={{ opacity: 0 }}
+      // motion: vaultUnlock
       animate={{ opacity: 1, transition: { duration: 0.2 } }}
       // motion: vaultUnlock (the stage leaves 200–440ms after success)
       exit={{ opacity: 0, transition: reduced ? { duration: REDUCED_FADE_MS / 1000 } : { duration: 0.24, delay: 0.2, ease: ease.out } }}
@@ -177,6 +179,7 @@ export default function LockScreen() {
         layout={!reduced}
         transition={spring.gentle}
         initial={{ opacity: 0, scale: reduced ? 1 : 0.98, y: reduced ? 0 : 8 }}
+        // motion: vaultUnlock
         animate={{ opacity: 1, scale: 1, y: 0, transition: { ...spring.settle, opacity: { duration: 0.2, ease: ease.out } } }}
         // motion: vaultUnlock (the card fades and grows 2% from 120 to 360ms; no blur)
         exit={reduced ? { opacity: 0, transition: { duration: REDUCED_FADE_MS / 1000 } } : { opacity: 0, scale: 1.02, transition: { duration: 0.24, delay: 0.12, ease: ease.out } }}
@@ -262,6 +265,7 @@ export default function LockScreen() {
               <m.div
                 key="rec"
                 initial={{ opacity: 0, x: reduced ? 0 : 12 }}
+                // motion: vaultUnlock (the recovery panel)
                 animate={{ opacity: 1, x: 0, transition: { duration: 0.22, ease: ease.out } }}
                 exit={{ opacity: 0, x: reduced ? 0 : 12, transition: { duration: 0.12, ease: ease.in } }}
               >

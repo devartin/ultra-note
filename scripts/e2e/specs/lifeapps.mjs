@@ -144,7 +144,8 @@ export default async function run({ shots }) {
     const added = await quickAdd(s, 'Call the bank', 'Call the bank');
     check(added.fresh, `the quick-added row did not fade in (data-fresh): ${JSON.stringify(added)}`);
     check(added.index === 0, `the quick-added task is not at the top of the Inbox: ${JSON.stringify(added)}`);
-    check((await toasts(s)).includes('Added to Inbox'), `no "Added to Inbox" toast: ${await toasts(s)}`);
+    // The row appearing in place is the confirmation; a toast on top of it would only repeat it (VIS-13).
+    check(!(await toasts(s)).includes('Added to Inbox'), `a toast repeats the quick-added row: ${await toasts(s)}`);
     const t1 = await waitFor(async () => {
       const v = await call(s, 'lifeos_today', { instanceId: lo, today: day });
       return v.open === t0.open + 1 ? v : null;

@@ -295,7 +295,9 @@ function portfolioMetrics(ctx: MockCtx, db: DbApi, inst: InstanceRecord): Raw {
   let day = 0;
   for (const r of secs.rows) {
     const q = qty.get(r.id) ?? 0;
-    const price = cellNum(r, secs.role('sec.price')) ?? 0;
+    // As Rust (metrics.rs `holdings`) and portfolio_summary: without a price yet, a holding counts at its average cost.
+    const last = cellNum(r, secs.role('sec.price'));
+    const price = last !== undefined && last !== null && last > 0 ? last : q ? (cost.get(r.id) ?? 0) / q : 0;
     const v = q * price;
     value += v;
     basis += cost.get(r.id) ?? 0;

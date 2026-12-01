@@ -90,6 +90,7 @@ export function JobProgress({ state, onCancel, title, className, doneLabel = "Do
               <m.span
                 key={done ? "done" : state.phase === "error" ? "error" : (state.label ?? "Starting")}
                 initial={{ opacity: 0, y: 4 }}
+                // motion: rowInsert (the label swaps: in 160ms, out 70ms)
                 animate={{ opacity: 1, y: 0, transition: { duration: 0.16, ease: ease.out } }}
                 exit={{ opacity: 0, y: -4, transition: { duration: 0.07, ease: ease.in } }}
                 className="block truncate"

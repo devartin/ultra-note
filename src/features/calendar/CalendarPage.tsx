@@ -32,7 +32,8 @@ import { Segmented } from "@/ui/Segmented";
 import { Select } from "@/ui/Select";
 import { Switch } from "@/ui/Switch";
 import { Textarea } from "@/ui/Textarea";
-import { spring } from "@/ui/motion/tokens";
+import { motionSeconds } from "@/ui/motion/register";
+import { ease, spring } from "@/ui/motion/tokens";
 import { useReducedMotionPref } from "@/ui/motion/useReducedEffects";
 import { GoogleSetupSheet } from "@/features/integrations/GoogleSetupSheet";
 import { localDay, write } from "@/features/lifeapps/cells";
@@ -447,7 +448,9 @@ export default function CalendarPage() {
   const [cursor, setCursor] = useState(() => new Date());
   const [dir, setDir] = useState(0);
   const [prefs, setPrefs] = useState<CalPrefs>({});
-  const [google, setGoogle] = useState<{ connected: boolean; email?: string; accountId?: Id; cals: GoogleCalendarInfo[] }>({ connected: false, cals: [] });
+  // `clientMissing`: an account is still there but its sign-in client was deleted (Settings, Connections, Saved keys),
+  // so Google can't be reached: not "connected" (no Sync now), and the rail says how to set it up again.
+  const [google, setGoogle] = useState<{ connected: boolean; clientMissing?: boolean; email?: string; accountId?: Id; cals: GoogleCalendarInfo[] }>({ connected: false, cals: [] });
   const [setupOpen, setSetupOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
@@ -483,6 +486,11 @@ export default function CalendarPage() {
     try {
       const s = await api.google.status();
       const a = s.accounts.find((x) => x.status === "ok");
+      if (a && !s.clientConfigured) {
+        // Its calendars are still listed (the cached events stay in view, read-only) but nothing syncs.
+        setGoogle({ connected: false, clientMissing: true, email: a.email, accountId: a.id, cals: await api.gcal.calendars({ accountId: a.id }).catch(() => []) });
+        return;
+      }
       setGoogle({ connected: !!a, email: a?.email, accountId: a?.id, cals: a ? await api.gcal.calendars({ accountId: a.id }).catch(() => []) : [] });
     } catch {
       setGoogle({ connected: false, cals: [] });
@@ -846,14 +854,13 @@ export default function CalendarPage() {
     }
   };
 
-  // Period steps slide with direction (±24px); a view switch is lateral by tab order (±16px) with a slight scale.
-  const slide: Pick<HTMLMotionProps<"div">, "initial" | "animate" | "exit"> = reduced
-    ? { initial: { opacity: 0 }, animate: { opacity: 1, transition: { duration: 0.08 } }, exit: { opacity: 0, transition: { duration: 0.08 } } }
-    : {
-        initial: { opacity: 0, x: dir * 24, scale: dir ? 1 : 0.992 },
-        animate: { opacity: 1, x: 0, scale: 1, transition: { x: spring.glide, scale: spring.glide, opacity: { duration: 0.18, ease: [0.2, 0, 0, 1] } } },
-        exit: { opacity: 0, x: -dir * 24, transition: { duration: 0.12, ease: [0.4, 0, 1, 1] } },
-      };
+  // A period step or a view switch changes the content the way a route does (brief §4, register routeChange): the new
+  // grid crossfades in over 120ms, nothing slides or scales, the old one goes at once. Reduced motion: instant.
+  const slide: Pick<HTMLMotionProps<"div">, "initial" | "animate" | "exit"> = {
+    initial: reduced ? false : { opacity: 0 },
+    animate: { opacity: 1, transition: { duration: motionSeconds("routeChange", reduced), ease: [...ease.out] as [number, number, number, number] } },
+    exit: { opacity: 0, transition: { duration: 0 } },
+  };
   const VIEWS: View[] = ["month", "week", "agenda"];
   const switchView = (v: View) => {
     setDir(Math.sign(VIEWS.indexOf(v) - VIEWS.indexOf(view)));
@@ -869,9 +876,9 @@ export default function CalendarPage() {
               <m.h1
                 key={title}
                 className="cal-title tabular"
-                initial={reduced ? { opacity: 0 } : { opacity: 0, y: dir ? dir * 10 : 6 }}
-                animate={{ opacity: 1, y: 0, transition: reduced ? { duration: 0.08 } : spring.glide }}
-                exit={reduced ? { opacity: 0, transition: { duration: 0.08 } } : { opacity: 0, y: dir ? -dir * 10 : -6, transition: { duration: 0.12, ease: [0.4, 0, 1, 1] } }}
+                initial={reduced ? false : { opacity: 0 }}
+                animate={{ opacity: 1, transition: { duration: motionSeconds("routeChange", reduced), ease: [...ease.out] as [number, number, number, number] } }}
+                exit={{ opacity: 0, transition: { duration: 0 } }}
               >
                 {title}
               </m.h1>
@@ -893,7 +900,7 @@ export default function CalendarPage() {
               <MenuItem icon={Upload} onSelect={() => void importIcs()}>Import .ics…</MenuItem>
               <MenuItem icon={Download} onSelect={() => void exportIcs()}>Export events (.ics)…</MenuItem>
               <MenuSeparator />
-              <MenuItem icon={Link2} onSelect={() => setSetupOpen(true)}>{google.connected ? "Google settings…" : "Connect Google Calendar…"}</MenuItem>
+              <MenuItem icon={Link2} onSelect={() => setSetupOpen(true)}>{google.connected ? "Google settings…" : google.clientMissing ? "Set up Google again…" : "Connect Google Calendar…"}</MenuItem>
             </MenuContent>
           </Menu>
           <Button size="sm" variant="primary" icon={CalendarPlus} onClick={() => startNew(view === "month" && dayOf(cursor).slice(0, 7) !== today.slice(0, 7) ? dayOf(cursor) : today, "10:00")}>
@@ -964,6 +971,13 @@ export default function CalendarPage() {
                   <span className="min-w-0 flex-1 truncate text-caption text-secondary">{google.email}</span>
                 </div>
                 <Button size="xs" variant="ghost" icon={RefreshCw} loading={syncing} onClick={syncNow}>Sync now</Button>
+              </>
+            ) : google.clientMissing ? (
+              <>
+                <p className="text-caption text-secondary" data-google-client-missing="">
+                  Google’s sign-in client was deleted from this device, so your Google Calendar no longer updates. Add the client again in Settings, Connections.
+                </p>
+                <Button size="sm" variant="secondary" onClick={() => setSetupOpen(true)}>Set up Google</Button>
               </>
             ) : (
               <>

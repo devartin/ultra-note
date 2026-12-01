@@ -15,8 +15,7 @@ export function OpenExternalPrompt() {
   useEffect(() => setRemember(false), [prompt?.requestId]);
   if (!prompt) return null;
   // Rust sends the host in punycode (a string); only an internationalised (xn--) host can imitate another site (DB-13).
-  const raw: unknown = prompt.punycode;
-  const lookAlike = typeof raw === "string" ? /(^|\.)xn--/i.test(raw) : raw === true;
+  const lookAlike = /(^|\.)xn--/i.test(prompt.punycode);
   const answer = (allow: boolean) => void useUi.getState().answerOpenExternal(prompt.requestId, allow, allow && remember && !lookAlike);
   let path = prompt.url;
   try {

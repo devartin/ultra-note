@@ -247,7 +247,7 @@
   border-radius: inherit;
   background: var(--lit-a);
   opacity: 0;
-  transition: opacity 80ms var(--ease-out);
+  transition: opacity var(--dur-reduced) var(--ease-out); /* motion: checkboxTick (the cap fades out in 80ms) */
   pointer-events: none;
 }
 .emp-check:is([data-state="checked"], [data-state="indeterminate"]) .emp-check-cap { opacity: 1; }
@@ -365,7 +365,7 @@
   box-shadow: inset 0 0 0 1px var(--border);
   outline: 2px solid transparent;
   outline-offset: var(--focus-offset);
-  transition: background-color 120ms var(--ease-out);
+  transition: background-color var(--dur-hover-out) var(--ease-out);
 }
 .emp-switch::before { content: none; }
 .emp-switch[data-size="sm"] { --sw-w: 26px; --sw-h: 14px; --sw-thumb: 10px; --sw-travel: 12px; }
@@ -382,7 +382,7 @@
   background: var(--key-paper);
   box-shadow: var(--dome-shadow);
   transform: translateX(0);
-  transition: transform 140ms var(--ease-out);
+  transition: transform var(--dur-thumb) var(--ease-out);
 }
 .emp-switch[data-state="checked"] .emp-switch-thumb { transform: translateX(var(--sw-travel)); }
 :root:is([data-theme="dark"], [data-theme="midnight"]) .emp-switch[data-state="checked"] .emp-switch-thumb { background: var(--bg-canvas); }
@@ -558,7 +558,7 @@
   );
 }
 .emp-pop[data-state="open"] { animation: emp-pop-in var(--dur-menu) var(--ease-out) both; }
-.emp-pop[data-state="closed"] { animation: emp-fade-out 80ms var(--ease-in) forwards; }
+.emp-pop[data-state="closed"] { animation: emp-fade-out var(--dur-reduced) var(--ease-in) forwards; /* motion: menuOpen (out 80ms) */ }
 .emp-pop[data-sub][data-state="open"] { animation: none; }
 
 .emp-menu {
@@ -666,7 +666,7 @@
   transform-origin: var(--radix-tooltip-content-transform-origin, center);
 }
 .emp-tip[data-state="delayed-open"] { animation: emp-pop-in var(--dur-menu) var(--ease-out) both; }
-.emp-tip[data-state="closed"] { animation: emp-fade-out 60ms var(--ease-in) forwards; }
+.emp-tip[data-state="closed"] { animation: emp-fade-out var(--dur-micro) var(--ease-in) forwards; /* motion: tooltip (out 60ms) */ }
 /* Kbd chips inside the ink tooltip */
 .emp-tip .emp-kbd {
   color: color-mix(in oklab, var(--tooltip-fg) 78%, transparent);
@@ -1085,7 +1085,7 @@
 .emp-loss { color: var(--loss-text); }
 
 /* PriceFlash — the text tint fades back over 200ms (colour only) */
-.emp-flash { animation: emp-tint 200ms var(--ease-out); }
+.emp-flash { animation: emp-tint var(--dur-moderate) var(--ease-out); /* motion: blockFlash */ }
 .emp-flash[data-dir="up"] { --flash-fg: var(--gain-text); }
 .emp-flash[data-dir="down"] { --flash-fg: var(--loss-text); }
 @keyframes emp-tint { from { color: var(--flash-fg, inherit); } }
@@ -1256,7 +1256,7 @@
 /* ════════ Scroll area — a thin ink thumb ════════ */
 .emp-scroll { position: relative; overflow: hidden; }
 .emp-scroll-viewport { width: 100%; height: 100%; border-radius: inherit; }
-.emp-scrollbar { display: flex; user-select: none; touch-action: none; padding: 2px; transition: opacity 200ms var(--ease-out); z-index: 5; }
+.emp-scrollbar { display: flex; user-select: none; touch-action: none; padding: 2px; transition: opacity var(--dur-moderate) var(--ease-out); /* motion: scrollbarFade */ z-index: 5; }
 .emp-scrollbar[data-orientation="vertical"] { width: 10px; }
 .emp-scrollbar[data-orientation="horizontal"] { height: 10px; flex-direction: column; }
 .emp-scrollbar[data-state="hidden"] { opacity: 0; }
@@ -1288,7 +1288,7 @@
   transition: opacity var(--dur-hover-out) var(--ease-out);
 }
 .emp-resize-handle[data-orientation="horizontal"]::after { left: 0; right: 0; top: 50%; bottom: auto; width: auto; height: 2px; margin: -1px 0 0; }
-.emp-resize-handle:hover::after { opacity: 1; transition-delay: 120ms; transition-duration: var(--dur-hover); }
+.emp-resize-handle:hover::after { opacity: 1; transition-delay: var(--dur-hover-out); /* motion: hover (a resize grip shows after a short rest) */ transition-duration: var(--dur-hover); }
 .emp-resize-handle[data-dragging]::after { opacity: 1; transition-delay: 0ms; }
 
 /* ════════ File drop zone — a dashed hairline field; drag-over = a solid ink frame ════════ */
@@ -1460,12 +1460,12 @@
 .emp-chart .recharts-cartesian-axis-tick-value,
 .emp-chart .emp-axis-tick { font-size: 11px; font-weight: 400; fill: var(--text-tertiary); font-variant-numeric: tabular-nums; }
 /* Lines draw in for ≤ 220ms on the first data load only (ChartFrame [data-entering]); bars grow from zero. */
-.emp-chart [data-entering] :is(.recharts-line, .recharts-area, .emp-reveal) { animation: emp-reveal-x 220ms var(--ease-out) both; }
-.emp-chart [data-entering] .emp-grow { transform-box: fill-box; transform-origin: 50% 100%; animation: emp-grow-y 220ms var(--ease-out) both; }
-.emp-chart [data-entering] .emp-grow-x { transform-box: fill-box; transform-origin: 0% 50%; animation: emp-grow-x 220ms var(--ease-out) both; }
-.emp-chart [data-entering] .emp-fade-enter { animation: emp-fade-in 150ms var(--ease-out) both; }
-.emp-chart [data-entering] .emp-pop-enter { animation: emp-fade-in 150ms var(--ease-out) both; }
-.emp-chart [data-entering] .recharts-pie-sector { animation: emp-fade-in 150ms var(--ease-out) both; }
+.emp-chart [data-entering] :is(.recharts-line, .recharts-area, .emp-reveal) { animation: emp-reveal-x var(--dur-chart) var(--ease-out) both; }
+.emp-chart [data-entering] .emp-grow { transform-box: fill-box; transform-origin: 50% 100%; animation: emp-grow-y var(--dur-chart) var(--ease-out) both; }
+.emp-chart [data-entering] .emp-grow-x { transform-box: fill-box; transform-origin: 0% 50%; animation: emp-grow-x var(--dur-chart) var(--ease-out) both; }
+.emp-chart [data-entering] .emp-fade-enter { animation: emp-fade-in var(--dur-base) var(--ease-out) both; }
+.emp-chart [data-entering] .emp-pop-enter { animation: emp-fade-in var(--dur-base) var(--ease-out) both; }
+.emp-chart [data-entering] .recharts-pie-sector { animation: emp-fade-in var(--dur-base) var(--ease-out) both; }
 @keyframes emp-grow-x { from { transform: scaleX(0); } }
 :root[data-motion="reduced"] .emp-chart [data-entering] * { animation: none !important; }
 .emp-chart-tooltip {
@@ -1504,7 +1504,7 @@
 .emp-pen { position: absolute; left: 0; top: 0; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 9999px; background: var(--chart-line); pointer-events: none; z-index: 3; }
 .emp-end-dot { transform-box: fill-box; transform-origin: center; }
 .emp-end-pulse { display: none; }
-.emp-fan-reveal [data-entering] .emp-fan-band .recharts-area-area { animation: emp-fade-in 200ms var(--ease-out) both; }
+.emp-fan-reveal [data-entering] .emp-fan-band .recharts-area-area { animation: emp-fade-in var(--dur-moderate) var(--ease-out) both; /* motion: chartFirstDraw */ }
 :root[data-motion="reduced"] .emp-fan-reveal .emp-fan-band .recharts-area-area { animation: none; }
 
 /* ════════ Primitives (tilt and magnet are retired: no-ops) ════════ */
@@ -1547,5 +1547,5 @@
 button.emp-menu-item:not([role="menuitem"]):not([role="menuitemcheckbox"]):not([role="menuitemradio"]):not([role="option"]):hover,
 button.emp-menu-item.is-hi,
 button.emp-menu-item.is-sel { background: var(--state-hover); }
-.emp-spark-reveal { animation: emp-reveal-x 220ms var(--ease-out) both; }
+.emp-spark-reveal { animation: emp-reveal-x var(--dur-chart) var(--ease-out) both; }
 :root[data-motion="reduced"] .emp-spark-reveal { animation: none; }

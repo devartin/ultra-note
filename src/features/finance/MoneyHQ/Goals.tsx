@@ -40,7 +40,8 @@ export default function Goals() {
   // Summed in Rust in decimals (3c perf P2-13).
   const totalTarget = num(l.totals?.goalsTarget);
   const totalSaved = num(l.totals?.goalsSaved);
-  const monthly = (plans.data ?? []).reduce((a, p) => a + (p ? num(p.monthlyRequired) : 0), 0);
+  // Summed in Rust too (ledger totals `goalsMonthly`, the same plan per dated goal; 3c perf P2-13).
+  const monthly = num(l.totals?.goalsMonthly);
 
   if (l.loading) return <Skeleton height={360} radius={10} />;
   return (

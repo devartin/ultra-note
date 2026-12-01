@@ -71,14 +71,37 @@ pub fn system_background(theme: tauri::Theme) -> tauri::window::Color {
     }
 }
 
-/// The persisted theme setting: from the vault's device settings, or the pending ones before a vault exists.
-fn boot_theme(app: &tauri::App) -> String {
+/// The persisted theme setting: from the vault's device settings, or the pending ones before a vault exists (and
+/// while the vault is not open yet: [`apply_vault_theme`] corrects the window once it is).
+fn boot_theme(app: &AppHandle) -> String {
     let state = app.state::<AppState>();
     state
         .store_at_start()
         .and_then(|s| s.device_settings().ok())
         .unwrap_or_else(|| state.pending_device_settings_resolved())
         .theme
+}
+
+/// Gives the (still hidden) window the background of the vault's theme once the vault is open, when it differs from
+/// the one it was created with.
+fn apply_vault_theme(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let Some(theme) = state
+        .store_at_start()
+        .and_then(|s| s.device_settings().ok())
+        .map(|d| d.theme)
+    else {
+        return;
+    };
+    if theme == state.pending_device_settings_resolved().theme {
+        return;
+    }
+    if let Some(w) = app.get_webview_window(MAIN_WINDOW) {
+        let color = window_background(&theme).or_else(|| w.theme().ok().map(system_background));
+        if let Some(color) = color {
+            let _ = w.set_background_color(Some(color));
+        }
+    }
 }
 
 /// The origin of the isolation iframe for a build's random isolation schema.
@@ -138,7 +161,7 @@ fn create_main_window(app: &tauri::App) -> tauri::Result<()> {
     };
     let nav_app = app.handle().clone();
     let dev_origin = app.config().build.dev_url.clone();
-    let theme = boot_theme(app);
+    let theme = boot_theme(app.handle());
     let mut builder = WebviewWindowBuilder::from_config(app.handle(), &config)?;
     if let Some(color) = window_background(&theme) {
         builder = builder.background_color(color);
@@ -252,18 +275,22 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let state = AppState::new(app.handle(), data_dir)?;
     app.manage(state);
     create_main_window(app)?;
-    // The window exists first; an unencrypted vault is unlocked after it (3c perf P2-9). App upkeep starts after
-    // that unlock, as before, so a plain launch does not rebuild Money's figures while Home loads.
+    // The window exists first; the vault opens after it, and an unencrypted one is unlocked (3c perf P2-9). App
+    // upkeep starts after that unlock, as before, so a plain launch does not rebuild Money's figures while Home
+    // loads.
     let handle = app.handle().clone();
     if let Err(e) = std::thread::Builder::new()
         .name("emp-boot-unlock".into())
         .spawn(move || {
-            handle.state::<AppState>().finish_boot_unlock();
+            handle
+                .state::<AppState>()
+                .boot(|_| apply_vault_theme(&handle));
             commands::lifeapp::start_upkeep(&handle);
         })
     {
         tracing::error!(error = %e, "start-up unlock thread did not start");
-        app.state::<AppState>().finish_boot_unlock();
+        let handle = app.handle().clone();
+        app.state::<AppState>().boot(|_| apply_vault_theme(&handle));
         commands::lifeapp::start_upkeep(app.handle());
     }
     background::start(app.handle().clone());
@@ -642,6 +669,8 @@ pub fn run() {
             commands::google::gsheets_export,
             // ── Performance (3c): Home's Money line from a snapshot
             commands::finance::finance_glance,
+            // ── Performance (3c): the first screen settled; the vault's post-unlock jobs may start
+            commands::app::app_settled,
             // ── END DOMAIN COMMANDS ───────────────────────────────────────────────────────────────────────────
         ]);
 

@@ -72,6 +72,19 @@ export function withAlpha(color: string, a: number): string {
 }
 
 /**
+ * A tick drawn as a plain SVG `<text>` (3c perf): Recharts' own tick text measures every label word with
+ * `getStringSize` when the axis passes its width, which forces a page layout per new label (30-50 ms each in the desktop
+ * webview, on a chart's first render). Value axes (Y) need no wrapping, so their labels are drawn as they are.
+ */
+export function plainTick(t: ChartTheme, format: (v: unknown) => string) {
+  const style = tickStyle(t);
+  return function PlainTick(p: { x?: number | string; y?: number | string; payload?: { value?: unknown }; textAnchor?: string }) {
+    const anchor = p.textAnchor === "start" || p.textAnchor === "middle" || p.textAnchor === "end" ? p.textAnchor : "end";
+    return createElement("text", { x: Number(p.x ?? 0), y: Number(p.y ?? 0), dy: "0.355em", textAnchor: anchor, ...style }, format(p.payload?.value));
+  };
+}
+
+/**
  * X-axis tick that keeps edge labels inside the SVG: a centred label that would spill past the left/right edge is
  * anchored to that edge instead (otherwise "Nov '23" at x=0 is clipped to "ov '23").
  */

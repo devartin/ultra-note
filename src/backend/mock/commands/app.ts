@@ -21,6 +21,8 @@ function browserName(): string {
   return `${name} ${m[2].split('.')[0]}`;
 }
 
+const OFFLINE_MESSAGE = 'Offline mode is on, so nothing was sent. You can turn it off in Settings, Privacy & security.';
+
 export const handlers: MockHandlers = {
   app_info: () => {
     const platform = detectPlatform();
@@ -41,6 +43,8 @@ export const handlers: MockHandlers = {
   app_ready: (req, ctx) => {
     ctx.db.setMeta('app.readyMarks', req.marks);
   },
+  // The mock has no deferred post-unlock work (its search index is built on demand).
+  app_settled: () => undefined,
   app_reveal_data_dir: () => {
     throw new BackendError('UNSUPPORTED', 'The data folder lives on your device in the desktop app.');
   },
@@ -51,11 +55,13 @@ export const handlers: MockHandlers = {
     if (typeof window !== 'undefined') window.close();
   },
   // Rust asks GitHub through NetGuard; the browser preview has no network path of its own, so it says so.
+  // Offline: the same words as Rust (`From<IntegrationError>` for `Offline`).
   app_check_update: (_req, ctx) => {
-    if (ctx.isOffline()) throw new BackendError('OFFLINE', 'Offline mode is on');
+    if (ctx.isOffline()) throw new BackendError('OFFLINE', OFFLINE_MESSAGE);
     throw new BackendError('UNSUPPORTED', 'Update checks run in the desktop app');
   },
-  app_install_update: () => {
+  app_install_update: (_req, ctx) => {
+    if (ctx.isOffline()) throw new BackendError('OFFLINE', OFFLINE_MESSAGE);
     throw new BackendError('UNSUPPORTED', 'Updates install in the desktop app');
   },
 };

@@ -1,0 +1,154 @@
+{
+  "description": "Literal animation / transition durations and delays that do not come from the motion register (register.test.ts). Lower only.",
+  "metrics": {
+    "css": "literal durations or delays in a stylesheet",
+    "ts": "literal durations or delays in TS / TSX"
+  },
+  "totals": {
+    "css": 41,
+    "ts": 72
+  },
+  "files": {
+    "src/features/calendar/calendar.css": {
+      "css": 1
+    },
+    "src/features/databases/databases.css": {
+      "css": 1
+    },
+    "src/features/finance/shared/finance.css": {
+      "css": 15
+    },
+    "src/features/home/home.css": {
+      "css": 1
+    },
+    "src/features/lifeapps/lifeapps.css": {
+      "css": 2
+    },
+    "src/features/markets/markets.css": {
+      "css": 3
+    },
+    "src/features/settings/settings.css": {
+      "css": 15
+    },
+    "src/features/taxes/taxes.css": {
+      "css": 1
+    },
+    "src/features/vault/Onboarding/onboarding.css": {
+      "css": 2
+    },
+    "src/charts/Bar.tsx": {
+      "ts": 1
+    },
+    "src/charts/Donut.tsx": {
+      "ts": 1
+    },
+    "src/charts/Sankey.tsx": {
+      "ts": 2
+    },
+    "src/features/calendar/CalendarPage.tsx": {
+      "ts": 2
+    },
+    "src/features/databases/DatabaseView.tsx": {
+      "ts": 2
+    },
+    "src/features/databases/ImportDialog.tsx": {
+      "ts": 2
+    },
+    "src/features/databases/Toolbar.tsx": {
+      "ts": 3
+    },
+    "src/features/databases/views/BoardView.tsx": {
+      "ts": 1
+    },
+    "src/features/databases/views/CalendarView.tsx": {
+      "ts": 1
+    },
+    "src/features/editor/PageView.tsx": {
+      "ts": 1
+    },
+    "src/features/editor/lib/fx.ts": {
+      "ts": 2
+    },
+    "src/features/editor/page/Backlinks.tsx": {
+      "ts": 2
+    },
+    "src/features/editor/page/FindBar.tsx": {
+      "ts": 1
+    },
+    "src/features/finance/DebtPlanner.tsx": {
+      "ts": 2
+    },
+    "src/features/finance/ImportWizard/ImportWizard.tsx": {
+      "ts": 1
+    },
+    "src/features/finance/MoneyHQ/Goals.tsx": {
+      "ts": 2
+    },
+    "src/features/finance/MoneyHQ/Recurring.tsx": {
+      "ts": 1
+    },
+    "src/features/finance/MoneyHQ/Transactions.tsx": {
+      "ts": 3
+    },
+    "src/features/finance/shared/hooks.ts": {
+      "ts": 1
+    },
+    "src/features/finance/shared/ui.tsx": {
+      "ts": 3
+    },
+    "src/features/home/firstRun.tsx": {
+      "ts": 3
+    },
+    "src/features/lifeapps/BuildStage.tsx": {
+      "ts": 4
+    },
+    "src/features/lifeapps/PlanPreview.tsx": {
+      "ts": 3
+    },
+    "src/features/lifeapps/WizardSheet.tsx": {
+      "ts": 4
+    },
+    "src/features/lifeapps/steps/ChoiceCards.tsx": {
+      "ts": 1
+    },
+    "src/features/lifeapps/steps/ListBuilder.tsx": {
+      "ts": 2
+    },
+    "src/features/lifeapps/steps/MultiChips.tsx": {
+      "ts": 1
+    },
+    "src/features/markets/SymbolSearch.tsx": {
+      "ts": 4
+    },
+    "src/features/markets/Watchlist.tsx": {
+      "ts": 2
+    },
+    "src/features/portfolio/Holdings.tsx": {
+      "ts": 1
+    },
+    "src/features/portfolio/RebalancePlanner.tsx": {
+      "ts": 1
+    },
+    "src/features/search/CommandPalette.tsx": {
+      "ts": 1
+    },
+    "src/features/settings/security/dialogs.tsx": {
+      "ts": 2
+    },
+    "src/features/sheets/CondFormatPopover.tsx": {
+      "ts": 2
+    },
+    "src/features/sheets/FormulaBar.tsx": {
+      "ts": 1
+    },
+    "src/features/sheets/StatusBar.tsx": {
+      "ts": 2
+    },
+    "src/features/shell/ImportDialog.tsx": {
+      "ts": 2
+    },
+    "src/features/taxes/Estimator.tsx": {
+      "ts": 2
+    }
+  }
+}

@@ -224,8 +224,9 @@ export function useAppDatabases(instanceId: Id | null | undefined): { dbs: AppDb
 
 /**
  * Every row of a database (paged 500 at a time, up to 50,000), refetched on `db:changed` for it. Costs O(rows) over
- * IPC per change: the Tasks and Habits screens use the windowed query and the Rust views (views.ts) instead; Home still
- * uses it until it switches to `useTodayTasks`.
+ * IPC per change: the Tasks and Habits screens use the windowed query and the Rust views (views.ts) instead, and Home
+ * reads `lifeos_today` / `habits_view`. Its only caller left is the unused habitData.ts; both are dead code (3c perf
+ * cross-lane request: delete them).
  */
 export function useRows(databaseId: Id | null | undefined): { rows: RowDTO[] | null; refresh: () => void; setRows: (fn: (rows: RowDTO[]) => RowDTO[]) => void } {
   const [rows, setRowsState] = useState<RowDTO[] | null>(null);

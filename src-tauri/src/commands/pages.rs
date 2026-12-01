@@ -292,7 +292,12 @@ pub async fn page_delete(app: AppHandle, req: IdsReq) -> ApiResult<()> {
 #[tauri::command]
 pub async fn page_restore(app: AppHandle, req: IdsReq) -> ApiResult<Vec<PageMeta>> {
     validate::ids("ids", &req.ids, false)?;
-    blocking(move || Ok(app.state::<AppState>().session()?.page_restore(&req.ids)?)).await
+    let out =
+        blocking(move || Ok(app.state::<AppState>().session()?.page_restore(&req.ids)?)).await;
+    // Reminders on a trashed page wait unfired; the ticker skips them until the page is back, so wake it now (it
+    // would otherwise sleep up to `MAX_SLEEP_MS` before an overdue one fires).
+    crate::background::wake();
+    out
 }
 
 /// `page_purge({ ids })`: deletes trashed pages permanently.

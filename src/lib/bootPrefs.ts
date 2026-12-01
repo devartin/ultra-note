@@ -6,6 +6,8 @@
  * The inline snippet in index.html performs the same resolution before first paint; keep the two in sync.
  */
 
+import { withoutTransitions } from "@/ui/motion/themeTransition";
+
 export type ThemePref = "system" | "light" | "dark" | "midnight";
 export type ResolvedTheme = "light" | "dark" | "midnight";
 export type AccentName = "graphite" | "iris" | "ocean" | "jade" | "amber" | "ruby" | "orchid";
@@ -104,17 +106,28 @@ function setAttr(name: string, value: string) {
   if (el.getAttribute(name) !== value) el.setAttribute(name, value);
 }
 
+/** Whether setting these attributes would change any of them (a colour change, when they are colour attributes). */
+function changes(attrs: Record<string, string | undefined>): boolean {
+  const el = document.documentElement;
+  return Object.entries(attrs).some(([k, v]) => v !== undefined && el.hasAttribute(k) && el.getAttribute(k) !== v);
+}
+
 /** Apply boot prefs to <html> data-* attributes (§3). Idempotent. */
 export function applyBootPrefs(p: BootPrefs): void {
-  // Theme and accent changes apply at once (brief §4, register.ts themeSwitch).
   current = p;
-  setAttr("data-theme", resolveTheme(p.theme));
-  setAttr("data-accent", p.accent);
-  setAttr("data-motion", resolveMotion(p.motion));
-  setAttr("data-effects", resolveEffects(p.motion));
-  setAttr("data-density", p.density);
-  setAttr("data-text-size", p.textSize);
-  document.documentElement.style.colorScheme = resolveTheme(p.theme) === "light" ? "light" : "dark";
+  const theme = resolveTheme(p.theme);
+  const apply = () => {
+    setAttr("data-theme", theme);
+    setAttr("data-accent", p.accent);
+    setAttr("data-motion", resolveMotion(p.motion));
+    setAttr("data-effects", resolveEffects(p.motion));
+    setAttr("data-density", p.density);
+    setAttr("data-text-size", p.textSize);
+    document.documentElement.style.colorScheme = theme === "light" ? "light" : "dark";
+  };
+  // Theme and accent changes apply at once, with no hover transition catching them (brief §4, register themeSwitch).
+  if (changes({ "data-theme": theme, "data-accent": p.accent })) withoutTransitions(apply);
+  else apply();
 }
 
 /** Device-setting attributes that are not part of the boot cache. */
@@ -125,11 +138,17 @@ export function applyAppearance(opts: {
   letterSpacing?: boolean;
 }): void {
   if (opts.contrast) contrastPref = opts.contrast;
-  setAttr("data-effects", resolveEffects(current.motion));
-  setAttr("data-contrast", resolveContrast(contrastPref));
-  if (opts.numberColors) setAttr("data-numbers", opts.numberColors);
-  if (opts.readableFont !== undefined) setAttr("data-readable", opts.readableFont ? "on" : "off");
-  if (opts.letterSpacing !== undefined) setAttr("data-letter-spacing", opts.letterSpacing ? "wide" : "normal");
+  const contrast = resolveContrast(contrastPref);
+  const apply = () => {
+    setAttr("data-effects", resolveEffects(current.motion));
+    setAttr("data-contrast", contrast);
+    if (opts.numberColors) setAttr("data-numbers", opts.numberColors);
+    if (opts.readableFont !== undefined) setAttr("data-readable", opts.readableFont ? "on" : "off");
+    if (opts.letterSpacing !== undefined) setAttr("data-letter-spacing", opts.letterSpacing ? "wide" : "normal");
+  };
+  // Contrast and number colours are colour changes too: at once, like the theme.
+  if (changes({ "data-contrast": contrast, "data-numbers": opts.numberColors })) withoutTransitions(apply);
+  else apply();
 }
 
 export function getBootPrefs(): BootPrefs {

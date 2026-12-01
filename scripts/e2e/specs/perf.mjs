@@ -1,18 +1,39 @@
 // Performance on the real desktop app with realistic data (1.0 brief §5; 3c perf M7 + M8). Seeds through IPC:
 //   20,000 Money transactions, 5,000 pages of 12 paragraphs, a 10,000-row habit log, 2,000 tasks and a 10,000-row
 //   table; then relaunches and measures, on a plain workspace and on a password-protected one:
-//   - window visible (`emp:app:ready`, measured from the process start)          ≤ 1 s
-//   - Home interactive (`emp:route-ready` of Home, from the process start)        ≤ 1.5 s  (plain)
-//     encrypted: unlock (Enter in the password field) → Home interactive          ≤ 1.5 s + the password check (KDF)
-//   - database warm query (50 rows) and a scroll window at row 5,000 of 10,000    ≤ 25 ms / ≤ 8 ms (from the page)
-//   - Money Overview with 20,000 transactions (route change → `emp:route-ready`)  ≤ 300 ms
-//   - idle on Home after it settles: no animation frames, ~0 CPU (app and web process)
+//   - window visible (`emp:app:ready`, measured from the process start)               ≤ 1 s
+//   - Home interactive (`emp:route-ready` of Home, from the process start)             ≤ 1.5 s  (plain)
+//     encrypted: unlock (Enter in the password field) → Home interactive, the
+//     password check (Argon2) included                                                 ≤ 1.5 s
+//   - database warm query (50 rows) and a window at row 5,000 of 10,000 (IPC)          ≤ 25 ms / ≤ 8 ms
+//     and that scroll rendered: the table scrolled to rows 2,500 / 5,000 / 7,500 →
+//     those rows painted (median of the three)                                         ≤ 100 ms
+//   - Money Overview with 20,000 transactions (route change → `emp:route-ready`):
+//       once Home's warm-up finished, a repeat visit, and after an unrelated edit in
+//       an ordinary table (first launch)                                                ≤ 300 ms each
+//       opened ~150 ms after Home settled, while Rust is still building the cold
+//       ledger it started then (every launch after the first; medians): every finance
+//       read answered (Rust's part)                                                     ≤ 300 ms
+//       and the screen settled (its own mount and first render on top: ~150 ms to
+//       mount the hub and its Overview tab, ~170-300 ms to paint once the data is in) ≤ 500 ms
+//   - the cold ledger build (the app log's `money ledger built … total_ms`, the build
+//     Rust starts when Home settled; launches after the first, median)                ≤ 300 ms
+//   - the ledger after one transaction edit (updated in place)                         ≤ 80 ms
+//   - Tasks and Habits, first visit after a launch (route change → `emp:route-ready`) with
+//     2,000 tasks and a 10,000-row habit log (no brief number: a regression guard; paging
+//     the whole log again, as Home and Habits once did, takes seconds)                 ≤ 500 ms
+//   - idle after a screen settles: no animation frames, ~0 CPU (app and web process), on Home, Money, Calendar,
+//     Tasks, a document and the 10,000-row table
+// Medians are true medians (the mean of the two middle values for an even count).
 //
-// Thresholds are the brief's on a release build (`npx tauri build --no-bundle`, ULTRANOTE_BIN=target/release/…).
-// E2E_PERF_PROFILE=debug relaxes them for the dev-server debug binary (unbundled modules, unoptimised Rust): the spec
-// then checks the same things with looser numbers and prints the measurements either way. E2E_PERF_SCALE (default 1)
-// scales the seeded data (0.1 for a quick run). E2E_PERF_ENCRYPTED=0 / E2E_PERF_PLAIN=0 skip a part.
-import { mkdtempSync, rmSync, readdirSync, readFileSync } from 'node:fs';
+// Thresholds are the brief's on a release build (`npx vite build`, then `cargo build -p emp-app --release --features
+// tauri/custom-protocol`, ULTRANOTE_BIN=…/release/emp-app). E2E_PERF_PROFILE=debug relaxes them for the dev-server
+// debug binary (unbundled modules, unoptimised Rust): the spec then checks the same things with looser numbers and
+// prints the measurements either way. E2E_PERF_SCALE (default 1) scales the seeded data (0.1 for a quick run).
+// E2E_PERF_ENCRYPTED=0 / E2E_PERF_PLAIN=0 skip a part. E2E_PERF_DATA=<dir> keeps the seeded workspaces in
+// <dir>/plain and <dir>/enc and reuses them on the next run (seeding takes 5-7 minutes at full scale); without it
+// they go to temporary folders that are removed afterwards.
+import { mkdirSync, mkdtempSync, rmSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { desktopSession, sleep } from '../lib/wd.mjs';
@@ -27,7 +48,8 @@ const RELEASE = process.env.E2E_PERF_PROFILE !== 'debug';
 const SCALE = Number(process.env.E2E_PERF_SCALE || 1);
 const ENCRYPTED = process.env.E2E_PERF_ENCRYPTED !== '0';
 const PLAIN = process.env.E2E_PERF_PLAIN !== '0';
-const LAUNCHES = Number(process.env.E2E_PERF_LAUNCHES || 3);
+const LAUNCHES = Number(process.env.E2E_PERF_LAUNCHES || 4);
+const DATA = process.env.E2E_PERF_DATA || '';
 const N = {
   txns: Math.round(20_000 * SCALE),
   pages: Math.round(5_000 * SCALE),
@@ -37,14 +59,42 @@ const N = {
 };
 /** Brief §5 targets (release) and the debug allowances. Milliseconds; CPU in percent of one core. */
 const LIMIT = RELEASE
-  ? { window: 1000, home: 1500, unlockHome: 1500, query: 25, scroll: 8, money: 300, cpuApp: 1, cpuWeb: 2 }
-  : { window: 3000, home: 4500, unlockHome: 4500, query: 80, scroll: 40, money: 1200, cpuApp: 2, cpuWeb: 4 };
+  ? { window: 1000, home: 1500, unlockHome: 1500, query: 25, scroll: 8, scrollPaint: 100, money: 300, moneyPrompt: 500, ledgerEdit: 80, route: 500, cpuApp: 1, cpuWeb: 2 }
+  : { window: 3000, home: 4500, unlockHome: 4500, query: 80, scroll: 40, scrollPaint: 400, money: 1200, moneyPrompt: 2000, ledgerEdit: 300, route: 1500, cpuApp: 2, cpuWeb: 4 };
 const PASSWORD = 'plinth-ocelot-marzipan-quaver-87';
 
+/** The median (the mean of the two middle values for an even count); NaN without finite values. */
 const med = (xs) => {
   const v = xs.filter((x) => Number.isFinite(x)).sort((a, b) => a - b);
-  return v.length ? v[Math.floor((v.length - 1) / 2)] : NaN;
+  if (!v.length) return NaN;
+  const h = v.length >> 1;
+  return v.length % 2 ? v[h] : Math.round(((v[h - 1] + v[h]) / 2) * 10) / 10;
 };
+
+/** The app's log file of a data directory (`<XDG_DATA_HOME>/<identifier>/logs/emp.log`). */
+function logFile(dataHome) {
+  return join(dataHome, 'com.devartin.ultranote', 'logs', 'emp.log');
+}
+
+/** Bytes in the log now (lines after this offset belong to the launch that follows). */
+function logSize(dataHome) {
+  try {
+    return statSync(logFile(dataHome)).size;
+  } catch {
+    return 0;
+  }
+}
+
+/** `total_ms` of the first full ledger build logged after `offset` (the cold build of this launch), or NaN. */
+function coldBuildMs(dataHome, offset) {
+  try {
+    const text = readFileSync(logFile(dataHome)).subarray(offset).toString('utf8');
+    const m = text.match(/money ledger built[^\n]*?total_ms=(\d+)|total_ms=(\d+)[^\n]*money ledger built/);
+    return m ? Number(m[1] ?? m[2]) : NaN;
+  } catch {
+    return NaN;
+  }
+}
 
 /** Raise WebDriver's script timeout (seeding runs minutes-long loops inside the page). */
 async function longScripts(s) {
@@ -166,6 +216,11 @@ async function seed(s, log) {
     );
   }
   out.pages = N.pages;
+  out.docId = await inPage(
+    s,
+    `const ws=(await inv('workspace_list',{}))[0].id;const tree=await inv('workspace_open',{id:ws});
+    const pages=tree.pages||tree.tree||[];const p=pages.find(p=>p.kind==='doc'&&p.title==='Notes 0');return p?p.id:null;`,
+  );
   // ── Habit log, tasks and a 10k-row table
   Object.assign(
     out,
@@ -189,6 +244,7 @@ async function seed(s, log) {
         const tp=taskSc.database.primaryPropId;
         for(let i=0;i<20;i++)await inv('db_row_create',{databaseId:taskSc.database.id,values:{[tp]:{t:'text',v:[{text:'Seeded task '+i+' with a realistic title'}]}}});
         out.taskDb=taskSc.database.id;
+        out.tasksId=tasks.instanceId??tasks.id;
       }
       const big=await inv('db_create',{workspaceId:ws,parentId:null,title:'Big table',inline:false,properties:[{name:'Amount',type:'number'},{name:'Due',type:'date'},{name:'Notes',type:'text'}]});
       const P=big.schema.properties, title=big.schema.database.primaryPropId;
@@ -248,10 +304,12 @@ async function editEvents(s, moneyId) {
       const t0=performance.now();
       await inv('finance_txns_update',{instanceId:mid,updates:[{id:t.id,amount:(Number(t.amount)-1.25).toFixed(2)}]});
       const edit=performance.now()-t0;
+      // The next ledger load, straight after the edit (before the screens' debounced refetch): updated in place.
+      const t1=performance.now();await inv('finance_ledger',{instanceId:mid});const ledgerAfterEdit=Math.round(performance.now()-t1);
       await new Promise(r=>setTimeout(r,2000));
       await T.invoke('plugin:event|unlisten',{event:'db:changed',eventId:id}).catch(()=>{});
       let waves=0,last=-1e9;for(const e of seen){if(e.at-last>50)waves++;last=e.at}
-      return {events:seen.length,dependent:seen.filter(e=>e.dep).length,waves,editMs:Math.round(edit),lastAt:seen.length?Math.round(seen[seen.length-1].at-t0):null};
+      return {events:seen.length,dependent:seen.filter(e=>e.dep).length,waves,editMs:Math.round(edit),ledgerAfterEdit,lastAt:seen.length?Math.round(seen[seen.length-1].at-t0):null};
     })().then(done,e=>done({err:String(e&&e.message||e)}))`,
     [moneyId],
   );
@@ -271,10 +329,115 @@ async function routeTime(s, hash) {
   );
 }
 
+/**
+ * Like `routeTime`, and how long the slowest `finance_*` read asked during the visit took to answer (the backend's
+ * part of opening a Money screen).
+ */
+async function routeTimeWithReads(s, hash) {
+  return s.execAsync(
+    `const [hash,done]=arguments;const of=window.fetch;const reads=[];const t0=performance.now();
+     window.fetch=function(x,o){const st=performance.now();const p=of.apply(this,arguments);const c=decodeURIComponent(String(x&&x.url||x).split('/').pop());
+       if(/^finance_/.test(c))p.then(()=>reads.push([c,Math.round(st-t0),Math.round(performance.now()-st)]),()=>undefined);return p};
+     const end=(ms)=>{window.fetch=of;const slowest=reads.reduce((a,r)=>Math.max(a,r[2]),0);const lastAnswer=reads.reduce((a,r)=>Math.max(a,r[1]+r[2]),0);done({ms,slowest,lastAnswer,reads:reads.length})};
+     const on=(e)=>{window.removeEventListener('emp:route-ready',on);const at=e.detail&&typeof e.detail.at==='number'?e.detail.at:performance.now();end(Math.round(at-t0))};
+     window.addEventListener('emp:route-ready',on);setTimeout(()=>end(NaN),15000);location.hash=hash;`,
+    [hash],
+  );
+}
+
+/**
+ * The 10,000-row table open, scrolled to its middle, a quarter and three quarters down → the frame on which the rows
+ * there are painted with their data (no loading rows left): the window query and the render together, as the person
+ * sees it. The median of the three.
+ */
+async function scrollPaint(s) {
+  const t = [];
+  for (const at of [0.5, 0.25, 0.75]) {
+    t.push(await scrollPaintAt(s, at));
+    await sleep(400);
+  }
+  return med(t);
+}
+
+async function scrollPaintAt(s, at) {
+  return s.execAsync(
+    `const [at,done]=arguments;
+     const sc=document.querySelector('.edb-table-scroll');
+     if(!sc){done(NaN);return}
+     const t0=performance.now();
+     sc.scrollTop=Math.floor((sc.scrollHeight-sc.clientHeight)*at);
+     const target=Math.floor(Number(document.querySelector('[role=grid]').getAttribute('aria-rowcount'))*at);
+     const ok=()=>{const rows=[...sc.querySelectorAll('.edb-tr[data-index]')];
+       return rows.length>0&&!sc.querySelector('.edb-tr.is-loading')&&rows.some(r=>Math.abs(Number(r.dataset.index)-target)<200)};
+     const tick=()=>{if(ok()){requestAnimationFrame(()=>done(Math.round(performance.now()-t0)));return}
+       if(performance.now()-t0>5000){done(NaN);return}requestAnimationFrame(tick)};
+     requestAnimationFrame(tick);`,
+    [at],
+  );
+}
+
+/** Opens `hash` and waits until it settled (route-ready); returns the settle time. */
+async function open(s, hash) {
+  const ms = await routeTime(s, hash);
+  await sleep(200);
+  return ms;
+}
+
+/** Idle on one screen: no animation frames and ~0 CPU once it settled. */
+async function idleOn(s, dataHome, hash, settleMs = 2500) {
+  if (hash) await open(s, hash);
+  const r = await idleWindow(s, { ms: 5000, settleMs, dataHome });
+  return {
+    raf: r.raf,
+    cpu: Object.fromEntries(r.cpu.map((c) => [c.name, c.pct])),
+    subSecondTimers: r.subSecondTimers,
+    rafSources: r.raf ? r.rafSources : undefined,
+  };
+}
+
+/** A seeded workspace folder: reused from E2E_PERF_DATA when it was seeded at this scale, else a temporary one. */
+function workspaceDir(kind) {
+  if (!DATA) return { dir: mkdtempSync(join(tmpdir(), `ultranote-perf-${kind}-`)), seeded: null, keep: false };
+  const dir = join(DATA, kind);
+  mkdirSync(dir, { recursive: true });
+  const marker = join(dir, 'seed.json');
+  let seeded = null;
+  try {
+    const m = JSON.parse(readFileSync(marker, 'utf8'));
+    if (m.scale === SCALE) seeded = m.seeded;
+  } catch {
+    /* not seeded yet */
+  }
+  // Not seeded at this scale (or cut short): start from an empty folder.
+  if (!seeded) for (const f of readdirSync(dir)) rmSync(join(dir, f), { recursive: true, force: true });
+  return { dir, seeded, keep: true, marker };
+}
+
+/** Habits' instance id (looked up: workspaces seeded before it was recorded do not name it). */
+async function habitsInstance(s) {
+  return inPage(
+    s,
+    `const ws=(await inv('workspace_list',{}))[0].id;const i=(await inv('lifeapp_instances',{workspaceId:ws})).find(i=>i.appId==='habits'&&!i.detached);return i?(i.instanceId??i.id):null;`,
+  ).catch(() => null);
+}
+
+/** One edit in the ordinary 10,000-row table (a database outside every app): what Money's next visit must not pay for. */
+async function unrelatedEdit(s, tableId) {
+  return inPage(
+    s,
+    `const q=await inv('db_query',{databaseId:arg,window:{offset:0,limit:1},reqId:31});const sc=await inv('db_get_schema',{id:arg});
+     const notes=sc.properties.find(p=>p.name==='Notes');
+     await inv('db_rows_update',{updates:[{id:q.rows[0].id,values:{[notes.id]:{t:'text',v:[{text:'Edited at '+Date.now()}]}}}]});return true;`,
+    tableId,
+  );
+}
+
 /** Launches with the seeded data and measures; returns the numbers of every launch. */
-async function measureLaunches(dataHome, shots, log, { encrypted = false, tableId, moneyId } = {}) {
+async function measureLaunches(dataHome, shots, log, { encrypted = false, seeded } = {}) {
   const rows = [];
+  const { tableId, moneyId, docId, tasksId } = seeded;
   for (let i = 0; i < LAUNCHES; i++) {
+    const logAt = logSize(dataHome);
     const s = await session(dataHome);
     const u = ui(s, { shotsDir: shots, prefix: `${name}-${encrypted ? 'enc' : 'plain'}` });
     try {
@@ -286,7 +449,7 @@ async function measureLaunches(dataHome, shots, log, { encrypted = false, tableI
         row.window = w.window;
         await u.fill('Password', PASSWORD);
         const t0 = await s.exec('return performance.now()');
-        await s.keys('');
+        await s.keys('\uE007');
         await waitHome(s, 60000);
         const home = await s.exec(
           `const e=performance.getEntriesByName('emp:route-ready').filter(x=>x.startTime>arguments[0]);return e.length?e[0].startTime:performance.now()`,
@@ -297,29 +460,76 @@ async function measureLaunches(dataHome, shots, log, { encrypted = false, tableI
         await waitHome(s, 60000);
         Object.assign(row, await marks(s, dataHome));
       }
+      if (moneyId && i > 0) {
+        // Money opened right after Home settled (~150 ms after its route-ready), while Rust is still building the
+        // cold ledger it started then: the visit pays the rest of that build, its eight reads and the render.
+        const since = await s.exec(
+          `const e=performance.getEntriesByName('emp:route-ready');return e.length?performance.now()-e[e.length-1].startTime:0`,
+        );
+        if (since < 150) await sleep(150 - since);
+        // How long after Home's settle the visit really started (the WebDriver round trips add to the 150 ms).
+        row.promptAfter = Math.round(
+          await s.exec(`const e=performance.getEntriesByName('emp:route-ready');return e.length?performance.now()-e[e.length-1].startTime:NaN`),
+        );
+        const prompt = await routeTimeWithReads(s, `#/app/${moneyId}`);
+        row.moneyPrompt = prompt.ms;
+        // The backend's part: the last of the Overview's finance reads answered, from the route change.
+        row.promptReads = prompt.lastAnswer;
+        // The cold build itself, from the app log (Rust's own timing, a wait for another build included).
+        await sleep(300);
+        row.coldBuild = coldBuildMs(dataHome, logAt);
+      }
       if (i === 0) {
         await u.shot('home');
-        // Idle on Home once it settled (the after-paint Money warm-up included in the settle time).
         // Settle long enough for the after-paint work (Money warm-up, editor preload, search index resume) to finish.
         const idle = await idleWindow(s, { ms: 10000, settleMs: 8000, dataHome });
-        row.idleRaf = idle.raf;
-        row.idleCpu = Object.fromEntries(idle.cpu.map((c) => [c.name, c.pct]));
-        row.idleTimers = idle.timers.filter((t) => t.ms < 1000).reduce((n, t) => n + t.n, 0);
+        row.idle = { home: { raf: idle.raf, cpu: Object.fromEntries(idle.cpu.map((c) => [c.name, c.pct])), subSecondTimers: idle.subSecondTimers, rafSources: idle.raf ? idle.rafSources : undefined } };
         if (tableId) {
           row.queryWarm = await timeIpc(s, 'db_query', { databaseId: tableId, window: { offset: 0, limit: 50 }, reqId: 9 });
           row.scrollWindow = await timeIpc(s, 'db_query', { databaseId: tableId, window: { offset: Math.floor(N.table / 2), limit: 50 }, reqId: 10 });
         }
         if (moneyId) {
+          // Warm: Home settled (its after-paint work done). The first visit after a launch also pays first-render costs.
           row.moneyOverview = await routeTime(s, `#/app/${moneyId}`);
           await u.shot('money');
-          // A repeat visit (Home, then Money again): the first one after a launch also pays first-render costs.
-          await routeTime(s, '#/home');
+          await open(s, '#/home');
           await sleep(1500);
           row.moneyOverviewAgain = await routeTime(s, `#/app/${moneyId}`);
           row.overviewIpc = await timeIpc(s, 'finance_overview', { instanceId: moneyId, month: new Date().toISOString().slice(0, 7) }, 5, 1);
-          if (!encrypted) row.editEvents = await editEvents(s, moneyId);
-          // After that edit, what the Money screens' next load pays (the ledger updates in place).
-          row.ledgerAfterEdit = await timeIpc(s, 'finance_ledger', { instanceId: moneyId }, 1, 0);
+          row.ledgerIpc = await timeIpc(s, 'finance_ledger', { instanceId: moneyId }, 5, 1);
+          row.idle.money = await idleOn(s, dataHome, null);
+          // An edit in an ordinary table, then Money again: its remembered reads and Rust's caches stay valid.
+          if (tableId) {
+            await open(s, '#/home');
+            await unrelatedEdit(s, tableId);
+            await sleep(800);
+            row.moneyAfterOtherEdit = await routeTime(s, `#/app/${moneyId}`);
+          }
+          // One Money edit (on both vaults): its db:changed events, and the ledger load right after it.
+          row.editEvents = await editEvents(s, moneyId);
+          row.ledgerAfterEdit = row.editEvents?.ledgerAfterEdit;
+          await open(s, '#/home');
+        }
+        if (tasksId) {
+          row.tasksRoute = await routeTime(s, `#/app/${tasksId}`);
+          await sleep(400);
+          await open(s, '#/home');
+        }
+        const habitsId = await habitsInstance(s);
+        if (habitsId) {
+          row.habitsRoute = await routeTime(s, `#/app/${habitsId}`);
+          await sleep(400);
+          await open(s, '#/home');
+        }
+        row.idle.calendar = await idleOn(s, dataHome, '#/calendar');
+        if (tasksId) row.idle.tasks = await idleOn(s, dataHome, `#/app/${tasksId}`);
+        if (habitsId) row.idle.habits = await idleOn(s, dataHome, `#/app/${habitsId}`);
+        if (docId) row.idle.document = await idleOn(s, dataHome, `#/page/${docId}`);
+        if (tableId) {
+          await open(s, `#/db/${tableId}`);
+          row.scrollPaint = await scrollPaint(s);
+          await u.shot('table-scrolled');
+          row.idle.table = await idleOn(s, dataHome, null);
         }
       }
       rows.push(row);
@@ -345,84 +555,86 @@ export default async function run({ shots }) {
   const report = (label, rows, enc) => {
     const p = (k) => med(rows.map((r) => r[k]));
     const first = rows[0] ?? {};
+    const later = rows.slice(1);
+    const list = (k) => later.map((r) => r[k]).join('/') || '—';
     log(
       `${label} (${RELEASE ? 'release' : 'debug'} limits, median of ${rows.length}): window ${p('window')} ms, ` +
         (enc ? `unlock→Home ${p('unlockToHome')} ms` : `Home ${p('home')} ms`) +
-        `, warm query ${first.queryWarm} ms, scroll window ${first.scrollWindow} ms, Money Overview ${first.moneyOverview} ms ` +
-        `(repeat visit ${first.moneyOverviewAgain} ms) ` +
-        `(finance_overview ${first.overviewIpc} ms), idle rAF ${first.idleRaf}, idle CPU ${JSON.stringify(first.idleCpu)}` +
-        (first.editEvents ? `, one Money edit → ${JSON.stringify(first.editEvents)}, next ledger load ${first.ledgerAfterEdit} ms` : ''),
+        `, warm query ${first.queryWarm} ms, scroll window ${first.scrollWindow} ms (painted ${first.scrollPaint} ms), ` +
+        `Money Overview right after Home ${p('moneyPrompt')} ms (${list('moneyPrompt')}; opened ${list('promptAfter')} ms after Home settled; its reads answered by ${list('promptReads')} ms; cold ledger build ${p('coldBuild')} ms: ${list('coldBuild')}), ` +
+        `after Home's warm-up ${first.moneyOverview} ms, repeat ${first.moneyOverviewAgain} ms, after an edit elsewhere ${first.moneyAfterOtherEdit} ms ` +
+        `(finance_overview ${first.overviewIpc} ms, finance_ledger ${first.ledgerIpc} ms), Tasks ${first.tasksRoute} ms, Habits ${first.habitsRoute} ms, ` +
+        `idle ${JSON.stringify(first.idle)}` +
+        (first.editEvents ? `, one Money edit → ${JSON.stringify(first.editEvents)}` : '') +
+        `, next ledger load ${first.ledgerAfterEdit} ms`,
     );
     if (first.editEvents && !first.editEvents.err) {
-      check(first.editEvents.waves <= 2, `${label}: one Money edit sent db:changed in ${first.editEvents.waves} waves (at most 2: the edit, then upkeep's calculated columns)`);
+      check(first.editEvents.waves <= 1, `${label}: one Money edit sent db:changed in ${first.editEvents.waves} waves (one: the edit with upkeep's calculated columns)`);
       check(first.editEvents.events - first.editEvents.dependent <= 6, `${label}: one Money edit sent ${first.editEvents.events - first.editEvents.dependent} primary db:changed events`);
     }
     check(p('window') <= LIMIT.window, `${label}: window visible after ${p('window')} ms (limit ${LIMIT.window})`);
-    if (enc) check(p('unlockToHome') <= LIMIT.unlockHome + KDF_ALLOWANCE, `${label}: unlock → Home took ${p('unlockToHome')} ms (limit ${LIMIT.unlockHome} + ${KDF_ALLOWANCE} for the password check)`);
+    if (enc) check(p('unlockToHome') <= LIMIT.unlockHome, `${label}: unlock → Home took ${p('unlockToHome')} ms, the password check included (limit ${LIMIT.unlockHome})`);
     else check(p('home') <= LIMIT.home, `${label}: Home interactive after ${p('home')} ms (limit ${LIMIT.home})`);
     if (first.queryWarm !== undefined) check(first.queryWarm <= LIMIT.query, `${label}: warm database query ${first.queryWarm} ms (limit ${LIMIT.query})`);
     if (first.scrollWindow !== undefined) check(first.scrollWindow <= LIMIT.scroll, `${label}: scroll window ${first.scrollWindow} ms (limit ${LIMIT.scroll})`);
-    if (first.moneyOverview !== undefined) check(first.moneyOverview <= LIMIT.money, `${label}: Money Overview ${first.moneyOverview} ms with ${N.txns} transactions (limit ${LIMIT.money})`);
-    check(first.idleRaf === 0, `${label}: ${first.idleRaf} animation frames while Home sat idle`);
-    for (const [proc, pct] of Object.entries(first.idleCpu ?? {})) {
-      const lim = /WebKit|WebProcess/i.test(proc) ? LIMIT.cpuWeb : LIMIT.cpuApp;
-      check(pct <= lim, `${label}: ${proc} used ${pct}% CPU while Home sat idle (limit ${lim}%)`);
+    if (first.scrollPaint !== undefined) check(first.scrollPaint <= LIMIT.scrollPaint, `${label}: scrolling the ${N.table}-row table to its middle painted after ${first.scrollPaint} ms (limit ${LIMIT.scrollPaint})`);
+    if (first.moneyOverview !== undefined) {
+      check(first.moneyOverview <= LIMIT.money, `${label}: Money Overview ${first.moneyOverview} ms with ${N.txns} transactions after Home's warm-up (limit ${LIMIT.money})`);
+      check(first.moneyOverviewAgain <= LIMIT.money, `${label}: Money Overview repeat visit ${first.moneyOverviewAgain} ms (limit ${LIMIT.money})`);
+      if (first.moneyAfterOtherEdit !== undefined) check(first.moneyAfterOtherEdit <= LIMIT.money, `${label}: Money Overview after an edit in another table ${first.moneyAfterOtherEdit} ms (limit ${LIMIT.money})`);
+      check(Number.isFinite(first.ledgerAfterEdit) && first.ledgerAfterEdit <= LIMIT.ledgerEdit, `${label}: the ledger after one transaction edit took ${first.ledgerAfterEdit} ms (limit ${LIMIT.ledgerEdit})`);
     }
-  };
-  // Argon2 with the calibrated parameters is part of an unlock, not of Home's work.
-  const KDF_ALLOWANCE = Number(process.env.E2E_PERF_KDF_MS || 1500);
-
-  // ── Plain workspace
-  const plainHome = PLAIN ? mkdtempSync(join(tmpdir(), 'ultranote-perf-')) : '';
-  if (PLAIN) try {
-    let seeded;
-    {
-      const s = await session(plainHome);
-      const u = ui(s, { shotsDir: shots, prefix: `${name}-seed` });
-      try {
-        await waitBoot(s, u);
-        await onboardPlain(s, u, { name: 'Alex', apps: ['Money', 'Habits'] });
-        seeded = await seed(s, log);
-        // Let app upkeep finish its passes before the first measured launch.
-        await sleep(4000);
-      } finally {
-        await endSession(s);
+    if (later.some((r) => r.moneyPrompt !== undefined)) {
+      // Rust's part right after Home (the rest of the cold build and every finance read) gets the Overview's 300 ms;
+      // the screen's own mount and first render come on top (see the header).
+      check(p('promptReads') <= LIMIT.money, `${label}: right after Home, the Overview's finance reads were all answered ${p('promptReads')} ms after the route change (median of ${list('promptReads')}; limit ${LIMIT.money})`);
+      check(p('moneyPrompt') <= LIMIT.moneyPrompt, `${label}: Money Overview opened right after Home ${p('moneyPrompt')} ms (median of ${list('moneyPrompt')}; limit ${LIMIT.moneyPrompt})`);
+      check(p('coldBuild') <= LIMIT.money, `${label}: cold ledger build ${p('coldBuild')} ms (median of ${list('coldBuild')}; limit ${LIMIT.money})`);
+    }
+    if (first.tasksRoute !== undefined) check(first.tasksRoute <= LIMIT.route, `${label}: Tasks opened in ${first.tasksRoute} ms with ${N.tasks} tasks (limit ${LIMIT.route})`);
+    if (first.habitsRoute !== undefined) check(first.habitsRoute <= LIMIT.route, `${label}: Habits opened in ${first.habitsRoute} ms with a ${N.habitLog}-row log (limit ${LIMIT.route})`);
+    for (const [screen, idle] of Object.entries(first.idle ?? {})) {
+      check(idle.raf === 0, `${label}: ${idle.raf} animation frames while ${screen} sat idle ${JSON.stringify(idle.rafSources ?? {})}`);
+      for (const [proc, pct] of Object.entries(idle.cpu ?? {})) {
+        const lim = /WebKit|WebProcess/i.test(proc) ? LIMIT.cpuWeb : LIMIT.cpuApp;
+        check(pct <= lim, `${label}: ${proc} used ${pct}% CPU while ${screen} sat idle (limit ${lim}%)`);
       }
     }
-    check(seeded.txns >= N.txns, `seeded ${seeded.txns} transactions, wanted ${N.txns}`);
-    check(seeded.table >= N.table, `seeded ${seeded.table} table rows, wanted ${N.table}`);
-    const rows = await measureLaunches(plainHome, shots, log, { tableId: seeded.tableId, moneyId: seeded.moneyId });
-    report('plain', rows, false);
-  } catch (e) {
-    failures.push(`plain: ${e.message}`);
-  } finally {
-    rmSync(plainHome, { recursive: true, force: true });
-  }
+  };
 
-  // ── Password-protected workspace
-  if (ENCRYPTED) {
-    const encHome = mkdtempSync(join(tmpdir(), 'ultranote-perf-enc-'));
+  /** Seeds (or reuses) one workspace, then measures its launches. */
+  const runWorkspace = async (kind, encrypted) => {
+    const ws = workspaceDir(kind);
     try {
-      let seeded;
-      {
-        const s = await session(encHome);
-        const u = ui(s, { shotsDir: shots, prefix: `${name}-seed-enc` });
+      let seeded = ws.seeded;
+      if (!seeded) {
+        const s = await session(ws.dir);
+        const u = ui(s, { shotsDir: shots, prefix: `${name}-seed-${kind}` });
         try {
           await waitBoot(s, u);
-          await onboardEncrypted(s, u, { name: 'Alex', apps: ['Money', 'Habits'], password: PASSWORD });
+          if (encrypted) await onboardEncrypted(s, u, { name: 'Alex', apps: ['Money', 'Habits'], password: PASSWORD });
+          else await onboardPlain(s, u, { name: 'Alex', apps: ['Money', 'Habits'] });
           seeded = await seed(s, log);
+          // Let app upkeep finish its passes before the first measured launch.
           await sleep(4000);
         } finally {
           await endSession(s);
         }
+        if (ws.keep) writeFileSync(ws.marker, JSON.stringify({ scale: SCALE, seeded }));
+      } else {
+        log(`${kind}: reusing the workspace seeded in ${ws.dir}`);
       }
-      const rows = await measureLaunches(encHome, shots, log, { encrypted: true, tableId: seeded.tableId, moneyId: seeded.moneyId });
-      report('encrypted', rows, true);
+      check(seeded.txns >= N.txns, `${kind}: seeded ${seeded.txns} transactions, wanted ${N.txns}`);
+      check(seeded.table >= N.table, `${kind}: seeded ${seeded.table} table rows, wanted ${N.table}`);
+      const rows = await measureLaunches(ws.dir, shots, log, { encrypted, seeded });
+      report(encrypted ? 'encrypted' : 'plain', rows, encrypted);
     } catch (e) {
-      failures.push(`encrypted: ${e.message}`);
+      failures.push(`${kind}: ${e.message}`);
     } finally {
-      rmSync(encHome, { recursive: true, force: true });
+      if (!ws.keep) rmSync(ws.dir, { recursive: true, force: true });
     }
-  }
+  };
+  if (PLAIN) await runWorkspace('plain', false);
+  if (ENCRYPTED) await runWorkspace('enc', true);
   return failures;
 }

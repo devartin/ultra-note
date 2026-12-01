@@ -2,19 +2,22 @@
  * Row card shared by Board and Gallery (§5.10 board card: radius 10, padding 10, gap 6): optional preview
  * (cover image from a files property, the row's first image, or a snippet of its page content), icon + title and
  * the view's visible properties as compact chips. Sizes S/M/L.
- * VIS-10: the first checkbox property is the card's own round check, before the title (tick it in place); other
- * checkboxes show only when ticked, with their name; values that are not self-describing (numbers, dates, text) carry
- * a small tertiary property name, so "1250" reads "Budget 1250".
+ * VIS-10: a card gets the round task check before its title only when the database says what "done" means: a
+ * task's Done flag (role task.done), its Status (role task.status, complete group) or a visible checkbox named Done
+ * or Completed. Ticking it completes the task, as on Home. Every other checkbox is a plain value that shows only when
+ * ticked, with its name; values that are not self-describing (numbers, dates, text) carry a small tertiary property
+ * name, so "1250" reads "Budget 1250".
  */
 import { Check, FileText } from 'lucide-react';
 import { memo, useEffect, useState, type CSSProperties, type ReactNode, type Ref } from 'react';
 import { api } from '@/backend';
-import type { CardSettings, Id, Property, RowDTO } from '@/backend/types';
+import type { CardSettings, CellValue, Id, Property, RowDTO } from '@/backend/types';
 import { cn } from '@/lib/cn';
 import { Checkbox } from '@/ui/Checkbox';
 import { cellFor } from '../engine/filter';
 import { isEmptyCell, plainText } from '../engine/values';
 import { AssetThumb, CellView, RowIcon } from '../properties/CellView';
+import { doneCells, doneTarget, isDone } from './doneCheck';
 
 const contentCache = new Map<Id, { rev: number; lines: { kind: string; text: string }[]; image?: Id }>();
 
@@ -97,8 +100,8 @@ export interface CardProps {
   onPointerDown?: (e: React.PointerEvent<HTMLDivElement>) => void;
   editTitle?: boolean;
   onTitle?: (t: string) => void;
-  /** Tick the card's check (its first checkbox property) in place; without it the check only shows the value. */
-  onToggle?: (prop: Property, value: boolean) => void;
+  /** Complete or reopen the card's task in place (the cells to write); without it the check only shows the value. */
+  onToggle?: (values: Record<Id, CellValue>) => void;
 }
 
 /** Chips whose value describes itself (a tag, a rating, an id); every other value is shown with its property name. */
@@ -114,10 +117,10 @@ function CardImpl({ row, titleProp, props, allProps, card, variant, onOpen, clas
   const title = titleCell?.t === 'text' ? plainText(titleCell.v) : '';
   // Inline chips (tags, status, ratings) flow together first; full-width lines (dates, text, numbers) follow.
   const INLINE = new Set(['select', 'status', 'multi_select', 'checkbox', 'rating', 'unique_id', 'ticker', 'files']);
-  const check = props.find((p) => p.type === 'checkbox' && p.id !== titleProp.id);
-  const checked = !!check && cellFor(row, check.id)?.t === 'check' && (cellFor(row, check.id) as { v?: boolean }).v === true;
+  const done = doneTarget(allProps, props);
+  const checked = !!done && isDone(row, done);
   const chips = props
-    .filter((p) => p.id !== titleProp.id && p.id !== check?.id)
+    .filter((p) => p.id !== titleProp.id && p.id !== done?.flag?.id)
     .map((p) => ({ p, c: cellFor(row, p.type === 'created_time' ? '$created' : p.type === 'updated_time' ? '$updated' : p.id) }))
     // empty values and unticked checkboxes say nothing on a card
     .filter(({ p, c }) => !isEmptyCell(c) && (p.type !== 'checkbox' || (c?.t === 'check' && c.v === true)))
@@ -125,22 +128,17 @@ function CardImpl({ row, titleProp, props, allProps, card, variant, onOpen, clas
   const showPreview = preview !== 'none' && (image || (preview === 'content' && content?.lines.length) || variant === 'gallery');
   const [draft, setDraft] = useState(title);
   return (
+    // The card is a plain container, so its task check is not a control nested inside a button: a click anywhere on it
+    // opens the row (the check stops its own clicks), and keyboards and screen readers get a separate, invisible "open"
+    // button whose activation bubbles to the same handler. The card draws that button's focus ring.
     <div
       ref={ref}
       className={cn('edb-card', `is-${variant}`, `size-${card.size}`, dragging && 'is-placeholder', className)}
       style={style}
-      role="button"
-      tabIndex={0}
       onClick={onOpen}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          onOpen?.();
-        }
-      }}
       onPointerDown={onPointerDown}
-      aria-label={title || 'Untitled'}
     >
+      {onOpen ? <button type="button" className="edb-card-open" aria-label={title || 'Untitled'} /> : null}
       {showPreview ? (
         <div className={cn('edb-card-preview', card.fit && 'is-fit', !image && 'is-text')}>
           {image ? (
@@ -163,14 +161,14 @@ function CardImpl({ row, titleProp, props, allProps, card, variant, onOpen, clas
       ) : null}
       <div className="edb-card-body">
         <div className="edb-card-title">
-          {check ? (
+          {done ? (
             <span className="edb-card-check" onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
               <Checkbox
                 shape="round"
                 checked={checked}
                 disabled={!onToggle}
-                onCheckedChange={(v) => onToggle?.(check, v)}
-                aria-label={`${check.name}: ${title || 'Untitled'}`}
+                onCheckedChange={(v) => onToggle?.(doneCells(done, v))}
+                aria-label={checked ? `Mark “${title || 'Untitled'}” not done` : `Complete “${title || 'Untitled'}”`}
               />
             </span>
           ) : null}

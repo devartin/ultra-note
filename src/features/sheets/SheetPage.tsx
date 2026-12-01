@@ -9,7 +9,6 @@ import { registerFlush } from '@/app/boot';
 import { navigate } from '@/app/router';
 import { api, hasCode } from '@/backend';
 import type { Id } from '@/backend/types';
-import { PageIcon } from '@/features/shell/PageIcon';
 import { RouteSkeleton } from '@/features/shell/RouteSkeleton';
 import { notify } from '@/stores/toasts';
 import { useTree } from '@/stores/tree';
@@ -18,12 +17,15 @@ import { EmptyState } from '@/ui/EmptyState';
 import { IconButton } from '@/ui/IconButton';
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from '@/ui/Menu';
 import { transitions } from '@/ui/motion/presets';
+import { glyphName, PageGlyph } from '@/ui/icons/Icon';
 import { FindPanel } from './FindPanel';
 import { FormulaBar } from './FormulaBar';
 import { GridController, useGridSelector } from './GridController';
 import { GridView } from './GridView';
 import { SheetTabs } from './SheetTabs';
 import { Toolbar } from './Toolbar';
+// Spreadsheet chrome loads with the spreadsheet, not with every screen (3c perf P1-8; shared rules: grid-shared.css).
+import '@/styles/grid.css';
 import './sheets.css';
 
 export interface SheetPageProps {
@@ -208,61 +210,66 @@ const SheetHeader = memo(function SheetHeader({ ctrl, pageId, onFind }: { ctrl: 
 
   return (
     <header className="emp-wb-header">
-      <PageIcon icon={meta?.icon} kind="sheet" size={22} />
-      <input
-        className="emp-wb-title"
-        value={shown}
-        placeholder="Untitled spreadsheet"
-        aria-label="Spreadsheet title"
-        spellCheck={false}
-        onChange={(e) => setTitle(e.target.value)}
-        onBlur={commitTitle}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') {
-            e.preventDefault();
-            commitTitle();
-            ctrl.focusGrid?.();
-          } else if (e.key === 'Escape') {
-            setTitle(null);
-            ctrl.focusGrid?.();
-          }
-        }}
-      />
-      <span className="flex-1" />
-      <IconButton size="sm" icon={Search} label="Find and replace" shortcut="mod+f" onClick={onFind} />
-      <Menu>
-        <MenuTrigger asChild>
-          <Button size="sm" variant="ghost" icon={FileUp} iconRight={ChevronDown}>
-            Import
-          </Button>
-        </MenuTrigger>
-        <MenuContent align="end" width={280}>
-          <MenuLabel>Import</MenuLabel>
-          <MenuItem icon={FileSpreadsheet} onSelect={() => void importAsSpreadsheet()}>
-            Excel, OpenDocument or CSV as a new spreadsheet…
-          </MenuItem>
-          <MenuItem icon={TableProperties} onSelect={() => void insertCsv()}>
-            CSV into this sheet at <SelectionAnchor ctrl={ctrl} />…
-          </MenuItem>
-        </MenuContent>
-      </Menu>
-      <Menu>
-        <MenuTrigger asChild>
-          <Button size="sm" variant="ghost" icon={Download} iconRight={ChevronDown}>
-            Export
-          </Button>
-        </MenuTrigger>
-        <MenuContent align="end" width={260}>
-          <MenuLabel>Export</MenuLabel>
-          <MenuItem icon={FileSpreadsheet} onSelect={() => void exportAs('xlsx')}>
-            Excel workbook (.xlsx)
-          </MenuItem>
-          <MenuSeparator />
-          <MenuItem icon={FileText} onSelect={() => void exportAs('csv')}>
-            “{sheetName}” as CSV
-          </MenuItem>
-        </MenuContent>
-      </Menu>
+      {/* the page anatomy every page shares (VIS-04): an icon band, then the one page title with the actions on its line */}
+      <span className="emp-wb-icon" aria-hidden>
+        {glyphName(meta?.icon) ? <PageGlyph icon={meta?.icon} context="header" size={28} /> : <SheetIcon size={28} strokeWidth={1.75} absoluteStrokeWidth className="text-tertiary" />}
+      </span>
+      <div className="emp-wb-headline">
+        <input
+          className="emp-wb-title"
+          value={shown}
+          placeholder="Untitled spreadsheet"
+          aria-label="Spreadsheet title"
+          spellCheck={false}
+          onChange={(e) => setTitle(e.target.value)}
+          onBlur={commitTitle}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              commitTitle();
+              ctrl.focusGrid?.();
+            } else if (e.key === 'Escape') {
+              setTitle(null);
+              ctrl.focusGrid?.();
+            }
+          }}
+        />
+        <span className="flex-1" />
+        <IconButton size="sm" icon={Search} label="Find and replace" shortcut="mod+f" onClick={onFind} />
+        <Menu>
+          <MenuTrigger asChild>
+            <Button size="sm" variant="ghost" icon={FileUp} iconRight={ChevronDown}>
+              Import
+            </Button>
+          </MenuTrigger>
+          <MenuContent align="end" width={280}>
+            <MenuLabel>Import</MenuLabel>
+            <MenuItem icon={FileSpreadsheet} onSelect={() => void importAsSpreadsheet()}>
+              Excel, OpenDocument or CSV as a new spreadsheet…
+            </MenuItem>
+            <MenuItem icon={TableProperties} onSelect={() => void insertCsv()}>
+              CSV into this sheet at <SelectionAnchor ctrl={ctrl} />…
+            </MenuItem>
+          </MenuContent>
+        </Menu>
+        <Menu>
+          <MenuTrigger asChild>
+            <Button size="sm" variant="ghost" icon={Download} iconRight={ChevronDown}>
+              Export
+            </Button>
+          </MenuTrigger>
+          <MenuContent align="end" width={260}>
+            <MenuLabel>Export</MenuLabel>
+            <MenuItem icon={FileSpreadsheet} onSelect={() => void exportAs('xlsx')}>
+              Excel workbook (.xlsx)
+            </MenuItem>
+            <MenuSeparator />
+            <MenuItem icon={FileText} onSelect={() => void exportAs('csv')}>
+              “{sheetName}” as CSV
+            </MenuItem>
+          </MenuContent>
+        </Menu>
+      </div>
     </header>
   );
 });
