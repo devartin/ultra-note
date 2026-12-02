@@ -1,9 +1,10 @@
 /** Market data helpers: symbol metadata cache, bars → OHLCV, ranges, watchlist store. */
 import { useEffect, useState } from "react";
 import { create } from "zustand";
-import { api, backendMode } from "@/backend";
-import type { MarketSearchResult, SymbolKey, Watchlist, WatchlistSymbol } from "@/backend/types";
+import { api, backendMode, hasCode, isApiError } from "@/backend";
+import type { BarInterval, Bars, MarketSearchResult, SymbolKey, Watchlist, WatchlistSymbol } from "@/backend/types";
 import type { Ohlcv } from "@/charts/Candles";
+import { useMarket } from "@/stores/market";
 import { notify } from "@/stores/toasts";
 
 export type ChartRange = "1m" | "3m" | "6m" | "ytd" | "1y" | "5y";
@@ -20,16 +21,44 @@ export function intervalFor(r: ChartRange): "1d" | "1wk" | "1mo" {
   return r === "5y" ? "1wk" : "1d";
 }
 
-const infoCache = new Map<SymbolKey, Promise<MarketSearchResult | null>>();
+/** Symbols per batched request (Rust `MAX_SYMBOLS`). */
+const MAX_BATCH = 200;
 
-/** Name / exchange / type for a symbol (served by `market_search`, cached for the session). */
+const infoCache = new Map<SymbolKey, Promise<MarketSearchResult | null>>();
+/** Lookups asked in the same tick, sent as one `market_symbols` (3d M3: every tile and row asked on its own). */
+let infoQueue: Map<SymbolKey, (r: MarketSearchResult | null) => void> | null = null;
+
+function flushInfo() {
+  const q = infoQueue;
+  infoQueue = null;
+  if (!q) return;
+  const keys = [...q.keys()];
+  for (let i = 0; i < keys.length; i += MAX_BATCH) {
+    const part = keys.slice(i, i + MAX_BATCH);
+    void api.market
+      .symbols({ symbols: part })
+      .catch(() => [] as MarketSearchResult[])
+      .then((found) => {
+        for (const k of part) {
+          const hit = found.find((x) => x.symbol === k) ?? null;
+          // Not found (offline, no provider): asked again on the next visit rather than remembered as nameless.
+          if (!hit) infoCache.delete(k);
+          q.get(k)?.(hit);
+        }
+      });
+  }
+}
+
+/** Name / exchange / type for a symbol (served by `market_symbols`, batched per tick and cached for the session). */
 export function symbolInfo(key: SymbolKey): Promise<MarketSearchResult | null> {
   if (!infoCache.has(key)) {
-    const ticker = key.split(":")[0];
-    const p = api.market
-      .search({ q: ticker, limit: 10, reqId: Date.now() })
-      .then((r) => r.results.find((x) => x.symbol === key) ?? r.results[0] ?? null)
-      .catch(() => null);
+    const p = new Promise<MarketSearchResult | null>((resolve) => {
+      if (!infoQueue) {
+        infoQueue = new Map();
+        setTimeout(flushInfo, 0);
+      }
+      infoQueue.set(key, resolve);
+    });
     infoCache.set(key, p);
   }
   return infoCache.get(key)!;
@@ -60,32 +89,93 @@ export const STARTER_WATCHLIST: SymbolKey[] = backendMode === "tauri" ? ["SPY:AR
 export type MarketAvailability = "checking" | "ok" | "offline" | "unavailable";
 
 /**
- * Whether prices can be loaded at all: one `market_quotes` probe for `symbols` (the backend waits up to ~8 s for
- * uncached symbols and returns what it got). No quote at all means offline mode is on or no provider answered. While
- * the system says there is no network the probe is skipped (no 8 s wait for an answer that cannot come). The probe
- * runs again when the network comes back or the window is shown again, and `retry` runs it now; nothing polls on a
- * timer (3c perf M4).
+ * What the bar requests learned about the network. `unreachable`: a chart's request failed because no provider could
+ * be reached (`NETWORK`, `OFFLINE` with offline mode on, or a provider Ultranote stopped asking for a few minutes after
+ * it failed several times in a row) and nothing has been fetched since. Bars fail that way within a second or two (a
+ * paused provider at once), while a quote probe tries every provider in turn (~5–8 s): the page says prices aren't
+ * available as soon as either knows, so the price header, the chart and the banner say the same thing. `gen`: bumped
+ * by a retry, so the charts ask again too.
  */
-export function useMarketAvailability(symbols: SymbolKey[], offlineMode: boolean): { status: MarketAvailability; retry: () => void } {
-  const [status, setStatus] = useState<MarketAvailability>("checking");
-  const [tick, setTick] = useState(0);
+export const useMarketNet = create<{ unreachable: boolean; gen: number }>()(() => ({ unreachable: false, gen: 0 }));
+
+/**
+ * A provider Ultranote stopped asking for a while (its circuit breaker, SPEC: 5 failures → 5 minutes): `PROVIDER` with
+ * `details.retryAfterMs`. With no network that is what a second Try again meets within milliseconds, and it says
+ * nothing about the symbol (3d M3 review).
+ */
+export function isPausedProvider(e: unknown): boolean {
+  return isApiError(e) && e.code === "PROVIDER" && typeof e.details?.retryAfterMs === "number";
+}
+
+/** Why a bar request failed, as the chart words it (see {@link BarsFailure}). */
+export function barsFailure(e: unknown): BarsFailure {
+  if (!isApiError(e)) return "data";
+  if (e.code === "OFFLINE") return "offline";
+  if (e.code === "NETWORK") return "network";
+  if (isPausedProvider(e)) return "paused";
+  return "data";
+}
+
+/**
+ * How long a screen shows loading placeholders for prices before it says plainly that none have come yet (and stops
+ * counting as loading for `emp:route-ready`): a first visit with no answer from any provider used to sit on skeletons
+ * for the backend's whole 8 s first-fetch deadline (3d M3).
+ */
+export const PRICE_GRACE_MS = 600;
+
+/**
+ * Whether prices can be loaded at all. `ok` as soon as the market store holds a quote for any of `symbols`, however it
+ * got there (this probe, a tile's fetch or a live subscription push). Otherwise one quote fetch for `symbols`, batched
+ * with the screen's other quote fetches (the backend waits up to ~8 s for uncached symbols and returns what it got):
+ * nothing back means offline mode is on or no provider answered. A chart that could not reach any provider
+ * ({@link useMarketNet}) settles it sooner. While the system says there is no network the probe is skipped (no 8 s
+ * wait for an answer that cannot come). The probe runs again when the network comes back or
+ * the window is shown again, and `retry` runs it now; nothing polls on a timer (3c perf M4).
+ *
+ * `waiting`: still checking after {@link PRICE_GRACE_MS}: screens then show a plain "no prices yet" state instead of
+ * loading placeholders.
+ */
+export function useMarketAvailability(symbols: SymbolKey[], offlineMode: boolean): { status: MarketAvailability; retry: () => void; waiting: boolean } {
   const key = symbols.join("|");
+  // Every symbol came back without a quote last time (this session): say so at once while asking again, rather than
+  // show placeholders for another first-fetch deadline (a second visit to Markets offline).
+  const knownMissing = () => {
+    const { quotes, missing } = useMarket.getState();
+    return !!key && key.split("|").every((k) => !quotes[k] && missing[k]);
+  };
+  const [probe, setProbe] = useState<"checking" | "none">(() => (knownMissing() ? "none" : "checking"));
+  const [slow, setSlow] = useState(false);
+  const [tick, setTick] = useState(0);
+  const priced = useMarket((s) => !!key && key.split("|").some((k) => !!s.quotes[k]));
+  const unreachable = useMarketNet((s) => s.unreachable);
   useEffect(() => {
     let live = true;
     if (!key) return;
+    // A fresh probe starts from what it finds: a retry also has the charts ask again.
+    useMarketNet.setState((s) => ({ unreachable: false, gen: tick > 0 ? s.gen + 1 : s.gen }));
     if (!offlineMode && typeof navigator !== "undefined" && navigator.onLine === false) {
-      setStatus((s) => (s === "ok" ? s : "unavailable"));
+      setProbe("none");
       return;
     }
-    setStatus((s) => (s === "ok" ? s : "checking"));
-    api.market
-      .quotes({ symbols: key.split("|") })
-      .then((q) => live && setStatus(q.length ? "ok" : offlineMode ? "offline" : "unavailable"))
-      .catch(() => live && setStatus(offlineMode ? "offline" : "unavailable"));
+    // A retry shows that it is checking again; a visit that already knows nothing came back keeps saying so.
+    if (tick > 0 || !knownMissing()) setProbe("checking");
+    setSlow(false);
+    const grace = window.setTimeout(() => live && setSlow(true), PRICE_GRACE_MS);
+    const want = key.split("|");
+    void useMarket
+      .getState()
+      .fetch(want)
+      .then(() => {
+        if (!live) return;
+        const have = useMarket.getState().quotes;
+        if (!want.some((k) => have[k])) setProbe("none");
+      });
     return () => {
       live = false;
+      window.clearTimeout(grace);
     };
   }, [key, offlineMode, tick]);
+  const status: MarketAvailability = priced ? "ok" : probe === "none" || unreachable ? (offlineMode ? "offline" : "unavailable") : "checking";
   // Nothing to do while offline mode is on (turning it off re-probes: `offlineMode` is a dependency above). When no
   // provider answered, probe again when the network comes back or the window is shown again — events, no timer
   // (3c perf M4: it re-probed every minute, an 8 s wait each time, for as long as Markets stayed open offline).
@@ -102,7 +192,7 @@ export function useMarketAvailability(symbols: SymbolKey[], offlineMode: boolean
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [status, offlineMode]);
-  return { status, retry: () => setTick((n) => n + 1) };
+  return { status, retry: () => setTick((n) => n + 1), waiting: status === "checking" && slow };
 }
 
 /** Display names for the fictional demo indices; the symbol keys (EMP500, EMPT100) are stable data ids. */
@@ -117,34 +207,108 @@ export function ticker(key: SymbolKey): string {
 
 const barsCache = new Map<string, Promise<{ bars: Ohlcv[]; stale: boolean; source: string }>>();
 
+interface BarsGroup {
+  interval: BarInterval;
+  from: string;
+  to: string;
+  items: Map<SymbolKey, { resolve: (b: Bars) => void; reject: (e: unknown) => void }>;
+}
+/**
+ * Bar requests asked in the same tick, by range: several symbols over one range go out as one `market_bars_batch`
+ * (3d M3: every tile's and row's sparkline asked on its own); a single one stays a `market_bars`.
+ */
+let barsQueue: Map<string, BarsGroup> | null = null;
+
+function flushBars() {
+  const q = barsQueue;
+  barsQueue = null;
+  if (!q) return;
+  for (const g of q.values()) {
+    const symbols = [...g.items.keys()];
+    if (symbols.length === 1) {
+      const it = g.items.get(symbols[0])!;
+      api.market.bars({ symbol: symbols[0], interval: g.interval, from: g.from, to: g.to, adjusted: true }).then(it.resolve, it.reject);
+      continue;
+    }
+    for (let i = 0; i < symbols.length; i += MAX_BATCH) {
+      const part = symbols.slice(i, i + MAX_BATCH);
+      api.market.barsBatch({ symbols: part, interval: g.interval, from: g.from, to: g.to, adjusted: true }).then(
+        (list) =>
+          part.forEach((sym, k) => {
+            const it = g.items.get(sym)!;
+            const b = list[k];
+            if (b) it.resolve(b);
+            else it.reject(new Error(`No prices for ${sym}`));
+          }),
+        (e) => part.forEach((sym) => g.items.get(sym)!.reject(e)),
+      );
+    }
+  }
+}
+
+function queueBars(symbol: SymbolKey, interval: BarInterval, from: string, to: string): Promise<Bars> {
+  return new Promise<Bars>((resolve, reject) => {
+    if (!barsQueue) {
+      barsQueue = new Map();
+      setTimeout(flushBars, 0);
+    }
+    const gk = `${interval}|${from}|${to}`;
+    let g = barsQueue.get(gk);
+    if (!g) {
+      g = { interval, from, to, items: new Map() };
+      barsQueue.set(gk, g);
+    }
+    g.items.set(symbol, { resolve, reject });
+  });
+}
+
 export function loadBars(key: SymbolKey, range: ChartRange): Promise<{ bars: Ohlcv[]; stale: boolean; source: string }> {
   const today = new Date().toISOString().slice(0, 10);
   const k = `${key}|${range}|${today}`;
   if (!barsCache.has(k)) {
-    const p = api.market.bars({ symbol: key, interval: intervalFor(range), from: rangeFrom(range), to: today, adjusted: true }).then((b) => ({
+    const p = queueBars(key, intervalFor(range), rangeFrom(range), today).then((b) => ({
       bars: b.t.map((t, i) => ({ time: t, open: b.o[i], high: b.h[i], low: b.l[i], close: b.c[i], volume: b.v[i] })),
       stale: b.stale,
       source: b.source,
     }));
-    p.catch(() => barsCache.delete(k));
+    p.then(
+      (r) => {
+        // Fetched now (not served stale from the cache): a provider answered.
+        if (!r.stale && useMarketNet.getState().unreachable) useMarketNet.setState({ unreachable: false });
+      },
+      (e) => {
+        barsCache.delete(k);
+        if (hasCode(e, "NETWORK", "OFFLINE") || isPausedProvider(e)) useMarketNet.setState({ unreachable: true });
+      },
+    );
     barsCache.set(k, p);
   }
   return barsCache.get(k)!;
 }
 
+/**
+ * Why a bar request failed: offline mode, no provider could be reached (`network`), the providers failed several times
+ * in a row and Ultranote waits a few minutes before asking them again (`paused`), or they had nothing for the symbol
+ * (`data`).
+ */
+export type BarsFailure = "offline" | "network" | "paused" | "data";
+
 export function useBars(key: SymbolKey | null | undefined, range: ChartRange) {
-  const [state, setState] = useState<{ bars: Ohlcv[]; stale: boolean; source: string; loading: boolean; error: string | null }>({ bars: [], stale: false, source: "", loading: true, error: null });
+  // `failure`: why the request failed (`BarsFailure`).
+  const [state, setState] = useState<{ bars: Ohlcv[]; stale: boolean; source: string; loading: boolean; error: string | null; failure: BarsFailure | null }>({ bars: [], stale: false, source: "", loading: true, error: null, failure: null });
+  // A retry on the Markets page asks again (a failed request is not cached).
+  const gen = useMarketNet((s) => s.gen);
   useEffect(() => {
     if (!key) return;
     let live = true;
     setState((s) => ({ ...s, loading: true }));
     loadBars(key, range)
-      .then((r) => live && setState({ ...r, loading: false, error: null }))
-      .catch((e) => live && setState({ bars: [], stale: false, source: "", loading: false, error: e instanceof Error ? e.message : "No data" }));
+      .then((r) => live && setState({ ...r, loading: false, error: null, failure: null }))
+      .catch((e) => live && setState({ bars: [], stale: false, source: "", loading: false, error: e instanceof Error ? e.message : "No data", failure: barsFailure(e) }));
     return () => {
       live = false;
     };
-  }, [key, range]);
+  }, [key, range, gen]);
   return state;
 }
 

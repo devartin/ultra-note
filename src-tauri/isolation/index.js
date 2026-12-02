@@ -283,6 +283,8 @@
     'job_cancel',
     'finance_glance',
     'app_settled',
+    'market_symbols',
+    'market_bars_batch',
   ];
   /* END ALL_COMMANDS */
 

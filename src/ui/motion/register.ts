@@ -160,7 +160,6 @@ export const SIGNATURE_MOMENTS: MotionName[] = ["vaultUnlock", "lifeAppBuild", "
  * stays registered with its longest run (`maxMs`, delay included) so the scanners can hold it to that.
  */
 export const PLAYBACKS = {
-  debtRace: { maxMs: 3450, where: "finance/DebtRace.tsx: avalanche vs snowball, on Replay only (1.6–3.2s after a 250ms start; a click or any key finishes it)" },
+  debtRace: { maxMs: 600, where: "finance/DebtRace.tsx: avalanche vs snowball, on Replay only (one 600ms sweep, no delay; a click or any key finishes it; instant under reduced motion)" },
 } as const satisfies Record<string, { maxMs: number; where: string }>;
 
-export type PlaybackName = keyof typeof PLAYBACKS;

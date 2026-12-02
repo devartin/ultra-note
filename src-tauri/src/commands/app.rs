@@ -142,6 +142,8 @@ pub async fn app_settled(app: AppHandle, req: Empty) -> ApiResult<()> {
         if let Some(store) = state.store_opt() {
             store.background_go();
         }
+        // Money's insights last, once the screens have gone quiet (3d M2): its metric cache is then warm.
+        super::finance::prewarm_insights_when_quiet(app.clone()).await;
     });
     Ok(())
 }

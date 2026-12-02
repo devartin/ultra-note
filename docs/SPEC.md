@@ -3010,6 +3010,33 @@ deductionsTotal?: string; deductionsItemisable?: string; deductionsByCategory?: 
 schedule: { month:string; balances:Record<string,string>; payments:Record<string,string>; total?:string }[]
 ```
 
+**Markets, batched (1.0, 3d).** A Markets page asks once for every symbol on it instead of once per tile:
+`market_symbols` names known symbol keys (one search per ticker, run together, each within the 8 s first-fetch
+deadline; the router's built-in list answers offline, then the securities in Investments; unknown keys are left out;
+a hit for the same ticker on another exchange names the key asked for). `market_bars_batch` is `market_bars` for
+several symbols over one range, run together, each within the same deadline: one entry per symbol, in order, `null`
+where none could be loaded. `market_bars` itself now gives up after that deadline (`NETWORK`), and `market_quotes`
+requests for symbols another request is already fetching wait for that fetch instead of sending another.
+
+```ts
+market_symbols({ symbols:SymbolKey[] }) → MarketSearchResult[]
+market_bars_batch({ symbols:SymbolKey[]; interval:'1d'|'1wk'|'1mo'; from:string; to:string; adjusted:boolean }) → (Bars|null)[]
+```
+
+**Money's first frame (1.0, 3d).** `finance_ledger`, `finance_overview` and `finance_networth_series` store their answer
+with what it was computed from (kv `fin.frame`, encrypted like every kv value): the ledger revision (every Money
+database's data and schema revision and the base currency), the day and the request (and the budget configuration for
+the overview). While the ledger is not built yet (a visit right after a start), a stored answer computed from exactly
+that data, that day and that request is returned as it was, so Money's first frame does not wait for the cold build;
+never when an Investments app feeds net worth (prices move without a database change). `finance_glance` answered from
+its snapshot (Home's first render) also starts the cold ledger build in the background, so a Money visit right after
+Home finds the ledger built when the stored views are out of date (a new day, data changed). After `app_settled` has started
+the post-unlock work, once data commands have been quiet for 1.5 s (15 s at most), it also computes Money's insights,
+so the life-app metric cache is warm when the Overview asks for them. On the webview side, Home loads Money's code and
+asks these three reads (plus the saved debt plan choice) as soon as it shows Money's glance, and the Overview renders
+its first frame from them; its secondary cards (charts, spending, cash flow, insights) mount after that frame. No
+command changes shape.
+
 **Normative list.** The commands named above are the complete `ALL_COMMANDS` list. `build.rs` and the isolation hook read it from `src-tauri/src/commands/mod.rs::ALL_COMMANDS`. A unit test checks that this list, the capability file and `contract.ts` all match.
 
 ### 11.4 Events (Rust → webview)

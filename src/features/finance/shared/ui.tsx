@@ -160,6 +160,16 @@ export function HubPage<T extends string>({ title, subtitle, actions, tabs, tab,
   );
 }
 
+/**
+ * A placeholder for a secondary part of a screen that arrives after its first frame (Money's Overview charts,
+ * spending and insights, 3d M1). It looks like a skeleton block but, unlike `ui/Skeleton`, it is not counted as
+ * loading by `emp:route-ready`, which marks the screen's primary content. Use `Skeleton` for anything that is part
+ * of the first frame.
+ */
+export function Pending({ kind }: { kind: "row" | "card" | "chart" }) {
+  return <span aria-hidden className="fh-pending" data-kind={kind} />;
+}
+
 export function Section({ title, subtitle, actions, children, className, pad = true, id }: { title?: ReactNode; subtitle?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string; pad?: boolean; id?: string }) {
   return (
     <section className={cn("fh-card", !pad && "fh-card-flush", className)} id={id}>

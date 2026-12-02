@@ -25,6 +25,38 @@ node scripts/e2e/run.mjs smoke-apps           # one spec by its exported name
 Screenshots go to `test-results/e2e/` (override with `E2E_SHOTS`). Each spec launches the app with a fresh data
 directory (`XDG_DATA_HOME`), so specs are independent.
 
+### Against the dev server (day to day)
+
+`CARGO_TARGET_DIR=target/devurl cargo build -p emp-app` builds a debug binary that loads the Vite dev server
+(`npm run dev:mock` on http://localhost:1420) with the real Rust backend, so frontend edits apply on reload. Point
+`ULTRANOTE_BIN` at `target/devurl/debug/emp-app`. `waitBoot` holds Vite's reloads for the length of a spec.
+
+### Against a release build (speed numbers, release checks)
+
+The brief's performance targets (§5) are for a release build, and some problems only show there. A plain
+`cargo build --release` of the dev-server binary is **not** one: `src-tauri/src/navigation.rs` lets the window load the
+dev origin only in debug builds, so that binary opens on a blank page. Build the frontend into the binary instead,
+either with Tauri's own build:
+
+```sh
+npx tauri build --no-bundle                  # runs `npm run build`, embeds dist/; binary: target/release/emp-app
+```
+
+or, to keep your own copy of the frontend (another runner may be rebuilding `dist/`), with cargo directly:
+
+```sh
+npx vite build --outDir /tmp/un-dist --emptyOutDir   # any folder outside the repo's dist/
+TAURI_CONFIG='{"build":{"frontendDist":"/tmp/un-dist"}}' \
+  cargo build -p emp-app --release --features tauri/custom-protocol   # binary: target/release/emp-app
+export ULTRANOTE_BIN=$PWD/target/release/emp-app
+```
+
+`--features tauri/custom-protocol` is what makes the binary serve the embedded files (without it the window points at
+the dev server); `TAURI_CONFIG` overrides `build.frontendDist` from `src-tauri/tauri.conf.json` for this build only.
+A release build takes several minutes; copy the binary somewhere stable if other people build in the same target
+directory. `holdDevReloads` does nothing there (there is no Vite client). The same build folder is what
+`node scripts/bundle-budget.mjs --dist /tmp/un-dist` measures; never measure a `dist/` you did not just build.
+
 ## Writing a spec
 
 A spec is a module in `specs/` that exports `name` and a default async function returning a list of problems (empty
@@ -67,6 +99,10 @@ the desktop engine.
   longer open. Prefer a route change (`location.hash = …`) to reset a screen; when a reload is the point of the test,
   open menus afterwards with a dispatched `PointerEvent('pointerdown')` or with the keyboard (focus + Enter), and call
   `holdDevReloads(s)` and `ui().hookErrors()` again.
+- **Dates.** Specs run on any day of the year. Never assume a fixed date or that "today + n days" stays in this month,
+  week or year: near a month boundary the calendar's month view, Home's agenda, budgets ("this month") and "due this
+  week" all move. Compute dates in the spec from the app's own today (or `new Date()` at run time), pick dates far
+  enough inside a period, or set the date you need on the data you create.
 - **Native GTK dialogs** (file open / save, folder pick) are driven with plain XTEST keys; on a busy display they
   occasionally miss. A spec should report that as a problem and carry on with the rest of its checks rather than
   throw, and it should answer only its own app's dialog (match the window by title, or by the app's pid).

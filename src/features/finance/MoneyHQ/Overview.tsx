@@ -3,13 +3,21 @@
  * flow, recent transactions, upcoming bills and insights. Every headline number is a `<Figure>` (shared/Figure.tsx):
  * one label and one definition from shared/definitions.ts, with its inputs one click away. Numbers are final from the
  * first frame (K3: no count-up on arrival).
+ *
+ * First frame (1.0 brief §5, 3d M1: ≤ 300 ms with 20k transactions, also when opened while Rust still builds the cold
+ * ledger): the hub asks for the primary reads while it renders (`primeOverview`), and the primary content — the net
+ * worth figure, the side metrics, the budget, recent transactions and upcoming bills — paints first. The secondary
+ * cards (the net worth chart, spending by category, where the money went, insights) mount once that frame is on
+ * screen (`useSecondaryReady`): their reads and their heavier rendering never hold it back, and their placeholders
+ * (`Pending`) do not count as loading for `emp:route-ready`, which therefore marks the primary content with its real
+ * numbers.
  */
 import { ArrowRight, CalendarClock, CheckCircle2, PiggyBank, Repeat } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "@/backend";
 import type { FinanceOverview, Id, Insight, SpendingSlice } from "@/backend/types";
-import { LineChart } from "@/charts/Line";
-import { Sankey } from "@/charts/Sankey";
+import type { LineChart as LineChartC } from "@/charts/Line";
+import type { Sankey as SankeyC } from "@/charts/Sankey";
 import { useChartTheme, seriesColor } from "@/charts/theme";
 import type { SankeyData } from "@/backend/types";
 import { Amount } from "@/ui/Amount";
@@ -26,7 +34,7 @@ import { isSavingGroup, spendingBudget } from "../shared/figures";
 import { Figure } from "../shared/Figure";
 import { debtFreeKind, loadDebtPlanChoice, STRATEGY_LABEL, useDebtPlanChoice } from "../shared/debtPlanChoice";
 import { prefetchRead, readKey, useAsync, useDbChanged, useScrubIdx, useScrubStore, type ScrubStore } from "../shared/hooks";
-import { InsightCard, Quiet, Section } from "../shared/ui";
+import { InsightCard, Pending, Quiet, Section } from "../shared/ui";
 import { localInsights } from "./insights";
 import { debtInputs, debtPlanStart, ledgerRead, useLedgerCtx } from "./ledger";
 import { useMoney, type MoneyDest } from "./MoneyHQ";
@@ -56,8 +64,33 @@ const cashflowMonth = (shown: string) => (shown < todayIso().slice(0, 7) ? shown
 const forecastReq = (instanceId: Id) => ({ instanceId, horizonDays: 45, band: false });
 
 /**
+ * Asks the reads behind the Overview's first frame (the ledger, `finance_overview`, and on the Overview tab the net
+ * worth series and the saved debt plan choice) as the hub starts to render, instead of from the cards' effects after
+ * the skeleton frame has painted (3d M1: ~100 ms from the route change to the first read). The cards join these
+ * reads (shared/hooks `useAsync`), and the secondary cards ask theirs once this content is on screen. Home calls it
+ * too, as soon as it shows Money's glance (this month): these reads are cheap (Rust answers them from stored views or
+ * the ledger in memory), so a visit right after Home renders its first frame from them.
+ */
+export function primeOverview(instanceId: Id, month = todayIso().slice(0, 7), overviewTab = true): void {
+  const ledger = ledgerRead(instanceId);
+  void prefetchRead(ledger.key, ledger.fn);
+  void prefetchRead(readKey("finance_overview", { instanceId, month }), () => api.finance.overview({ instanceId, month }));
+  if (!overviewTab) return;
+  void prefetchRead(readKey("finance_networth_series", nwReq(instanceId, "1y")), () => api.finance.networthSeries(nwReq(instanceId, "1y")));
+  void loadDebtPlanChoice(instanceId).catch(() => undefined);
+}
+
+/** Overviews on screen now: an open one asks its secondary reads itself, after its first frame (see `prefetchOverview`). */
+let openOverviews = 0;
+/** How long the secondary reads of a prefetch wait after its first-frame reads (a Money visit may start meanwhile). */
+const SECONDARY_PREFETCH_DELAY_MS = 1000;
+
+/**
  * Asks Money's Overview reads for this month ahead of a visit (Home calls it at idle after its first paint), so the
- * Overview opens with its figures on the first frame. Each card still asks again when it mounts.
+ * Overview opens with its figures on the first frame. Each card still asks again when it mounts. The first frame's
+ * reads go first; the secondary cards' reads follow a moment later, unless an Overview is open by then: it asks them
+ * once its first frame is on screen, so they never run beside its first reads (3d M2: a cold insights pass is
+ * 270–430 ms of CPU).
  */
 export function prefetchOverview(instanceId: Id): Promise<void> {
   const month = todayIso().slice(0, 7);
@@ -67,21 +100,35 @@ export function prefetchOverview(instanceId: Id): Promise<void> {
     prefetchRead(ledger.key, ledger.fn),
     read("finance_overview", { instanceId, month }, api.finance.overview),
     read("finance_networth_series", nwReq(instanceId, "1y"), api.finance.networthSeries),
-    read("finance_spending_breakdown", spendReq(instanceId, month), api.finance.spendingBreakdown),
-    read("finance_spending_breakdown", prevSpendReq(instanceId, month), api.finance.spendingBreakdown),
-    read("finance_cashflow_sankey", { instanceId, month: cashflowMonth(month) }, api.finance.cashflowSankey),
-    read("lifeapp_insights", { instanceId }, api.lifeapp.insights),
-    read("finance_forecast", forecastReq(instanceId), api.finance.forecast),
     // The Debt-free figure waits for the saved planner choice (kept in memory once loaded).
     loadDebtPlanChoice(instanceId).catch(() => undefined),
-  ]).then(() => undefined);
+  ])
+    .then(() => new Promise<void>((done) => window.setTimeout(done, SECONDARY_PREFETCH_DELAY_MS)))
+    .then(() => {
+      if (openOverviews > 0) return;
+      void loadOverviewCharts().catch(() => undefined);
+      return Promise.all([
+        read("finance_spending_breakdown", spendReq(instanceId, month), api.finance.spendingBreakdown),
+        read("finance_spending_breakdown", prevSpendReq(instanceId, month), api.finance.spendingBreakdown),
+        read("finance_cashflow_sankey", { instanceId, month: cashflowMonth(month) }, api.finance.cashflowSankey),
+        read("lifeapp_insights", { instanceId }, api.lifeapp.insights),
+        read("finance_forecast", forecastReq(instanceId), api.finance.forecast),
+      ]).then(() => undefined);
+    });
 }
 
 export function Overview() {
+  const later = useSecondaryReady();
+  useEffect(() => {
+    openOverviews += 1;
+    return () => {
+      openOverviews -= 1;
+    };
+  }, []);
   return (
     <div className="fh-grid">
       <div className="fh-span-8">
-        <NetWorthHero />
+        <NetWorthHero chart={later} />
       </div>
       <div className="fh-span-4">
         <SideMetrics />
@@ -89,21 +136,149 @@ export function Overview() {
       <div className="fh-span-7">
         <Envelopes />
       </div>
-      <div className="fh-span-5">
-        <SpendingDonut />
-      </div>
-      <div className="fh-span-12">
-        <CashFlow />
-      </div>
+      <div className="fh-span-5">{later ? <SpendingDonut /> : <SpendingPending />}</div>
+      <div className="fh-span-12">{later ? <CashFlow /> : <CashFlowPending />}</div>
       <div className="fh-span-7">
         <Recent />
       </div>
       <div className="fh-span-5">
         <Upcoming />
       </div>
-      <div className="fh-span-12">
-        <Insights />
-      </div>
+      <div className="fh-span-12">{later ? <Insights /> : <InsightsPending />}</div>
+    </div>
+  );
+}
+
+/**
+ * The Overview's two charts. Their code (recharts, ~110 KB gzipped) loads with the secondary cards, after the first
+ * frame, instead of with the hub: a visit right after Home no longer waits for that chunk to download and compile
+ * (3d M1). Kept once loaded; the components render directly from then on (no Suspense fallback, no reveal delay).
+ */
+interface Charts {
+  LineChart: typeof LineChartC;
+  Sankey: typeof SankeyC;
+}
+let charts: Charts | null = null;
+let chartsLoad: Promise<Charts> | null = null;
+
+export function loadOverviewCharts(): Promise<Charts> {
+  chartsLoad ??= import("./overviewCharts").then(
+    (m) => (charts = { LineChart: m.LineChart, Sankey: m.Sankey }),
+    (e: unknown) => {
+      chartsLoad = null; // a failed chunk download can be retried
+      throw e;
+    },
+  );
+  return chartsLoad;
+}
+
+/** The chart components once loaded (starting the load when `enabled`), else null. */
+function useCharts(enabled: boolean): Charts | null {
+  const [c, setC] = useState<Charts | null>(() => charts);
+  useEffect(() => {
+    if (!enabled || c) return;
+    let live = true;
+    loadOverviewCharts().then(
+      (x) => live && setC(x),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [enabled, c]);
+  return c;
+}
+
+/**
+ * True one painted frame after the primary content has its data (the ledger and `finance_overview`): the secondary
+ * cards mount then, so their reads and rendering start after the first frame with real numbers, never before it.
+ */
+function useSecondaryReady(): boolean {
+  const { overview } = useMoney();
+  const l = useLedgerCtx();
+  const primary = !!overview && !l.loading;
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!primary || open) return;
+    return afterPaint(() => setOpen(true));
+  }, [primary, open]);
+  return open;
+}
+
+/**
+ * Runs `fn` once the frame being prepared has been painted: the next animation frame, then a task after it. A hidden
+ * window runs no frames (the desktop window before it is shown, a minimised one): a short timer instead.
+ */
+function afterPaint(fn: () => void): () => void {
+  let raf = 0;
+  let timer = 0;
+  if (document.visibilityState !== "visible") timer = window.setTimeout(fn, 32);
+  else
+    raf = requestAnimationFrame(() => {
+      timer = window.setTimeout(fn, 0);
+    });
+  return () => {
+    cancelAnimationFrame(raf);
+    window.clearTimeout(timer);
+  };
+}
+
+/**
+ * A secondary card before it mounts: its frame, title and subtitle line as the card shows them while it loads, its body
+ * held at its loading height (not counted as loading), so nothing moves when it mounts.
+ */
+function PendingCard({ title, subtitle, id, children }: { title: string; subtitle?: ReactNode; id?: string; children: ReactNode }) {
+  return (
+    <Section id={id} title={title} subtitle={subtitle}>
+      {children}
+    </Section>
+  );
+}
+
+function SpendingPending() {
+  return (
+    <PendingCard title="Spending by category" subtitle={"\u00a0"}>
+      <PendingRows />
+    </PendingCard>
+  );
+}
+
+function PendingRows() {
+  return (
+    <div className="flex flex-col gap-3 h-[222px]">
+      {[0, 1, 2, 3, 4].map((k) => (
+        <Pending key={k} kind="row" />
+      ))}
+    </div>
+  );
+}
+
+/** The cash-flow chart's height (`.fh-pending[data-kind="chart"]` holds its room before it mounts). */
+const SANKEY_HEIGHT = 400;
+
+function CashFlowPending() {
+  const { month } = useMoney();
+  return (
+    <PendingCard id="fh-cashflow" title="Where the money went" subtitle={monthLabel(cashflowMonth(month))}>
+      <Pending kind="chart" />
+    </PendingCard>
+  );
+}
+
+function InsightsPending() {
+  return (
+    <PendingCard title="Insights">
+      <PendingInsights />
+    </PendingCard>
+  );
+}
+
+function PendingInsights() {
+  return (
+    <div className="flex flex-col gap-2">
+      {[0, 1, 2].map((k) => (
+        <Pending key={k} kind="card" />
+      ))}
     </div>
   );
 }
@@ -135,7 +310,10 @@ export function netWorthInputs(ov: FinanceOverview | undefined) {
   ];
 }
 
-function NetWorthHero() {
+/** The hero chart's height (`.fh-nw-chart-pending` holds its room before it mounts). */
+const NW_CHART_HEIGHT = 208;
+
+function NetWorthHero({ chart }: { chart: boolean }) {
   const { instanceId, overview, go } = useMoney();
   const l = useLedgerCtx();
   const [range, setRange] = useState<Range>("1y");
@@ -145,6 +323,7 @@ function NetWorthHero() {
   const long = range === "3y" || range === "5y";
   // The scrub index lives outside this component's state: only the readouts re-render while scrubbing, not the chart.
   const scrub = useScrubStore();
+  const c = useCharts(chart);
   return (
     <section className="fh-card fh-hero" ref={scrub.hostRef}>
       <div className="flex items-start justify-between gap-4">
@@ -163,20 +342,25 @@ function NetWorthHero() {
         />
       </div>
       <div className="mt-3">
-        <LineChart
-          data={data}
-          x="t"
-          series={NW_SERIES}
-          height={208}
-          area
-          curve="monotoneX"
-          xFormat={long ? xfLong : xfShort}
-          tooltip={false}
-          onScrub={scrub.set}
-          summaryLabel="Net worth"
-          loading={s.loading && !s.data}
-          hero
-        />
+        {/* The chart is secondary (see the top of this file): the figure above paints first, the chart a frame later. */}
+        {chart && c ? (
+          <c.LineChart
+            data={data}
+            x="t"
+            series={NW_SERIES}
+            height={NW_CHART_HEIGHT}
+            area
+            curve="monotoneX"
+            xFormat={long ? xfLong : xfShort}
+            tooltip={false}
+            onScrub={scrub.set}
+            summaryLabel="Net worth"
+            loading={s.loading && !s.data}
+            hero
+          />
+        ) : (
+          <div className="fh-nw-chart-pending" aria-hidden />
+        )}
       </div>
       <div className="fh-groove mt-1" />
       <div className="flex items-center gap-5 pt-2.5">
@@ -570,7 +754,7 @@ function SpendingDonut() {
       }
     >
       {s.loading && !s.data ? (
-        <div className="flex flex-col gap-3 h-[222px]">{[0, 1, 2, 3, 4].map((k) => <Skeleton key={k} height={24} radius={4} />)}</div>
+        <PendingRows />
       ) : slices.length === 0 ? (
         <Quiet icon={CheckCircle2} title={month === thisMonth ? "No spending yet this month" : `No spending in ${monthLabel(month)}`} />
       ) : (
@@ -602,6 +786,7 @@ function CashFlow() {
   const { instanceId, month: shownMonth } = useMoney();
   const l = useLedgerCtx();
   const t = useChartTheme();
+  const c = useCharts(true);
   // Last month by default (this one has barely started); picking a month above shows that month here too.
   const [month, setMonth] = useState(() => cashflowMonth(shownMonth));
   const firstMonth = useRef(shownMonth);
@@ -671,8 +856,11 @@ function CashFlow() {
       {s.data && !data?.links.length ? (
         // Nothing to draw: say why rather than show an empty chart.
         <Quiet title={`No money in or out to chart for ${monthLabel(month)}`} body="Income and spending appear here once transactions in this month have categories." />
+      ) : !s.data || !c ? (
+        // A secondary card: its placeholder does not count as loading for the Overview's route-ready (top of file).
+        <Pending kind="chart" />
       ) : (
-        <Sankey nodes={nodes} links={data?.links ?? []} height={400} loading={s.loading && !s.data} summaryLabel={`Cash flow, ${monthLabel(month)}`} />
+        <c.Sankey nodes={nodes} links={data?.links ?? []} height={SANKEY_HEIGHT} summaryLabel={`Cash flow, ${monthLabel(month)}`} />
       )}
     </Section>
   );
@@ -867,12 +1055,10 @@ function Insights() {
   };
   return (
     <Section title="Insights">
-      {!overview ? (
-        <div className="flex flex-col gap-2">
-          {[0, 1, 2].map((k) => (
-            <Skeleton key={k} height={44} radius={6} />
-          ))}
-        </div>
+      {/* The advisor's list once it answered (the local fallback is for when it has nothing): no list that changes
+          under the reader a moment after it appeared. A secondary card: its placeholder is not counted as loading. */}
+      {!overview || remote.data === undefined ? (
+        <PendingInsights />
       ) : list.length === 0 ? (
         <Quiet icon={CheckCircle2} title="Nothing to flag" />
       ) : (

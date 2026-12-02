@@ -275,7 +275,7 @@ export default function Transactions() {
               <span className="flex-1 text-body-sm">
                 Always categorise <b>{suggest.payee}</b> as <b>{l.cat.get(suggest.categoryId)?.name}</b>?
               </span>
-              <Button size="xs" variant="primary" onClick={createRule}>
+              <Button size="xs" variant="secondary" onClick={createRule}>
                 Create rule
               </Button>
               <IconButton size="xs" icon={X} label="Not now" onClick={() => setSuggest(null)} />
@@ -311,7 +311,7 @@ export default function Transactions() {
               body="Add one by hand, or import a file from your bank (CSV, OFX or QIF)."
               action={
                 <div className="flex items-center gap-2">
-                  <Button size="sm" variant="primary" icon={Plus} onClick={() => setAdding(true)}>
+                  <Button size="sm" variant="secondary" icon={Plus} onClick={() => setAdding(true)}>
                     Add transaction
                   </Button>
                   <Button size="sm" variant="secondary" onClick={openImport}>

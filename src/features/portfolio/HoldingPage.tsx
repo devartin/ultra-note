@@ -82,6 +82,8 @@ export default function HoldingPage({ instanceId, symbol, summary }: { instanceI
                 {market.status === "offline" ? "No price: offline mode is on" : "No price right now"}
                 {h?.price === null || h?.price === undefined ? " · valued at cost" : ""}
               </span>
+            ) : market.waiting ? (
+              <span className="text-body-sm text-tertiary">No price yet</span>
             ) : (
               <Skeleton width={220} height={30} />
             )}
@@ -93,7 +95,7 @@ export default function HoldingPage({ instanceId, symbol, summary }: { instanceI
       </header>
       <div className="fh-grid">
         <Section className="fh-span-8">
-          <PriceChart symbol={symbol} height={320} defaultRange="1y" defaultMode={experience === "advanced" ? "candles" : "line"} indicators={experience === "advanced"} unavailable={down && !q ? (market.status as "offline" | "unavailable") : undefined} />
+          <PriceChart symbol={symbol} height={320} defaultRange="1y" defaultMode={experience === "advanced" ? "candles" : "line"} indicators={experience === "advanced"} unavailable={down && !q ? (market.status as "offline" | "unavailable") : undefined} waiting={market.waiting} />
         </Section>
         <div className="fh-span-4 flex flex-col gap-3">
           <div className="fh-card">

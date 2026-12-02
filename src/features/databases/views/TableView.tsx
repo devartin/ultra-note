@@ -40,6 +40,7 @@ import { useController, type ControllerSnapshot } from '../ViewController';
 import { EmptyRows } from './EmptyRows';
 import { RollText } from './RollText';
 import { revealScrollLeft } from './tableScroll';
+import { swallowDragClick } from '@/lib/swallowClick';
 import { markUserEdit, RollingNumber } from '@/ui/motion/RollingNumber';
 
 const GUTTER = 44;
@@ -312,6 +313,7 @@ export function TableView() {
   const [scrolled, setScrolled] = useState({ top: false, left: false });
   const [scroll, setScroll] = useState({ left: 0, width: 1200 });
   const [colDrag, setColDrag] = useState<{ id: Id; x: number; offset: number; target: number } | null>(null);
+  const colDragRef = useRef<{ id: Id; x: number; offset: number; target: number } | null>(null);
   const [rowDrag, setRowDrag] = useState<{ id: Id; from: number; to: number } | null>(null);
   const [bulkEdit, setBulkEdit] = useState<{ prop: Property; rect: DOMRect } | null>(null);
   const lastSel = useRef<number | null>(null);
@@ -590,6 +592,7 @@ export function TableView() {
     const x0 = e.clientX;
     const rect = el.getBoundingClientRect();
     let started = false;
+    colDragRef.current = null;
     const move = (ev: PointerEvent) => {
       if (!started && Math.abs(ev.clientX - x0) < 5) return;
       started = true;
@@ -602,24 +605,23 @@ export function TableView() {
         target = i;
         break;
       }
-      setColDrag({ id: col.prop.id, x: ev.clientX - (x0 - rect.left), offset: rect.top, target });
+      colDragRef.current = { id: col.prop.id, x: ev.clientX - (x0 - rect.left), offset: rect.top, target };
+      setColDrag(colDragRef.current);
     };
     const up = () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
-      setColDrag((d) => {
-        if (d) {
-          const ids = cols.map((c) => c.prop.id);
-          const from = ids.indexOf(d.id);
-          const next = ids.filter((x) => x !== d.id);
-          const at = d.target > from ? d.target - 1 : d.target;
-          next.splice(at, 0, d.id);
-          if (next.join() !== ids.join()) patchView({ visibleProps: [titleProp.id, ...next] });
-          // swallow the click that ends a drag
-          window.addEventListener('click', (ce) => ce.stopPropagation(), { capture: true, once: true });
-        }
-        return null;
-      });
+      const d = colDragRef.current;
+      colDragRef.current = null;
+      setColDrag(null);
+      if (!d) return;
+      swallowDragClick(); // the click that ends the drag, if one comes (never the person's next one)
+      const ids = cols.map((c) => c.prop.id);
+      const from = ids.indexOf(d.id);
+      const next = ids.filter((x) => x !== d.id);
+      const at = d.target > from ? d.target - 1 : d.target;
+      next.splice(at, 0, d.id);
+      if (next.join() !== ids.join()) patchView({ visibleProps: [titleProp.id, ...next] });
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);

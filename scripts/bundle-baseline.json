@@ -67,7 +67,7 @@
     "createLucideIcon.js": 1584,
     "csharp.js": 1589,
     "css.js": 4298,
-    "data.js": 4944,
+    "data.js": 5609,
     "DatabaseBlockView.js": 2765,
     "DatabasePage.js": 1814,
     "DatabaseView.js": 39584,
@@ -148,7 +148,7 @@
     "layout.js": 20224,
     "LifeOS.js": 8728,
     "LifeOSReview.js": 1563,
-    "Line.js": 113613,
+    "Line.js": 2885,
     "link-2.js": 236,
     "list-filter.js": 202,
     "list-tree.js": 230,
@@ -164,7 +164,7 @@
     "meta.js": 3204,
     "money.js": 6452,
     "MoneyField.js": 410,
-    "MoneyHQ.js": 22830,
+    "MoneyHQ.js": 15790,
     "moon.js": 572,
     "NetWorth.js": 1418,
     "nlp.js": 1972,
@@ -255,6 +255,7 @@
     "text-wrap.js": 239,
     "Textarea.js": 660,
     "toasts.js": 3008,
+    "Tooltip.js": 111257,
     "TradeDialog.js": 2565,
     "Transactions.js": 7380,
     "TrashPage.js": 2901,
@@ -349,6 +350,24 @@
       "grew": [
         "HomePage.js 10.5 KB → 12.4 KB",
         "hooks.js 1.0 KB → 1.5 KB"
+      ]
+    },
+    {
+      "date": "2026-12-01",
+      "reason": "money-speed 3d M1 (hand edit of three entries, nothing else re-snapshotted). Money's Overview loads its two recharts charts (net worth line, cash-flow Sankey) with its secondary cards, after the first frame, through MoneyHQ/overviewCharts.ts, so the MoneyHQ route chunk no longer pulls recharts in statically. The shared recharts chunk that the build named Line.js (113.6 KB) is now named after charts/Tooltip.tsx (Tooltip.js, 111.3 KB: the same code, slightly smaller); Line.js is now the line chart alone (2.9 KB) and MoneyHQ.js went 22.8 -> 15.8 KB. No chunk grew.",
+      "homeBoot": "unchanged",
+      "js": "unchanged (chunks renamed and split)",
+      "css": "unchanged",
+      "grew": []
+    },
+    {
+      "date": "2026-12-01",
+      "reason": "money-speed 3d M3 review round (hand edit of one entry, nothing else re-snapshotted). data.js is three chunks of that name (markets/data.ts, lifeapps/data.ts, portfolio/data.ts; home/data.ts is bundled with the Home route chunk) counted together. markets/data.ts 1.8 -> 2.5 KB: the Markets page's symbol, quote and bar requests are batched per tick (one market_symbols / market_bars_batch instead of one request per tile and row), and a chart that cannot reach any provider tells the page at once (useMarketNet), so a first visit with no network says 'Prices aren't available right now' in the header, the chart and the banner together within ~2 s instead of mixed messages for 5-8 s; Try again also asks the charts again. lifeapps/data.ts went down 0.2 KB meanwhile. Markets only: not on Home's path.",
+      "homeBoot": "unchanged",
+      "js": "+0.6 KB",
+      "css": "unchanged",
+      "grew": [
+        "data.js 4.8 KB → 5.5 KB"
       ]
     }
   ]

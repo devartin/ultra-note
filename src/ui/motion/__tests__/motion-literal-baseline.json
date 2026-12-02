@@ -6,7 +6,7 @@
   },
   "totals": {
     "css": 41,
-    "ts": 72
+    "ts": 71
   },
   "files": {
     "src/features/calendar/calendar.css": {
@@ -67,7 +67,7 @@
       "ts": 1
     },
     "src/features/editor/lib/fx.ts": {
-      "ts": 2
+      "ts": 1
     },
     "src/features/editor/page/Backlinks.tsx": {
       "ts": 2

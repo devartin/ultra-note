@@ -7,7 +7,7 @@
  * read-only while saving, never disabled, so the next item can be typed straight away). The parser (chrono, decimal
  * maths) loads as its own chunk when the field is first focused, so Home's first paint doesn't wait for it.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "@/app/router";
 import type { Id } from "@/backend/types";
 import { cn } from "@/lib/cn";
@@ -17,7 +17,12 @@ import { Kbd } from "@/ui/Kbd";
 import type { MoneyTarget, TaskTags } from "@/features/search/capture";
 import { loadExtras, useExtras } from "@/features/search/useExtras";
 
-export function CaptureField({ autoFocus = false }: { autoFocus?: boolean }) {
+/**
+ * Memoised: Home re-renders when its data reloads (an app's calculated columns refreshed after unlock, a checklist
+ * tick), and React rewrites a controlled input's `name` on every update, two DOM mutations with nothing to show (the
+ * idle gate counted them on Home, R6). The field only re-renders for its own state.
+ */
+export const CaptureField = memo(function CaptureField({ autoFocus = false }: { autoFocus?: boolean }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const ref = useRef<HTMLInputElement>(null);
@@ -156,4 +161,4 @@ export function CaptureField({ autoFocus = false }: { autoFocus?: boolean }) {
       </p>
     </div>
   );
-}
+});

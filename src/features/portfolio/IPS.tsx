@@ -175,7 +175,7 @@ export default function IPS({ instanceId, summary: s }: { instanceId: Id; summar
                 <span className="inline-flex items-center gap-1.5 text-body-sm text-secondary"><Check size={14} absoluteStrokeWidth strokeWidth={1.25} /> Signed {dayLabel(doc.signedOn, true)}</span>
               ) : (
                 <Button
-                  variant="primary"
+                  variant="secondary"
                   disabled={!doc.signedBy.trim()}
                   onClick={() => {
                     update({ signedOn: todayIso() });

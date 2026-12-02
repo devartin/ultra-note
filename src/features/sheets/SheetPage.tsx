@@ -18,6 +18,7 @@ import { IconButton } from '@/ui/IconButton';
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from '@/ui/Menu';
 import { transitions } from '@/ui/motion/presets';
 import { glyphName, PageGlyph } from '@/ui/icons/Icon';
+import { PageIcon } from '@/features/shell/PageIcon';
 import { FindPanel } from './FindPanel';
 import { FormulaBar } from './FormulaBar';
 import { GridController, useGridSelector } from './GridController';
@@ -212,7 +213,7 @@ const SheetHeader = memo(function SheetHeader({ ctrl, pageId, onFind }: { ctrl: 
     <header className="emp-wb-header">
       {/* the page anatomy every page shares (VIS-04): an icon band, then the one page title with the actions on its line */}
       <span className="emp-wb-icon" aria-hidden>
-        {glyphName(meta?.icon) ? <PageGlyph icon={meta?.icon} context="header" size={28} /> : <SheetIcon size={28} strokeWidth={1.75} absoluteStrokeWidth className="text-tertiary" />}
+        {meta?.icon?.t === 'asset' ? <PageIcon icon={meta.icon} kind="sheet" size={44} /> : glyphName(meta?.icon) ? <PageGlyph icon={meta?.icon} context="header" size={28} /> : <SheetIcon size={28} strokeWidth={1.75} absoluteStrokeWidth className="text-tertiary" />}
       </span>
       <div className="emp-wb-headline">
         <input

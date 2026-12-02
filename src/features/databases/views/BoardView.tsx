@@ -27,6 +27,7 @@ import { rt } from '../engine/values';
 import { useController, type GroupState } from '../ViewController';
 import { Card } from './Card';
 import { groupCellValue } from './TableView';
+import { swallowDragClick } from '@/lib/swallowClick';
 
 interface Drag {
   id: Id;
@@ -133,11 +134,7 @@ export function BoardView() {
         const d = dragRef.current;
         if (!started || !d) return;
         document.body.classList.remove('edb-dragging');
-        // Swallow the click that ends the drag, if one comes: WebKit sends none when the pointer is released over
-        // another element, and the person's next real click must not be eaten.
-        const swallow = (ce: MouseEvent) => ce.stopPropagation();
-        window.addEventListener('click', swallow, { capture: true, once: true });
-        window.setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 0);
+        swallowDragClick(); // the click that ends the drag, if one comes (never the person's next one)
         setDropping(true);
         const ph = scrollRef.current?.querySelector<HTMLElement>('[data-placeholder]');
         const dest = cancel || !ph ? d.origin : ph.getBoundingClientRect();

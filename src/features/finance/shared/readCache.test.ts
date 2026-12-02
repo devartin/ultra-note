@@ -14,7 +14,7 @@ vi.mock("@/backend", () => ({
   },
 }));
 
-const { cachedRead, prefetchRead, readKey } = await import("./hooks");
+const { cachedRead, justRead, prefetchRead, readKey } = await import("./hooks");
 const { useTree } = await import("@/stores/tree");
 const change = (dependent = false, databaseId = "db") => handlers.forEach((h) => h({ databaseId, dependent }));
 
@@ -75,6 +75,20 @@ describe("finance read cache", () => {
     await Promise.all([a, b]);
     expect(calls).toBe(1);
     expect(cachedRead(key)).toEqual({ t: [] });
+  });
+
+  it("counts a read as just read for a few seconds, so a screen opened right after the prefetch does not ask again", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-01T10:00:00"));
+    const key = readKey("finance_overview", { instanceId: "fresh", month: "2026-12" });
+    expect(justRead(key)).toBe(false);
+    await prefetchRead(key, async () => ({ netWorth: "1.00" }));
+    vi.setSystemTime(new Date("2026-12-01T10:00:00.700"));
+    expect(justRead(key)).toBe(true);
+    vi.setSystemTime(new Date("2026-12-01T10:00:06"));
+    expect(justRead(key)).toBe(false);
+    // Still remembered (shown at once), but asked again by the screen that shows it.
+    expect(cachedRead(key)).toEqual({ netWorth: "1.00" });
   });
 
   it("forgets entries after half an hour", async () => {

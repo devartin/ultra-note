@@ -21,7 +21,7 @@ export default function WatchlistBlock({ symbols }: WatchlistBlockProps) {
   const list = symbols.filter(Boolean).slice(0, 50);
   const quotes = useQuotes(list);
   const offlineMode = useSettings((s) => s.vault?.offline ?? false);
-  const { status } = useMarketAvailability(list, offlineMode);
+  const { status, waiting } = useMarketAvailability(list, offlineMode);
   const down = status === "offline" || status === "unavailable";
   const fresh = quotes.find((q) => q)?.freshness;
   const src = quotes.find((q) => q)?.source;
@@ -36,7 +36,7 @@ export default function WatchlistBlock({ symbols }: WatchlistBlockProps) {
         <div className="px-4 py-2 text-caption text-tertiary">{status === "offline" ? "Offline mode is on, so there are no new prices." : "Prices aren’t available right now."}</div>
       ) : null}
       {list.length ? (
-        list.map((s, i) => <QuoteRow key={s} symbol={s} q={quotes[i]} unavailable={down} onClick={() => navigate({ t: "markets", symbol: s })} />)
+        list.map((s, i) => <QuoteRow key={s} symbol={s} q={quotes[i]} unavailable={down || waiting} onClick={() => navigate({ t: "markets", symbol: s })} />)
       ) : (
         <div className="px-4 py-5 text-body-sm text-tertiary">Add symbols to this block to watch them here.</div>
       )}

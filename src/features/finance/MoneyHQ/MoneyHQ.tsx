@@ -9,6 +9,8 @@ import { AppMenuFor } from "@/features/lifeapps/AppMenuFor";
 import { appName } from "@/features/lifeapps/identity";
 import { ChevronLeft, ChevronRight, FileUp, ListFilter, Wallet } from "lucide-react";
 import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { ROUTE_READY_EVENT } from "@/app/routeReady";
+import { cancelIdle, requestIdle } from "@/lib/idle";
 import { api } from "@/backend";
 import type { FinanceOverview, Id } from "@/backend/types";
 import { navigate } from "@/app/router";
@@ -21,7 +23,7 @@ import { readKey, useAsync, useDbChanged } from "../shared/hooks";
 import { Disclaimer, HubPage, Quiet } from "../shared/ui";
 import { useFinanceImportRequest, type FinanceImportFile } from "../ImportWizard/request";
 import { LedgerContext, useLedger } from "./ledger";
-import { Overview } from "./Overview";
+import { Overview, primeOverview } from "./Overview";
 
 const loadTransactions = () => import("./Transactions");
 const loadBudget = () => import("./Budget");
@@ -83,6 +85,9 @@ export default function MoneyHQ({ instanceId, tab }: MoneyHQProps) {
   const resolved = resolveMoneyTab(tab);
   const current = resolved.tab;
   const [month, setMonth] = useState(() => todayIso().slice(0, 7));
+  // The first frame's reads go out while the hub renders, not from the cards' effects after the skeleton frame has
+  // painted (3d M1); the hooks below and the Overview's cards join them.
+  useState(() => primeOverview(instanceId, month, current === "overview"));
   const [importOpen, setImportOpen] = useState<{ file?: FinanceImportFile } | null>(null);
   const [rulesOpen, setRulesOpen] = useState(false);
   const [txnFilter, setTxnFilter] = useState<string | null>(null);
@@ -94,9 +99,25 @@ export default function MoneyHQ({ instanceId, tab }: MoneyHQProps) {
   useEffect(() => {
     if (resolved.redirect) navigate({ t: "app", instanceId, tab: resolved.redirect }, { replace: true });
   }, [resolved.redirect, instanceId]);
-  // Tab panels are code-split; fetch them with the hub so switching tabs never shows a placeholder.
+  // Tab panels are code-split; fetch them once the first screen has settled (at idle), so switching tabs never shows
+  // a placeholder and their download and compile never compete with the first frame (3d M1).
   useEffect(() => {
-    void Promise.all([loadTransactions(), loadBudget(), loadAccounts(), loadPlan()]).catch(() => undefined);
+    let idle = 0;
+    let done = false;
+    const load = () => {
+      if (done) return;
+      done = true;
+      window.removeEventListener(ROUTE_READY_EVENT, onReady);
+      idle = requestIdle(() => void Promise.all([loadTransactions(), loadBudget(), loadAccounts(), loadPlan()]).catch(() => undefined), { timeout: 1500 });
+    };
+    const onReady = () => load();
+    window.addEventListener(ROUTE_READY_EVENT, onReady);
+    const cap = window.setTimeout(load, 3000);
+    return () => {
+      window.removeEventListener(ROUTE_READY_EVENT, onReady);
+      window.clearTimeout(cap);
+      cancelIdle(idle);
+    };
   }, []);
   // A finance import requested from elsewhere (shell Import, ⌘K, first run) opens the wizard here.
   const pendingImport = useFinanceImportRequest((s) => (s.pending?.instanceId === instanceId ? s.pending : null));

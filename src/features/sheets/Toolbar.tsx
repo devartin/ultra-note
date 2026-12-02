@@ -78,9 +78,15 @@ export interface ToolbarProps {
   onCfOpenChange: (open: boolean) => void;
 }
 
-/** Trailing groups collapse into the "More" menu in this order as the toolbar narrows (history never collapses). */
+/** The toolbar's groups after Undo / Redo (which never collapse), in the order they show. */
 const GROUPS = ['num', 'font', 'align', 'data', 'fx'] as const;
 type GroupId = (typeof GROUPS)[number];
+/**
+ * As the toolbar narrows, groups move into the "More" menu in this order: the least-used first (freeze, sort and
+ * conditional formatting; then alignment, borders and merge), so the basics (number formats, bold / italic / colour)
+ * and Σ Functions stay on the bar at a 1280 px window and the text basics stay longest.
+ */
+const COLLAPSE_ORDER: readonly GroupId[] = ['data', 'align', 'num', 'fx', 'font'];
 const GROUP_LABEL: Record<GroupId, string> = { num: 'Number', font: 'Text', align: 'Layout', data: 'Data', fx: 'Functions' };
 const FUNCTIONS = ['SUM', 'AVERAGE', 'COUNT', 'MAX', 'MIN'];
 const MORE_W = 46; // separator + square key, used before the More key has been measured
@@ -110,7 +116,7 @@ export const Toolbar = memo(function Toolbar({ ctrl, cfOpen, onCfOpenChange }: T
   const style = (patch: Partial<CellStyle>) => void ctrl.applyStyle(patch).then(() => ctrl.focusGrid?.());
   const setAlign = (to: 'left' | 'center' | 'right') => style({ align: { h: h === to ? (null as unknown as 'left') : to } });
 
-  // ── overflow: how many trailing groups are collapsed into "More"
+  // ── overflow: how many groups (the first of COLLAPSE_ORDER) are collapsed into "More"
   const barRef = useRef<HTMLDivElement | null>(null);
   const headRef = useRef<HTMLDivElement | null>(null);
   const moreRef = useRef<HTMLButtonElement | null>(null);
@@ -122,14 +128,14 @@ export const Toolbar = memo(function Toolbar({ ctrl, cfOpen, onCfOpenChange }: T
     if (!bar || !head) return;
     const cs = getComputedStyle(bar);
     const avail = bar.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - 1;
-    const widths = GROUPS.map((g) => (groupRefs.current[g]?.offsetWidth ?? 0) + GAP);
+    const width = (g: GroupId) => (groupRefs.current[g]?.offsetWidth ?? 0) + GAP;
     const moreW = (moreRef.current?.parentElement?.offsetWidth ?? MORE_W) + GAP;
-    let used = head.offsetWidth + widths.reduce((a, b) => a + b, 0);
+    let used = head.offsetWidth + GROUPS.reduce((a, g) => a + width(g), 0);
     let k = 0;
     if (used > avail) {
       used += moreW;
-      while (k < GROUPS.length && used > avail) {
-        used -= widths[GROUPS.length - 1 - k];
+      while (k < COLLAPSE_ORDER.length && used > avail) {
+        used -= width(COLLAPSE_ORDER[k]);
         k++;
       }
     }
@@ -144,7 +150,7 @@ export const Toolbar = memo(function Toolbar({ ctrl, cfOpen, onCfOpenChange }: T
   }, [measure]);
   // The format label changes the number group's width.
   useLayoutEffect(measure, [measure, fmtLabel]);
-  const hidden = (g: GroupId) => GROUPS.indexOf(g) >= GROUPS.length - collapsed;
+  const hidden = (g: GroupId) => COLLAPSE_ORDER.indexOf(g) < collapsed;
   const groupProps = (g: GroupId) => ({
     ref: (el: HTMLDivElement | null) => {
       groupRefs.current[g] = el;

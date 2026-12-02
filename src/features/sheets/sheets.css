@@ -74,8 +74,9 @@
   margin: 0 6px;
   background: var(--border);
 }
-/* groups: trailing ones collapse into the "More" menu as the bar narrows (Toolbar.tsx measures them). A collapsed
-   group stays in the DOM — out of flow, invisible and inert — so its width can still be measured. */
+/* groups: the least-used collapse into the "More" menu first as the bar narrows (Toolbar.tsx measures them and holds
+   the order). A collapsed group stays in the DOM — out of flow, invisible and inert — so its width can still be
+   measured. */
 .emp-sheet-page .emp-sheet-toolbar {
   overflow: hidden;
 }
@@ -328,8 +329,10 @@
   background: var(--bg-canvas);
   box-shadow: none;
 }
+/* The footer's box under its 1px hairline is 39px: 5 + 28 + 6 fills it exactly. A 40px strip (6 + 28 + 6) stuck out of
+   it by half a pixel at the bottom, which gave the whole page a 1px scroll (R5). */
 .emp-sheet-page .emp-sheet-tabs-scroll {
-  padding: 6px;
+  padding: 5px 6px 6px;
   gap: 2px;
 }
 .emp-sheet-page .emp-sheet-tab {
