@@ -10,8 +10,8 @@ import { useLayoutEffect, useRef } from "react";
  * - Measured in a layout effect whenever `active` changes, before paint: no frame shows the bar in the wrong place.
  * - The first placement, and any re-placement caused by a resize (fonts, window, labels), is instant; only a change of
  *   the active tab slides.
- * - No requestAnimationFrame and no polling: a ResizeObserver on the row and on the active tab is all that runs, and only
- *   when something actually changes size.
+ * - No requestAnimationFrame and no polling: a ResizeObserver on the row and on every tab in it (a sibling that grows
+ *   moves the active tab without resizing it) is all that runs, and only when something actually changes size.
  * - Reduced motion: the global clamp in theme.css makes the slide instant.
  *
  * Used by ui/Tabs.tsx and databases/ViewTabs.tsx.

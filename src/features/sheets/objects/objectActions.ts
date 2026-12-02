@@ -3,7 +3,7 @@
  * first paint of a spreadsheet doesn't carry it; the controller's `insertChart`, `toggleFilter`, … call in here and
  * keep the state (charts and filter in the sheet meta, the picked chart, optimistic writes).
  */
-import { api } from '@/backend';
+import { api, errorMessage, hasCode } from '@/backend';
 import type { Rect, SheetChartSpec, SheetFilter, SheetFilterColumn } from '@/backend/types';
 import { notify } from '@/stores/toasts';
 import type { Axis } from '../axis';
@@ -148,7 +148,7 @@ export async function moveChart(ctrl: GridController, id: string, anchor: Rect):
     await api.sheet.chartMove({ sheetId, moves });
     ctrl.lastMutation = performance.now();
   } catch (e) {
-    notify.fromError(e, 'Couldn’t move the charts');
+    writeFailed(e, 'Couldn’t move the charts');
   } finally {
     ctrl.chartWrites--;
     void ctrl.refreshMetaQuiet();
@@ -208,12 +208,23 @@ async function writeChart(ctrl: GridController, chart: { id: string; spec: Sheet
     if (data) ctrl.dataVersion++;
     return true;
   } catch (e) {
-    notify.fromError(e, `Couldn’t ${label}`);
+    writeFailed(e, `Couldn’t ${label}`);
     return false;
   } finally {
     ctrl.chartWrites--;
     void ctrl.refreshMetaQuiet();
   }
+}
+
+/** A refused chart write in a toast. A chart or sheet that is gone (deleted in another window) is said in a sentence,
+ *  not as the backend's "chart not found"; the stored charts are shown again either way (`refreshMetaQuiet`). */
+function writeFailed(e: unknown, title: string): void {
+  if (hasCode(e, 'NOT_FOUND')) {
+    const what = /^(chart|sheet|workbook)\b/i.exec(errorMessage(e))?.[1]?.toLowerCase() ?? 'chart';
+    notify.error(title, { description: `This ${what === 'workbook' ? 'spreadsheet' : what} was deleted, maybe in another window.` });
+    return;
+  }
+  notify.fromError(e, title);
 }
 
 /** A chart id (unique within its sheet; the store keeps ids ≤ 64 characters). */

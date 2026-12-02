@@ -251,7 +251,8 @@ function ValueHero({ instanceId, summary: s }: { instanceId: Id; summary?: Portf
   const scrub = useScrubStore();
   return (
     <section className="fh-card fh-hero" ref={scrub.hostRef}>
-      <div className="flex items-start justify-between gap-4">
+      {/* The range control goes under the figure, its options sharing the row, when the page is narrow (fix1 r4). */}
+      <div className="fh-hero-head">
         <HeroReadout scrub={scrub} data={data} summary={s} xf={xf} />
         <Segmented size="sm" value={range} onValueChange={setRange} options={RANGES} aria-label="Range" />
       </div>
@@ -300,7 +301,7 @@ function HeroReadout({ scrub, data, summary: s, xf }: { scrub: ScrubStore; data:
   const value = cur ? cur.value : s ? num(s.totalValue.amount) : null;
   const growth = cur && first ? cur.value - first.value - (cur.contributions - first.contributions) : null;
   return (
-    <div>
+    <div className="min-w-0">
       <div className="text-caption text-secondary font-medium">
         {figureLabel("pf.value")}
       </div>
@@ -313,7 +314,7 @@ function HeroReadout({ scrub, data, summary: s, xf }: { scrub: ScrubStore; data:
           <Skeleton width={220} height={38} />
         )}
       </div>
-      <div className="flex items-center gap-2 h-6 mt-1 text-caption whitespace-nowrap">
+      <div className="flex flex-wrap items-center gap-x-2 min-h-6 mt-1 text-caption">
         {cur && first ? (
           <>
             {/* One sign convention for the whole line: the drawn arrow carries the direction, the figures are unsigned. */}
@@ -338,7 +339,7 @@ function HeroLegend({ scrub, data, summary: s, xirr, years, rangeLabel }: { scru
   const idx = useScrubIdx(scrub);
   const cur = idx !== null ? data[idx] : null;
   return (
-    <div className="flex items-center gap-5 pt-2.5 text-caption" style={{ fontWeight: 400 }}>
+    <div className="fh-hero-foot text-caption" style={{ fontWeight: 400 }}>
       <span className="inline-flex items-center gap-1.5 text-tertiary">
         <i className="fh-key" style={{ background: "var(--chart-line)" }} />
         {figureLabel("pf.value")} <b className="text-primary tabular font-medium ml-1"><Sensitive>{cur ? fmtWhole(cur.value) : s ? fmtWhole(num(s.totalValue.amount)) : "—"}</Sensitive></b>

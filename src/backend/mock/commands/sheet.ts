@@ -133,7 +133,7 @@ function requireWorkbook(ctx: MockCtx, id: Id): WorkbookData {
   if (!wb) {
     const page = ctx.pages.get(id);
     if (page && page.kind === 'sheet' && !page.deletedAt) return createWorkbookData(ctx, id, 'blank').wb;
-    throw new BackendError('NOT_FOUND', 'Workbook not found');
+    throw new BackendError('NOT_FOUND', 'workbook not found');
   }
   const page = ctx.pages.get(id);
   if (page?.deletedAt) throw new BackendError('NOT_FOUND', 'This workbook is in Trash');
@@ -152,7 +152,7 @@ function engineFor(ctx: MockCtx, workbookId: Id): Calc {
 
 function requireSheet(ctx: MockCtx, sheetId: Id): { sheet: SheetData; calc: Calc; wb: WorkbookData } {
   const sheet = shTable(ctx).get(sheetId);
-  if (!sheet) throw new BackendError('NOT_FOUND', 'Sheet not found');
+  if (!sheet) throw new BackendError('NOT_FOUND', 'sheet not found');
   const calc = engineFor(ctx, sheet.workbookId);
   return { sheet, calc, wb: calc.wb };
 }
@@ -1064,7 +1064,7 @@ export const handlers: MockHandlers = {
     const input = req.chart;
     const charts = sheet.charts ?? [];
     if ('delete' in input && input.delete) {
-      if (!charts.some((c) => c.id === input.id)) throw new BackendError('NOT_FOUND', 'Chart not found');
+      if (!charts.some((c) => c.id === input.id)) throw new BackendError('NOT_FOUND', 'chart not found');
       metaChange(ctx, sheet, 'Delete chart', ['charts'], () => {
         const left = charts.filter((c) => c.id !== input.id);
         sheet.charts = left.length ? left : undefined;
@@ -1105,15 +1105,17 @@ export const handlers: MockHandlers = {
     const moves = req.moves ?? [];
     if (!moves.length) throw new BackendError('INVALID', 'no chart to move', { field: 'moves' });
     if (moves.length > MAX_CHARTS) throw new BackendError('INVALID', `at most ${MAX_CHARTS} items are allowed`, { field: 'moves' });
+    // As Rust words them: the command checks every anchor first, then the engine each move in turn.
+    for (const m of moves) if (!rectInGrid(m.anchor)) throw new BackendError('INVALID', 'invalid rectangle', { field: 'moves.anchor' });
     const next = [...(sheet.charts ?? [])];
     const seen = new Set<string>();
     for (const m of moves) {
-      if (seen.has(m.id)) throw new BackendError('INVALID', 'a chart is moved twice');
+      if (seen.has(m.id)) throw new BackendError('INVALID', 'A chart is moved twice');
       seen.add(m.id);
       const a = m.anchor;
-      if (!rectInGrid(a) || a.r1 - a.r0 + 1 > 2_000 || a.c1 - a.c0 + 1 > 500) throw new BackendError('INVALID', 'the chart doesn’t fit on the sheet');
+      if (a.r1 - a.r0 + 1 > 2_000 || a.c1 - a.c0 + 1 > 500) throw new BackendError('INVALID', 'The chart doesn’t fit on the sheet');
       const at = next.findIndex((c) => c.id === m.id);
-      if (at < 0) throw new BackendError('NOT_FOUND', 'Chart not found');
+      if (at < 0) throw new BackendError('NOT_FOUND', 'chart not found');
       next[at] = { ...next[at], anchor: { r0: a.r0, c0: a.c0, r1: a.r1, c1: a.c1 } };
     }
     metaChange(ctx, sheet, 'Move charts', ['charts'], () => {
@@ -1148,7 +1150,7 @@ export const handlers: MockHandlers = {
 
   sheet_filter_values: (req, ctx) => {
     const { sheet, calc } = requireSheet(ctx, req.sheetId);
-    if (!sheet.filter) throw new BackendError('NOT_FOUND', 'filter');
+    if (!sheet.filter) throw new BackendError('NOT_FOUND', 'filter not found');
     const filter = sheet.filter;
     return objects(() => columnValues(sheetCells(calc, sheet.id), filter, req.col));
   },
@@ -1300,7 +1302,7 @@ export const handlers: MockHandlers = {
     ctx.progress(0, sheets.length + 1, 'Preparing');
     if (req.format === 'csv') {
       const sheet = (req.sheetId ? sheets.find((s) => s.id === req.sheetId) : undefined) ?? sheets.find((s) => s.id === lastSheetOf.get(req.workbookId)) ?? sheets.find((s) => !s.hidden) ?? sheets[0];
-      if (!sheet) throw new BackendError('NOT_FOUND', 'Sheet not found');
+      if (!sheet) throw new BackendError('NOT_FOUND', 'sheet not found');
       const ext = calc.extent(sheet.id);
       const rows: string[][] = [];
       if (ext.r >= 0) {

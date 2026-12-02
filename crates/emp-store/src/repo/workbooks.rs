@@ -242,7 +242,12 @@ pub struct EvalResult {
 
 pub(crate) fn sheet_err(e: SheetError) -> StoreError {
     match e {
-        SheetError::NotFound(_) => StoreError::NotFound("sheet"),
+        // What is missing: a chart or a filter by name (a chart deleted in another window), else the sheet.
+        SheetError::NotFound(what) => StoreError::NotFound(match what.as_str() {
+            "chart" => "chart",
+            "filter" => "filter",
+            _ => "sheet",
+        }),
         SheetError::Invalid(m) | SheetError::Io(m) => StoreError::invalid(m),
         SheetError::Parse(p) => StoreError::invalid(p.message),
         SheetError::TooLarge(m) => StoreError::TooLarge(match m.as_str() {

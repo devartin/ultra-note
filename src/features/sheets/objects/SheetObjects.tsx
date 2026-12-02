@@ -27,7 +27,7 @@ import { ChartBody, swatchOf } from './ChartBody';
 import { chartSummary, truncatedNote } from './chartModel';
 import { ChartEditor } from './ChartEditor';
 import { FilterMenu } from './FilterMenu';
-import { anchorBox, chartBoxAt, chartBoxes, HANDLES, MIN_CHART_ROWS, movedAnchor, nudgedAnchor, paneOf, pointerContent, resizedAnchor, sameBox, sameRect, type Box, type Handle, type Pane } from './geometry';
+import { anchorBox, chartBoxAt, chartBoxes, HANDLES, movedAnchor, nudgedAnchor, paneOf, pointerContent, resizedAnchor, sameBox, sameRect, type Box, type Handle, type Pane } from './geometry';
 import './objects.css';
 
 const PANES: Pane[] = ['main', 'top', 'left', 'corner'];
@@ -206,6 +206,8 @@ export default function SheetObjects({ ctrl, scrollRef }: SheetObjectsProps) {
     if (!d.moved && Math.abs(e.clientX - d.x) < 3 && Math.abs(e.clientY - d.y) < 3) return;
     d.moved = true;
     const prev = d.next;
+    // Where it would be drawn with other cells: below the charts above it, when the filter hides rows.
+    const top = (to: Rect) => chartBoxAt(ctrl.charts, d.id, to, ctrl).y;
     if (d.mode === 'move') {
       // The box goes where the pointer is: over a frozen part it lands in the frozen cells, over the rest in the
       // cells scrolled there.
@@ -214,12 +216,11 @@ export default function SheetObjects({ ctrl, scrollRef }: SheetObjectsProps) {
       const b = d.box;
       const x = pointerContent(at.x - l.headerW, l.frozenW, ctrl.vp.scrollLeft, d.grabX);
       const y = pointerContent(at.y - l.headerH, l.frozenH, ctrl.vp.scrollTop, d.grabY);
-      d.next = movedAnchor(d.anchor, x - b.x, y - b.y, ctrl, b);
+      d.next = movedAnchor(d.anchor, x - b.x, y - b.y, ctrl, b, top);
     } else {
       // Its edges move with the pointer, in the box's own pane (scrolling there moves them too).
       const dx = e.clientX - d.x + (scrollsX(d.pane) ? ctrl.vp.scrollLeft - d.scrollLeft : 0);
       const dy = e.clientY - d.y + (scrollsY(d.pane) ? ctrl.vp.scrollTop - d.scrollTop : 0);
-      const top = (r0: number) => chartBoxAt(ctrl.charts, d.id, { ...d.anchor, r0, r1: Math.max(d.anchor.r1, r0 + MIN_CHART_ROWS - 1) }, ctrl).y;
       d.next = resizedAnchor(d.anchor, d.mode, dx, dy, ctrl, d.box, top);
     }
     if (d.ghost && sameRect(prev, d.next)) return;

@@ -28,7 +28,8 @@
 //                are all filtered out says the filter is why; Ctrl+Shift+D in the grid switches the theme, not a fill
 //   stacked      two charts inserted one under the other never cover each other when the filter hides rows beside
 //                them; arrows move a chart by rows that show (every press moves it on screen); ↓, Shift+↓ and a drag on
-//                the top chart push the one under it along (it never jumps up over the top chart)
+//                the top chart push the one under it along (it never jumps up over the top chart); the chart held
+//                under it keeps its rows when dragged up or sideways or its top handle is pulled up
 //   studio       the Loan template's two charts sit side by side under its 6 frozen summary rows, above the schedule
 //                (header row 23), wholly inside the grid at 1440 px, and scroll with the sheet; the Balance axis has
 //                no negative step; the stacked chart's summary gives each series' range, not shares
@@ -699,7 +700,8 @@ export default async function run({ shots }) {
         return v && v.ticks.length ? v : null;
       }, 15000);
       expect(!!d && d.h >= 280 && d.h <= 300 && d.w >= 470, `beside the filtered table the new chart is ${JSON.stringify(d && { w: d.w, h: d.h })}, expected about 480 × 288`);
-      expect(!!d && d.focused, 'the new chart does not have the keyboard');
+      // Picked as it appears (a busy machine can take a moment past its first paint): the keyboard is on it.
+      expect(!!d && !!(await until(async () => (await chartDom(s, c.id))?.focused, 3000)), 'the new chart does not have the keyboard');
       await u.shot('filtered-insert-light-1440');
       // Ctrl+Shift+F with the chart picked turns the filter off, and on again; the chart keeps its size either way.
       await s.chord([KEY.ctrl, KEY.shift], 'f');
@@ -815,6 +817,65 @@ export default async function run({ shots }) {
       const held = (await charts(s)).find((c) => c.id === under.id).anchor;
       const b2 = await chartDom(s, under.id);
       expect(sameRect(held, under.anchor) && !!b2 && overlap(a1, b2) === 0, `↑ under the first chart moved it to ${JSON.stringify(held)} (y ${b2?.y}, the first chart ends at ${a1 && a1.y + a1.h})`);
+      // Review fix2b r2: with the pointer, the held chart went to the row under where it is drawn — dragged up 60 px it
+      // went 5 rows DOWN, dragged sideways 12 rows down, and its top handle pulled up moved its top down. Now it keeps
+      // its rows until the pointer leaves the place it is held in (as ↑ does), and the outline shows that.
+      const ghostY = () => s.exec(`const g=[...document.querySelectorAll('.emp-chart-ghost')].find(e=>e.style.display==='block');return g?Math.round(g.getBoundingClientRect().y):null`);
+      /** Presses at `from`, moves by (dx, dy) in steps, reads the outline, then lets go; resolves to the outline's y. */
+      const dragHeld = async (from, dx, dy) => {
+        const acts = [{ type: 'pointerMove', x: from.x, y: from.y, duration: 0 }, { type: 'pointerDown', button: 0 }];
+        for (let i = 1; i <= 6; i++) acts.push({ type: 'pointerMove', x: Math.round(from.x + (dx * i) / 6), y: Math.round(from.y + (dy * i) / 6), duration: 40 });
+        await mouse(s, port, acts);
+        await sleep(250);
+        const g = await ghostY();
+        await mouse(s, port, [{ type: 'pointerUp', button: 0 }]);
+        await sleep(700);
+        return g;
+      };
+      const pickUnder = async () => {
+        await s.exec(`window.__ctrl.selectChart(arguments[0])`, [under.id]);
+        await until(async () => (await chartDom(s, under.id))?.handles === 8, 4000);
+      };
+      const putUnderBack = async () => {
+        await s.exec(`return window.__ctrl.updateChart(arguments[0],{anchor:arguments[1]})`, [under.id, under.anchor]);
+        await until(async () => sameRect((await charts(s)).find((c) => c.id === under.id).anchor, under.anchor), 4000);
+        await sleep(300);
+      };
+      for (const [what, dx, dy] of [['dragged up 60 px', 0, -60], ['dragged up 30 px', 0, -30]]) {
+        await pickUnder();
+        const bb = await chartDom(s, under.id);
+        const g = await dragHeld({ x: bb.x + 200, y: bb.y + 120 }, dx, dy);
+        const now = (await charts(s)).find((c) => c.id === under.id).anchor;
+        const nb = await chartDom(s, under.id);
+        expect(g !== null && Math.abs(g - bb.y) <= 1, `${what}, the held chart's outline went to y ${g} (it is at ${bb.y}: up is the chart above it)`);
+        expect(sameRect(now, under.anchor) && !!nb && Math.abs(nb.y - bb.y) <= 1, `${what}, the held chart moved to ${JSON.stringify(now)} (y ${bb.y} → ${nb?.y}), expected it to stay at ${JSON.stringify(under.anchor)}`);
+        if (!sameRect(now, under.anchor)) await putUnderBack();
+      }
+      {
+        await pickUnder();
+        const bb = await chartDom(s, under.id);
+        const g = await dragHeld({ x: bb.x + 120, y: bb.y + 120 }, 200, 0);
+        await until(async () => (await charts(s)).find((c) => c.id === under.id).anchor.c0 !== under.anchor.c0, 4000);
+        const now = (await charts(s)).find((c) => c.id === under.id).anchor;
+        const nb = await chartDom(s, under.id);
+        expect(g !== null && Math.abs(g - bb.y) <= 1, `dragged sideways, the held chart's outline went to y ${g}, expected ${bb.y}`);
+        expect(now.c0 > under.anchor.c0 && now.r0 === under.anchor.r0 && now.r1 === under.anchor.r1, `dragged sideways, the held chart went to ${JSON.stringify(now)}: its rows should stay ${under.anchor.r0}-${under.anchor.r1}`);
+        expect(!!nb && Math.abs(nb.y - bb.y) <= 1 && overlap(a1, nb) === 0, `dragged sideways, the held chart is at y ${nb?.y} (was ${bb.y}; the first chart ends at ${a1 && a1.y + a1.h})`);
+        await u.shot('stacked-held-sideways-light-1440');
+        await putUnderBack();
+      }
+      for (const dy of [-60, -150]) {
+        await pickUnder();
+        const bb = await chartDom(s, under.id);
+        const h = await s.exec(`const e=document.querySelector('.emp-chart-box[data-chart-id="'+arguments[0]+'"] .emp-chart-handle[data-h="n"]');if(!e)return null;const r=e.getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}`, [under.id]);
+        if (!h) throw new Error('the held chart shows no top handle');
+        const g = await dragHeld(h, 0, dy);
+        const now = (await charts(s)).find((c) => c.id === under.id).anchor;
+        const nb = await chartDom(s, under.id);
+        expect(g !== null && Math.abs(g - bb.y) <= 1, `the top handle pulled up ${-dy} px put the outline's top at y ${g} (the chart's top is held at ${bb.y})`);
+        expect(sameRect(now, under.anchor) && !!nb && Math.abs(nb.y - bb.y) <= 1 && Math.abs(nb.h - bb.h) <= 1, `the top handle pulled up ${-dy} px made the held chart ${JSON.stringify(now)} (y ${bb.y} → ${nb?.y}, ${bb.h} → ${nb?.h} px tall): its top moved down`);
+        if (!sameRect(now, under.anchor)) await putUnderBack();
+      }
       // Review r5: moving or growing the TOP chart over hidden rows made the one under it jump up over it (its cells
       // reached the other's first row). Now the one under it is pushed along: never higher, never covered.
       const pickTop = async () => {

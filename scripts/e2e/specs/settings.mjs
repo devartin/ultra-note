@@ -8,7 +8,7 @@
 // reached, "start page: where I left off" not reopening Settings, and a restore from the history followed by a
 // switch back to the original workspace.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
@@ -143,6 +143,7 @@ export default async function run({ shots }) {
   let s = await desktopSession({ app, port, nativePort: port + 1 });
   const dataHome = s.dataHome;
   let u = withExactFill(s, ui(s, { shotsDir: shots, prefix: name }));
+  const tempDirs = []; // the backup and export folders this spec makes, removed at the end
   try {
     await waitBoot(s, u);
     await onboardPlain(s, u, { name: 'Alex', tasks: false, waitApps: false });
@@ -306,6 +307,7 @@ export default async function run({ shots }) {
 
     // ── Backup folder through the native folder dialog; the next backup lands there and the earlier one stays.
     const folder = mkdtempSync(join(tmpdir(), 'ultranote-backups-'));
+    tempDirs.push(folder);
     let folderOk = false;
     try {
       await u.click('Choose folder…', { within: '.st-pane' });
@@ -348,7 +350,9 @@ export default async function run({ shots }) {
       await u.waitText('Export everything', 8000);
       await sleep(300);
       await u.click('Export…', { within: '.emp-dialog:not(.st-dialog)', selector: 'button' });
-      const exportDir = join(mkdtempSync(join(tmpdir(), 'ultranote-export-')), 'Ultranote Export');
+      const exportParent = mkdtempSync(join(tmpdir(), 'ultranote-export-'));
+      tempDirs.push(exportParent);
+      const exportDir = join(exportParent, 'Ultranote Export');
       await saveAs(exportDir);
       const saved = await waitFor(s, `/Saved \\d/.test(document.querySelector('.emp-dialog:not(.st-dialog)')?.innerText ?? '')`, 60000, 'x').then(() => true, () => false);
       check(saved && !(await u.has('didn’t finish')), 'Export everything did not finish on an unencrypted workspace');
@@ -484,6 +488,7 @@ export default async function run({ shots }) {
     await u.shot('error').catch(() => undefined);
   } finally {
     await endSession(s);
+    for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
   }
   return problems;
 }

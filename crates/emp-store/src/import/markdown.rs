@@ -1112,6 +1112,71 @@ mod tests {
         assert!(ids.iter().all(|i| crate::model::ids::is_block_id(i)));
     }
 
+    /// Blocks with their text (a line break as ⏎), nested ones indented two spaces a level.
+    fn tree_text(doc: &TipTapDoc) -> Vec<String> {
+        fn walk(group: &TipTapNode, depth: usize, out: &mut Vec<String>) {
+            for c in group.children() {
+                let parts = c.children();
+                if let Some(content) = parts.first() {
+                    let text = plain(content.children()).replace('\n', "⏎");
+                    let shown = if text.is_empty() || content.kind == "codeBlock" {
+                        String::new()
+                    } else {
+                        format!(":{text}")
+                    };
+                    out.push(format!("{}{}{shown}", "  ".repeat(depth), content.kind));
+                }
+                for g in parts.iter().skip(1).filter(|p| p.kind == "blockGroup") {
+                    walk(g, depth + 1, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for g in &doc.content {
+            walk(g, 0, &mut out);
+        }
+        out
+    }
+
+    /// Hand-written Markdown the browser preview's importer must read the same way
+    /// (`src/features/editor/lib/markdownBlocks.test.ts` holds the same text and tree).
+    const HAND_WRITTEN: &str = "1. Step one\n  - two-space sub\n2. Step two\n  ```js\n  two-space fence\n  ```\n3. Step three\n  > two-space quote\n\n- Bullet\n ```js\n one-space fence\n ```\n\n- Lazy item\ncontinues lazily\n- Item with  \n  a hard break\n- C\n      six-space line\n\nPara\n    four-space continuation\n\nHard  \nbreak\n\n> Quote line one\n> line two  \n> after a break\n>\n> Second quote paragraph\n\n- a\n  ```js\n  let x = 1;\n  ```\n  More of a\n  - b\n   - c\n\n10. Ten\n   - three-space bullet\n\nEnd\n";
+
+    #[test]
+    fn under_indented_lines_soft_breaks_and_lazy_lines_read_as_commonmark() {
+        // A block or a sub-list is under an item only when it reaches the item's text column; a line end is a space
+        // unless two spaces (or a backslash) break it; a lazy line carries the item's text on.
+        let r = convert(HAND_WRITTEN, MdOptions::default(), &mut NoResolve).unwrap();
+        assert_eq!(
+            tree_text(&r.doc),
+            vec![
+                "numberedItem:Step one",
+                "bulletItem:two-space sub",
+                "numberedItem:Step two",
+                "codeBlock",
+                "numberedItem:Step three",
+                "quote:two-space quote",
+                "bulletItem:Bullet",
+                "codeBlock",
+                "bulletItem:Lazy item continues lazily",
+                "bulletItem:Item with⏎a hard break",
+                "bulletItem:C six-space line",
+                "paragraph:Para four-space continuation",
+                "paragraph:Hard⏎break",
+                "quote:Quote line one line two⏎after a break",
+                "  paragraph:Second quote paragraph",
+                "bulletItem:a",
+                "  codeBlock",
+                "  paragraph:More of a",
+                "  bulletItem:b",
+                "  bulletItem:c",
+                "numberedItem:Ten",
+                "bulletItem:three-space bullet",
+                "paragraph:End",
+            ]
+        );
+    }
+
     #[test]
     fn an_emp_block_that_is_not_a_block_stays_code() {
         let md = "```emp-block\n{\"type\":\"text\",\"text\":\"x\"}\n```\n\n```emp-block\nnot json\n```\n";

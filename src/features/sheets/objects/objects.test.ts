@@ -346,6 +346,78 @@ describe('chart model', () => {
     expect(settledAnchors(start, 'a', { r0: 5, c0: 3, r1: 16, c1: 7 }, ax)).toEqual([{ id: 'a', anchor: { r0: 5, c0: 3, r1: 16, c1: 7 } }]);
   });
 
+  it('a chart held below another moves with the pointer: never down when dragged up, sideways keeps its rows (fix2b r2 #1)', () => {
+    // The review's stack: D23:H34 over D35:H46 beside an 80-row table whose North and South rows (r % 4 is 0 or 1) are
+    // hidden. The lower chart is held under the upper one's drawn bottom, 144 px below its own first row.
+    const ax = { rows: new Axis(24, 1000), cols: new Axis(100, 50) };
+    const runs: [number, number][] = [];
+    for (let r = 1; r <= 80; r++) if (r % 4 < 2) runs.push([r, r]);
+    const hide = () => ax.rows.setHidden(runs);
+    hide();
+    const a0 = { r0: 22, c0: 3, r1: 33, c1: 7 };
+    const b0 = { r0: 34, c0: 3, r1: 45, c1: 7 };
+    const charts = [
+      { id: 'a', anchor: a0 },
+      { id: 'b', anchor: b0 },
+    ];
+    const top = (to: Rect) => chartBoxAt(charts, 'b', to, ax).y;
+    const at = (to: Rect) => chartBoxAt(charts, 'b', to, ax);
+    const A = chartBoxes(charts, ax).get('a')!;
+    const B = chartBoxes(charts, ax).get('b')!;
+    expect(B.y).toBe(A.y + A.h);
+    expect(B.y).toBeGreaterThan(anchorBox(b0, ax).y);
+    // Dragged up (30, 60 or 100 px, the other chart in the way): it stays, cells and all (it went 5-9 rows down).
+    for (const dy of [-1, -12, -30, -60, -100, -150]) expect(movedAnchor(b0, 0, dy, ax, B, top), `up ${dy}`).toEqual(b0);
+    // Dragged sideways (still under the other chart): the same rows, drawn where it was (it went 12 rows down).
+    for (const dy of [0, 1, -1, 5]) expect(movedAnchor(b0, 200, dy, ax, B, top), `sideways ${dy}`).toEqual({ ...b0, c0: 5, c1: 9 });
+    // Sideways out from under it: no longer held, so it goes to the rows beside where it is drawn (no jump up).
+    const out = movedAnchor(b0, 600, 0, ax, B, top);
+    expect(out.c0).toBe(9);
+    expect(at(out).y).toBe(B.y);
+    expect(at(movedAnchor(b0, 600, -60, ax, B, top)).y).toBe(B.y - 72);
+    // Dragged down: a row on screen for 24 px, as before.
+    expect(at(movedAnchor(b0, 0, 30, ax, B, top)).y).toBe(B.y + 24);
+    expect(at(movedAnchor(b0, 0, 100, ax, B, top)).y).toBe(B.y + 96);
+    // Up past the other chart's top: it goes above it (the other is pushed under it when it lands).
+    const over = movedAnchor(b0, 0, -(B.y - A.y) - 12, ax, B, top);
+    expect(over.r0).toBeLessThan(a0.r0);
+    expect(Math.abs(at(over).y - (A.y - 12))).toBeLessThanOrEqual(12);
+    // The top handle pulled up 60, 100 or 150 px: the top stays under the other chart (it went down and shrank).
+    for (const dy of [-12, -60, -100, -150]) expect(resizedAnchor(b0, 'n', 0, dy, ax, B, top), `n ${dy}`).toEqual(b0);
+    expect(resizedAnchor(b0, 'nw', 0, -60, ax, B, top)).toEqual(b0);
+    // Pulled down 30 or 100 px: the top follows on screen and the bottom stays; pulled past it, it stops 3 rows above
+    // (the top stopped 24 px down: the stored rows were counted, not where the chart is drawn).
+    const nDown = resizedAnchor(b0, 'n', 0, 30, ax, B, top);
+    expect(at(nDown).y).toBe(B.y + 24);
+    expect(at(nDown).y + at(nDown).h).toBe(B.y + B.h);
+    const nDown100 = resizedAnchor(b0, 'n', 0, 100, ax, B, top);
+    expect(at(nDown100).y).toBe(B.y + 96);
+    expect(at(nDown100).y + at(nDown100).h).toBe(B.y + B.h);
+    const nPast = resizedAnchor(b0, 'n', 0, 1000, ax, B, top);
+    expect(at(nPast).h).toBe(72);
+    expect(at(nPast).y + at(nPast).h).toBe(B.y + B.h);
+    // Pulled up past the other chart's top: the top goes there, the bottom stays (the other is pushed when it lands).
+    const nOver = resizedAnchor(b0, 'n', 0, -(B.y - A.y) - 12, ax, B, top);
+    expect(at(nOver).y).toBeLessThan(A.y);
+    expect(at(nOver).y + at(nOver).h).toBe(B.y + B.h);
+    // Whatever lands is settled the way the objects layer does it: nothing overlaps, filtered or not.
+    const overlap = (p: Box, q: Box) => (Math.min(p.x + p.w, q.x + q.w) > Math.max(p.x, q.x) ? Math.max(0, Math.min(p.y + p.h, q.y + q.h) - Math.max(p.y, q.y)) : 0);
+    for (const to of [nDown, nDown100, nPast, nOver, over, movedAnchor(b0, 0, 30, ax, B, top)]) {
+      const moves = settledAnchors(charts, 'b', to, ax);
+      const after = charts.map((c) => moves.find((m) => m.id === c.id) ?? c);
+      const shown = chartBoxes(after, ax);
+      expect(overlap(shown.get('a')!, shown.get('b')!)).toBe(0);
+      ax.rows.setHidden([]);
+      const off = chartBoxes(after, ax);
+      hide();
+      expect(overlap(off.get('a')!, off.get('b')!)).toBe(0);
+    }
+    // The upper chart (not held) moves as before: a row for 30 px either way.
+    const topA = (to: Rect) => chartBoxAt(charts, 'a', to, ax).y;
+    expect(chartBoxAt(charts, 'a', movedAnchor(a0, 0, 30, ax, A, topA), ax).y).toBe(A.y + 24);
+    expect(chartBoxAt(charts, 'a', movedAnchor(a0, 0, -30, ax, A, topA), ax).y).toBe(A.y - 24);
+  });
+
   it('nudges by rows that show, so every press moves the chart on screen (review r4 #4)', () => {
     const ax = { rows: new Axis(24, 2000), cols: new Axis(100, 50) };
     const runs: [number, number][] = [];

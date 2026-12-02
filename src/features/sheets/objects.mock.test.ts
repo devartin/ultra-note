@@ -97,7 +97,9 @@ describe('sheet charts (mock)', () => {
     await api.sheet.undo({ workbookId });
     expect(await anchors()).toEqual(placed);
     const far = { r0: 40, c0: 3, r1: 51, c1: 7 };
-    await expect(api.sheet.chartMove({ sheetId, moves: [{ id: 'top', anchor: far }, { id: 'nope', anchor: far }] })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    // A chart that is gone is named as Rust names it (sheet_err keeps 'chart'), not as a missing sheet.
+    await expect(api.sheet.chartMove({ sheetId, moves: [{ id: 'top', anchor: far }, { id: 'nope', anchor: far }] })).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'chart not found' });
+    await expect(api.sheet.chartMove({ sheetId: 'sh_nope', moves: [{ id: 'top', anchor: far }] })).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'sheet not found' });
     await expect(api.sheet.chartMove({ sheetId, moves: [{ id: 'top', anchor: far }, { id: 'top', anchor: far }] })).rejects.toMatchObject({ code: 'INVALID' });
     await expect(api.sheet.chartMove({ sheetId, moves: [{ id: 'top', anchor: { r0: 0, c0: 0, r1: 3000, c1: 4 } }] })).rejects.toMatchObject({ code: 'INVALID' });
     await expect(api.sheet.chartMove({ sheetId, moves: [] })).rejects.toMatchObject({ code: 'INVALID' });
