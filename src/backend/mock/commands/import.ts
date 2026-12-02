@@ -182,9 +182,10 @@ const CALLOUT_TONE: Record<string, BlockColor> = {
 };
 
 interface ListFrame {
-  /** Column of the item's marker. */
-  indent: number;
-  /** Column where the item's text starts: a line indented this far after a blank line is still in the item. */
+  /**
+   * Column where the item's text starts. A block, a paragraph or a sub-list indented at least this far is in the item;
+   * one indented less (even past the item's marker) is not, as CommonMark, and so Rust, reads it.
+   */
   content: number;
   node: TipTapNode;
 }
@@ -194,6 +195,26 @@ const indentOf = (line: string) => {
   const lead = /^\s*/.exec(line)?.[0] ?? '';
   return lead.replace(/\t/g, '    ').length;
 };
+
+/**
+ * The lines of one paragraph (or of an item's or a quote's text) → inline nodes, as CommonMark, and so Rust, reads
+ * them: a line ending in two spaces or a backslash breaks there (hardBreak); any other line end is a space. Leading
+ * spaces of every line, and trailing ones of the last, are not text.
+ */
+function inlineLines(all: readonly string[], cx: MdContext): TipTapNode[] {
+  const lines = all.filter((l) => l.trim());
+  let src = '';
+  lines.forEach((raw, k) => {
+    const line = raw.trimStart();
+    if (k === lines.length - 1) src += line.trimEnd();
+    else if (/ {2,}$|\\$/.test(line)) src += line.replace(/ +$|\\$/, '') + '\n';
+    else src += line.trimEnd() + ' ';
+  });
+  return parseInline(src, cx).flatMap((n) => {
+    if (n.type !== 'text' || !n.text?.includes('\n')) return [n];
+    return n.text.split('\n').flatMap((p, k) => [...(k ? [{ type: 'hardBreak' } as TipTapNode] : []), ...(p ? [{ ...n, text: p }] : [])]);
+  });
+}
 
 /** blockContent types of the document schema (Rust `emp_store::doc::SCHEMA`): what an `emp-block` fence may hold bare. */
 const BLOCK_CONTENT = new Set([
@@ -248,34 +269,42 @@ export function parseMarkdown(md: string, cx: MdContext = {}, opts: { takeTitle?
 
   let list: ListFrame[] = [];
   let para: string[] = [];
-  /** The list item a paragraph being read belongs to (a paragraph of its own under the item, after a blank line). */
+  /** The list item a paragraph being read belongs to (a paragraph of its own under the item). */
   let paraParent: TipTapNode | null = null;
-  let prevBlank = false;
+  /**
+   * The list item whose text is being read, and its lines so far: the lines right after an item's line carry its text
+   * on, indented or not (lazy), until a blank line or a block, as in Rust.
+   */
+  let itemText: { node: TipTapNode; lines: string[] } | null = null;
+  /** Ends the text being read: an item's (its inline content) or a paragraph (a block, under its item if it has one). */
   const flushPara = () => {
+    if (itemText) {
+      const inl = inlineLines(itemText.lines, cx);
+      if (inl.length) itemText.node.content = inl;
+      itemText = null;
+    }
     const parent = paraParent;
     paraParent = null;
     if (!para.length) return;
-    const text = para.join('\n').trim();
+    const content = inlineLines(para, cx);
     para = [];
-    if (!text) return;
-    const content = parseInline(text.replace(/ {2,}\n/g, '\n'), cx).flatMap((n) => {
-      if (n.type !== 'text' || !n.text?.includes('\n')) return [n];
-      const parts = n.text.split('\n');
-      return parts.flatMap((p, k) => [...(k ? [{ type: 'hardBreak' } as TipTapNode] : []), ...(p ? [{ ...n, text: p }] : [])]);
-    });
+    if (!content.length) return;
     if (parent) withChildren(parent, b.p(content));
     else blocks.push(b.p(content));
   };
+  /** Closes the open list items that a line starting `at` columns in is not indented beneath (their text column). */
+  const closeItems = (at: number) => {
+    while (list.length && list[list.length - 1].content > at) list.pop();
+  };
   /**
-   * A block starting `at` columns in: under the open list item it is indented beneath (as CommonMark, and so Rust,
-   * reads it: a chart, a code block or a quote written under a bullet stays under it, r4#4), else at the top, which
-   * ends the list.
+   * A block starting `at` columns in: under the open list item whose text it is indented beneath (as CommonMark, and so
+   * Rust, reads it: a chart, a code block or a quote written under a bullet's text stays under it, r4#4), else at the
+   * top, which ends the list.
    */
   const push = (node: TipTapNode, at = 0) => {
     flushPara();
-    while (at && list.length && list[list.length - 1].indent >= at) list.pop();
-    if (at && list.length) return withChildren(list[list.length - 1].node, node);
-    list = [];
+    closeItems(at);
+    if (list.length) return withChildren(list[list.length - 1].node, node);
     blocks.push(node);
   };
 
@@ -283,8 +312,6 @@ export function parseMarkdown(md: string, cx: MdContext = {}, opts: { takeTitle?
     const line = lines[i];
     const trimmed = line.trim();
     const ind = indentOf(line);
-    const blankBefore = prevBlank;
-    prevBlank = !trimmed;
 
     // fenced code (and lossless emp-block fences)
     const fence = /^(\s*)(```+|~~~+)\s*([\w+#.-]*)\s*$/.exec(line);
@@ -331,8 +358,7 @@ export function parseMarkdown(md: string, cx: MdContext = {}, opts: { takeTitle?
       // item stays under that item.
       let j = i + 1;
       while (j < lines.length && !lines[j].trim()) j++;
-      const next = j < lines.length ? indentOf(lines[j]) : 0;
-      while (list.length && list[list.length - 1].content > next) list.pop();
+      closeItems(j < lines.length ? indentOf(lines[j]) : 0);
       continue;
     }
 
@@ -362,15 +388,25 @@ export function parseMarkdown(md: string, cx: MdContext = {}, opts: { takeTitle?
 
     // block quote / callout
     if (trimmed.startsWith('>')) {
-      const quoted: string[] = [];
-      for (; i < lines.length && lines[i].trim().startsWith('>'); i++) quoted.push(lines[i].trim().replace(/^>\s?/, ''));
+      // Its paragraphs (split by an empty `>` line): the first is the quote's text, the others blocks under it, as in
+      // Rust. Trailing spaces stay: two of them break the line.
+      const paras: string[][] = [[]];
+      for (; i < lines.length && lines[i].trim().startsWith('>'); i++) {
+        const q = lines[i].trimStart().replace(/^>\s?/, '');
+        if (q.trim()) paras[paras.length - 1].push(q);
+        else if (paras[paras.length - 1].length) paras.push([]);
+      }
       i--;
-      const call = /^\[!(\w+)\][+-]?\s*(.*)$/.exec(quoted[0] ?? '');
+      const [first, ...rest] = paras.filter((p) => p.length);
+      const call = /^\[!(\w+)\][+-]?\s*(.*)$/.exec(first?.[0] ?? '');
+      let node: TipTapNode;
       if (call) {
         const kind = call[1].toLowerCase();
-        const text = [call[2], ...quoted.slice(1)].filter(Boolean).join('\n');
-        push(b.callout(parseInline(text, cx), { icon: lucide(CALLOUT_ICON[kind] ?? 'lightbulb'), tone: CALLOUT_TONE[kind] ?? 'gray' }), ind);
-      } else push(b.quote(parseInline(quoted.join('\n'), cx)), ind);
+        const text = [call[2], ...(first ?? []).slice(1)].filter((l) => l.trim());
+        node = b.callout(inlineLines(text, cx), { icon: lucide(CALLOUT_ICON[kind] ?? 'lightbulb'), tone: CALLOUT_TONE[kind] ?? 'gray' });
+      } else node = b.quote(inlineLines(first ?? [], cx));
+      for (const p of rest) withChildren(node, b.p(inlineLines(p, cx)));
+      push(node, ind);
       continue;
     }
 
@@ -402,43 +438,35 @@ export function parseMarkdown(md: string, cx: MdContext = {}, opts: { takeTitle?
     const li = /^(\s*)([-*+]|\d+[.)])(\s+)(\[[ xX]\]\s+)?(.*)$/.exec(line);
     if (li) {
       flushPara();
-      const indent = ind;
-      // The text starts after the marker and its spaces (one when there are more than four, as CommonMark has it).
-      const gap = li[3].replace(/\t/g, '    ').length;
-      const content = indent + li[2].length + (gap > 4 ? 1 : gap);
-      // Trailing spaces (a line break before the next line) are not text: the next line adds the break.
-      const inl = parseInline(li[5].trimEnd(), cx);
-      const node = li[4] ? b.todo(inl, /x/i.test(li[4])) : /\d/.test(li[2]) ? b.numbered(inl) : b.bullet(inl);
-      while (list.length && list[list.length - 1].indent >= indent) list.pop();
+      // The text starts after the marker and its spaces (one when there are more than four, or no text, as in
+      // CommonMark).
+      const gap = li[5] || li[4] ? li[3].replace(/\t/g, '    ').length : 1;
+      const content = ind + li[2].length + (gap > 4 ? 1 : gap);
+      const node = li[4] ? b.todo([], /x/i.test(li[4])) : /\d/.test(li[2]) ? b.numbered([]) : b.bullet([]);
+      // A sub-item only when its marker reaches the open item's text ("1. a" then "  - b" is a list of its own).
+      closeItems(ind);
       if (list.length) withChildren(list[list.length - 1].node, node);
       else blocks.push(node);
-      list.push({ indent, content, node });
+      list.push({ content, node });
+      // Its text is read with the lines that carry it on (trailing spaces kept: two of them break the line).
+      const text = node.content?.[0];
+      if (text) itemText = { node: text, lines: [li[5]] };
       continue;
     }
-    if (list.length && /^\s{2,}\S/.test(line)) {
-      // The next line of a paragraph under an item.
-      if (para.length) {
-        para.push(line.trimStart());
-        continue;
-      }
-      // After a blank line, an indented paragraph is a block of its own under the item (as Rust reads it).
-      if (blankBefore) {
-        while (list.length && list[list.length - 1].indent >= ind) list.pop();
-        if (list.length) {
-          paraParent = list[list.length - 1].node;
-          para.push(line.trimStart());
-          continue;
-        }
-      } else {
-        // continuation of a list item
-        const last = list[list.length - 1].node.content?.[0];
-        if (last) last.content = [...(last.content ?? []), { type: 'hardBreak' }, ...parseInline(trimmed, cx)];
-        continue;
-      }
-    }
 
-    // A paragraph at the top ends the list (one under an item keeps it: its next lines may be lazy).
-    if (!paraParent) list = [];
+    // The item's text goes on (an empty item's only from a line under its text), lazily too, and so does a paragraph.
+    if (itemText && (itemText.lines.some((l) => l.trim()) || ind >= (list[list.length - 1]?.content ?? 0))) {
+      itemText.lines.push(line);
+      continue;
+    }
+    if (para.length) {
+      para.push(line);
+      continue;
+    }
+    // A new paragraph: a block under the open item whose text it is indented beneath, else at the top (ending the list).
+    flushPara();
+    closeItems(ind);
+    paraParent = list.length ? list[list.length - 1].node : null;
     para.push(line);
   }
   flushPara();

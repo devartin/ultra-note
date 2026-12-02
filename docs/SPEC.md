@@ -2830,6 +2830,8 @@ finance_overview({ instanceId:Id; month:string }) → { netWorth:Money; netWorth
   savingsRate3m:number; efMonths:number; debtFreeDate?:string;
   budget:{ categoryId:Id; name:string; group:string; color:BlockColor; assigned:Money; activity:Money; available:Money; pace:number }[];
   upcoming:{ rowId:Id; name:string; due:string; amount:Money; autopay:boolean }[]; uncategorized:number; asOf:Ts }
+// 1.0 fix1 (additive): finance_overview also returns income3m?:Money, the categorised income over the savingsRate3m window; zero means
+// there was nothing to keep from, so "Kept from income · 3 months" shows "—" rather than 0.0%.
 finance_networth_series({ instanceId:Id; range:'6m'|'1y'|'3y'|'5y'|'all' }) → { t:string[]; assets:number[]; liabilities:number[]; net:number[]; currency:string }
 finance_spending_breakdown({ instanceId:Id; from:string; to:string; by:'category'|'group'|'payee'|'account' }) → { key:string; label:string; color?:string; amount:string; pct:number; deltaPct?:number }[]
 finance_cashflow_sankey({ instanceId:Id; month:string }) → { nodes:{ name:string; color?:string }[]; links:{ source:number; target:number; value:number }[] }

@@ -4,6 +4,7 @@ mod common;
 
 use common::{PASSWORD, contains, env, pw};
 use emp_sheets::{Axis, CellEdit, ClearWhat, Rect};
+use emp_store::StoreError;
 
 fn edit(row: u32, col: u32, input: &str) -> CellEdit {
     CellEdit {
@@ -327,4 +328,18 @@ fn charts_move_together_in_one_undo_step() {
         assert!(e.store.sheet_chart_move(&sheet, moves).is_err());
         assert_eq!(anchors(&e), placed);
     }
+    // A chart that is gone (deleted in another window) is named as such, not as a missing sheet (as the mock says).
+    let gone = serde_json::from_value(
+        serde_json::json!([{ "id": "nope", "anchor": { "r0": 1, "c0": 1, "r1": 5, "c1": 3 } }]),
+    )
+    .unwrap();
+    let err = e.store.sheet_chart_move(&sheet, gone).unwrap_err();
+    assert!(matches!(err, StoreError::NotFound("chart")), "{err:?}");
+    assert_eq!(err.to_string(), "chart not found");
+    // No filter on the sheet: the filter is what is missing.
+    let err = e.store.sheet_filter_values(&sheet, 0).unwrap_err();
+    assert!(matches!(err, StoreError::NotFound("filter")), "{err:?}");
+    // An unknown sheet is still a missing sheet.
+    let err = e.store.sheet_chart_move("sh_nope", moves()).unwrap_err();
+    assert!(matches!(err, StoreError::NotFound(_)), "{err:?}");
 }

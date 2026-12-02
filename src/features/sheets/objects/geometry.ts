@@ -178,14 +178,31 @@ function shownRow(ax: Axes, r: number): number {
   return ax.rows.hiddenCount ? ax.rows.nextShown(r, 1, MAX_ROW) : r;
 }
 
+/** Where a chart with cells at an anchor is drawn, top edge (`chartBoxes`: below the charts above it). */
+export type TopOf = (anchor: Rect) => number;
+
+/**
+ * The first row for a chart's top edge going to `want` (content pixels): `r`, the row edge nearest to it, or the
+ * chart's own first row `own` (`at` builds the anchor for a first row) — whichever is drawn nearer to `want`, its own
+ * row on a tie. With rows hidden a chart can be held below a chart above it, drawn lower than its first row: there the
+ * row edge under the pointer is not where the chart goes (it is held lower, or pushed on a row), so a pointer that
+ * hasn't left the place it is held in keeps its cells (as ↑ does), and one dragged sideways keeps its rows.
+ */
+function nearerRow(ax: Axes, own: number, r: number, want: number, top: TopOf, at: (r0: number) => Rect): number {
+  if (r === own || !ax.rows.hiddenCount) return r;
+  return Math.abs(top(at(r)) - want) < Math.abs(top(at(own)) - want) ? r : own;
+}
+
 /** The anchor after dragging the chart by (dx, dy) content pixels from `box` (where it is drawn; its own box if left
- *  out): same number of cells, snapped to edges, starting on a row that shows. */
-export function movedAnchor(a: Rect, dx: number, dy: number, ax: Axes, box: Box = anchorBox(a, ax)): Rect {
+ *  out): same number of cells, snapped to edges, starting on a row that shows. `top` is where it would be drawn with
+ *  other cells (its own row's top when left out: see `nearerRow`). */
+export function movedAnchor(a: Rect, dx: number, dy: number, ax: Axes, box: Box = anchorBox(a, ax), top: TopOf = (to) => ax.rows.offset(to.r0)): Rect {
   const rows = a.r1 - a.r0;
   const cols = a.c1 - a.c0;
   const c0 = Math.min(nearestEdge(ax.cols, box.x + dx, MAX_COL), MAX_COL - cols);
-  const r0 = Math.min(shownRow(ax, nearestEdge(ax.rows, box.y + dy, MAX_ROW)), MAX_ROW - rows);
-  return { r0, c0, r1: r0 + rows, c1: c0 + cols };
+  const at = (r0: number): Rect => ({ r0, c0, r1: r0 + rows, c1: c0 + cols });
+  const r = Math.min(shownRow(ax, nearestEdge(ax.rows, box.y + dy, MAX_ROW)), MAX_ROW - rows);
+  return at(nearerRow(ax, a.r0, r, box.y + dy, top, at));
 }
 
 /** Resize handles: the edges a handle moves (n / s / e / w and the corners). */
@@ -194,18 +211,35 @@ export const HANDLES: readonly Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw'
 
 /**
  * The anchor after dragging `handle` by (dx, dy) content pixels, snapped to edges, at least 2 × 3 cells. `box` is
- * where the chart is drawn and `top` where it would be drawn starting on row r0 (both its own box when left out:
- * see `chartBoxes`).
+ * where the chart is drawn and `top` where it would be drawn with other cells (both its own box when left out: see
+ * `chartBoxes`).
  */
-export function resizedAnchor(a: Rect, handle: Handle, dx: number, dy: number, ax: Axes, box: Box = anchorBox(a, ax), top: (r0: number) => number = (r) => ax.rows.offset(r)): Rect {
+export function resizedAnchor(a: Rect, handle: Handle, dx: number, dy: number, ax: Axes, box: Box = anchorBox(a, ax), top: TopOf = (to) => ax.rows.offset(to.r0)): Rect {
   let { r0, c0, r1, c1 } = a;
   if (handle.includes('w')) c0 = Math.min(nearestEdge(ax.cols, box.x + dx, MAX_COL), c1 - MIN_CHART_COLS + 1);
   if (handle.includes('e')) c1 = Math.max(nearestEdge(ax.cols, box.x + box.w + dx, MAX_COL + 1) - 1, c0 + MIN_CHART_COLS - 1);
   // Heights count hidden rows at their own size (see `anchorBox`): the bottom edge goes `box.h + dy` below the top
-  // row, and the top edge moves on screen with the bottom staying where it is.
+  // row, and the top edge moves on screen with the bottom staying where it is, down to 3 rows above it (on screen:
+  // where a chart is drawn isn't always beside its first row). A chart held below the one above it keeps its top
+  // there until the pointer leaves that place (`nearerRow`).
   if (handle.includes('n')) {
-    r0 = Math.min(nearestEdge(ax.rows, box.y + dy, MAX_ROW), r1 - MIN_CHART_ROWS + 1);
-    if (r0 !== a.r0) r1 = Math.max(nearestStoredEdge(ax.rows, r0, box.y + box.h - top(r0), MAX_ROW + 1) - 1, r0 + MIN_CHART_ROWS - 1);
+    const at = (n: number): Rect => ({ r0: n, c0, r1: Math.max(a.r1, n + MIN_CHART_ROWS - 1), c1 });
+    const bottom = box.y + box.h;
+    const fits = (n: number) => top(at(n)) + ax.rows.storedSpan(n, n + MIN_CHART_ROWS - 1) <= bottom;
+    let n = nearerRow(ax, a.r0, Math.min(nearestEdge(ax.rows, box.y + dy, MAX_ROW), MAX_ROW - MIN_CHART_ROWS + 1), box.y + dy, top, at);
+    if (n > a.r0 && !fits(n)) {
+      // The lowest first row that still fits (its own does: a chart is at least 3 rows).
+      let lo = a.r0;
+      let hi = n - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (fits(mid)) lo = mid;
+        else hi = mid - 1;
+      }
+      n = lo;
+    }
+    r0 = n;
+    if (r0 !== a.r0) r1 = Math.max(nearestStoredEdge(ax.rows, r0, bottom - top(at(r0)), MAX_ROW + 1) - 1, r0 + MIN_CHART_ROWS - 1);
   }
   if (handle.includes('s')) r1 = Math.max(nearestStoredEdge(ax.rows, r0, box.h + dy, MAX_ROW + 1) - 1, r0 + MIN_CHART_ROWS - 1);
   return { r0: Math.max(0, r0), c0: Math.max(0, c0), r1: Math.min(MAX_ROW, r1), c1: Math.min(MAX_COL, c1) };

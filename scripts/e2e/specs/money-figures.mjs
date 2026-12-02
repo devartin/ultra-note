@@ -57,7 +57,9 @@ const TILE_CONTRAST = `
 /**
  * The page column with the side panel open: its width, sideways scroll of the page, the header's title over its
  * actions, tabs out of view, the furthest anything visible hangs past the column (a row's hover bleed into its list's
- * negative margin and content clipped by its own scroller are fine), and the Budget hero label's line count.
+ * negative margin and content a scroller can bring into view are fine; so are decoration and ellipsis-truncated text
+ * cut off by a box that does not scroll, but a control or text cut off by one is not: fix1 r4, the Investments hero
+ * hid its Range control and figures behind its overflow), and the Budget hero label's line count.
  */
 const NARROW_LAYOUT = `
   const r=e=>e.getBoundingClientRect();const page=document.querySelector('main .fh-page');if(!page)return null;
@@ -66,7 +68,10 @@ const NARROW_LAYOUT = `
     let bleed=0;for(let p=el;p&&p!==page;p=p.parentElement)bleed+=Math.max(0,-parseFloat(getComputedStyle(p).marginRight));
     if(el.matches('.fh-strat-check'))continue;
     if(b.right<=right+bleed+1||b.right-right<=past)continue;
-    let clipped=false;for(let p=el.parentElement;p&&p!==page;p=p.parentElement){const o=getComputedStyle(p);if(/(auto|scroll|hidden|clip)/.test(o.overflowX)&&r(p).right<=right+1){clipped=true;break}}
+    let clipped=false;for(let p=el.parentElement;p&&p!==page;p=p.parentElement){const o=getComputedStyle(p);if(/(auto|scroll|hidden|clip)/.test(o.overflowX)&&r(p).right<=right+1){
+      const reachable=/(auto|scroll)/.test(o.overflowX)||o.textOverflow==='ellipsis';
+      const content=el.matches('button,a,input,select,textarea,[role=radio],[role=tab],[role=button],[tabindex]')||[...el.childNodes].some(n=>n.nodeType===3&&n.textContent.trim());
+      clipped=reachable||!content;break}}
     if(!clipped){past=Math.round(b.right-right);what=(typeof el.className==='string'?el.className:el.tagName).slice(0,40)+' '+(el.textContent||'').slice(0,24)}}
   let sc=page.parentElement;while(sc&&!/(auto|scroll)/.test(getComputedStyle(sc).overflowY+getComputedStyle(sc).overflowX))sc=sc.parentElement;sc=sc||document.scrollingElement;
   const title=page.querySelector('.fh-title'),actions=page.querySelector('.fh-head-actions');
@@ -173,11 +178,24 @@ export default async function run({ shots }) {
       const ms = await until((t) => t.includes('Pingo Doce') && t.includes('24.80'), 5000);
       expect(Number.isFinite(ms), `the edited row did not show: ${(await main()).slice(0, 300)}`);
       const bal = async () => Number((await inv('finance_ledger', { instanceId: money })).accounts.find((a) => a.id === checking.id).balance);
-      expect(Math.abs((await bal()) + 24.8) < 0.005, `Checking should be −24.80 after the edit, is ${await bal()}`);
+      // The row shows the edit (and Undo) optimistically, before its write lands: the balance is polled, not read
+      // once (fix1 r4: a read right after the row changed could still see the previous figure).
+      const balReaches = async (want, ms = 5000) => {
+        const t0 = Date.now();
+        let v = await bal();
+        while (Math.abs(v - want) >= 0.005 && Date.now() - t0 < ms) {
+          await sleep(100);
+          v = await bal();
+        }
+        return v;
+      };
+      const edited = await balReaches(-24.8);
+      expect(Math.abs(edited + 24.8) < 0.005, `Checking should be −24.80 after the edit, is ${edited}`);
       await press(s, 'Undo', { selector: 'button', ms: 5000 });
       const back = await until((t) => t.includes('pingo doce') && t.includes('42.80'), 5000);
       expect(Number.isFinite(back), 'Undo did not put the payee and amount back');
-      expect(Math.abs((await bal()) + 42.8) < 0.005, `Checking should be −42.80 after Undo, is ${await bal()}`);
+      const restored = await balReaches(-42.8);
+      expect(Math.abs(restored + 42.8) < 0.005, `Checking should be −42.80 after Undo, is ${restored}`);
       // The row menu offers the same dialog.
       await press(s, 'More', { selector: 'button' });
       await press(s, 'Edit…', { selector: '[role=menuitem]', ms: 4000 });
@@ -365,6 +383,38 @@ export default async function run({ shots }) {
       await sleep(600);
       const light = (await s.exec(TILE_CONTRAST)).filter((x) => x.ratio < 4.5);
       expect(light.length === 0, `treemap tile text below 4.5:1 in Light: ${JSON.stringify(light)}`);
+    });
+
+    await step('investments with a holding at 900 and 1000 px with the side panel', async () => {
+      // The hero's Range control (six ranges) and its figures stay in view in a 224/324 px column: the range control
+      // takes its own row and shares it (fix1 r4 review: only 1M, or no range at all, could be reached at 900 px).
+      for (const w of [900, 1000]) {
+        await setWindowSize(s, port, w, 860);
+        await u.route(`#/app/${pf}`);
+        await u.waitText('Holdings by value', 10000);
+        await sleep(600);
+        if (await s.exec(`return !!document.querySelector('button[aria-label="Show panel"]')`)) await press(s, 'Show panel', { selector: 'button' });
+        await sleep(1200);
+        for (const r of [['investments', `#/app/${pf}`], ['holding', `#/app/${pf}/holding:VTI`]]) {
+          await u.route(r[1]);
+          await sleep(1500);
+          const m = await s.exec(NARROW_LAYOUT);
+          const bad = !m || m.sideways > 0 || m.overlap || m.titleCut || m.hiddenTabs.length || m.past > 1;
+          expect(!bad, `${r[0]} with a holding at ${w} px with the side panel: ${JSON.stringify(m)}`);
+          if (r[0] === 'investments') {
+            const range = await s.exec(
+              `const h=document.querySelector('main .fh-hero');const g=h&&h.querySelector('[role=radiogroup][aria-label="Range"]');if(!g)return null;const hb=h.getBoundingClientRect();` +
+                `return [...g.querySelectorAll('[role=radio]')].map(e=>{const b=e.getBoundingClientRect();return{t:e.textContent,in:b.left>=hb.left-1&&b.right<=hb.right+1&&e.scrollWidth<=e.clientWidth+1}})`,
+            );
+            expect(range && range.length === 6 && range.every((x) => x.in), `the Range options in the hero at ${w} px with the side panel: ${JSON.stringify(range)}`);
+            await u.shot(`investments-${w}-panel`);
+          }
+        }
+        await press(s, 'Hide panel', { selector: 'button' });
+        await sleep(400);
+      }
+      await setWindowSize(s, port, 1280, 820);
+      await sleep(500);
     });
 
     await step('markets first visit', async () => {

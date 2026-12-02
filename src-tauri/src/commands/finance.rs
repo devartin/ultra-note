@@ -692,11 +692,12 @@ type RowsChange = Option<(i64, emp_store::repo::rows::RowsDelta, bool)>;
 /// Loads (or reuses, or patches) the rows of each database. Also returns, for every database whose rows are not
 /// the cached ones, what changed: `Some(delta)` when known, `None` when it was read in full.
 ///
-/// The databases read in full (a cold build: all of them) are read side by side, one thread each. Reading one
-/// assembles every database related to it, each decoded once by whichever reader reaches it first (the store's
-/// per-database load gate), so the transactions' rows are decoded while the accounts, categories and payees (whose
-/// rows carry the ids of all their transactions) are decoded and turned into rows on other threads, rather than one
-/// after another on this one (fix1 r3: Money's cold ledger build).
+/// Of the databases read in full (a cold build: all of them), the transactions are read on a second thread while
+/// this one reads the others. Reading one assembles every database related to it, each decoded once by whichever
+/// reader reaches it first (the store's per-database load gate), so the accounts, categories and payees (whose rows
+/// carry the ids of all their transactions) are decoded and turned into rows beside the transactions rather than
+/// after them (fix1 r3: Money's cold ledger build). Two threads, not one per database: a reader waiting at a load
+/// gate holds one of the store's four connections, and Home's own first reads run beside a cold build.
 fn load_rows_tracked(
     store: &Store,
     dbs: Vec<(String, DbSchema, BTreeMap<String, String>)>,
@@ -708,7 +709,7 @@ fn load_rows_tracked(
     let mut reused = Vec::new();
     let mut patched = Vec::new();
     let mut fresh: Vec<(String, DbSchema, BTreeMap<String, String>)> = Vec::new();
-    ROWS_READ_MS.with(|t| t.set((0, 0)));
+    ROWS_READ_MS.with(|t| t.set(ReadsMs::default()));
     for (key, schema, prop_keys) in dbs {
         let id = schema.database.id.clone();
         let rev = (schema.database.data_rev, schema.database.schema_rev);
@@ -774,55 +775,96 @@ fn load_rows_tracked(
     for (key, schema, prop_keys, rows, mark, delta) in patched {
         keep(key, schema, prop_keys, rows, mark, Some(delta));
     }
-    let read = |id: &str| -> ApiResult<(Vec<RowDto>, emp_store::repo::rows::RowsMark, u64)> {
+    // Each read with its wall time and the scheduler times of the thread it ran on (diagnostics of a cold build).
+    let read = |id: &str| -> ApiResult<(Vec<RowDto>, emp_store::repo::rows::RowsMark, ReadMs)> {
         let t = Instant::now();
+        let s0 = thread_sched_ms();
         let (rows, mark) = store.db_rows_snapshot(id)?;
+        let (cpu, runq) = match (s0, thread_sched_ms()) {
+            (Some((c0, w0)), Some((c1, w1))) => (c1.saturating_sub(c0), w1.saturating_sub(w0)),
+            _ => (0, 0),
+        };
         Ok((
             rows,
             mark,
-            u64::try_from(t.elapsed().as_millis()).unwrap_or(u64::MAX),
+            ReadMs {
+                wall: u64::try_from(t.elapsed().as_millis()).unwrap_or(u64::MAX),
+                cpu,
+                runq,
+            },
         ))
     };
-    let snaps: Vec<ApiResult<(Vec<RowDto>, emp_store::repo::rows::RowsMark, u64)>> =
-        if fresh.len() < 2 {
-            fresh.iter().map(|(_, s, _)| read(&s.database.id)).collect()
-        } else {
+    type Snap = ApiResult<(Vec<RowDto>, emp_store::repo::rows::RowsMark, ReadMs)>;
+    let snaps: Vec<Snap> = match fresh.iter().position(|(k, _, _)| k == "transactions") {
+        Some(at) if fresh.len() > 1 => {
+            let txn_id = fresh[at].1.database.id.as_str();
             std::thread::scope(|sc| {
-                let readers: Vec<_> = fresh
+                let read = &read;
+                let txns = sc.spawn(move || read(txn_id));
+                let mut snaps: Vec<Snap> = fresh
                     .iter()
-                    .map(|(_, s, _)| {
-                        let id = s.database.id.as_str();
-                        let read = &read;
-                        (id, sc.spawn(move || read(id)))
-                    })
+                    .enumerate()
+                    .filter(|(i, _)| *i != at)
+                    .map(|(_, (_, s, _))| read(&s.database.id))
                     .collect();
-                // A reader that panicked loses nothing: its database is read again here.
-                readers
-                    .into_iter()
-                    .map(|(id, h)| h.join().unwrap_or_else(|_| read(id)))
-                    .collect()
+                // A reader that panicked loses nothing: the transactions are read again here.
+                snaps.insert(at, txns.join().unwrap_or_else(|_| read(txn_id)));
+                snaps
             })
-        };
+        }
+        _ => fresh.iter().map(|(_, s, _)| read(&s.database.id)).collect(),
+    };
     for ((key, schema, prop_keys), snap) in fresh.into_iter().zip(snaps) {
         let (rows, mark, ms) = snap?;
-        // Diagnostics of a cold build: the transactions' read, and the slowest of the others'.
+        // Diagnostics of a cold build: the transactions' read, and the other databases' reads together.
         ROWS_READ_MS.with(|t| {
-            let (txns, others) = t.get();
-            t.set(if key == "transactions" {
-                (ms, others)
+            let mut v = t.get();
+            if key == "transactions" {
+                v.txns = ms;
             } else {
-                (txns, others.max(ms))
-            });
+                v.others.wall = v.others.wall.saturating_add(ms.wall);
+                v.others.cpu = v.others.cpu.saturating_add(ms.cpu);
+                v.others.runq = v.others.runq.saturating_add(ms.runq);
+            }
+            t.set(v);
         });
         keep(key, schema, prop_keys, SharedRows::from(rows), mark, None);
     }
     Ok((out, changed))
 }
 
+/// One read's wall time and its thread's time on a CPU and waiting for one, in ms (diagnostics of a cold build).
+#[derive(Clone, Copy, Debug, Default)]
+struct ReadMs {
+    wall: u64,
+    cpu: u64,
+    runq: u64,
+}
+
+/// The reads of one [`load_rows_tracked`]: the transactions' and the other databases' together.
+#[derive(Clone, Copy, Debug, Default)]
+struct ReadsMs {
+    txns: ReadMs,
+    others: ReadMs,
+}
+
 thread_local! {
-    /// How long the reads of this thread's last [`load_rows_tracked`] took, in ms: the transactions' and the slowest
-    /// other database's (diagnostics of a cold build).
-    static ROWS_READ_MS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+    /// How long the reads of this thread's last [`load_rows_tracked`] took (diagnostics of a cold build).
+    static ROWS_READ_MS: std::cell::Cell<ReadsMs> = const {
+        std::cell::Cell::new(ReadsMs {
+            txns: ReadMs { wall: 0, cpu: 0, runq: 0 },
+            others: ReadMs { wall: 0, cpu: 0, runq: 0 },
+        })
+    };
+}
+
+/// CPU time of the whole process so far in ms (every thread, ended ones included; 10 ms ticks): Linux
+/// `/proc/self/stat`, `None` elsewhere. Diagnostics only: with a build's wall time it tells how many cores it got.
+fn process_cpu_ms() -> Option<u64> {
+    let s = std::fs::read_to_string("/proc/self/stat").ok()?;
+    let f: Vec<&str> = s.rsplit_once(')')?.1.split_whitespace().collect();
+    // After the command name: state (0), ppid, …, utime (11), stime (12), in clock ticks (100 a second on Linux).
+    Some((f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?) * 10)
 }
 
 /// This thread's scheduler times in ms, `(on a CPU, waiting for one)`: Linux `/proc/thread-self/schedstat`, `None`
@@ -1277,6 +1319,7 @@ impl Ledger {
             return Ok(l);
         }
         let sched0 = thread_sched_ms();
+        let proc0 = process_cpu_ms();
         // Single flight: whoever holds the gate builds; the others wait, then find the fresh ledger in the cache.
         let gate = build_gate(&LEDGER_GATES, instance_id);
         let _building = gate.lock();
@@ -1348,15 +1391,25 @@ impl Ledger {
                 // another build included; the desktop perf spec reads it): the layout and the build gate, the
                 // transactions' rows (read, decoded on every core, turned into rows) and the other databases', the
                 // ledger itself; and how much of it this thread spent on a CPU or queued for one.
+                let reads = ROWS_READ_MS.with(std::cell::Cell::get);
+                let proc_cpu_ms = match (proc0, process_cpu_ms()) {
+                    (Some(a), Some(b)) => b.saturating_sub(a),
+                    _ => 0,
+                };
                 tracing::info!(
                     gate_ms = ms(gate_ms),
                     rows_ms = ms(rows_ms),
-                    txn_rows_ms = ROWS_READ_MS.with(std::cell::Cell::get).0,
-                    other_rows_ms = ROWS_READ_MS.with(std::cell::Cell::get).1,
+                    txn_rows_ms = reads.txns.wall,
+                    txn_cpu_ms = reads.txns.cpu,
+                    txn_runq_ms = reads.txns.runq,
+                    other_rows_ms = reads.others.wall,
+                    other_cpu_ms = reads.others.cpu,
+                    other_runq_ms = reads.others.runq,
                     build_ms = ms(t0.elapsed() - rows_ms),
                     total_ms = ms(started.elapsed()),
                     cpu_ms,
                     runq_ms,
+                    proc_cpu_ms,
                     txns = l.txns.len(),
                     // Which caller paid for it: `money-prebuild` (Home's glance), else a command's blocking thread.
                     thread = std::thread::current().name().unwrap_or("unnamed"),

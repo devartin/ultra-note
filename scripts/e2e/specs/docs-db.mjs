@@ -47,7 +47,9 @@
 //      as a block. This step runs in a fresh WebDriver session. Review 2A-2 r2: an embed follows an edit to its
 //      spreadsheet while shown with no loading flash, and one that names no sheet shows the new first sheet when the
 //      first is removed; in the Markdown export a sub-list after a block under an item, and a paragraph under an item,
-//      stay under the item.
+//      stay under the item. Review 2A-2 r3: hand-written Markdown imports as CommonMark reads it (and as the browser
+//      preview does): a block or sub-list indented past an item's marker but not to its text is not under the item,
+//      a line end is a space unless two spaces break it, a lazy line carries an item's text on.
 // Port: E2E_PORT (default 5100; the native port is E2E_PORT + 1).
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -1450,6 +1452,34 @@ export default async function run({ shots }) {
           await openDoc(oldBack.id);
           await waitFor(() => s.exec(`const p=document.querySelector('.emp-page .ProseMirror');return !!p.querySelector('.emp-chart-title') && /Net\\s*1,200/.test(p.querySelector('.emp-kpi-block')?.innerText ?? '')`), 10000, 'the chart and key number from an earlier build').catch((e) => problems.push(e.message));
         }
+        // Hand-written Markdown: a block or a sub-list is under an item only when it reaches the item's text column
+        // ("1. Step one" then "  - sub" is a list of its own), a line end is a space unless two spaces break it, a lazy
+        // line carries an item's text on, a quote's second paragraph sits under it. The browser preview's importer
+        // reads the same text to the same tree (markdownBlocks.test.ts; Rust: under_indented_lines_soft_breaks_and_
+        // lazy_lines_read_as_commonmark) — review 2A-2 r3.
+        const handFile = join(mdDir, 'Hand written.md');
+        writeFileSync(
+          handFile,
+          '# Hand written\n\n1. Step one\n  - two-space sub\n2. Step two\n  ```js\n  two-space fence\n  ```\n3. Step three\n  > two-space quote\n\n- Bullet\n ```js\n one-space fence\n ```\n\n- Lazy item\ncontinues lazily\n- Item with  \n  a hard break\n- C\n      six-space line\n\nPara\n    four-space continuation\n\nHard  \nbreak\n\n> Quote line one\n> line two  \n> after a break\n>\n> Second quote paragraph\n\n- a\n  ```js\n  let x = 1;\n  ```\n  More of a\n  - b\n   - c\n\n10. Ten\n   - three-space bullet\n\nEnd\n',
+        );
+        const handBack = await importMd(handFile, 'Hand written');
+        const treeText = (d) => {
+          const out = [];
+          const walk = (g, depth) => {
+            for (const c of g?.content ?? []) {
+              if (c.type !== 'blockContainer') continue;
+              const n0 = c.content[0];
+              const t = (n0.content ?? []).map((x) => (x.type === 'text' ? x.text : x.type === 'hardBreak' ? '⏎' : '')).join('');
+              out.push('  '.repeat(depth) + n0.type + (t && n0.type !== 'codeBlock' ? `:${t}` : ''));
+              if (c.content[1]) walk(c.content[1], depth + 1);
+            }
+          };
+          walk(d.content[0], 0);
+          return out;
+        };
+        const handTree = handBack ? treeText((await invoke(s, 'page_get', { id: handBack.id })).doc) : [];
+        const handWant = ['numberedItem:Step one', 'bulletItem:two-space sub', 'numberedItem:Step two', 'codeBlock', 'numberedItem:Step three', 'quote:two-space quote', 'bulletItem:Bullet', 'codeBlock', 'bulletItem:Lazy item continues lazily', 'bulletItem:Item with⏎a hard break', 'bulletItem:C six-space line', 'paragraph:Para four-space continuation', 'paragraph:Hard⏎break', 'quote:Quote line one line two⏎after a break', '  paragraph:Second quote paragraph', 'bulletItem:a', '  codeBlock', '  paragraph:More of a', '  bulletItem:b', '  bulletItem:c', 'numberedItem:Ten', 'bulletItem:three-space bullet', 'paragraph:End'];
+        check(JSON.stringify(handTree) === JSON.stringify(handWant), `hand-written Markdown imports as ${JSON.stringify(handTree)} (want ${JSON.stringify(handWant)})`);
       } catch (e) {
         problems.push(`Markdown export and import: ${e.message}`);
         await u.shot('10-markdown-error').catch(() => undefined);
