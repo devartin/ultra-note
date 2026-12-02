@@ -43,7 +43,8 @@ export function privateSummary(summary: string, title?: string): string {
   return `${base || "Chart"}: values hidden`;
 }
 
-const DEFAULT_EMPTY = "Add 2+ transactions to see your trend";
+// Plain and true for any series: a trend needs two points (fix1 e2e-b#5 — charts with a better reason pass their own).
+const DEFAULT_EMPTY = "Not enough history to draw a trend yet";
 
 /** ≥30% of the box is inside the viewport (the IntersectionObserver threshold below, checked synchronously). */
 function inView(el: HTMLElement): boolean {

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { calcSync, prettyExpr } from './calc';
-import { fuzzy } from './fuzzy';
+import { fuzzy, looseTitleMatch } from './fuzzy';
 
 describe('fuzzy', () => {
   test('prefix beats word start beats scattered', () => {
@@ -14,6 +14,19 @@ describe('fuzzy', () => {
   test('non-matches return null; multi-word matches any order', () => {
     expect(fuzzy('xyz', 'Lisbon')).toBeNull();
     expect(fuzzy('march lis', 'Lisbon in March')).not.toBeNull();
+  });
+});
+
+describe('looseTitleMatch (search rows by title)', () => {
+  test('a scattered subsequence across words is loose', () => {
+    expect(looseTitleMatch('lisbon', 'Last day for 2026 IRA and HSA contributions')).toBe(true);
+  });
+  test('real matches stay: whole words, prefixes, initials, several words, stemmed full-text hits', () => {
+    expect(looseTitleMatch('lisbon', 'Move to Lisbon')).toBe(false);
+    expect(looseTitleMatch('suit', 'Pack the suitcase')).toBe(false);
+    expect(looseTitleMatch('hsa', 'Health Savings Account')).toBe(false);
+    expect(looseTitleMatch('lisbon move', 'Move to Lisbon')).toBe(false);
+    expect(looseTitleMatch('moving costs', 'Moving cost')).toBe(false);
   });
 });
 

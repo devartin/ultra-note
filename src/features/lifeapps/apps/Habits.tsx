@@ -44,8 +44,8 @@ type Tab = "checkin" | "habits" | "stats";
 const HEAT_DAYS = 144;
 const TIMES = ["morning", "afternoon", "evening", "anytime"] as const;
 const TIME_LABEL: Record<(typeof TIMES)[number], string> = { morning: "Morning", afternoon: "Afternoon", evening: "Evening", anytime: "Anytime" };
-/** Heat codes (habits_view) → tooltip word and fill level. */
-const HEAT: Record<number, { word: string; level?: number }> = { 0: { word: "Not scheduled" }, 1: { word: "Missed" }, 2: { word: "Skipped", level: 1 }, 3: { word: "Frozen", level: 1 }, 4: { word: "Partly done", level: 3 }, 5: { word: "Done", level: 4 } };
+/** Heat codes (habits_view) → tooltip word and fill level. 6: a day before the habit started (drawn blank). */
+const HEAT: Record<number, { word: string; level?: number }> = { 0: { word: "Not scheduled" }, 1: { word: "Missed" }, 2: { word: "Skipped", level: 1 }, 3: { word: "Frozen", level: 1 }, 4: { word: "Partly done", level: 3 }, 5: { word: "Done", level: 4 }, 6: { word: "Before you started" } };
 
 const dayBefore = (today: string, n: number) => {
   const d = new Date(`${today}T12:00:00`);
@@ -119,7 +119,7 @@ function Heatmap({ h, today }: { h: HabitView; today: string }) {
   return (
     <div className="hb-heat" role="img" aria-label={`${h.name}: last ${h.heat.length} days`} onPointerOver={over} onPointerLeave={leave}>
       {h.heat.map((code, i) => (
-        <span key={i} data-i={i} className={cn("hb-cell", i === last && "is-today", code === 0 && "is-off")} data-level={HEAT[code]?.level} />
+        <span key={i} data-i={i} className={cn("hb-cell", i === last && "is-today", code === 0 && "is-off", code === 6 && "is-before")} data-level={HEAT[code]?.level} />
       ))}
       {tip ? (
         <span className="emp-tip hb-tip" aria-hidden style={tipStyle(tip)}>

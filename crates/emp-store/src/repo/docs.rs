@@ -194,6 +194,10 @@ impl Store {
             && let Ok(Some(meta)) = self.read(|c| load_meta(c, &s.codec, owner_id))
         {
             self.index_page(&s, &meta, Some(&doc));
+            // The save moved the page's edited time: the tree (top bar, project contents, Home's Recent) gets it
+            // before `page:changed`, so nothing shows the time of the edit before.
+            let ws = meta.workspace_id.clone();
+            self.tree_changed(&ws, vec![meta], Vec::new());
         }
         self.emit(StoreEvent::PageChanged {
             id: owner_id.to_owned(),

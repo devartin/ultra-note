@@ -100,12 +100,12 @@ async function openRoute(s, hash) {
   return rr;
 }
 
-async function typeInto(s, selector, text) {
+async function typeInto(s, selector, text, { submit = true } = {}) {
   const el = await s.find(selector);
   await s.click(el);
   await s.clear(el).catch(() => undefined);
   await s.type(el, text);
-  await s.keys(KEY.enter);
+  if (submit) await s.keys(KEY.enter);
 }
 
 export default async function run({ shots }) {
@@ -154,17 +154,20 @@ export default async function run({ shots }) {
     await waitFor(async () => (await subtitle(s)).includes(`${t1.open} open`), 5000, `header "${t1.open} open"`);
     check(await s.exec(`return !document.querySelector('.lo-field-row button')`), 'the quick add field has a button inside (VIS-06)');
 
-    // A dated task lands in Next (the list switches) with its day shown.
-    await typeInto(s, 'input[aria-label="Add a task"]', 'Pay the rent tomorrow 3pm');
-    await waitFor(async () => (await rowTitles(s)).includes('Pay the rent'), 5000, '"Pay the rent" in Next');
-    check(await s.exec(`return [...document.querySelectorAll('.emp-seg [aria-checked="true"], .emp-seg [data-state="on"], .emp-seg [data-state="checked"]')].some(e=>e.textContent.trim()==='Next')`), 'the list did not switch to Next for a dated task');
+    // A dated task lands in Scheduled, as the hint promises (fix1 walk-plain#7): the chip says so before Enter, the list
+    // switches, and its day shows on the row.
+    await typeInto(s, 'input[aria-label="Add a task"]', 'Pay the rent tomorrow 3pm', { submit: false });
+    await waitFor(async () => s.exec(`return [...document.querySelectorAll('.lo-field-chip')].some(e=>e.textContent.trim()==='Scheduled')`), 3000, 'the "Scheduled" chip while typing a dated task');
+    await s.keys(KEY.enter);
+    await waitFor(async () => (await rowTitles(s)).includes('Pay the rent'), 5000, '"Pay the rent" in Scheduled');
+    check(await s.exec(`return [...document.querySelectorAll('.emp-seg [aria-checked="true"], .emp-seg [data-state="on"], .emp-seg [data-state="checked"]')].some(e=>e.textContent.trim().startsWith('Scheduled'))`), 'the list did not switch to Scheduled for a dated task');
     const rent = await rowInfo(s, 'Pay the rent');
     check(/Tomorrow 3 PM/.test(rent?.text ?? ''), `the dated task should show "Tomorrow 3 PM": ${rent?.text}`);
 
     // 11 PM today in Los Angeles is tomorrow in UTC: still due today, on the row, in the header and in Rust.
     const tzBase = await call(s, 'lifeos_today', { instanceId: lo, today: day });
     await typeInto(s, 'input[aria-label="Add a task"]', 'Settle rent today 11pm');
-    await waitFor(async () => (await rowTitles(s)).includes('Settle rent'), 5000, '"Settle rent" in Next');
+    await waitFor(async () => (await rowTitles(s)).includes('Settle rent'), 5000, '"Settle rent" in Scheduled');
     const settle = await rowInfo(s, 'Settle rent');
     check(/Today 11 PM/.test(settle?.text ?? ''), `"today 11pm" should read "Today 11 PM" on its row: ${settle?.text}`);
     const tzAfter = await waitFor(async () => {
@@ -475,6 +478,9 @@ export default async function run({ shots }) {
       await s.execAsync(`const done=arguments[0];const c=document.querySelectorAll('.hb-heat .hb-cell')[100];c.dispatchEvent(new PointerEvent('pointerover',{bubbles:true}));setTimeout(()=>done(),800)`);
       const tip = await s.exec(`return document.querySelector('.hb-heat .hb-tip')?.textContent||''`);
       check(/·/.test(tip), `hovering a heatmap day shows no tooltip: "${tip}"`);
+      // fix1 e2e-b#9: the habits were made today, so a day weeks ago is before the habit started, not "Not scheduled".
+      check(/· Before you started$/.test(tip), `a day before the habit started reads "${tip}"`);
+      check(await s.exec(`const c=document.querySelectorAll('.hb-heat')[0]?.querySelectorAll('.hb-cell');return !!c&&c[100].classList.contains('is-before')&&!c[100].classList.contains('is-off')`), 'a day before the habit started is not drawn as "before you started"');
       check(!(await s.exec(`return /Yes or no/.test(document.querySelector('.hb-grid')?.innerText||'')`)), 'a Habits card reads "Yes or no / target"');
       await u.shot('habits-grid');
 

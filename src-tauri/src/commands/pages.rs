@@ -14,19 +14,12 @@ use crate::jobs::JobRef;
 use crate::state::{AppState, blocking};
 use crate::validate;
 
-/// `page_get({ id }) → { meta, doc, docRev, breadcrumbs }`.
+/// `page_get({ id }) → { meta, doc, docRev, breadcrumbs }`. A read, not a visit: previews and Home's checklist read
+/// pages too, so the shell records visits with `workspace_touch_recent`.
 #[tauri::command]
 pub async fn page_get(app: AppHandle, req: IdReq) -> ApiResult<PageGet> {
     validate::id("id", &req.id)?;
-    blocking(move || {
-        let store = app.state::<AppState>().session()?;
-        let got = store.page_get(&req.id)?;
-        if let Err(e) = store.workspace_touch_recent(&got.meta.workspace_id, &got.meta.id) {
-            tracing::debug!(code = e.code(), "recents not updated");
-        }
-        Ok(got)
-    })
-    .await
+    blocking(move || Ok(app.state::<AppState>().session()?.page_get(&req.id)?)).await
 }
 
 /// An `{ ids }` request.

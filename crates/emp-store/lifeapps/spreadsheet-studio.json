@@ -117,7 +117,7 @@
         "blocks": [
           {
             "t": "md",
-            "md": "Spreadsheets built with best-practice structure:\n\n- **Inputs** hold every assumption in blue cells, named so formulas read like sentences (`=PMT(Rate/PPY, Years*PPY, -Principal)`).\n- **Calculations** reference inputs by name, with no hard-coded constants.\n- **Output** summarises results in bold for readers.\n- **Checks** turn the tab green when everything adds up, red when something is off.\n- **Changelog** records what changed and why.\n\nHeader rows are frozen and dates are ISO (YYYY-MM-DD). The advisor runs sheet checks and points out `#REF!`, `#DIV/0!`, circular references, numbers stored as text and other common mistakes."
+            "md": "Spreadsheets built with best-practice structure:\n\n- **Inputs** hold every assumption in blue cells, named so formulas read like sentences (`=PMT(Rate/PPY, Years*PPY, -Principal)`).\n- **Calculations** reference inputs by name, with no hard-coded constants.\n- **Output** summarises results in bold for readers.\n- **Checks** turn the tab green when everything adds up, red when something is off.\n- **Changelog** records what changed and why.\n\nHeader rows are frozen and dates show in your workspace's date format (Settings, General). The advisor runs sheet checks and points out `#REF!`, `#DIV/0!`, circular references, numbers stored as text and other common mistakes."
           },
           {
             "t": "checklist",

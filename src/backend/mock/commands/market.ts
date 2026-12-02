@@ -6,6 +6,7 @@
 import type { Id, ProviderInfo, ProviderTestResult, Quote, SymbolKey, Watchlist } from '../../types';
 import type { MockCtx, MockHandlers } from '../ctx';
 import { barsFor, indicators, instrument, quoteFor, resolveSymbol, search } from '../market';
+import { ownedSecurities } from './portfolio';
 
 interface ProviderRec extends ProviderInfo {
   priority: number;
@@ -153,9 +154,17 @@ export const handlers: MockHandlers = {
     return r;
   },
 
-  market_search: (req) => {
-    const q = String(req.q ?? '').slice(0, 512);
-    return { reqId: req.reqId, results: search(q, req.limit || 10) };
+  // Rust `market_search`: the provider first; offline, or when it finds nothing, the securities already in Investments
+  // (fix1 K7). Offline with none of those either, the provider's error.
+  market_search: (req, ctx) => {
+    const q = String(req.q ?? '').slice(0, 512).trim();
+    const limit = Math.max(1, Math.min(50, req.limit || 10));
+    if (!q) return { reqId: req.reqId, results: [] };
+    const found = ctx.isOffline() ? null : search(q, limit);
+    if (found?.length) return { reqId: req.reqId, results: found };
+    const own = ownedSecurities(ctx, q, limit);
+    if (!found && !own.length) ctx.fail('OFFLINE', 'Market data is not reachable right now');
+    return { reqId: req.reqId, results: own };
   },
 
   market_quotes: (req, ctx) => {

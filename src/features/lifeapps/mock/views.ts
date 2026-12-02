@@ -257,6 +257,7 @@ export function habitsView(ctx: MockCtx, db: DbApi, inst: InstanceRecord, today:
       const d = addDays(today, -i);
       const e = m.get(d);
       if (e) heat.push(RANK[e.status]);
+      else if (d < def.started) heat.push(6); // before the habit started (Rust: its own state, not "not scheduled")
       else if (!isExpected(def, d)) heat.push(0);
       else if (weekly) heat.push(addDays(mondayOf(d), 6) < today && (perWeek.get(mondayOf(d)) ?? 0) < def.perWeek ? 1 : 0);
       else heat.push(1);

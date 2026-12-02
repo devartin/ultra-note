@@ -832,6 +832,34 @@ fn record_ids(b: &Build) -> Vec<(String, String)> {
 /// Spreadsheets made from Spreadsheet Studio templates that its metrics read (the newest).
 const STUDIO_METRIC_WORKBOOKS: usize = 8;
 
+/// The spreadsheet template Spreadsheet Studio's setup makes for these resolved answers (`intent`, which defaults
+/// to `blank`), or `None` for another app or for "Import a file".
+pub(crate) fn studio_intent(m: &LifeAppManifest, resolved: &Map<String, Value>) -> Option<String> {
+    if m.id != "spreadsheet-studio" {
+        return None;
+    }
+    let intent = resolved.get("intent").and_then(Value::as_str)?;
+    studio_template(m, intent).then(|| intent.to_owned())
+}
+
+/// Adds the spreadsheet Spreadsheet Studio's setup makes (`wb_<intent>`, titled as the template) to a preview plan.
+fn push_studio_sheet(m: &LifeAppManifest, p: &mut GenerationPlan, intent: &str) {
+    let key = format!("wb_{intent}");
+    let Some(title) = m.template(&key).and_then(|t| t.title().ok()) else {
+        return;
+    };
+    p.items.push(PlanItem {
+        key,
+        kind: "sheet".into(),
+        title,
+        parent_key: None,
+        optional: false,
+        enabled: true,
+        count: None,
+    });
+    *p.counts.entry("sheet".into()).or_default() += 1;
+}
+
 /// Whether `intent` names a Spreadsheet Studio spreadsheet template (`wb_<intent>`; "import" is not one).
 pub(crate) fn studio_template(m: &LifeAppManifest, intent: &str) -> bool {
     intent != "import"
@@ -948,6 +976,7 @@ impl Store {
             tz: vs.timezone.parse().unwrap_or(chrono_tz::UTC),
             currency: vs.base_currency.clone(),
             pack,
+            date_fmt: crate::lifeapps::build::sheet_date_format(&vs.date_format).to_owned(),
         })
     }
 
@@ -1043,10 +1072,21 @@ impl Store {
         let m = manifest_of(&req.app_id)?;
         let (_, pack) = pack_for(m, &req.answers, req.mode, self.local_today()?);
         let cx = self.build_ctx("00000000-0000-0000-0000-000000000000", pack)?;
-        let mut p = plan::plan(m, &req.answers, req.mode, &req.disabled_keys, &cx)?;
-        if m.sensitivity == crate::lifeapps::manifest::Sensitivity::High && !self.is_encrypted()? {
-            p.warnings
-                .push("This data is sensitive — turn on encryption?".into());
+        let sel = plan::select(
+            m,
+            &req.answers,
+            req.mode,
+            &req.disabled_keys,
+            cx.today(),
+            cx.pack.as_ref(),
+        )?;
+        let b = build::build(m, &sel, &cx)?;
+        let mut p = plan::preview(&sel, &b);
+        // Spreadsheet Studio's first spreadsheet is made next to the hub after the build (as a hub template card makes
+        // one), so it is not one of the app's templates: "What gets created" lists it all the same. An unencrypted
+        // workspace is the person's choice (1.0 brief §2.4): no warning about it here.
+        if let Some(intent) = studio_intent(m, &sel.resolved.answers) {
+            push_studio_sheet(m, &mut p, &intent);
         }
         Ok(p)
     }
@@ -1202,12 +1242,11 @@ impl Store {
         }
         let mut created = created;
         // Spreadsheet Studio: the spreadsheet picked in the wizard is an ordinary spreadsheet next to the hub, made
-        // exactly as a template card on the hub makes one (it lists under Spreadsheets, not inside the app).
-        if m.id == "spreadsheet-studio"
-            && let Some(intent) = req.answers.get("intent").and_then(Value::as_str)
-            && studio_template(m, intent)
-        {
-            created.push(self.lifeapp_add_workbook(&instance_id, intent)?.id);
+        // exactly as a template card on the hub makes one (it lists under Spreadsheets, not inside the app). The
+        // choice is read from the resolved answers, so a step left as it was (Quick setup) makes the step's default
+        // ("Blank with best-practice structure"), as the wizard shows it.
+        if let Some(intent) = studio_intent(m, &sel.resolved.answers) {
+            created.push(self.lifeapp_add_workbook(&instance_id, &intent)?.id);
         }
         progress.progress(3, 3, "Done");
         Ok(InstallResult {

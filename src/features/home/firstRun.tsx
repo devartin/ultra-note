@@ -34,7 +34,7 @@ import { useReducedMotionPref } from "@/ui/motion/useReducedEffects";
 import { appName } from "@/features/lifeapps/identity";
 import { retrySetup, useSetup } from "@/features/vault/Onboarding/setup";
 import { RecoveryKeyDialog } from "@/features/vault/RecoveryKeyDialog";
-import { CHECK_KEYS, tickedOnPage, type CheckKey } from "./checklist";
+import { CHECK_KEYS, checklistCounter, isNewWorkspace, readyApps, tickedOnPage, type CheckKey } from "./checklist";
 
 const HOME_NS = "ui.home" as const;
 /** Start here retires once the workspace has this many pages of its own (not the tour, not app pages). */
@@ -58,14 +58,14 @@ export function useFirstRun(): [FirstRunState | null, (patch: { startHere?: Firs
   const importOpen = useUi((s) => s.importOpen);
   const load = useCallback(() => {
     Promise.all([
-      api.kv.get({ ns: "ui.onboarding", key: "completedAt" }),
+      api.kv.getMany({ ns: "ui.onboarding", keys: ["completedAt", "plan"] }),
       api.kv.getMany({ ns: HOME_NS, keys: ["startHere", "checklist"] }),
       api.kv.getMany({ ns: "ui.gettingStarted", keys: [...CHECK_KEYS, "tour"] }),
     ])
-      .then(async ([completed, home, got]) => {
+      .then(async ([onboarding, home, got]) => {
         const onPage = await tickedOnPage(got.tour ?? null);
         setState({
-          isNew: !!completed,
+          isNew: isNewWorkspace(onboarding),
           startHere: home.startHere === "hidden" || home.startHere === "retired" ? home.startHere : "show",
           checklist: home.checklist === "hidden" || home.checklist === "done" ? home.checklist : "show",
           done: Object.fromEntries(CHECK_KEYS.map((k) => [k, !!got[k] || onPage.has(k)])),
@@ -225,10 +225,13 @@ function StartRow() {
 
 /** Whether the apps picked in first run are still on Home (building, failed, or built and not yet put away). */
 const useSetupShown = () => useSetup((s) => s.active && s.rows.length > 0);
+/** Whether that part is the one ticked line "Your apps are ready" (every app built). */
+const useAppsReadyShown = () => useSetup((s) => s.active && s.rows.length > 0 && s.rows.every((r) => r.state === "done"));
 
 /**
  * The apps picked in first run. While they build: a row each with real progress (and Open once built). Once every one
- * is built: one line, "Your apps are ready", with a link to each app (VIS-08: no list of five Open rows).
+ * is built: one line, "Your apps are ready", with a link to each app the workspace has, the first-run ones first and
+ * any added since after them (VIS-08: no list of five Open rows).
  */
 function SetupProgress() {
   const { rows, active, running, dismiss } = useSetup(useShallow((s) => ({ rows: s.rows, active: s.active, running: s.running, dismiss: s.dismiss })));
@@ -240,6 +243,7 @@ function SetupProgress() {
   const allDone = finished === rows.length;
   const inst = (appId: string, id?: string) => id ?? apps.find((a) => a.appId === appId && !a.detached)?.id;
   if (allDone) {
+    const ready = readyApps(rows, apps);
     return (
       <div className="hm-setup hm-setup-done" aria-label="Your apps are ready">
         <span className="hm-check-mark" data-done="" aria-hidden>
@@ -247,7 +251,7 @@ function SetupProgress() {
         </span>
         <p className="hm-setup-line">
           <span className="hm-setup-title">Your apps are ready</span>
-          {rows.map((r, i) => {
+          {ready.map((r, i) => {
             const id = inst(r.appId, r.instanceId);
             return (
               <span key={r.appId}>
@@ -343,9 +347,11 @@ export function GettingStartedBlock({ state, set }: { state: FirstRunState; set:
   const items = useChecklistItems();
   const start = useStartHere(state, set);
   const setupShown = useSetupShown();
+  const appsReady = useAppsReadyShown();
   const dismissSetup = useSetup((s) => s.dismiss);
   const count = items.filter((i) => state.done[i.key]).length;
   const complete = count === items.length;
+  const { done: shownDone, total: shownTotal } = checklistCounter(count, items.length, appsReady);
   // Finishing the list retires it (from the next visit); this visit shows the last tick.
   const [shownComplete] = useState(complete);
   useEffect(() => {
@@ -365,8 +371,8 @@ export function GettingStartedBlock({ state, set }: { state: FirstRunState; set:
             <div className="hm-section-head">
               <h2 className="hm-section-title">Getting started</h2>
               {list ? (
-                <span className="hm-row-meta tabular" aria-label={`${count} of ${items.length} done`}>
-                  {complete ? "All done" : `${count} of ${items.length}`}
+                <span className="hm-row-meta tabular" aria-label={`${shownDone} of ${shownTotal} done`}>
+                  {complete ? "All done" : `${shownDone} of ${shownTotal}`}
                 </span>
               ) : null}
               <button type="button" className="hm-quiet-link" onClick={hide}>

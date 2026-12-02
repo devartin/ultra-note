@@ -1571,25 +1571,56 @@ export const handlers: MockHandlers = {
       const t = l.txnById.get(u.id);
       if (!t) return ctx.fail('NOT_FOUND', 'transaction not found');
       const values: Record<Id, CellValue | null> = {};
+      const parts = l.txns.filter((x) => x.splitParent === t.id);
+      // Rust `txns_update`: a move to another account takes the split parts along, in the new account's currency;
+      // a transfer stays between its two accounts.
+      const account = u.accountId !== undefined && u.accountId !== t.accountId ? u.accountId : t.accountId;
+      const moved = account !== t.accountId;
+      if (moved) {
+        if (!account || !l.acctById.has(account)) ctx.fail('INVALID', 'unknown account', { field: 'accountId' });
+        if (t.transferId) ctx.fail('INVALID', 'a transfer stays between its two accounts: delete it and add it again to move it', { field: 'accountId' });
+        if (t.splitParent) ctx.fail('INVALID', 'this is part of a split: move the transaction instead', { field: 'accountId' });
+        values[R['txn.account']] = V.rel([account!]);
+        for (const part of parts) out.push({ id: part.id, values: { [R['txn.account']]: V.rel([account!]) } });
+      }
+      const cur = (account && l.acctById.get(account)?.currency) || set.baseCurrency;
+      const oldCur = (t.accountId && l.acctById.get(t.accountId)?.currency) || set.baseCurrency;
+      if (moved && cur !== oldCur) for (const part of parts) out.push({ id: part.id, values: { [R['txn.amount']]: V.money(part.amount, cur) } });
+      if (u.payee !== undefined) {
+        const name = u.payee.trim();
+        if (!name) ctx.fail('INVALID', 'must not be empty', { field: 'payee' });
+        if (name.length > 500) ctx.fail('INVALID', 'is too long', { field: 'payee' });
+        // The preview keeps the payee in the title (no Payees database); split parts carry it too.
+        if (name !== t.payee) {
+          values[l.primary.txn] = V.text(name);
+          for (const part of parts) out.push({ id: part.id, values: { [l.primary.txn]: V.text(name) } });
+        }
+      }
       if ('categoryId' in u && u.categoryId !== undefined) {
         if (u.categoryId !== null && !l.catById.has(u.categoryId)) ctx.fail('INVALID', 'unknown category', { field: 'categoryId' });
         values[R['txn.category']] = V.rel(u.categoryId ? [u.categoryId] : []);
       }
       if (u.memo !== undefined) values[R['txn.memo']] = V.text(u.memo);
-      const parts = l.txns.filter((x) => x.splitParent === t.id);
       if (u.date !== undefined) {
         const day = isoDate(ctx, 'date', u.date);
         if (t.splitParent && day !== t.date) ctx.fail('INVALID', "this is part of a split: change the transaction's date instead", { field: 'date' });
         values[R['txn.date']] = V.date(day);
         // A split's parts are the same transaction: they move with it (Rust `txns_update`).
         for (const part of parts) out.push({ id: part.id, values: { [R['txn.date']]: V.date(day) } });
+        // So does the other side of a transfer that was on the same day.
+        const dayTwin = t.transferId ? l.txnById.get(t.transferId) : undefined;
+        if (dayTwin && day !== t.date && dayTwin.date === t.date) out.push({ id: dayTwin.id, values: { [R['txn.date']]: V.date(day) } });
       }
       if (u.amount !== undefined) {
         const cents = amountCents(ctx, 'amount', u.amount);
         if (parts.length && cents !== t.amount) ctx.fail('INVALID', 'this transaction is split: change its parts, or remove the split first', { field: 'amount' });
         if (t.splitParent && cents !== t.amount) ctx.fail('INVALID', 'this is part of a split: edit the split instead', { field: 'amount' });
-        values[R['txn.amount']] = V.money(cents, (t.accountId && l.acctById.get(t.accountId)?.currency) || set.baseCurrency);
-      }
+        values[R['txn.amount']] = V.money(cents, cur);
+        // The mirrored other side of a transfer follows a new amount (same currency, opposite sign).
+        const twin = t.transferId ? l.txnById.get(t.transferId) : undefined;
+        const twinCur = twin ? (twin.accountId && l.acctById.get(twin.accountId)?.currency) || set.baseCurrency : '';
+        if (twin && cents !== t.amount && twin.amount === -t.amount && twinCur === cur) out.push({ id: twin.id, values: { [R['txn.amount']]: V.money(-cents, cur) } });
+      } else if (moved && cur !== oldCur) values[R['txn.amount']] = V.money(t.amount, cur);
       if (u.reviewed !== undefined && R['txn.reviewed']) values[R['txn.reviewed']] = V.check(u.reviewed);
       if (u.cleared !== undefined) {
         if (!CLEARED_KEYS.includes(u.cleared)) ctx.fail('INVALID', 'must be uncleared, cleared or reconciled', { field: 'cleared' });

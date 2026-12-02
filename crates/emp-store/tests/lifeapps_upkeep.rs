@@ -683,6 +683,123 @@ fn studio_setup_makes_an_ordinary_spreadsheet_and_import_makes_none() {
 }
 
 #[test]
+fn studio_quick_setup_makes_the_default_spreadsheet_and_previews_it() {
+    // Quick setup sends no answer for "What do you want to build?": its default (a blank spreadsheet) applies, as the
+    // wizard shows it selected, and the preview lists that spreadsheet.
+    let e = env(false);
+    let plan = e
+        .store
+        .lifeapp_preview(&emp_store::repo::lifeapps::LifeappPreview {
+            app_id: "spreadsheet-studio".into(),
+            answers: Map::new(),
+            mode: Mode::Quick,
+            disabled_keys: vec![],
+        })
+        .unwrap();
+    assert!(
+        plan.items
+            .iter()
+            .any(|i| i.kind == "sheet" && i.title == "Spreadsheet"),
+        "{:?}",
+        plan.items
+    );
+    assert_eq!(plan.counts.get("sheet"), Some(&1));
+    let r = install(&e, "spreadsheet-studio", json!({}), None);
+    let sheets: Vec<_> = e
+        .store
+        .page_tree(&e.workspace())
+        .unwrap()
+        .into_iter()
+        .filter(|p| p.kind == PageKind::Sheet)
+        .collect();
+    assert_eq!(sheets.len(), 1, "one spreadsheet, as the preview promised");
+    assert_eq!(sheets[0].title, "Spreadsheet");
+    assert!(r.created.contains(&sheets[0].id));
+    // "Import a file" previews no spreadsheet.
+    let plan = e
+        .store
+        .lifeapp_preview(&emp_store::repo::lifeapps::LifeappPreview {
+            app_id: "spreadsheet-studio".into(),
+            answers: obj(json!({"intent": "import"})),
+            mode: Mode::Quick,
+            disabled_keys: vec![],
+        })
+        .unwrap();
+    assert!(!plan.items.iter().any(|i| i.kind == "sheet"));
+}
+
+#[test]
+fn sensitive_apps_preview_no_encryption_upsell() {
+    // An unencrypted workspace is the person's choice (1.0 brief §2.4): Money, Investments and Taxes preview without
+    // an encryption warning (fix1 walk-plain#2); the wizard says once, plainly, where encryption can be turned on.
+    let e = env(false);
+    for app in ["money-hq", "portfolio", "tax-organizer"] {
+        let plan = e
+            .store
+            .lifeapp_preview(&emp_store::repo::lifeapps::LifeappPreview {
+                app_id: app.into(),
+                answers: Map::new(),
+                mode: Mode::Quick,
+                disabled_keys: vec![],
+            })
+            .unwrap();
+        assert!(
+            !plan
+                .warnings
+                .iter()
+                .any(|w| w.to_lowercase().contains("encrypt")),
+            "{app}: {:?}",
+            plan.warnings
+        );
+    }
+}
+
+#[test]
+fn studio_dates_follow_the_workspace_date_format() {
+    let e = env(false);
+    let r = install(&e, "spreadsheet-studio", json!({"intent": "loan"}), None);
+    let first_payment = |id: &str| {
+        let info = e.store.sheet_workbook_get(id).unwrap();
+        let inputs = info.sheets.iter().find(|s| s.name == "Inputs").unwrap();
+        e.store.sheet_get_cell(&inputs.id, 8, 1).unwrap().display
+    };
+    let loan = e
+        .store
+        .page_tree(&e.workspace())
+        .unwrap()
+        .into_iter()
+        .find(|p| p.kind == PageKind::Sheet)
+        .unwrap();
+    assert_eq!(
+        first_payment(&loan.id),
+        "Jan 1, 2027",
+        "written out by default"
+    );
+    for (setting, shown) in [
+        ("dmy", "01/01/2027"),
+        ("mdy", "01/01/2027"),
+        ("ymd", "2027-01-01"),
+    ] {
+        e.store
+            .settings_set_vault(&json!({ "dateFormat": setting }))
+            .unwrap();
+        let wb = e
+            .store
+            .lifeapp_add_workbook(&r.instance_id, "loan")
+            .unwrap();
+        assert_eq!(first_payment(&wb.id), shown, "{setting}");
+    }
+    // The changelog's "{{today}}" (a typed ISO date) reads the same way.
+    let info = e.store.sheet_workbook_get(&loan.id).unwrap();
+    let log = info.sheets.iter().find(|s| s.name == "Changelog").unwrap();
+    let today = e.store.sheet_get_cell(&log.id, 1, 0).unwrap().display;
+    assert!(
+        today.len() >= 11 && today.contains(", 20") && !today.contains('-'),
+        "changelog day {today:?}"
+    );
+}
+
+#[test]
 fn habit_check_ins_refresh_streak_columns() {
     let e = env(false);
     let r = install(

@@ -105,6 +105,8 @@ pub struct WorkspaceOpened {
     workspace: Workspace,
     pages: Vec<PageMeta>,
     recents: Vec<String>,
+    /// When each recent page was last opened (ms), for those whose time is known (fix1).
+    recent_at: std::collections::BTreeMap<String, i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_route: Option<Value>,
     lifeapps: Vec<LifeAppInstance>,
@@ -127,11 +129,28 @@ pub async fn workspace_open(app: AppHandle, req: IdReq) -> ApiResult<WorkspaceOp
             workspace: opened.workspace,
             pages: opened.pages,
             recents: opened.recents,
+            recent_at: opened.recent_at,
             last_route,
             lifeapps: opened.lifeapps,
         })
     })
     .await
+}
+
+/// `workspace_touch_recent` request.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TouchRecentReq {
+    page_id: String,
+}
+
+/// `workspace_touch_recent({ pageId }) → void`: the person opened this page, spreadsheet or database. It goes to the
+/// front of its workspace's recents with the time (Home's Recent, the palette). Pages in Trash and templates are not
+/// recorded; an unknown page is `NOT_FOUND`.
+#[tauri::command]
+pub async fn workspace_touch_recent(app: AppHandle, req: TouchRecentReq) -> ApiResult<()> {
+    validate::id("pageId", &req.page_id)?;
+    blocking(move || Ok(app.state::<AppState>().session()?.page_visited(&req.page_id)?)).await
 }
 
 #[cfg(test)]

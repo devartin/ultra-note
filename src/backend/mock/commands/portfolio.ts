@@ -7,7 +7,7 @@
  * Units: holding `weight`, `gainPct`, `dayPct` and `dayChangePct` are fractions; allocation `current`, `target`,
  * `drift` and `maxDrift` are percentage points (§15.7 "drift … in percentage points").
  */
-import type { CellValue, Id, SymbolKey } from '../../types';
+import type { CellValue, Id, MarketSearchResult, SymbolKey } from '../../types';
 import type { MockCallCtx, MockCtx, MockHandlers } from '../ctx';
 import { liveRows, type DbApi, type DbRecord, type PropRecord, type RowRecord } from './db';
 import { quoteNow } from './market';
@@ -149,6 +149,31 @@ function typeRank(t: string): number {
 export function resolvePf(ctx: MockCtx, instanceId: Id | undefined | null): PfSet {
   const live = pfSets(ctx).filter((s) => dbs(ctx).has(s.dbs.txns) && !ctx.pages.get(s.dbs.txns)?.deletedAt);
   return (instanceId ? live.find((s) => s.instanceId === instanceId) : undefined) ?? live[0] ?? ctx.fail('NOT_FOUND', 'Portfolio is not set up yet');
+}
+
+/**
+ * Rust `market::owned_securities`: the securities of every Investments app whose ticker starts with `q` (first) or
+ * whose name contains it, for `market_search` when the provider is offline or finds nothing (fix1 K7).
+ */
+export function ownedSecurities(ctx: MockCtx, q: string, limit: number): MarketSearchResult[] {
+  const needle = q.trim().replace(/^\$+/, '').toLowerCase();
+  if (!needle) return [];
+  const hits: { rank: number; r: MarketSearchResult }[] = [];
+  const seen = new Set<string>();
+  const live = pfSets(ctx).filter((s) => dbs(ctx).has(s.dbs.txns) && !ctx.pages.get(s.dbs.txns)?.deletedAt);
+  for (const set of live) {
+    for (const sec of readPortfolio(ctx, set).securities) {
+      const [ticker, mic = ''] = sec.key.split(':');
+      const rank = ticker.toLowerCase().startsWith(needle) ? 0 : sec.name.toLowerCase().includes(needle) ? 1 : -1;
+      if (rank < 0 || seen.has(sec.key)) continue;
+      seen.add(sec.key);
+      hits.push({ rank, r: { symbol: sec.key, name: sec.name || ticker, exchange: mic, type: sec.cls.toLowerCase() === 'crypto' ? 'crypto' : 'equity', currency: 'USD' } });
+    }
+  }
+  return hits
+    .sort((a, b) => a.rank - b.rank || (a.r.symbol < b.r.symbol ? -1 : a.r.symbol > b.r.symbol ? 1 : 0))
+    .slice(0, limit)
+    .map((h) => h.r);
 }
 
 // ───────────────────────────────────────────────────────────────────────────── lots

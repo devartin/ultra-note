@@ -133,8 +133,10 @@ static PORTFOLIOS: LazyLock<Mutex<PfCache>> = LazyLock::new(|| Mutex::new(HashMa
 /// Build gates of [`PortfolioData::load`].
 static PORTFOLIO_GATES: super::finance::BuildGates = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Drops every cached Portfolio (vault lock).
+/// Drops every cached Portfolio (vault lock). Ends the cache epoch first (`finance::cache_epoch`), so a build still
+/// running from before the lock does not store its data afterwards.
 pub fn clear_portfolio_cache() {
+    super::finance::bump_cache_epoch();
     PORTFOLIOS.lock().clear();
 }
 
@@ -186,6 +188,8 @@ pub fn symbol_key(raw: &str) -> Option<String> {
 impl PortfolioData {
     /// The Portfolio instance `instance_id`, from the session cache while its databases are unchanged.
     pub fn load(store: &Store, instance_id: &str) -> ApiResult<Arc<Self>> {
+        // Read before any data: a lock while this builds ends the epoch, and the build is not cached (K1).
+        let epoch = super::finance::cache_epoch();
         let fingerprint = || -> ApiResult<(String, PfKey)> {
             let lay = instance_layout(store, instance_id)?;
             let currency = store
@@ -229,6 +233,9 @@ impl PortfolioData {
         let (_, dbs) = load_instance(store, instance_id)?;
         let d = Arc::new(Self::build(dbs, currency));
         let mut cache = PORTFOLIOS.lock();
+        if !super::finance::epoch_current(epoch) {
+            return Ok(d);
+        }
         if cache.len() >= 8 && !cache.contains_key(instance_id) {
             cache.clear();
         }
@@ -407,9 +414,14 @@ fn price_map(quotes: &[Quote]) -> HashMap<String, PriceQuote> {
         .collect()
 }
 
+/// The Portfolio data with the quotes of its holdings. `wait`: wait (within the first-fetch deadline) for quotes
+/// not cached yet, as a rebalance plan needs; otherwise answer at once with the cached quotes (holdings without one
+/// are valued at cost) while the missing ones are fetched in the background — the summary is local data first
+/// (walk-enc#12, walk-plain#11: the first visit after unlock and the first trade waited seconds on the network).
 async fn load_with_quotes(
     app: &AppHandle,
     instance_id: &str,
+    wait: bool,
 ) -> ApiResult<(
     Arc<PortfolioData>,
     LotBook,
@@ -434,7 +446,8 @@ async fn load_with_quotes(
         .take(MAX_SYMBOLS)
         .collect();
     let quotes = match router {
-        Some(r) if !symbols.is_empty() => super::market::quotes_for(&r, &symbols).await,
+        Some(r) if !symbols.is_empty() && wait => super::market::quotes_for(&r, &symbols).await,
+        Some(r) if !symbols.is_empty() => super::market::quotes_cached_refreshing(&r, &symbols),
         _ => Vec::new(),
     };
     Ok((data, book, price_map(&quotes), today, store))
@@ -737,7 +750,8 @@ pub fn summarize(
 #[tauri::command]
 pub async fn portfolio_summary(app: AppHandle, req: InstanceReq) -> ApiResult<SummaryDto> {
     validate::id("instanceId", &req.instance_id)?;
-    let (data, book, prices, today, store) = load_with_quotes(&app, &req.instance_id).await?;
+    let (data, book, prices, today, store) =
+        load_with_quotes(&app, &req.instance_id, false).await?;
     Ok(summarize(&data, &book, &prices, today, store.now()))
 }
 
@@ -980,7 +994,7 @@ pub async fn portfolio_rebalance_plan(app: AppHandle, req: RebalanceReq) -> ApiR
     let new_cash = dec("newCash", &req.new_cash)?;
     let min_trade = dec("minTrade", &req.min_trade)?;
     validate::opt_id("cashAccountId", req.cash_account_id.as_deref())?;
-    let (data, book, prices, _, _) = load_with_quotes(&app, &req.instance_id).await?;
+    let (data, book, prices, _, _) = load_with_quotes(&app, &req.instance_id, true).await?;
     let cash_account = match &req.cash_account_id {
         Some(id) if data.accounts.iter().any(|a| &a.id == id) => Some(id.clone()),
         Some(_) => {

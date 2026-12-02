@@ -1,6 +1,6 @@
 /**
- * Life-app landing header (§6.5, PROGRAMME-v3): a monochrome glyph (no coloured tile), the h1 and a one-line
- * subtitle, underline tabs, and the app menu — Tune up, sample data, detach and uninstall (with typed confirmation
+ * Life-app landing header (§6.5, PROGRAMME-v3): the h1 (no icon beside it, as Money, Investments and Taxes: DESIGN §5
+ * "no icons in headings") and a one-line subtitle, underline tabs, and the app menu — Tune up, sample data, detach and uninstall (with typed confirmation
  * for removing content). `kpis` stays for hubs that still pass a row; Life OS and Habits lead with their work instead.
  * Only live apps render it: AppPage shows a detached app's hub as an ordinary page (1.0 brief §2.1).
  */
@@ -11,7 +11,7 @@ import { Badge } from "@/ui/Badge";
 import { Button } from "@/ui/Button";
 import { Tabs, type TabItem } from "@/ui/Tabs";
 import { AppMenuFor } from "./AppMenuFor";
-import { appVars, identity } from "./identity";
+import { appVars } from "./identity";
 import { openWizard } from "./wizardStore";
 
 export interface AppHeaderProps<V extends string> {
@@ -29,15 +29,10 @@ export interface AppHeaderProps<V extends string> {
 }
 
 export function AppHeader<V extends string>({ instance, title, subtitle, kpis, tabs, tab, onTab, actions }: AppHeaderProps<V>) {
-  const id = identity(instance.appId);
   return (
     <header className="la-hero" style={appVars(instance.appId)}>
       <div className="la-hero-inner">
         <div className="la-hero-row">
-          {/* The build stage's hand-off lands on this anchor (handoff.ts). */}
-          <span data-app-tile={instance.appId} className="la-hero-glyph">
-            <id.icon size={20} strokeWidth={1.75} aria-hidden />
-          </span>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
               <h1 className="truncate">{title}</h1>

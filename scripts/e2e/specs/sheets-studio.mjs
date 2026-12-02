@@ -1,11 +1,14 @@
 // Spreadsheet Studio on the real desktop app: every template makes a real spreadsheet with numbers that check out.
 //
-//   hub          the subtitle counts spreadsheets in words ("0 spreadsheets"), no metric errors; every click makes a
-//                new spreadsheet ("Loan calculator", then "Loan calculator 2"), Blank, Project budget and Savings too,
-//                each listed under Spreadsheets in the sidebar
-//   loan         250,000 at 6.5% over 30 years: 1,580.17 a month, 360 periods ending 2056-12-01; an extra 200 a
-//                month pays it off in fewer periods, and the answers beside the inputs follow it (payment 1,780.17,
-//                less total interest, the interest saved); =B4 typed in a template stays =B4 and =Rate commits
+//   hub          Quick setup (first run, nothing picked) made the default blank "Spreadsheet" (fix1 walk-enc#1), so the
+//                subtitle counts "1 spreadsheet" in words, no metric errors; every click makes a new spreadsheet
+//                ("Loan calculator", then "Loan calculator 2"), Blank ("Spreadsheet 2"), Project budget and Savings
+//                too, each listed under Spreadsheets in the sidebar
+//   loan         250,000 at 6.5% over 30 years: 1,580.17 a month, 360 periods ending Dec 1, 2056, shown in the
+//                workspace's date format, never ISO (fix1 walk-plain#18); an extra 200 a month pays it off in fewer
+//                periods, and the answers beside the inputs follow it (payment 1,780.17, less total interest, the
+//                interest saved); =B4 typed in a template stays =B4 and =Rate commits
+//   date format  with day-first dates in Settings a new loan shows its start and payoff as 01/01/2027 and 01/12/2056
 //   checks       the Checks tab is green with a tick while the checks pass and turns red with a cross when the
 //                principal is negative (cells too)
 //   decision     no hidden tie in the sample (ranks 1, 2, 3; Option B best) and a real tie is named
@@ -75,12 +78,34 @@ export default async function run({ shots }) {
     const ws = (await inv('workspace_list', {}))[0].id;
     const studio = (await inv('lifeapp_instances', { workspaceId: ws })).find((i) => i.appId === 'spreadsheet-studio');
     if (!studio) throw new Error('Spreadsheet Studio was not set up');
+    // Dates in Studio spreadsheets read in the workspace's date format (Settings, General), never ISO (fix1 walk-plain#18).
+    const dateFormat = (await inv('settings_get', {})).vault?.dateFormat || 'full';
+    const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const shown = (iso, fmt = dateFormat) => {
+      const [y, m, d] = iso.split('-');
+      if (fmt === 'mdy') return `${m}/${d}/${y}`;
+      if (fmt === 'dmy') return `${d}/${m}/${y}`;
+      if (fmt === 'ymd') return iso;
+      return `${MON[Number(m) - 1]} ${Number(d)}, ${y}`;
+    };
+    const isoOf = (text, fmt = dateFormat) => {
+      const t = String(text ?? '');
+      let m;
+      if (fmt === 'ymd') return /^\d{4}-\d{2}-\d{2}$/.test(t) ? t : null;
+      if (fmt === 'mdy' && (m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(t))) return `${m[3]}-${m[1]}-${m[2]}`;
+      if (fmt === 'dmy' && (m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(t))) return `${m[3]}-${m[2]}-${m[1]}`;
+      if ((m = /^([A-Z][a-z]{2}) (\d{1,2}), (\d{4})$/.exec(t)) && MON.includes(m[1])) return `${m[3]}-${String(MON.indexOf(m[1]) + 1).padStart(2, '0')}-${m[2].padStart(2, '0')}`;
+      return null;
+    };
+    const payoff = shown('2056-12-01');
 
     await step('hub', async () => {
       await u.hookErrors();
       await openStudio();
       const t = (await u.text('main')).replace(/\s+/g, ' ');
-      expect(/· 0 spreadsheets/.test(t), `subtitle: ${t.slice(0, 160)}`);
+      expect(/· 1 spreadsheet\b/.test(t), `subtitle (Quick setup makes one blank spreadsheet): ${t.slice(0, 160)}`);
+      const made = (await inv('workspace_open', { id: ws })).pages.filter((p) => p.kind === 'sheet' && !p.deletedAt).map((p) => p.title);
+      expect(made.length === 1 && made[0] === 'Spreadsheet', `first run made ${JSON.stringify(made)}`);
       expect(!/Ultra Note/.test(t), 'the old product name is shown');
       await u.shot('hub');
     });
@@ -95,11 +120,11 @@ export default async function run({ shots }) {
           expect(overlap === false, `the created toast covers the sheet tabs (${overlap})`);
         }
       }
-      expect(titles.join('|') === 'Loan calculator|Loan calculator 2|Project budget|Savings & compound interest|Spreadsheet', `titles ${titles.join(' | ')}`);
+      expect(titles.join('|') === 'Loan calculator|Loan calculator 2|Project budget|Savings & compound interest|Spreadsheet 2', `titles ${titles.join(' | ')}`);
       const side = await u.text('aside');
       for (const t of ['Loan calculator', 'Loan calculator 2', 'Project budget']) expect(side.includes(t), `"${t}" is not under Spreadsheets in the sidebar`);
       await openStudio();
-      expect(/· 5 spreadsheets/.test((await u.text('main')).replace(/\s+/g, ' ')), 'the Studio subtitle did not count 5 spreadsheets');
+      expect(/· 6 spreadsheets/.test((await u.text('main')).replace(/\s+/g, ' ')), 'the Studio subtitle did not count 6 spreadsheets');
     });
 
     await step('loan', async () => {
@@ -107,13 +132,15 @@ export default async function run({ shots }) {
       // The answers sit next to the inputs (SH-N04).
       await toSheet(s, 'Inputs');
       const answers = await cells(s, 'D5:E8');
-      expect(answers[0][0] === 'Payment per period' && answers[0][1] === '1,580.17' && answers[2][1] === '2056-12-01', `answers beside the inputs: ${JSON.stringify(answers)}`);
+      expect(answers[0][0] === 'Payment per period' && answers[0][1] === '1,580.17' && answers[2][1] === payoff, `answers beside the inputs (payoff ${payoff}): ${JSON.stringify(answers)}`);
+      const start = await cell(s, 'B9');
+      expect(start === shown('2027-01-01'), `the start date reads ${start}, not ${shown('2027-01-01')} (no ISO dates)`);
       const num = (v) => Number(String(v).replace(/,/g, ''));
       const interest0 = num(answers[1][1]);
       expect(answers[3][0] === 'Interest saved by paying extra' && answers[3][1] === '0.00', `interest saved with no extra: ${JSON.stringify(answers[3])}`);
       await toSheet(s, 'Calculations');
       const c = (await cells(s, 'B2:B5')).map((r) => r[0]);
-      expect(c[0] === '1,580.17' && c[2] === '360' && c[3] === '2056-12-01', `loan with no extra: ${c.join(' | ')}`);
+      expect(c[0] === '1,580.17' && c[2] === '360' && c[3] === payoff, `loan with no extra: ${c.join(' | ')}`);
       await toSheet(s, 'Inputs');
       await put(s, 'B8', '200');
       await toSheet(s, 'Calculations');
@@ -126,7 +153,7 @@ export default async function run({ shots }) {
       const [pay, interest, paidOff, saved] = extra.map((r) => r[0]);
       expect(pay === '1,780.17', `payment with an extra 200: ${pay}`);
       expect(num(interest) < interest0 - 50000 && Math.abs(num(interest) + num(saved) - interest0) < 0.02, `interest ${interest} + saved ${saved} against ${interest0}`);
-      expect(paidOff < '2056-12-01', `paid off by ${paidOff}`);
+      expect(!!isoOf(paidOff) && isoOf(paidOff) < '2056-12-01', `paid off by ${paidOff}`);
       await toSheet(s, 'Calculations');
       // Writing your own formula in a template: =B4 stays a reference and a name commits on Enter.
       await type(s, 'K1', '=B4');
@@ -258,6 +285,20 @@ export default async function run({ shots }) {
       // The template's changelog carries the 1.0 name.
       await toSheet(s, 'Changelog');
       expect((await cell(s, 'C2')) === 'Ultranote', `changelog author ${await cell(s, 'C2')}`);
+    });
+
+    await step('dates follow the date format setting', async () => {
+      await inv('settings_set_vault', { patch: { dateFormat: 'dmy' } });
+      try {
+        await template('Loan');
+        await toSheet(s, 'Inputs');
+        const start = await cell(s, 'B9');
+        const paid = await cell(s, 'E7');
+        expect(start === '01/01/2027' && paid === '01/12/2056', `day-first dates: start ${start}, paid off ${paid}`);
+        await u.shot('loan-day-first');
+      } finally {
+        await inv('settings_set_vault', { patch: { dateFormat } });
+      }
     });
 
     const errs = await u.errors();

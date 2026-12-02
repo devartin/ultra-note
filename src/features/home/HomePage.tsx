@@ -289,6 +289,11 @@ function MoneyLine({ today }: { today: string }) {
   if (!g) return null;
   // Whole units in a sentence (DESIGN §6.2: summaries drop cents); <Amount> is tabular and masked under Hide numbers.
   const money = (n: number, className?: string) => <Amount value={{ amount: String(Math.round(Math.abs(n))), currency: g.currency }} noCents className={className} />;
+  // An alert names one exact amount: $12.50 over budget is not "$13" (fix1 walk-plain#9); whole amounts stay whole.
+  const exact = (n: number) => {
+    const cents = Math.round(Math.abs(n) * 100);
+    return <Amount value={{ amount: (cents / 100).toFixed(2), currency: g.currency }} noCents={cents % 100 === 0} />;
+  };
   const parts: ReactNode[] = [];
   if (g.left !== null)
     parts.push(
@@ -334,11 +339,11 @@ function MoneyLine({ today }: { today: string }) {
         <p className="hm-money-alert">
           {alert.tab === "budget" ? (
             <>
-              {alert.text} {money(alert.amount)} over budget
+              {alert.text} {exact(alert.amount)} over budget
             </>
           ) : (
             <>
-              {alert.text} {money(alert.amount)} due{" "}
+              {alert.text} {exact(alert.amount)} due{" "}
               {alert.tab.slice(5) === today ? "today" : new Date(`${alert.tab.slice(5)}T12:00:00`).toLocaleDateString(undefined, { weekday: "long" })}
             </>
           )}

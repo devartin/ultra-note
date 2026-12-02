@@ -182,6 +182,7 @@ button.fh-row:focus-visible { outline: 2px solid var(--ring); outline-offset: 1p
 }
 .fh-metrics > .fh-metric + .fh-metric { border-top: 1px solid var(--border); }
 .fh-metric:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.fh-metric-sub { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .fh-metric-value { margin-top: 2px; font-size: calc(20rem / 14); line-height: 26px; font-weight: 500; letter-spacing: 0; color: var(--text-primary); white-space: nowrap; }
 .fh-metric[data-tone="warn"] .fh-metric-value { margin-top: 2px; font-size: calc(20rem / 14); line-height: 26px; font-weight: 500; letter-spacing: 0; color: var(--text-primary); white-space: nowrap; }
 .fh-metric[data-tone="good"] .fh-metric-value { margin-top: 2px; font-size: calc(20rem / 14); line-height: 26px; font-weight: 500; letter-spacing: 0; color: var(--text-primary); white-space: nowrap; }
@@ -201,7 +202,22 @@ button.fh-row:focus-visible { outline: 2px solid var(--ring); outline-offset: 1p
 .fh-txn-cat { width: 196px; flex: none; min-width: 0; display: flex; }
 .fh-txn-acct { width: 150px; flex: none; }
 .fh-txn-amt { width: 112px; flex: none; text-align: right; display: flex; justify-content: flex-end; }
-@media (max-width: 1100px) { .fh-txn-acct { display: none; } }
+/* The payee column always keeps room (fix1 walk-plain#1): the ledger card is a size container, and as it narrows the
+   account column goes first, then the date, category and amount columns tighten — never the payee down to 0 px. */
+.fh-txn-card { container: fh-txns / inline-size; }
+.fh-txn-payee-col, .fh-txn-payee { flex: 1 1 0; min-width: 96px; }
+.fh-txn-payee { display: block; text-align: left; cursor: pointer; border-radius: 6px; }
+.fh-txn-payee:hover > :first-child { text-decoration: underline; text-decoration-color: var(--text-tertiary); text-underline-offset: 2px; }
+.fh-txn-payee:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+@container fh-txns (max-width: 880px) { .fh-txn-acct { display: none; } }
+@container fh-txns (max-width: 640px) {
+  .fh-txn-head, .fh-txn-main { gap: 8px; padding: 0 8px 0 12px; }
+  .fh-txn-date { width: 64px; }
+  .fh-txn-wd { display: none; }
+  .fh-txn-cat { width: 132px; }
+  .fh-txn-amt { width: 92px; }
+  .fh-txn-split { padding-left: 96px; }
+}
 .fh-txn { border-top: 1px solid transparent; }
 .fh-txn.is-newday { border-top-color: color-mix(in oklab, var(--groove-dark) 80%, transparent); }
 .fh-txn:first-child { border-top-color: transparent; }
@@ -258,7 +274,14 @@ button.fh-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2
 .fh-bud-group:hover { color: var(--text-primary); }
 .fh-bud-num { width: 120px; flex: none; display: flex; justify-content: flex-end; font-size: calc(13rem / 14); font-variant-numeric: tabular-nums; }
 .fh-bud-bar { width: 150px; flex: none; }
-@media (max-width: 1100px) { .fh-bud-bar { display: none; } }
+/* The budget table is a size container (fix1 walk-enc#13): the progress column goes first, then the money columns and
+   gaps tighten so category names keep their room at a 900 px window. */
+.fh-bud-card { container: fh-bud / inline-size; }
+@container fh-bud (max-width: 860px) { .fh-bud-bar { display: none; } }
+@container fh-bud (max-width: 640px) {
+  .fh-bud-row { gap: 10px; padding: 0 12px; }
+  .fh-bud-num { width: 96px; }
+}
 /* Inline Assigned field: at rest it reads as plain "$2,150.00" money text whose right edge lines up with the header and
    the group totals (the well's 8px padding hangs into the column gap). The input sizes to its content so the tertiary
    "$" sits beside the digits; engines without field-sizing fall back to a full-width field. */

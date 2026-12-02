@@ -412,6 +412,8 @@
 .hb-cell[data-level="4"] { --lvl: 90%; }
 .hb-cell.is-today { outline: 1.5px solid var(--border-strong); outline-offset: 1px; }
 .hb-cell.is-off { background: transparent; border: 1px solid var(--border-subtle); }
+/* Days before the habit started: nothing to show yet (not "missed", not "not scheduled"). */
+.hb-cell.is-before { background: transparent; }
 
 .hb-today { display: flex; flex-direction: column; gap: 4px; }
 /* Check-in rows: the round check on the left, the name, an amount only for quantity habits; ruled (no plates). */

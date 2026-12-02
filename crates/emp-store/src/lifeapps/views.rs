@@ -229,7 +229,7 @@ pub struct HabitView {
     /// Completion over the last 30 days, 0–1.
     pub rate30: f64,
     /// The last `heatDays` days, oldest first, ending today: 0 not scheduled · 1 missed (or not checked in yet) ·
-    /// 2 skipped · 3 frozen · 4 partly done · 5 done.
+    /// 2 skipped · 3 frozen · 4 partly done · 5 done · 6 before the habit started.
     pub heat: Vec<u8>,
 }
 
@@ -808,6 +808,8 @@ fn habits_view(d: &MetricData, today: NaiveDate, heat_days: u32) -> HabitsView {
                         "skipped" => 2,
                         _ => 1,
                     },
+                    // Days before the habit started are their own state ("Before you started"), not "not scheduled".
+                    None if x < def.started => 6,
                     None if !def.expected(x) => 0,
                     None if weekly => {
                         let m = monday_of(x);

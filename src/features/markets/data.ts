@@ -331,15 +331,23 @@ interface WatchState {
   setAlerts(listId: string, key: SymbolKey, alerts: Omit<WatchlistSymbol, "key">): Promise<void>;
 }
 
+/** The watchlist read under way: every screen part that asks while it runs joins it (fix1 K2: one read, not four). */
+let watchLoading: Promise<void> | null = null;
+
 export const useWatchlists = create<WatchState>()((set, get) => ({
   lists: [],
   loaded: false,
-  async load() {
-    try {
-      set({ lists: await api.watchlist.list({}), loaded: true });
-    } catch {
-      set({ loaded: true });
-    }
+  load() {
+    watchLoading ??= (async () => {
+      try {
+        set({ lists: await api.watchlist.list({}), loaded: true });
+      } catch {
+        set({ loaded: true });
+      } finally {
+        watchLoading = null;
+      }
+    })();
+    return watchLoading;
   },
   async save(list) {
     const prev = get().lists;

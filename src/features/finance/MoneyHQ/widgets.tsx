@@ -71,7 +71,8 @@ export function MetricCard({ label, value, sub, visual, onClick, tone, className
           {label}
         </span>
         <span className="block fh-metric-value tabular">{value}</span>
-        {sub ? <span className="block text-caption text-tertiary truncate">{sub}</span> : null}
+        {/* The caption wraps to a second line rather than cut an instruction short (fix1 e2e-b#7). */}
+        {sub ? <span className="fh-metric-sub text-caption text-tertiary">{sub}</span> : null}
       </span>
       {visual ? <span className="flex-none">{visual}</span> : null}
     </El>

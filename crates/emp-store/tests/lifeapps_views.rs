@@ -303,6 +303,12 @@ fn habits_view_uses_the_streak_columns_definition_and_stays_small() {
     assert_eq!(h0.target, Some(10.0));
     assert_eq!(h0.heat.len(), 30);
     assert_eq!(*h0.heat.last().unwrap(), 1, "today: not checked in yet");
+    // An every-day habit started today: the days before it read "before you started", not "not scheduled".
+    assert!(
+        h0.heat[..29].iter().all(|c| *c == 6),
+        "days before the start: {:?}",
+        &h0.heat[..29]
+    );
     // Weeks before the habit started are left out of the consistency chart (no 0% → 100% jump).
     assert_eq!(first.weekly.len(), 1);
 
@@ -332,7 +338,12 @@ fn habits_view_uses_the_streak_columns_definition_and_stays_small() {
     assert_eq!(h.today.as_ref().map(|x| x.status.as_str()), Some("done"));
     assert_eq!(&h.heat[27..], &[5, 5, 5]);
     assert_eq!(h.heat[26], 1, "expected and missed");
-    assert_eq!(h.heat[0], 0, "before the start: not scheduled");
+    assert_eq!(h.heat[0], 6, "before the start");
+    assert_eq!(
+        h.heat[19], 1,
+        "the start day (10 days ago), expected and missed"
+    );
+    assert_eq!(h.heat[18], 6, "the day before the start");
     assert!(v.done >= 1 && v.due >= v.done);
     assert!(v.month_checkins >= 1);
     // Asked for yesterday (a client whose midnight has not come yet), every figure is yesterday's, streaks too.

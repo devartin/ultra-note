@@ -85,6 +85,18 @@ export default async function run({ shots }) {
     // ── Home capture: what a #tag sets and Money's category name, as soon as they are known.
     await u.route('#/home');
     await waitHome(s);
+    // fix1 walk-plain#13: Getting started counts the rows it shows (the ticked "Your apps are ready" line is one), and
+    // that line names every app the workspace has.
+    const started = () =>
+      s.exec(
+        `const c=document.querySelector('.hm-checklist');if(!c)return null;const ready=c.querySelector('.hm-setup-done');` +
+          `return {meta:c.querySelector('.hm-section-head .hm-row-meta')?.textContent.trim()??null,rows:c.querySelectorAll('.hm-check').length+(ready?1:0),` +
+          `ticked:c.querySelectorAll('.hm-check .hm-check-mark[data-done]').length+(ready?1:0),ready:ready?ready.innerText.replace(/\\s+/g,' ').trim():null}`,
+      );
+    const gs0 = await waitFor(async () => ((await started())?.ready ? started() : null), 20000, 'Your apps are ready').catch(async () => started());
+    check(!!gs0?.ready && gs0.meta === `${gs0.ticked} of ${gs0.rows}`, `Getting started counts what it shows: ${JSON.stringify(gs0)}`);
+    for (const n of ['Tasks', 'Habits', 'Money', 'Investments', 'Spreadsheet Studio']) check(new RegExp(`\\b${n}\\b`).test(gs0?.ready ?? ''), `"Your apps are ready" does not name ${n}: ${gs0?.ready}`);
+    await u.shot('home-getting-started');
     const preview = () => s.exec(`return document.querySelector('.hm-capture-preview')?.innerText ?? ''`);
     const field = await s.find('.hm-capture-input');
     await s.click(field);
@@ -418,6 +430,31 @@ export default async function run({ shots }) {
     await u.shot('detached-tasks');
     const tasksAfter = (await call(s, 'lifeapp_instances', { workspaceId: ws })).find((i) => i.id === tasks.id);
     check(!!tasksAfter?.detached, 'Tasks is not detached after "Detach"');
+
+    // fix1 walk-plain#13: an app added after first run joins "Your apps are ready", and the counter still counts its rows.
+    await u.route('#/lifeapps/tax-organizer');
+    await u.waitText('Set up Taxes', 20000);
+    // A button's own words, without its keyboard hint ("Continue Enter").
+    const wizButton = (label) =>
+      s.exec(
+        `const own=e=>{const c=e.cloneNode(true);c.querySelectorAll('kbd,.emp-kbd,[class*=kbd]').forEach(k=>k.remove());return c.textContent.replace(/\\s+/g,' ').trim()};` +
+          `const b=[...document.querySelectorAll('.la-wiz button')].find(e=>!e.disabled&&own(e)===arguments[0]);if(!b)return false;b.click();return true`,
+        [label],
+      );
+    let made = false;
+    for (let i = 0; i < 20 && !made; i++) {
+      await sleep(450);
+      made = await wizButton('Create Taxes');
+      if (!made) await wizButton('Continue');
+    }
+    check(made, 'the Taxes wizard never offered "Create Taxes"');
+    await waitFor(async () => ((await call(s, 'lifeapp_instances', { workspaceId: ws })).some((i) => i.appId === 'tax-organizer') ? true : null), 60000, 'Taxes to be set up');
+    await waitFor(async () => ((await u.hash()).startsWith('#/app/') ? true : null), 30000, 'the Taxes hub').catch(() => undefined);
+    await u.route('#/home');
+    await waitHome(s);
+    const gs1 = await waitFor(async () => (/\bTaxes\b/.test((await started())?.ready ?? '') ? started() : null), 10000, 'Taxes in "Your apps are ready"').catch(async () => started());
+    check(/\bTaxes\b/.test(gs1?.ready ?? '') && gs1.meta === `${gs1.ticked} of ${gs1.rows}`, `Getting started after adding Taxes: ${JSON.stringify(gs1)}`);
+    await u.shot('home-apps-ready-later');
 
     const errs = (await u.errors()).filter((e) => !/ResizeObserver/.test(e));
     check(!errs.length, `console errors: ${errs.join(' | ').slice(0, 500)}`);

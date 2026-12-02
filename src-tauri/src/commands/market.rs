@@ -537,6 +537,33 @@ pub async fn quotes_for(r: &Arc<MarketRouter>, keys: &[String]) -> Vec<Quote> {
     out.into_iter().flatten().collect()
 }
 
+/// The quotes `r` already holds for `keys` (fresh or stale), without waiting on the network; stale and missing ones
+/// are fetched in the background ([`quotes_for`], which joins fetches already under way) for the next read. Screens
+/// that value local data (Investments' summary) answer at once with what is known, valued at cost where no price is
+/// (walk-enc#12: with no network the first Investments visit waited ~2 s for quotes that never came).
+pub fn quotes_cached_refreshing(r: &Arc<MarketRouter>, keys: &[String]) -> Vec<Quote> {
+    let mut out = Vec::with_capacity(keys.len());
+    let mut refresh = Vec::new();
+    for k in keys {
+        match r.cached_quote(k) {
+            Some((q, fresh)) => {
+                if !fresh {
+                    refresh.push(k.clone());
+                }
+                out.push(q);
+            }
+            None => refresh.push(k.clone()),
+        }
+    }
+    if !refresh.is_empty() {
+        let r2 = Arc::clone(r);
+        tauri::async_runtime::spawn(async move {
+            quotes_for(&r2, &refresh).await;
+        });
+    }
+    out
+}
+
 /// Uncached symbols being fetched right now, each with a channel that closes when that fetch ends (3d M3): a request
 /// for the same symbols meanwhile (a screen's fetch beside its live subscription's first push, a resubscribe after a
 /// tile mounted) waits for that fetch instead of sending another, still within its own deadline.

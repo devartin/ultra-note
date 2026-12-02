@@ -31,7 +31,8 @@ export const handlers: MockHandlers = {
     }
     const until = addDays(today, 3);
     const bill = o.upcoming.filter((u) => u.due >= today && u.due <= until).sort((a, b) => a.due.localeCompare(b.due))[0];
-    const alert: FinanceGlance['alert'] = over
+    // Rust `glance_snapshot`: with nothing assigned there is no budget to be over (fix1 walk-enc#7).
+    const alert: FinanceGlance['alert'] = over && assigned > 0
       ? { kind: 'over', name: over.name, amount: dec(-over.available) }
       : bill
         ? { kind: 'bill', name: bill.name, amount: dec(Math.abs(Number(bill.amount.amount))), due: bill.due }
