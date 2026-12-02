@@ -9638,9 +9638,12 @@ mod tests {
                 let lay = lay.unwrap();
                 let cold = timed(&mut || drop(store.db_rows_snapshot(&tdb).unwrap()));
                 let again = timed(&mut || drop(store.db_rows_snapshot(&tdb).unwrap()));
+                let mut each = Vec::new();
                 let others = timed(&mut || {
-                    for (_, s, _) in &lay.dbs {
-                        drop(store.db_rows_snapshot(&s.database.id).unwrap());
+                    for (key, s, _) in &lay.dbs {
+                        let t = Instant::now();
+                        let n = store.db_rows_snapshot(&s.database.id).unwrap().0.len();
+                        each.push(format!("{key} {n}: {}", t.elapsed().as_millis()));
                     }
                 });
                 let dbs = load_rows(&store, lay.dbs.clone()).unwrap();
@@ -9648,7 +9651,8 @@ mod tests {
                 let build =
                     timed(&mut || drop(Ledger::build(dbs.take().unwrap(), "USD".into()).unwrap()));
                 parts.push(format!(
-                    "layout {layout:?} txns cold {cold:?} again {again:?} others {others:?} build {build:?}"
+                    "layout {layout:?} txns cold {cold:?} again {again:?} others {others:?} ({}) build {build:?}",
+                    each.join(", ")
                 ));
                 store.close().unwrap();
             }

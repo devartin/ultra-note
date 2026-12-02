@@ -511,6 +511,9 @@ function Palette({ initialScope, initialQuery, onClose, escRef, warm = false }: 
   const capture = useMemo(() => (extras && !nested && scope === "all" ? extras.parseCapture(q) : null), [extras, q, nested, scope]);
   const hasLifeOs = lifeapps.some((a) => a.appId === "life-os" && !a.detached);
   const hasMoney = lifeapps.some((a) => a.appId === "money-hq" && !a.detached);
+  const hasInvestments = lifeapps.some((a) => a.appId === "portfolio" && !a.detached);
+  /** An app that shows money (Money, Investments, Taxes): what "Hide numbers" is for. */
+  const hasMoneyFigures = lifeapps.some((a) => !a.detached && (a.appId === "money-hq" || a.appId === "portfolio" || a.appId === "tax-organizer"));
   const [moneyTarget, setMoneyTarget] = useState<MoneyTarget | null>(null);
   const [account, setAccount] = useState<{ id: Id; name: string } | null>(null);
   const wantsMoney = capture?.kind === "money";
@@ -639,7 +642,7 @@ function Palette({ initialScope, initialQuery, onClose, escRef, warm = false }: 
             <PageIcon page={meta} size={18} />
           </span>
         ),
-        hint: meta.kind === "database" ? "Database" : meta.kind === "sheet" ? "Sheet" : meta.kind === "app" || meta.kind === "dashboard" ? "App" : undefined,
+        hint: meta.kind === "database" ? "Database" : meta.kind === "sheet" ? "Spreadsheet" : meta.kind === "app" || meta.kind === "dashboard" ? "App" : undefined,
         route: finalRoute,
         run: ({ peek }) => openRoute(finalRoute, peek, meta.id),
       };
@@ -751,13 +754,15 @@ function Palette({ initialScope, initialQuery, onClose, escRef, warm = false }: 
           const recentPages = recents.map((id) => byId.get(id)).filter((p): p is PageMeta => !!p && !p.deletedAt).slice(0, 5);
           for (const p of recentPages) out.push(pageItem(p, "Recent"));
           const onPage = route.t === "page" || route.t === "db" || route.t === "sheet";
+          // Only what fits this workspace (fv-ee#3): Lock in an encrypted one (no security shortcut for a newcomer),
+          // Hide numbers only once an app shows money.
           const suggested = [
             "page.new",
             "daily.today",
             onPage ? "page.copyLink" : null,
             onPage ? (favorites.includes((route as { id: Id }).id) ? "page.unfavorite" : "page.favorite") : null,
-            encrypted ? "vault.lock" : "settings.security",
-            "privacy.toggle",
+            encrypted ? "vault.lock" : null,
+            hasMoneyFigures ? "privacy.toggle" : null,
             "import.open",
           ].filter((x): x is string => !!x);
           for (const id of suggested) {
@@ -765,7 +770,11 @@ function Palette({ initialScope, initialQuery, onClose, escRef, warm = false }: 
             if (c && isAvailable(c)) out.push(commandItem(c, "Suggested"));
           }
           out.push(nestedEntry("theme", "Suggested"));
+          // A short list (fv-ee#3): commands, dates and the calculator, plus databases and quotes where the workspace
+          // has them. Every prefix still works when typed ("?" for shortcuts).
+          const hasDatabases = livePages.some((p) => p.kind === "database");
           for (const [prefix, target, title, Icon] of MODES) {
+            if (target === "shortcuts" || (target === "tags" && !hasDatabases) || (target === "quote" && !hasInvestments)) continue;
             out.push({
               id: `mode:${target}`,
               group: "Modes",
@@ -1161,7 +1170,7 @@ function Palette({ initialScope, initialQuery, onClose, escRef, warm = false }: 
     return out;
     // `now` is captured per render on purpose; ranking only needs minute precision.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, effectiveScope, nested, byId, recents, favorites, frequency, commands, lifeapps, content.hits, quotes, calcState.result, encrypted, route, pageItem, rowItem, eventItem, commandItem, nestedEntry, openRoute, finish, capture, hasLifeOs, hasMoney, account, moneyTarget, taskTags, extras]);
+  }, [q, effectiveScope, nested, byId, recents, favorites, frequency, commands, lifeapps, content.hits, quotes, calcState.result, encrypted, route, pageItem, rowItem, eventItem, commandItem, nestedEntry, openRoute, finish, capture, hasLifeOs, hasMoney, hasInvestments, hasMoneyFigures, account, moneyTarget, taskTags, extras]);
 
   // A new query (or scope / nested level) always selects the first result, so ↵ runs the best match. Otherwise
   // (async content hits arriving, live updates) keep the current selection while it is still listed.

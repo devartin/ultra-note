@@ -21,7 +21,8 @@
 //   (6 rounds, each within 2 s), and pages deleted (or restored) elsewhere while it is open appear (or leave) without
 //   leaving it.
 // - Typed dates follow the date format setting: with Day / month / year, "@3/12" in the editor, "3/12" typed into a
-//   database date cell and "3/12" in Tasks' quick add are 3 December; the quick add takes typing as soon as Tasks
+//   database date cell and "3/12" in Tasks' quick add are 3 December (another day and month when 3 December is within
+//   two days of the run: date mentions say Today / Tomorrow / Yesterday there); the quick add takes typing as soon as Tasks
 //   opens (it was read-only while its database loaded, and keys typed then were lost).
 // Ports: E2E_PORT (default 6300) and E2E_PORT + 1.
 import { execFileSync } from 'node:child_process';
@@ -252,7 +253,9 @@ export default async function run({ shots }) {
           const t = await s.exec(`const d=[...document.querySelectorAll('[role=dialog]')].pop();return d?d.innerText:''`);
           return /No Markdown files|Unsupported/.test(t) ? t : null;
         }, 15000, 'the folder answer').catch(() => '');
-        check(/No Markdown files in this folder/.test(said) && /Photos2026 has none/.test(said) && /Choose another folder/.test(said) && !/Unsupported file/.test(said), `folder without Markdown: ${said.replace(/\s+/g, ' ').slice(0, 240)}`);
+        // The way out is another folder: the body names one ("an Obsidian vault or another folder"), the button picks it.
+        const again = await s.exec(`const d=[...document.querySelectorAll('[role=dialog]')].pop();return d?[...d.querySelectorAll('button')].map(b=>b.textContent.trim()).filter(t=>/^Choose a.* folder/.test(t)):[]`);
+        check(/No Markdown files in this folder/.test(said) && /Photos2026 has none/.test(said) && /another folder of Markdown files/.test(said) && again.length > 0 && !/Unsupported file/.test(said), `folder without Markdown: ${said.replace(/\s+/g, ' ').slice(0, 300)} (buttons: ${JSON.stringify(again)})`);
         await u.shot('import-folder-no-md');
       }
     }
@@ -379,6 +382,7 @@ export default async function run({ shots }) {
     check(left, 'Trash still lists a page restored while it was open');
 
     // ── Typed dates follow the date format setting: Day / month / year makes "@3/12" 3 December.
+    const T = typedDate();
     await u.route('#/settings/general');
     await waitFor(async () => ((await s.exec(`return !!document.querySelector('.st-dialog')`)) ? true : null), 10000, 'Settings');
     await u.click('More options', { within: '.st-dialog' }).catch(() => undefined);
@@ -395,7 +399,7 @@ export default async function run({ shots }) {
     await waitFor(async () => ((await s.exec(`return !!document.querySelector('.ProseMirror')`)) ? true : null), 15000, 'the editor');
     await s.click(await s.find('.ProseMirror'));
     await sleep(200);
-    await s.keys('Dentist @3/12');
+    await s.keys(`Dentist @${T.typed}`);
     const menu = await waitFor(async () => {
       const t = await s.exec(`const m=document.querySelector('.emp-mention-menu, [data-mention-menu], [role=listbox]');return m?m.innerText:''`);
       return t ? t : null;
@@ -411,7 +415,7 @@ export default async function run({ shots }) {
       const m = /"(\d{4}-\d{2}-\d{2})[^"]*"/.exec(d.slice(d.indexOf('Dentist')));
       return m ? m[1] : null;
     }, 6000, 'the saved date mention').catch(() => '');
-    check(/-12-03$/.test(saved) && /^\w+, 03\/12\//.test(chip.trim()), `"@3/12" with Day / month / year: saved ${saved}, chip "${chip.trim()}" (menu: ${menu.replace(/\s+/g, ' ').slice(0, 80)})`);
+    check(saved.endsWith(T.iso) && new RegExp(`^\\w+, ${T.shown}/`).test(chip.trim()), `"@${T.typed}" with Day / month / year: saved ${saved}, chip "${chip.trim()}" (menu: ${menu.replace(/\s+/g, ' ').slice(0, 80)})`);
 
     // A database date cell reads "3/12" the same way: 3 December.
     {
@@ -426,15 +430,15 @@ export default async function run({ shots }) {
       await s.exec(`const c=[...document.querySelectorAll('[role=gridcell][data-col="'+arguments[0]+'"]')][0];c&&c.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))`, [col]);
       const editor = await waitFor(async () => ((await s.exec(`return !!document.querySelector('.edb-date-editor input')`)) ? true : null), 4000, 'the date cell editor').catch(() => false);
       if (check(editor, 'the date cell editor did not open')) {
-        await s.keys('3/12');
+        await s.keys(T.typed);
         await sleep(200);
         await s.keys(KEY.enter);
         const saved = await waitFor(async () => {
           const r = await call(s, 'db_row_get', { id: rowId });
           const v = (r.row ?? r).values?.[when]?.v?.start ?? null;
-          return v && /-12-03|-03-12/.test(v) ? v : null;
+          return v && (v.includes(T.iso) || v.includes(T.isoSwapped)) ? v : null;
         }, 6000, 'the saved date').catch(() => '');
-        check(/-12-03/.test(saved), `"3/12" typed in a date cell with Day / month / year saved ${saved}`);
+        check(saved.includes(T.iso), `"${T.typed}" typed in a date cell with Day / month / year saved ${saved}`);
         await escape(s);
       }
     }
@@ -457,14 +461,14 @@ export default async function run({ shots }) {
         const tops = await s.exec('return window.__qaTops || []');
         check(tops.length > 0 && new Set(tops).size === 1, `Tasks quick add moved after it appeared: ${tops.join(', ')}`);
         await s.click(await s.find('input[aria-describedby="lo-quickadd-help"]'));
-        await s.keys('Call mum 3/12');
+        await s.keys(`Call mum ${T.typed}`);
         const value = await s.exec(`return document.querySelector('input[aria-describedby="lo-quickadd-help"]').value`);
-        check(value === 'Call mum 3/12', `Tasks quick add kept "${value}" of "Call mum 3/12"`);
+        check(value === `Call mum ${T.typed}`, `Tasks quick add kept "${value}" of "Call mum ${T.typed}"`);
         const help = await waitFor(async () => {
           const t = await s.exec(`return document.querySelector('#lo-quickadd-help')?.innerText ?? ''`);
-          return /\b(Dec|Mar)\b/.test(t) ? t : null;
+          return new RegExp(`\\b(${T.month}|${T.wrongMonth})\\b`).test(t) ? t : null;
         }, 4000, 'the quick add preview').catch(() => '');
-        check(/Dec/.test(help) && /\b3\b/.test(help) && !/Mar/.test(help), `Tasks quick add "3/12" with Day / month / year: ${help.replace(/\s+/g, ' ').slice(0, 120)}`);
+        check(help.includes(T.month) && new RegExp(`\\b${T.day}\\b`).test(help) && !help.includes(T.wrongMonth), `Tasks quick add "${T.typed}" with Day / month / year: ${help.replace(/\s+/g, ' ').slice(0, 120)}`);
         await s.exec(`const i=document.querySelector('input[aria-describedby="lo-quickadd-help"]');const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;set.call(i,'');i.dispatchEvent(new Event('input',{bubbles:true}))`);
       }
     }
@@ -493,4 +497,25 @@ export default async function run({ shots }) {
     rmSync(scratch, { recursive: true, force: true });
   }
   return problems;
+}
+
+/**
+ * The day and month the date-format checks type ("3/12" for 3 December with Day / month / year). Both orders must be
+ * real, different dates (so the setting shows), and the date must not be within two days of today in any nearby year:
+ * date mentions say Today, Tomorrow or Yesterday there instead of the date (on 2 December, "@3/12" reads "Tomorrow").
+ */
+function typedDate(now = new Date()) {
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const near = (d, m) => [-1, 0, 1].some((dy) => Math.abs(new Date(now.getFullYear() + dy, m - 1, d, 12) - now) < 2.5 * 864e5);
+  const [day, mon] = [[3, 12], [5, 11], [7, 10], [9, 4]].find(([d, m]) => !near(d, m));
+  const pad = (n) => String(n).padStart(2, '0');
+  return {
+    day,
+    typed: `${day}/${mon}`,
+    shown: `${pad(day)}/${pad(mon)}`,
+    iso: `-${pad(mon)}-${pad(day)}`,
+    isoSwapped: `-${pad(day)}-${pad(mon)}`,
+    month: MONTHS[mon - 1],
+    wrongMonth: MONTHS[day - 1],
+  };
 }

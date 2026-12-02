@@ -65,6 +65,30 @@ const PART_OF_DAY: [RegExp, number][] = [
 
 const BARE_UNIT = /^\d+(?:\.\d+)?\s*(?:s|secs?|m|mins?|h|hrs?|d|w|mo|y|yrs?)$/i;
 
+/** A day and month typed without a year that passed at most this many days ago means this year's (Rust `RECENT_PAST_DAYS`). */
+export const RECENT_PAST_DAYS = 31;
+
+/**
+ * The year a day and month typed without one stands for (fv-ee#5): this year's date when it is today or later, or when
+ * it passed at most `RECENT_PAST_DAYS` ago ("1/12" on 2 December is yesterday, overdue, not a year away); otherwise
+ * next year's. `d` carries the day, month and time of day; any year. Mirrors Rust `nlp_dates::resolve_md`.
+ */
+export function settleYear(d: Date, ref: Date): Date {
+  const at = (y: number) => new Date(y, d.getMonth(), d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds());
+  const today = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate());
+  const thisYear = at(ref.getFullYear());
+  // 29 February in a year without one rolls into March: look for the next year that has the day.
+  if (thisYear.getMonth() !== d.getMonth()) {
+    for (let y = ref.getFullYear() + 1; y <= ref.getFullYear() + 8; y++) if (at(y).getMonth() === d.getMonth()) return at(y);
+    return d;
+  }
+  const day = new Date(thisYear.getFullYear(), thisYear.getMonth(), thisYear.getDate());
+  const ago = Math.round((today.getTime() - day.getTime()) / 86_400_000);
+  if (ago <= RECENT_PAST_DAYS) return thisYear;
+  const next = at(ref.getFullYear() + 1);
+  return next.getMonth() === d.getMonth() ? next : thisYear;
+}
+
 export function parseNatural(input: string, ref: Date = new Date(), opts: NlpOptions = {}): NlpResult {
   const spans: NlpSpan[] = [];
   const tags: string[] = [];
@@ -124,14 +148,10 @@ export function parseNatural(input: string, ref: Date = new Date(), opts: NlpOpt
       if (start) return false;
       const day = Number(m[1]);
       const month = Number(m[2]) - 1;
-      let year = m[3] ? Number(m[3].length === 2 ? `20${m[3]}` : m[3]) : ref.getFullYear();
-      let d = new Date(year, month, day, 12);
+      const year = m[3] ? Number(m[3].length === 2 ? `20${m[3]}` : m[3]) : ref.getFullYear();
+      const d = new Date(year, month, day, 12);
       if (d.getMonth() !== month || d.getDate() !== day) return false;
-      if (!m[3] && d < new Date(ref.getFullYear(), ref.getMonth(), ref.getDate())) {
-        year += 1;
-        d = new Date(year, month, day, 12);
-      }
-      start = d;
+      start = m[3] ? d : settleYear(d, ref);
     });
   }
 
@@ -146,6 +166,14 @@ export function parseNatural(input: string, ref: Date = new Date(), opts: NlpOpt
       start = r.start.date();
       hasTime = r.start.isCertain("hour");
       if (r.end) end = r.end.date();
+      // A day and month without a year ("1/12", "Dec 1"): chrono's forward dates roll a day that just passed to next
+      // year; it stays in this one (fv-ee#5).
+      if (r.start.isCertain("day") && r.start.isCertain("month") && !r.start.isCertain("year")) {
+        const settled = settleYear(start, ref);
+        const shift = settled.getFullYear() - start.getFullYear();
+        start = settled;
+        if (end && shift) end = new Date(end.getFullYear() + shift, end.getMonth(), end.getDate(), end.getHours(), end.getMinutes());
+      }
       spans.push({ index: r.index, length: r.text.length, kind: "date" });
       const part = PART_OF_DAY.find(([re]) => re.test(r.text));
       if (part && !hasTime) {

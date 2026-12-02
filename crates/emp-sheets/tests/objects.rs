@@ -224,7 +224,8 @@ fn charts_are_undoable_and_validated() {
 
 #[test]
 fn charts_move_together_in_one_undo_step() {
-    // A chart moved over rows the filter hides pushes the one under it along: the webview writes both (review r6 #1).
+    // Every move in the webview goes through `move_charts` (fix round 2B: charts move and size with cells, one chart at
+    // a time); it also takes several charts in one undo step.
     let (mut w, s) = wb();
     table(&mut w, s);
     let top = Rect::new(1, 3, 12, 7);
@@ -273,6 +274,26 @@ fn charts_move_together_in_one_undo_step() {
         let now: Vec<Rect> = w.charts(s).iter().map(|c| c.anchor).collect();
         assert_eq!(now, before, "{bad:?} changed the charts");
     }
+    // One chart moves alone; the others keep their cells.
+    let one = Rect::new(41, 3, 52, 7);
+    w.move_charts(s, &[("a".to_string(), one)])
+        .expect("move one");
+    assert_eq!(w.charts(s)[0].anchor, one);
+    assert_eq!(w.charts(s)[1].anchor, before[1], "nothing else moves");
+    // A chart deleted meanwhile (another window) is refused, never brought back as an upsert would.
+    w.delete_chart(s, "b").expect("delete b");
+    let err = w
+        .move_charts(s, &[("b".to_string(), Rect::new(60, 3, 71, 7))])
+        .expect_err("a gone chart is refused");
+    assert!(err.to_string().contains("chart"), "{err}");
+    assert_eq!(w.charts(s).len(), 1, "b stays deleted");
+    w.undo();
+    assert_eq!(
+        w.charts(s).len(),
+        2,
+        "undo brings b back (the delete), not the move"
+    );
+    assert_eq!(w.charts(s)[1].anchor, before[1]);
 }
 
 #[test]
@@ -721,9 +742,11 @@ fn xlsx_round_trip_keeps_charts_and_filter() {
     assert!(charts[0].spec.stacked);
     assert_eq!(charts[0].spec.title.as_deref(), Some("Sales & costs"));
     assert_eq!(charts[0].spec.range, "A1:C4");
-    assert_eq!(charts[0].anchor.r0, 1);
-    assert_eq!(charts[0].anchor.c0, 5);
+    // Fix round 2B: a chart moves and sizes with its cells, and comes back over the same cells, rows the filter
+    // hides inside it included (chart 1 covers the hidden row 3).
+    assert_eq!(charts[0].anchor, Rect::new(1, 5, 15, 10));
     assert_eq!(charts[1].spec.kind, ChartKind::Pie);
+    assert_eq!(charts[1].anchor, Rect::new(17, 5, 30, 10));
     let f = w2.filter(sid).expect("filter kept");
     assert_eq!(f.rect, Rect::new(0, 0, 3, 2));
     assert_eq!(

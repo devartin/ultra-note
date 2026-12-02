@@ -1,7 +1,7 @@
 // Helpers for the shell and projects specs (sidebar, project view). First run goes through flows.mjs when it knows
 // the current first-run screens, and through the 1.0 two-screen first run otherwise.
 import { execSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { KEY, sleep } from './wd.mjs';
@@ -110,6 +110,14 @@ export async function nativeClick(s, css, ms = 6000) {
   throw new Error(`no element for ${css}`);
 }
 
+const leftovers = new Set();
+/** Remove `dir` (a temporary folder a spec or helper made) when this node process exits, however the spec ends. */
+export function removeOnExit(dir) {
+  if (!leftovers.size) process.once('exit', () => leftovers.forEach((d) => rmSync(d, { recursive: true, force: true })));
+  leftovers.add(dir);
+  return dir;
+}
+
 /**
  * The app as users run it, with WebKit compositing ON. `desktopSession` turns compositing off for stable screenshots,
  * but launch-time races (the window is shown after the first render) only show with it on: this returns a launcher
@@ -117,6 +125,7 @@ export async function nativeClick(s, css, ms = 6000) {
  */
 export function compositedApp(app) {
   const dir = mkdtempSync(join(tmpdir(), 'ultranote-composited-'));
+  removeOnExit(dir);
   const file = join(dir, 'launch');
   writeFileSync(file, `#!/bin/sh\nunset WEBKIT_DISABLE_COMPOSITING_MODE\nexec '${app.replace(/'/g, `'\\''`)}' "$@"\n`);
   chmodSync(file, 0o755);

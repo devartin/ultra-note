@@ -11,7 +11,7 @@
 //   7. after a restart the document, the rows and the spreadsheet values are still there.
 // Port: E2E_PORT (default 4630; the native port is E2E_PORT + 1). Run it on a private D-Bus when other specs run.
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
@@ -229,8 +229,21 @@ export default async function run({ shots }) {
     await nativeClick(s, '.edb-new-main');
     await s.keys('Dune');
     await waitFor(() => s.exec(`const a=document.activeElement;return !!a && a.classList.contains('edb-rowpage-title') && a.value==='Dune'`), 8000, 'a new row focuses its title and takes the typed name');
+    // Escape closes the peek (and saves the name): wait for both before reading the rows back, instead of a fixed pause.
     await s.keys(KEY.escape);
-    await sleep(800);
+    const peekOpen = () => s.exec(`return !!document.querySelector('.edb-rowpage.is-peek')`);
+    const closed = await waitFor(async () => !(await peekOpen()), 2500, 'the peek closes').then(() => true, () => false);
+    if (!closed) {
+      problems.push('database: Escape right after naming a new row did not close its side peek');
+      await s.keys(KEY.escape);
+      await waitFor(async () => !(await peekOpen()), 2500, 'the peek closes on a second Escape').catch((e) => problems.push(`database: ${e.message}`));
+    }
+    let named = [];
+    await waitFor(async () => {
+      const q = await invoke(s, 'db_query', { databaseId: ids.db, window: { offset: 0, limit: 50 }, reqId: 9 });
+      named = q.rows.map((r) => (r.values[titleProp]?.v ?? []).map((t) => t.text).join(''));
+      return named.includes('Dune');
+    }, 8000, 'the new row is saved with its typed name').catch(() => problems.push(`database: the name typed into a new row was not saved (rows: ${JSON.stringify(named)})`));
     const stage = await invoke(s, 'db_property_create', { databaseId: ids.db, name: 'Stage', type: 'select', config: { options: [{ name: 'Next' }, { name: 'Reading' }] } });
     const due = await invoke(s, 'db_property_create', { databaseId: ids.db, name: 'Due', type: 'date' });
     schema = await invoke(s, 'db_get_schema', { id: ids.db });
@@ -438,6 +451,8 @@ export default async function run({ shots }) {
     await u.shot('error').catch(() => undefined);
   } finally {
     await endSession(s);
+    // This spec makes its own data folder (to relaunch on it), so desktopSession does not remove it.
+    if (process.env.E2E_KEEP !== '1') rmSync(dataHome, { recursive: true, force: true });
   }
   return problems;
 }

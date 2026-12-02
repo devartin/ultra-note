@@ -170,18 +170,25 @@ async function answerDialog(pid, re, path) {
     if (!win) await sleep(250);
   }
   if (!win) throw new Error(`no native dialog titled ${re}`);
+  // Keys go only to a dialog that is still shown: once it has taken the path (a slow close looks like a miss), a retry's
+  // keys would reach the app instead, and Return would press its focused button (the Import dialog's Import).
+  const shown = () => xdo('search', '--all', '--onlyvisible', '--pid', String(pid), '--name', '.').split('\n').includes(win);
   for (let attempt = 0; attempt < 4; attempt++) {
     await sleep(attempt ? 1500 : 1000);
+    if (!shown()) return;
     xdo('windowactivate', '--sync', win);
     await sleep(400);
+    if (!shown()) return;
     xdo('key', '--clearmodifiers', 'ctrl+l');
     await sleep(400);
+    if (!shown()) return;
     xdo('key', '--clearmodifiers', 'ctrl+a');
     xdo('type', '--delay', '12', path);
     await sleep(400);
+    if (!shown()) return;
     xdo('key', '--clearmodifiers', 'Return');
-    await sleep(1500);
-    if (!xdo('search', '--all', '--onlyvisible', '--pid', String(pid), '--name', '.').split('\n').includes(win)) return;
+    for (const t0 = Date.now(); Date.now() - t0 < 4000 && shown(); ) await sleep(250);
+    if (!shown()) return;
   }
   throw new Error(`the native dialog did not take ${path}`);
 }
@@ -580,7 +587,10 @@ export default async function run({ shots }) {
     check(JSON.stringify((await rows())[0].values[P.Token.id] ?? null).includes('••••'), `a secret was not stored: ${JSON.stringify((await rows())[0].values[P.Token.id])}`);
     // Rename the view from its tab's context menu.
     const tab = await s.exec(`const t=document.querySelector('.edb-tab');const r=t.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}`);
-    await pointer(s, [{ type: 'pointerMove', origin: 'viewport', x: tab.x, y: tab.y, duration: 20 }, { type: 'pointerDown', button: 2 }, { type: 'pointerUp', button: 2 }]);
+    // A dispatched contextmenu, not a button-2 pointer action: after one, WebKitWebDriver can drop Shift and pointerdown
+    // for the rest of the session (scripts/e2e/README.md, Known quirks), and 'People' below needs its capital. The tab
+    // takes focus first, as a right-click's press gives it (the menu hands focus back to it when it closes).
+    await s.exec(`const t=document.querySelector('.edb-tab');t.focus();t.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,buttons:2,clientX:arguments[0],clientY:arguments[1]}))`, [tab.x, tab.y]);
     await sleep(500);
     await realClick(s, '[role=menuitem]', 'Rename');
     await sleep(600);
@@ -1365,6 +1375,21 @@ export default async function run({ shots }) {
           walk(d.content[0], 0);
           return out;
         };
+        // A block's type and text, a line break (or a line end in an HTML block's text) as ⏎ (Rust's `tree_text`).
+        const treeText = (d) => {
+          const out = [];
+          const walk = (g, depth) => {
+            for (const c of g?.content ?? []) {
+              if (c.type !== 'blockContainer') continue;
+              const n0 = c.content[0];
+              const t = (n0.content ?? []).map((x) => (x.type === 'text' ? x.text.replace(/\n/g, '⏎') : x.type === 'hardBreak' ? '⏎' : '')).join('');
+              out.push('  '.repeat(depth) + n0.type + (t && n0.type !== 'codeBlock' ? `:${t}` : ''));
+              if (c.content[1]) walk(c.content[1], depth + 1);
+            }
+          };
+          walk(d.content[0], 0);
+          return out;
+        };
         const importMd = async (path, title) => {
           const before = new Set((await pages()).map((p) => p.id));
           await u.route('#/settings/data');
@@ -1373,8 +1398,9 @@ export default async function run({ shots }) {
           await waitFor(async () => /Drop a file here or click to choose/.test(await dialogText()), 8000, 'the Import dialog');
           await clickExact('[role=dialog] *', 'Drop a file here or click to choose');
           await answerDialog(pid, /^(open|select|choose)/i, path);
-          await waitFor(async () => /Markdown file/.test(await dialogText()), 15000, `“${title}.md” recognised as a Markdown file`);
-          await clickExact('[role=dialog] button', 'Import');
+          await waitFor(async () => /Markdown file|Imported /.test(await dialogText()), 15000, `“${title}.md” recognised as a Markdown file`);
+          // A stray Return from the file chooser may already have pressed Import; the summary is then showing.
+          if (!/Imported /.test(await dialogText())) await clickExact('[role=dialog] button', 'Import');
           await waitFor(async () => /Imported /.test(await dialogText()), 20000, `the summary of importing “${title}.md”`);
           await s.keys(KEY.escape);
           await sleep(600);
@@ -1409,6 +1435,11 @@ export default async function run({ shots }) {
                     B({ type: 'bulletItem', content: words('Item with a chart') }, [B(mchart), B({ type: 'bulletItem', content: words('Sub after chart') })]),
                     B({ type: 'numberedItem', content: words('Step one') }, [B({ type: 'toc', attrs: {} })]),
                     B({ type: 'numberedItem', content: words('Step two') }, [B({ type: 'paragraph', content: words('Note under step two') })]),
+                    // Text that would start a list, a rule or a heading underline at a line start, and hashtags (fix round 2B).
+                    B({ type: 'paragraph', content: [...words('Shopping:'), { type: 'hardBreak' }, ...words('- milk')] }),
+                    B({ type: 'paragraph', content: [...words('Steps:'), { type: 'hardBreak' }, ...words('1. first')] }),
+                    B({ type: 'paragraph', content: [...words('Rule'), { type: 'hardBreak' }, ...words('---')] }),
+                    B({ type: 'paragraph', content: words('Tag #work and issue #42') }),
                     B({ type: 'paragraph', content: words('After') }),
                   ],
                 },
@@ -1434,6 +1465,12 @@ export default async function run({ shots }) {
         const mdBack = await importMd(mdFile, 'Markdown round trip');
         const backKinds = mdBack ? kindsOf((await invoke(s, 'page_get', { id: mdBack.id })).doc) : [];
         check(JSON.stringify(backKinds) === JSON.stringify(mdKinds), `Markdown export then import gives ${JSON.stringify(backKinds)} (want ${JSON.stringify(mdKinds)})`);
+        // docs-2a2-r3 #1/#2: the export escapes what would start a block at a line start and every `#`, so the text comes
+        // back as it was and the import collects no tags (no "Tags:" line is added on each round trip).
+        check(['Shopping:  \n\\- milk', 'Steps:  \n1\\. first', 'Rule  \n\\---', 'Tag \\#work and issue \\#42'].every((x) => mdText.includes(x)), `the exported Markdown does not escape line starts and hashtags: ${JSON.stringify(mdText.slice(mdText.indexOf('Shopping')).slice(0, 200))}`);
+        const backTree = mdBack ? treeText((await invoke(s, 'page_get', { id: mdBack.id })).doc) : [];
+        const keptText = ['paragraph:Shopping:⏎- milk', 'paragraph:Steps:⏎1. first', 'paragraph:Rule⏎---', 'paragraph:Tag #work and issue #42'];
+        check(keptText.every((x) => backTree.includes(x)) && !backTree.some((x) => /^paragraph:Tags:/.test(x)), `after Markdown export then import the text reads ${JSON.stringify(backTree.filter((x) => /^paragraph:/.test(x)))}`);
         if (mdBack) {
           await openDoc(mdBack.id);
           await waitFor(() => s.exec(`const p=document.querySelector('.emp-page .ProseMirror');return !!p.querySelector('.emp-chart-title') && /Total\\s*1,200/.test(p.querySelector('.emp-kpi-block')?.innerText ?? '') && !!p.querySelector('[data-content-type=watchlist]') && /Section/.test(p.querySelector('[data-content-type=toc]')?.innerText ?? '')`), 10000, 'the imported chart, key number, watchlist and contents').catch((e) => problems.push(e.message));
@@ -1463,23 +1500,17 @@ export default async function run({ shots }) {
           '# Hand written\n\n1. Step one\n  - two-space sub\n2. Step two\n  ```js\n  two-space fence\n  ```\n3. Step three\n  > two-space quote\n\n- Bullet\n ```js\n one-space fence\n ```\n\n- Lazy item\ncontinues lazily\n- Item with  \n  a hard break\n- C\n      six-space line\n\nPara\n    four-space continuation\n\nHard  \nbreak\n\n> Quote line one\n> line two  \n> after a break\n>\n> Second quote paragraph\n\n- a\n  ```js\n  let x = 1;\n  ```\n  More of a\n  - b\n   - c\n\n10. Ten\n   - three-space bullet\n\nEnd\n',
         );
         const handBack = await importMd(handFile, 'Hand written');
-        const treeText = (d) => {
-          const out = [];
-          const walk = (g, depth) => {
-            for (const c of g?.content ?? []) {
-              if (c.type !== 'blockContainer') continue;
-              const n0 = c.content[0];
-              const t = (n0.content ?? []).map((x) => (x.type === 'text' ? x.text : x.type === 'hardBreak' ? '⏎' : '')).join('');
-              out.push('  '.repeat(depth) + n0.type + (t && n0.type !== 'codeBlock' ? `:${t}` : ''));
-              if (c.content[1]) walk(c.content[1], depth + 1);
-            }
-          };
-          walk(d.content[0], 0);
-          return out;
-        };
         const handTree = handBack ? treeText((await invoke(s, 'page_get', { id: handBack.id })).doc) : [];
         const handWant = ['numberedItem:Step one', 'bulletItem:two-space sub', 'numberedItem:Step two', 'codeBlock', 'numberedItem:Step three', 'quote:two-space quote', 'bulletItem:Bullet', 'codeBlock', 'bulletItem:Lazy item continues lazily', 'bulletItem:Item with⏎a hard break', 'bulletItem:C six-space line', 'paragraph:Para four-space continuation', 'paragraph:Hard⏎break', 'quote:Quote line one line two⏎after a break', '  paragraph:Second quote paragraph', 'bulletItem:a', '  codeBlock', '  paragraph:More of a', '  bulletItem:b', '  bulletItem:c', 'numberedItem:Ten', 'bulletItem:three-space bullet', 'paragraph:End'];
         check(JSON.stringify(handTree) === JSON.stringify(handWant), `hand-written Markdown imports as ${JSON.stringify(handTree)} (want ${JSON.stringify(handWant)})`);
+        // docs-2a2-r3 #2/#3: hashtags are read from the text as written (not `\#`, not numbers, not inside a word); an HTML
+        // block keeps no line end after its last line, and text before an image no trailing space.
+        const tagFile = join(mdDir, 'Html and tags.md');
+        writeFileSync(tagFile, '# Html and tags\n\nPlan #work and #home/sub, #42, a#b, \\#escaped\n\n<div>hi</div>\n\n<div>\nline two\n</div>\n\nText before image\n![pic](https://example.com/p.png)\n\nEnd\n');
+        const tagBack = await importMd(tagFile, 'Html and tags');
+        const tagTree = tagBack ? treeText((await invoke(s, 'page_get', { id: tagBack.id })).doc) : [];
+        const tagWant = ['paragraph:Plan #work and #home/sub, #42, a#b, #escaped', 'paragraph:<div>hi</div>', 'paragraph:<div>⏎line two⏎</div>', 'paragraph:Text before image', 'image', 'paragraph:End', 'paragraph:Tags: #work #home/sub'];
+        check(JSON.stringify(tagTree) === JSON.stringify(tagWant), `Markdown with HTML, hashtags and an image imports as ${JSON.stringify(tagTree)} (want ${JSON.stringify(tagWant)})`);
       } catch (e) {
         problems.push(`Markdown export and import: ${e.message}`);
         await u.shot('10-markdown-error').catch(() => undefined);
@@ -1508,6 +1539,8 @@ export default async function run({ shots }) {
     if (!win) problems.push('the app did not open a window on its own');
     else {
       await sleep(8000);
+      // The window found first can be replaced while the app starts (an X BadWindow later): look it up again.
+      win = windowOf(child.pid) ?? win;
       execFileSync('xdotool', ['windowactivate', '--sync', win]);
       execFileSync('xdotool', ['mousemove', '--window', win, '520', '222', 'click', '1']);
       await sleep(800);

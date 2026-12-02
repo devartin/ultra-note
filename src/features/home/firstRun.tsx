@@ -239,10 +239,26 @@ export function useSetupLandingOnHome(): boolean {
   return rows.some((r) => HOME_APPS.has(r.appId) && r.state !== "error" && (r.state !== "done" || !installed.some((a) => a.appId === r.appId && !a.detached)));
 }
 
-/** Whether the apps picked in first run are still on Home (building, failed, or built and not yet put away). */
-const useSetupShown = () => useSetup((s) => s.active && s.rows.length > 0);
-/** Whether that part is the one ticked line "Your apps are ready" (every app built). */
-const useAppsReadyShown = () => useSetup((s) => s.active && s.rows.length > 0 && s.rows.every((r) => r.state === "done"));
+/**
+ * Once every app picked in first run is built: the apps "Your apps are ready" names, those the workspace still has
+ * (r1-apps-r4#1). Null while setup is not active or an app is still building or failed.
+ */
+function useReadyApps(): { appId: string; instanceId?: string }[] | null {
+  const { rows, active, running } = useSetup(useShallow((s) => ({ rows: s.rows, active: s.active, running: s.running })));
+  const apps = useWorkspace((s) => s.lifeapps);
+  return useMemo(() => (active && rows.length && rows.every((r) => r.state === "done") ? readyApps(rows, apps, running) : null), [rows, active, running, apps]);
+}
+/**
+ * Whether the apps picked in first run are still on Home (building, failed, or built and not yet put away). Built,
+ * it is the "Your apps are ready" line, which goes when none of those apps is left.
+ */
+function useSetupShown(): boolean {
+  const building = useSetup((s) => s.active && s.rows.length > 0 && !s.rows.every((r) => r.state === "done"));
+  const ready = useReadyApps();
+  return building || !!ready?.length;
+}
+/** Whether that part is the one ticked line "Your apps are ready" (every app built, and one of them still here). */
+const useAppsReadyShown = () => !!useReadyApps()?.length;
 
 /**
  * The apps picked in first run. While they build: a row each with real progress (and Open once built). Once every one
@@ -252,14 +268,16 @@ const useAppsReadyShown = () => useSetup((s) => s.active && s.rows.length > 0 &&
 function SetupProgress() {
   const { rows, active, running, dismiss } = useSetup(useShallow((s) => ({ rows: s.rows, active: s.active, running: s.running, dismiss: s.dismiss })));
   const apps = useWorkspace((s) => s.lifeapps);
+  const ready = useReadyApps();
   const reduced = useReducedMotionPref();
   if (!active || !rows.length) return null;
   const finished = rows.filter((r) => r.state === "done").length;
   const failed = rows.some((r) => r.state === "error");
   const allDone = finished === rows.length;
-  const inst = (appId: string, id?: string) => id ?? apps.find((a) => a.appId === appId && !a.detached)?.id;
+  // A built row opens the instance the workspace has for it (a stale one from first run is never linked).
+  const inst = (appId: string, id?: string) => (apps.find((a) => a.id === id && !a.detached) ?? apps.find((a) => a.appId === appId && !a.detached))?.id ?? (running ? id : undefined);
   if (allDone) {
-    const ready = readyApps(rows, apps);
+    if (!ready?.length) return null;
     return (
       <div className="hm-setup hm-setup-done" aria-label="Your apps are ready">
         <span className="hm-check-mark" data-done="" aria-hidden>
@@ -268,7 +286,7 @@ function SetupProgress() {
         <p className="hm-setup-line">
           <span className="hm-setup-title">Your apps are ready</span>
           {ready.map((r, i) => {
-            const id = inst(r.appId, r.instanceId);
+            const id = r.instanceId;
             return (
               <span key={r.appId}>
                 <span className="hm-dot">{i === 0 ? " · " : ", "}</span>

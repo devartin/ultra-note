@@ -31,6 +31,7 @@ import { desktopSession, sleep } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
 import { endSession, onboardEncrypted, onboardPlain, waitBoot } from '../lib/flows.mjs';
 import { setWindowSize } from '../lib/shell.mjs';
+import { fakeCommand } from '../lib/ipc.mjs';
 
 export const name = 'integrations';
 
@@ -361,8 +362,9 @@ export default async function run({ shots }) {
 }
 
 /**
- * Encrypted workspace. There is no real Google account here, so `google_status` is answered in the UI (the dev server
- * serves the frontend's modules, so the api object can be patched); every other command goes to the real backend.
+ * Encrypted workspace. There is no real Google account here, so `google_status` is answered in the page (`fakeCommand`
+ * in lib/ipc.mjs, at Tauri's IPC: it works on the dev-server binary and on a release build alike); every other command
+ * goes to the real backend.
  */
 async function encrypted({ app, port, shots, check, problems }) {
   const s = await desktopSession({ app, port, nativePort: port + 1 });
@@ -394,13 +396,7 @@ async function encrypted({ app, port, shots, check, problems }) {
     return true;
   };
   /** Answer google_status with `status` (null restores the real one). */
-  const fakeStatus = (status) =>
-    s.execAsync(
-      `const done=arguments[arguments.length-1];const st=arguments[0];` +
-        `const url=performance.getEntriesByType('resource').map(e=>e.name).find(n=>n.includes('/src/backend/index.ts'))||'/src/backend/index.ts';` +
-        `import(url).then(m=>{if(!window.__realStatus)window.__realStatus=m.api.google.status;m.api.google.status=st?async()=>JSON.parse(JSON.stringify(st)):window.__realStatus;done(true)}).catch(e=>done(String(e)))`,
-      [status],
-    );
+  const fakeStatus = (status) => fakeCommand(s, 'google_status', status ?? undefined);
   const account = (scopes) => ({ id: '00000000-0000-4000-8000-0000000000aa', email: 'robin@example.com', scopes: ['openid', 'email', ...scopes], connectedAt: Date.now(), status: 'ok' });
   const CAL = 'https://www.googleapis.com/auth/calendar.readonly';
   const closeDialogs = async () => {
@@ -414,7 +410,8 @@ async function encrypted({ app, port, shots, check, problems }) {
     await onboardEncrypted(s, u, { name: 'Robin', apps: ['Investments'], tasks: false, password: PASSWORD });
 
     // ── An account with only Calendar: importing a Doc asks for the password in the dialog, not a raw error.
-    check((await fakeStatus({ clientConfigured: true, accounts: [account([CAL])], kept: [] })) === true, 'could not answer google_status in the UI');
+    const faked = await fakeStatus({ clientConfigured: true, accounts: [account([CAL])], kept: [] });
+    check(faked === true, `could not answer google_status in the page: ${faked}`);
     await u.route('#/settings/connections');
     await waitFor(`/Connected as robin@example.com/.test(document.querySelector('[data-setting="google"]')?.innerText ?? '')`, 15000, 'faked Google row');
     await u.click('Import a document');

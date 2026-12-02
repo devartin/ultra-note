@@ -598,13 +598,16 @@ impl Store {
     }
 
     /// [`Self::page_create`]; `tick` is false for pages the app makes on the user's behalf (daily notes and their
-    /// Journal), which must not tick Getting Started's "Create a page".
+    /// Journal), which must not tick Getting Started's "Write a document".
     fn page_create_inner(&self, req: PageCreate, tick: bool) -> Result<PageCreated> {
         let title = req.title.clone().unwrap_or_default();
         validate_title(&title)?;
-        if req.flags.as_ref().and_then(|f| f.project) == Some(true) && req.kind != PageKind::Doc {
+        let project = req.flags.as_ref().and_then(|f| f.project) == Some(true);
+        if project && req.kind != PageKind::Doc {
             return Err(StoreError::invalid("only documents can be projects"));
         }
+        // "Write a document" is a document: a project or a dashboard does not tick it (r1-shell-x-apps).
+        let tick = tick && req.kind == PageKind::Doc && !project;
         let s = self.session()?;
         let mut doc = req.doc.clone();
         if let Some(d) = doc.as_mut() {

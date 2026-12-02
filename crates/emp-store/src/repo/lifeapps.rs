@@ -1230,7 +1230,7 @@ impl Store {
             Ok((created, (metas, parent_meta)))
         })?;
         let (metas, parent_meta) = metas;
-        progress.progress(2, 3, "Indexing");
+        progress.progress(2, 3, "Updating search");
         self.after_write(&s, &b, &metas);
         if let Some(pm) = parent_meta {
             // The parent gained a child: re-announce it so trees update its disclosure.
@@ -1433,7 +1433,7 @@ impl Store {
             return Err(StoreError::invalid("this app was detached"));
         }
         let (_, b, m, _) = self.rebuild(&inst, answers)?;
-        progress.progress(0, 2, "Comparing");
+        progress.progress(0, 2, "Comparing with what you have");
         // Core databases in the Trash are restored first (with their rows); the diff then sees them as live.
         let trashed: Vec<String> = self
             .read(|c| missing_core_dbs(c, m, &b))?
@@ -1620,7 +1620,7 @@ impl Store {
         if wb_changed {
             crate::repo::workbooks::prune_engines(true);
         }
-        progress.progress(1, 2, "Indexing");
+        progress.progress(1, 2, "Updating search");
         self.after_write(&s, &b, &metas);
         self.invalidate_metrics(instance_id);
         progress.progress(2, 2, "Done");

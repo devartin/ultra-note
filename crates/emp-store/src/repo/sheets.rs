@@ -641,9 +641,9 @@ impl Store {
         Ok(())
     }
 
-    /// `sheet_chart_move`: new cells for several charts at once, one undo step (a chart moved over rows the filter
-    /// hides and the ones it pushes along). Refused as a whole when a chart is unknown or named twice, or an anchor
-    /// doesn't fit the sheet.
+    /// `sheet_chart_move`: new cells for one or more charts, one undo step (a chart moved or resized in the webview).
+    /// Refused as a whole when a chart is unknown (deleted in another window: it is not brought back) or named twice,
+    /// or an anchor doesn't fit the sheet.
     pub fn sheet_chart_move(&self, sheet_id: &str, moves: Vec<ChartMove>) -> Result<()> {
         if moves.len() > emp_sheets::workbook::objects::MAX_CHARTS {
             return Err(StoreError::TooLarge("moves"));

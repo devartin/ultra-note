@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
-import { withExactFill } from '../lib/shell.mjs';
+import { removeOnExit, withExactFill } from '../lib/shell.mjs';
 import { endSession, onboardPlain, waitBoot, waitHome } from '../lib/flows.mjs';
 
 export const name = 'settings';
@@ -143,7 +143,8 @@ export default async function run({ shots }) {
   let s = await desktopSession({ app, port, nativePort: port + 1 });
   const dataHome = s.dataHome;
   let u = withExactFill(s, ui(s, { shotsDir: shots, prefix: name }));
-  const tempDirs = []; // the backup and export folders this spec makes, removed at the end
+  // The backup and export folders this spec makes, removed at the end (and when node exits, should the run stop early).
+  const tempDirs = [];
   try {
     await waitBoot(s, u);
     await onboardPlain(s, u, { name: 'Alex', tasks: false, waitApps: false });
@@ -307,7 +308,7 @@ export default async function run({ shots }) {
 
     // ── Backup folder through the native folder dialog; the next backup lands there and the earlier one stays.
     const folder = mkdtempSync(join(tmpdir(), 'ultranote-backups-'));
-    tempDirs.push(folder);
+    tempDirs.push(removeOnExit(folder));
     let folderOk = false;
     try {
       await u.click('Choose folder…', { within: '.st-pane' });
@@ -351,7 +352,7 @@ export default async function run({ shots }) {
       await sleep(300);
       await u.click('Export…', { within: '.emp-dialog:not(.st-dialog)', selector: 'button' });
       const exportParent = mkdtempSync(join(tmpdir(), 'ultranote-export-'));
-      tempDirs.push(exportParent);
+      tempDirs.push(removeOnExit(exportParent));
       const exportDir = join(exportParent, 'Ultranote Export');
       await saveAs(exportDir);
       const saved = await waitFor(s, `/Saved \\d/.test(document.querySelector('.emp-dialog:not(.st-dialog)')?.innerText ?? '')`, 60000, 'x').then(() => true, () => false);

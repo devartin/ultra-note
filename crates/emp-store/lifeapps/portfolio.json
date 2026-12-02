@@ -196,7 +196,7 @@
         },
         {
           "value": "hybrid",
-          "label": "Hybrid (default)",
+          "label": "Hybrid",
           "description": "Check on a schedule, trade only outside the bands."
         }
       ],
@@ -227,11 +227,13 @@
       "options": [
         {
           "value": "keyless",
-          "label": "Keyless (default)"
+          "label": "Free prices, no key needed",
+          "description": "Stock and fund prices from the end of each trading day, and crypto prices. Nothing to set up."
         },
         {
           "value": "keys",
-          "label": "Use my provider keys"
+          "label": "Add my own keys",
+          "description": "A free Finnhub or Tiingo key gives live stock prices, symbol search and dividends."
         }
       ]
     },

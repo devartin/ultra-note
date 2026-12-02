@@ -912,7 +912,14 @@ impl Store {
                     }
                     continue;
                 }
-                let last = synced.get(&r.id).copied();
+                // The state the last pass left: remembered in memory, else read from `Completed at` (set exactly
+                // while a task is done), so a pass after a restart, or after the memory was dropped, still tells
+                // which of the two changed (r2a2-x-upkeep: the status used to win, undoing an untick).
+                let last = synced.get(&r.id).copied().or_else(|| {
+                    completed
+                        .filter(|cp| cp.kind == PropType::Date)
+                        .map(|cp| matches!(v.get(&cp.id), Some(CellValue::Date { v: Some(_) })))
+                });
                 // Only the checkbox changed since the last pass: the status follows it.
                 let done = match (flag, last) {
                     (Some(f), Some(l)) if f != status_done && status_done == l => f,

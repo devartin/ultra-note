@@ -161,6 +161,12 @@ const portfolio: LifeAppManifest = {
 
 // ───────────────────────────────────────────────────────────────────────────── Tax Organizer (§16.4)
 
+/**
+ * The Taxes pages and databases made only for the United States (the federal pack): elsewhere the app is the Generic
+ * organizer, documents, deductions and deadlines without an estimate (r1-apps-r4#2), as in tax-organizer.json.
+ */
+const US_TAX = 'answers.jurisdiction_country == "US"';
+
 const taxOrganizer: LifeAppManifest = {
   id: 'tax-organizer',
   version: '1.0.0',
@@ -177,14 +183,14 @@ const taxOrganizer: LifeAppManifest = {
     // As in tax-organizer.json (engine/manifests.test.ts holds them together); reminders count the pack's deadlines
     // still ahead (reminderPlan.ts).
     tpl('hub', 'dashboard', 'Taxes', { icon: 'lucide:receipt-text', note: 'Status ring, countdown, estimate, timeline' }),
-    tpl('estimator', 'page', 'Estimator', { icon: 'calculator' }),
-    tpl('quarterly', 'page', 'Quarterly payments', { icon: 'calendar-days' }),
-    tpl('packet', 'page', 'Preparer packet', { icon: 'package', optional: true }),
-    tpl('year_end', 'page', 'Year-end planning checklist', { icon: 'circle-check' }),
-    tpl('retention', 'page', 'Record retention guide', { icon: 'archive' }),
+    tpl('estimator', 'page', 'Estimator', { icon: 'calculator', when: US_TAX }),
+    tpl('quarterly', 'page', 'Quarterly payments', { icon: 'calendar-days', when: US_TAX }),
+    tpl('packet', 'page', 'Preparer packet', { icon: 'package', optional: true, when: US_TAX }),
+    tpl('year_end', 'page', 'Year-end planning checklist', { icon: 'circle-check', when: US_TAX }),
+    tpl('retention', 'page', 'Record retention guide', { icon: 'archive', when: US_TAX }),
     tpl('documents', 'database', 'Document checklist', { icon: 'file-text' }),
     tpl('deductions', 'database', 'Deductions & credits', { icon: 'receipt' }),
-    tpl('estimates', 'database', 'Estimated payments', { icon: 'calendar' }),
+    tpl('estimates', 'database', 'Estimated payments', { icon: 'calendar', when: US_TAX }),
     tpl('deadlines', 'database', 'Deadlines', { icon: 'alarm-clock' }),
     tpl('mileage', 'database', 'Mileage log', { icon: 'car', when: 'answers.income_self_employment' }),
     tpl('deadline_first', 'reminder', 'Deadline reminders', { optional: true }),

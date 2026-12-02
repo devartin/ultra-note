@@ -2042,3 +2042,21 @@ export interface SheetFilterValues {
   values: { text: string; count: number }[];
   truncated: boolean;
 }
+
+// --- shell 2B: auto-lock trigger support (fv-ee#1) ---
+
+/** Whether the app hears a lock trigger's signal on this computer: still starting, watched, or never fires here. */
+export type TriggerSupport = 'checking' | 'available' | 'unavailable';
+
+/** `VaultStatus.lockTriggers`: the auto-lock triggers that depend on the operating system. */
+export interface LockTriggers {
+  /** "When your computer sleeps". */
+  sleep: TriggerSupport;
+  /** "When you lock your screen or switch users". */
+  screenLock: TriggerSupport;
+}
+
+export interface VaultStatus {
+  /** Filled in by the app from its native signal watchers (absent from older backends: treat as available). */
+  lockTriggers?: LockTriggers;
+}

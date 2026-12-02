@@ -6,6 +6,8 @@
 //!
 //! The default false-positive rate is 1e-6 (about 360 KB for 100k entries).
 
+#![forbid(unsafe_code)]
+
 use std::process::ExitCode;
 
 fn main() -> ExitCode {

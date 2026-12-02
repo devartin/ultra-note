@@ -12,6 +12,7 @@ import { fmtCompact, fmtMoney, fmtWhole, num } from "../finance/shared/format";
 import { baseCurrency } from "../finance/shared/currency";
 import { useAsync, useDbChanged } from "../finance/shared/hooks";
 import { usePortfolioBook } from "../portfolio/data";
+import { taxProfileFromAnswers } from "@/features/lifeapps/taxProfile";
 
 export interface TaxProfile {
   v: 1;
@@ -31,6 +32,8 @@ export interface TaxProfile {
   method: "safe_harbor" | "current_90" | "even_split";
   pullPortfolio: boolean;
   unsure: boolean;
+  /** The setup wizard's country (ISO 3166 code); outside the US the profile's pack is `generic` (r1-apps-r4#2). */
+  country?: string;
 }
 
 export function defaultProfile(year: number): TaxProfile {
@@ -119,6 +122,8 @@ export interface TaxData {
   receiptField: "checkbox" | "files" | null;
   /** Records an estimated payment for `period` (its `due` date files it under the plan's year). */
   recordPayment: (period: string, amount: number, date: string, due?: string) => Promise<void>;
+  /** Outside the US: the Generic organizer (pack `generic`), with no estimate (r1-apps-r4#2). */
+  organizer: boolean;
 }
 
 /** The currency tax figures are in: the estimate's, else the pack's (both additive), else the workspace base currency. */
@@ -144,9 +149,13 @@ export function useTaxData(instanceId: Id): TaxData {
     (async () => {
       const own = await api.kv.get({ ns: "ui.tax", key: `profile:${instanceId}` }).catch(() => null);
       const shared = own ? null : await api.kv.get({ ns: "ui.tax", key: "profile" }).catch(() => null);
+      // What setup was told (kv ui.lifeapps answers:<instance>) fills what the profile lacks: an app set up before
+      // setup wrote profiles, and the country's pack (r1-apps-x-taxbackfill, r1-apps-r4#2).
+      const answers = await api.kv.get({ ns: "ui.lifeapps", key: `answers:${instanceId}` }).catch(() => null);
+      const fromSetup = answers && typeof answers === "object" ? taxProfileFromAnswers(answers as Record<string, unknown>) : {};
       const today = new Date();
       const year = today.getMonth() < 3 || (today.getMonth() === 3 && today.getDate() < 16) ? today.getFullYear() - 1 : today.getFullYear();
-      if (live) setProfileState({ ...defaultProfile(year), ...((own ?? shared) as Partial<TaxProfile> | null) });
+      if (live) setProfileState({ ...defaultProfile(year), ...(shared as Partial<TaxProfile> | null), ...(fromSetup as Partial<TaxProfile>), ...(own as Partial<TaxProfile> | null) });
     })();
     return () => {
       live = false;
@@ -220,7 +229,8 @@ export function useTaxData(instanceId: Id): TaxData {
   }, [profile, recs.data]);
 
   const inputKey = JSON.stringify(input);
-  const est = useAsync(() => (input ? api.tax.estimate(input) : Promise.resolve(undefined)), [inputKey], { enabled: !!input });
+  const organizer = profile?.packId === "generic";
+  const est = useAsync(() => (input && !organizer ? api.tax.estimate(input) : Promise.resolve(undefined)), [inputKey, organizer], { enabled: !!input && !organizer });
   const packs = useAsync(() => api.tax.packs({}), []);
   const pack = packs.data?.find((p) => p.id === profile?.packId);
   const currency = taxCurrency(est.data, pack);
@@ -279,6 +289,7 @@ export function useTaxData(instanceId: Id): TaxData {
     addDeduction,
     receiptField: recs.data?.receiptField ?? null,
     recordPayment,
+    organizer,
   };
 }
 

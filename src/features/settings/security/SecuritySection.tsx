@@ -7,7 +7,7 @@
  * visible on disk. An unencrypted workspace is a choice: the status is neutral, never red, and nothing is scored.
  */
 import { CheckCircle2, Circle, Lock, LockOpen } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { navigate } from "@/app/router";
 import { api, errorMessage } from "@/backend";
 import type { AutoLock, JobEvent, KdfBenchmark, KdfInfo, VaultSettings } from "@/backend/types";
@@ -73,10 +73,23 @@ export function SecuritySection() {
     void useVault.getState().refresh().catch(() => undefined);
     void useSecurityInfo.getState().load();
   }, []);
+  // The sleep and screen-lock watchers start with the app; if they are still starting, ask again a little later (a
+  // few times at most) so the switches say whether they work here (fv-ee#1).
+  const checking = status?.lockTriggers?.sleep === "checking" || status?.lockTriggers?.screenLock === "checking";
+  const rechecks = useRef(0);
+  useEffect(() => {
+    if (!checking || rechecks.current >= 3) return;
+    rechecks.current += 1;
+    const t = window.setTimeout(() => void useVault.getState().refresh().catch(() => undefined), 1500);
+    return () => window.clearTimeout(t);
+  }, [checking, status]);
 
   if (!status) return null;
   const enc = status.encrypted;
   const a = status.autoLock;
+  // A trigger this computer never reports can't lock: its switch shows off and says why (the setting is kept).
+  const noSleep = status.lockTriggers?.sleep === "unavailable";
+  const noScreen = status.lockTriggers?.screenLock === "unavailable";
 
   // One next action at most: turn on encryption, or confirm the recovery key.
   const next = !enc ? { label: "Turn on encryption", run: () => setDialog("enable") } : !status.recoveryConfirmed ? { label: "Confirm recovery key", run: () => setDialog("view") } : null;
@@ -141,11 +154,11 @@ export function SecuritySection() {
         <Group title="Locking and screen">
           {enc ? (
             <>
-              <Row id="lock-triggers" label="When your computer sleeps">
-                <Switch checked={a.onSleep} onCheckedChange={(v) => void setAutoLock({ ...a, onSleep: v })} aria-label="Lock when your computer sleeps" />
+              <Row id="lock-triggers" label="When your computer sleeps" description={noSleep ? "Not available on this computer: it doesn’t tell Ultranote when it goes to sleep. Lock when idle still works." : undefined}>
+                <Switch checked={a.onSleep && !noSleep} disabled={noSleep} onCheckedChange={(v) => void setAutoLock({ ...a, onSleep: v })} aria-label="Lock when your computer sleeps" />
               </Row>
-              <Row label="When you lock your screen or switch users">
-                <Switch checked={a.onScreenLock} onCheckedChange={(v) => void setAutoLock({ ...a, onScreenLock: v })} aria-label="Lock when you lock your screen" />
+              <Row id="lock-screen" label="When you lock your screen or switch users" description={noScreen ? "Not available on this computer: it doesn’t tell Ultranote when the screen locks. Lock when idle still works." : undefined}>
+                <Switch checked={a.onScreenLock && !noScreen} disabled={noScreen} onCheckedChange={(v) => void setAutoLock({ ...a, onScreenLock: v })} aria-label="Lock when you lock your screen" />
               </Row>
               <Row label="When Ultranote is in the background" description="The window is minimised or another app is in front.">
                 <Select size="sm" value={a.onBlurMinutes === null ? "off" : String(a.onBlurMinutes)} onValueChange={(v) => void setAutoLock({ ...a, onBlurMinutes: v === "off" ? null : Number(v) })} options={BLUR} aria-label="Lock in the background" className="w-[180px]" />

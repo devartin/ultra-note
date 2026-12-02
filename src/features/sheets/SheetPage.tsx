@@ -10,6 +10,7 @@ import { registerCommands } from '@/app/commands';
 import { navigate } from '@/app/router';
 import { api, hasCode } from '@/backend';
 import type { Id } from '@/backend/types';
+import { ensureReauth } from '@/features/settings/reauthStore';
 import { RouteSkeleton } from '@/features/shell/RouteSkeleton';
 import { notify } from '@/stores/toasts';
 import { useTree } from '@/stores/tree';
@@ -155,6 +156,8 @@ const SheetHeader = memo(function SheetHeader({ ctrl, pageId, onFind }: { ctrl: 
   const exportAs = async (format: 'xlsx' | 'csv') => {
     const base = safeName(meta?.title || 'Workbook');
     try {
+      // Encrypted workspace: the password first, then the save dialog (the exported file isn't encrypted).
+      if (!(await ensureReauth('save an unencrypted copy of this spreadsheet'))) return;
       const grant = await api.file.saveGrant({
         purpose: 'export',
         suggestedName: format === 'xlsx' ? `${base}.xlsx` : `${base} - ${safeName(sheetName)}.csv`,

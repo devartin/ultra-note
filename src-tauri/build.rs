@@ -6,6 +6,8 @@
 //! 3. Runs `tauri_build` with an `AppManifest` restricted to exactly those commands, so any command missing from the
 //!    list cannot be called from JavaScript.
 
+#![forbid(unsafe_code)]
+
 use std::fs;
 use std::path::Path;
 

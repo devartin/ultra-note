@@ -45,16 +45,27 @@ export function isNewWorkspace(onboarding: { completedAt?: unknown; plan?: unkno
 }
 
 /**
- * The apps "Your apps are ready" names: the ones picked in first run, in their order, then every app added since
- * that is still attached (fix1 walk-plain#13).
+ * The apps "Your apps are ready" names, each with the instance its link opens: the ones picked in first run, in their
+ * order, then every app added since (fix1 walk-plain#13). Only apps the workspace still has, attached (r1-apps-r4#1):
+ * a first-run app removed or detached since is left out, and one set up again links to its new instance, not the
+ * stale one first run recorded. While setup is still `building`, a row whose app list entry has not arrived yet keeps
+ * its place with the instance the build returned.
  */
 export function readyApps<R extends { appId: string; instanceId?: string }>(
   rows: readonly R[],
   installed: readonly { appId: string; id: string; detached?: boolean }[],
+  building = false,
 ): { appId: string; instanceId?: string }[] {
-  const picked = new Set(rows.map((r) => r.appId));
-  const later = installed.filter((a) => !a.detached && !picked.has(a.appId)).map((a) => ({ appId: a.appId, instanceId: a.id as string | undefined }));
-  return [...rows.map((r) => ({ appId: r.appId, instanceId: r.instanceId })), ...later];
+  const live = installed.filter((a) => !a.detached);
+  const out: { appId: string; instanceId?: string }[] = [];
+  for (const r of rows) {
+    if (out.some((o) => o.appId === r.appId)) continue;
+    const hit = live.find((a) => a.id === r.instanceId) ?? live.find((a) => a.appId === r.appId);
+    if (hit) out.push({ appId: r.appId, instanceId: hit.id });
+    else if (building) out.push({ appId: r.appId, instanceId: r.instanceId });
+  }
+  for (const a of live) if (!out.some((o) => o.appId === a.appId)) out.push({ appId: a.appId, instanceId: a.id });
+  return out;
 }
 
 /** Getting started's counter counts the rows it sits over: the ticked "Your apps are ready" line is one of them. */

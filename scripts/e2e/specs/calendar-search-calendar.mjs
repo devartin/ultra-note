@@ -190,10 +190,17 @@ export default async function run({ shots } = {}) {
     // Month cells are at least 112px tall (SPEC §5) and a chip's title gets the room (review r2: "09:00 St…").
     const layout = await s.exec(
       `const cells=[...document.querySelectorAll('.cal-cell')];const c=[...document.querySelectorAll('.cal-chip')].find(e=>e.innerText.includes('Dentist'));` +
-        `const t=c&&c.querySelector('.cal-chip-main .truncate');return {minH:Math.min(...cells.map(e=>e.getBoundingClientRect().height)),rows:cells.length/7,titleW:t?t.clientWidth:0,whole:t?t.scrollWidth<=t.clientWidth+1:false,win:[innerWidth,innerHeight]}`,
+        `const t=c&&c.querySelector('.cal-chip-title');const tm=c&&c.querySelector('.cal-chip-time');const cr=c&&c.getBoundingClientRect();const mr=tm&&tm.getBoundingClientRect();` +
+        `return {minH:Math.min(...cells.map(e=>e.getBoundingClientRect().height)),rows:cells.length/7,cellW:c?c.closest('.cal-cell-list').clientWidth:0,titleW:t?t.clientWidth:0,whole:t?t.scrollWidth<=t.clientWidth+1:false,` +
+        `time:tm?tm.textContent.trim():null,timeShown:!!(tm&&mr.width>0&&mr.left>=cr.left-0.5&&mr.right<=cr.right+0.5&&mr.top>=cr.top-0.5&&mr.bottom<=cr.bottom+0.5),oneLine:!!(c&&cr.height<=24),win:[innerWidth,innerHeight]}`,
     );
     check(layout.minH >= 111.5, `month cells are ${layout.minH}px tall (want ≥ 112): ${JSON.stringify(layout)}`);
-    check(layout.whole || layout.titleW >= 55, `the month chip's title is cut to ${layout.titleW}px: ${JSON.stringify(layout)}`);
+    // fv-ee#9 puts the time first, always shown, so the title has the rest of the chip: in a narrow cell (the default
+    // window with the rail open, ~98 px) it also takes the dot's room (the time carries the calendar's colour), about
+    // six letters ("Dentis…"); wider cells give it more.
+    check(layout.whole || layout.titleW >= (layout.cellW < 112 ? 44 : 55), `the month chip's title is cut to ${layout.titleW}px: ${JSON.stringify(layout)}`);
+    // fv-ee#9: a timed chip shows its time first, inside the chip on one line (it used to wrap out of sight at 900 px).
+    check(layout.time === '14:00' && layout.timeShown && layout.oneLine, `the month chip's time is not shown inside the chip: ${JSON.stringify(layout)}`);
     await u.shot('month');
 
     // details: focus away from Delete, location and notes shown
@@ -260,8 +267,15 @@ export default async function run({ shots } = {}) {
     await setField(s, 'Time', `${pad(later.getHours())}:${pad(later.getMinutes())}`);
     check(await clickButton(s, 'Set reminder', '[role=dialog]'), 'Set reminder not clickable');
     await u.waitText('Reminder set');
-    await s.keys(KEY.escape);
-    await sleep(800);
+    // tests-e2e-b#2: wait for the "Set reminder" dialog to finish closing, then close the details popover itself (an
+    // Escape pressed while the dialog unmounts never reached the popover, which then covered the drop cell).
+    await waitFor(async () => ((await s.exec(`return ![...document.querySelectorAll('[role=dialog]')].some(d=>/Set reminder/.test(d.innerText))`)) ? true : null), 5000, 'the reminder dialog to close').catch(() => check(false, 'the "Set reminder" dialog stayed open'));
+    for (let i = 0; i < 3 && (await s.exec(`return !!document.querySelector('.cal-details')`)); i++) {
+      await s.keys(KEY.escape);
+      await waitFor(async () => ((await s.exec(`return !document.querySelector('.cal-details')`)) ? true : null), 2000, 'the details popover to close').catch(() => null);
+    }
+    check(!(await s.exec(`return !!document.querySelector('.cal-details')`)), 'the event details popover stayed open after Escape');
+    await sleep(300);
     const rail = await s.exec(`return document.querySelector('.cal-rail .cal-rems')?.innerText||''`);
     check(/Dentist visit/.test(rail), `the rail does not list the reminder: ${rail}`);
 
@@ -273,17 +287,29 @@ export default async function run({ shots } = {}) {
     const t2 = new Date(today.getFullYear(), today.getMonth(), today.getDate() + (today.getDay() === 6 ? -1 : 1) + 1);
     const inGrid = await s.exec(`return !!document.querySelector('.cal-cell[data-day="'+arguments[0]+'"]')`, [isoDay(t2)]);
     const target2 = inGrid ? t2 : new Date(t2.getFullYear(), t2.getMonth(), t2.getDate() - 2);
-    const moved2 = await s.exec(
-      `const b=[...document.querySelectorAll('.cal-chip')].find(e=>e.innerText.includes('Dentist visit'));const cell=document.querySelector('.cal-cell[data-day="'+arguments[0]+'"]');if(!b||!cell)return 'missing';` +
-        `const r=b.getBoundingClientRect();const c=cell.getBoundingClientRect();const x0=r.left+r.width/2,y0=r.top+r.height/2;const x1=c.left+c.width/2,y1=c.top+c.height/2;` +
-        `const opt=(x,y)=>({bubbles:true,cancelable:true,pointerId:9,button:0,buttons:1,clientX:x,clientY:y,isPrimary:true,pointerType:'mouse'});` +
-        `b.dispatchEvent(new PointerEvent('pointerdown',opt(x0,y0)));for(let i=1;i<=8;i++)window.dispatchEvent(new PointerEvent('pointermove',opt(x0+(x1-x0)*i/8,y0+(y1-y0)*i/8)));` +
-        `window.dispatchEvent(new PointerEvent('pointerup',opt(x1,y1)));return 'ok'`,
-      [isoDay(target2)],
+    // A real pointer drag (WebDriver actions, not synthetic events on window), and the toast that names the new day
+    // (the Week drag's "Moved" toast may still be on screen).
+    const geo2 = await s.exec(
+      `const b=[...document.querySelectorAll('.cal-chip')].find(e=>e.innerText.includes('Dentist visit'));const cell=document.querySelector('.cal-cell[data-day="'+arguments[0]+'"]');if(!b||!cell)return null;` +
+        `const r=b.getBoundingClientRect();const c=cell.getBoundingClientRect();` +
+        `return {g:[Math.round(r.left+r.width/2),Math.round(r.top+r.height/2),Math.round(c.left+c.width/2),Math.round(c.top+c.height/2)],day:new Date(arguments[1],arguments[2],arguments[3]).toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric'})}`,
+      [isoDay(target2), target2.getFullYear(), target2.getMonth(), target2.getDate()],
     );
-    check(moved2 === 'ok', `month drag setup: ${moved2}`);
-    await u.waitText('Moved “Dentist visit”', 8000).catch(() => check(false, 'no "Moved" toast after dragging in Month'));
-    await sleep(1200);
+    check(!!geo2, `month drag setup: the chip or the ${isoDay(target2)} cell is missing`);
+    if (geo2) {
+      const [x0, y0, x1, y1] = geo2.g;
+      const acts = [{ type: 'pointerMove', duration: 0, x: x0, y: y0, origin: 'viewport' }, { type: 'pointerDown', button: 0 }];
+      for (let i = 1; i <= 10; i++) acts.push({ type: 'pointerMove', duration: 50, x: Math.round(x0 + ((x1 - x0) * i) / 10), y: Math.round(y0 + ((y1 - y0) * i) / 10), origin: 'viewport' });
+      acts.push({ type: 'pause', duration: 100 }, { type: 'pointerUp', button: 0 });
+      await s.actions([{ type: 'pointer', id: 'mouse', parameters: { pointerType: 'mouse' }, actions: acts }]);
+      await u.waitText(`Moved “Dentist visit” to ${geo2.day}`, 8000).catch(() => check(false, `no "Moved … to ${geo2.day}" toast after dragging in Month`));
+    }
+    await waitFor(async () => {
+      const evs = await call(s, 'calendar_events', { from: isoDay(new Date(target2.getTime() - 3 * 864e5)), to: isoDay(new Date(target2.getTime() + 3 * 864e5)) });
+      const d = evs.find((e) => e.title === 'Dentist visit');
+      return d && isoDay(new Date(d.start)) === isoDay(target2) ? d : null;
+    }, 6000, 'the event on the day dropped on').catch(() => check(false, `the Month drag did not move the event to ${isoDay(target2)}`));
+    await sleep(600);
     const remsAfter = await call(s, 'reminder_list', { from: Date.now() - 864e5, to: Date.now() + 30 * 864e5 });
     const followed = remsAfter.find((x) => x.id === anchored?.id);
     const days = Math.round((target2 - new Date(target.slice(0, 4), Number(target.slice(5, 7)) - 1, Number(target.slice(8, 10)))) / 864e5);

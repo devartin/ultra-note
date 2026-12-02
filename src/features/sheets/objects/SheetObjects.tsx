@@ -5,8 +5,9 @@
  *
  * Scrolling costs one transform per pane: the layer has a clipped pane per frozen region (main, top, left, corner) and
  * each pane's inner box is translated by the scroll offset on the grid's overlay paint. Items are placed in content
- * pixels (charts laid out together, so a filter never stacks one over another: `chartBoxes`) and only re-placed when
- * the axes or the items change (a resize, rows a filter hides). Nothing animates at rest.
+ * pixels and only re-placed when the axes or the items change (a resize, rows a filter hides). Nothing animates at
+ * rest. A chart moves and sizes with its cells (`anchorBox`): rows the filter hides shrink it, and one filtered down
+ * past reading is not drawn (nor focusable) until they show again.
  *
  * A chart whose top-left cell is in the frozen rows (columns) stays put while the sheet scrolls, as in Google Sheets,
  * and is shown whole: the frozen panes are clipped at the headings, not at the frozen line, so such a chart reaches
@@ -27,7 +28,7 @@ import { ChartBody, swatchOf } from './ChartBody';
 import { chartSummary, truncatedNote } from './chartModel';
 import { ChartEditor } from './ChartEditor';
 import { FilterMenu } from './FilterMenu';
-import { anchorBox, chartBoxAt, chartBoxes, HANDLES, movedAnchor, nudgedAnchor, paneOf, pointerContent, resizedAnchor, sameBox, sameRect, type Box, type Handle, type Pane } from './geometry';
+import { anchorBox, HANDLES, isDrawn, movedAnchor, nudgedAnchor, paneOf, pointerContent, resizedAnchor, sameRect, type Box, type Handle, type Pane } from './geometry';
 import './objects.css';
 
 const PANES: Pane[] = ['main', 'top', 'left', 'corner'];
@@ -54,7 +55,7 @@ interface Drag {
   grabX: number;
   grabY: number;
   anchor: Rect;
-  /** Where the chart is drawn as the drag starts (below a chart above it, when the filter hides rows). */
+  /** Where the chart is drawn as the drag starts. */
   box: Box;
   next: Rect;
   moved: boolean;
@@ -116,15 +117,21 @@ export default function SheetObjects({ ctrl, scrollRef }: SheetObjectsProps) {
     const ik = `${ctrl.rows.rev}|${ctrl.cols.rev}|${placed.current.size}|${ctrl.objectsVersion}`;
     if (ik !== itemsKey.current) {
       itemsKey.current = ik;
-      const boxes = chartBoxes(ctrl.charts, ctrl);
+      let hiddenPick = false;
       for (const [key, it] of placed.current) {
         const st = it.el.style;
         if (it.kind === 'chart') {
-          const b = boxes.get(key) ?? anchorBox(it.rect, ctrl);
+          const b = anchorBox(it.rect, ctrl);
+          // Filtered down past reading: not drawn, so no outline and nothing to focus, until its rows show again.
+          const drawn = isDrawn(b);
+          st.display = drawn ? '' : 'none';
+          if (!drawn) {
+            if (ctrl.selectedChart === key) hiddenPick = true;
+            continue;
+          }
           st.transform = `translate(${b.x}px, ${b.y}px)`;
           st.width = `${b.w}px`;
           st.height = `${b.h}px`;
-          st.visibility = b.w > 8 && b.h > 8 ? '' : 'hidden';
         } else {
           const x = ctrl.cols.end(it.rect.c0) - FILTER_KEY - 2;
           const rh = ctrl.rows.size(it.rect.r0);
@@ -132,6 +139,14 @@ export default function SheetObjects({ ctrl, scrollRef }: SheetObjectsProps) {
           st.transform = `translate(${x}px, ${y}px)`;
           st.visibility = rh > 0 && ctrl.cols.size(it.rect.c0) > FILTER_KEY + 4 ? '' : 'hidden';
         }
+      }
+      // A picked chart the filter hid lets go of the keyboard: back to the cells (after this paint).
+      if (hiddenPick) {
+        const id = ctrl.selectedChart;
+        queueMicrotask(() => {
+          const c = ctrl.charts.find((x) => x.id === id);
+          if (id && ctrl.selectedChart === id && (!c || !isDrawn(anchorBox(c.anchor, ctrl)))) ctrl.selectChart(null);
+        });
       }
     }
   }, [ctrl]);
@@ -194,7 +209,7 @@ export default function SheetObjects({ ctrl, scrollRef }: SheetObjectsProps) {
     const pane = paneOf(chart.anchor.r0, chart.anchor.c0, fr0, fc0);
     const l = ctrl.layout();
     const at = gridPoint(e);
-    const b = chartBoxAt(ctrl.charts, chart.id, chart.anchor, ctrl);
+    const b = anchorBox(chart.anchor, ctrl);
     const grabX = at.x - l.headerW + (scrollsX(pane) ? ctrl.vp.scrollLeft : 0) - b.x;
     const grabY = at.y - l.headerH + (scrollsY(pane) ? ctrl.vp.scrollTop : 0) - b.y;
     drag.current = { id: chart.id, mode, x: e.clientX, y: e.clientY, scrollLeft: ctrl.vp.scrollLeft, scrollTop: ctrl.vp.scrollTop, pane, grabX, grabY, anchor: chart.anchor, box: b, next: chart.anchor, moved: false, ghost: null };
@@ -206,8 +221,6 @@ export default function SheetObjects({ ctrl, scrollRef }: SheetObjectsProps) {
     if (!d.moved && Math.abs(e.clientX - d.x) < 3 && Math.abs(e.clientY - d.y) < 3) return;
     d.moved = true;
     const prev = d.next;
-    // Where it would be drawn with other cells: below the charts above it, when the filter hides rows.
-    const top = (to: Rect) => chartBoxAt(ctrl.charts, d.id, to, ctrl).y;
     if (d.mode === 'move') {
       // The box goes where the pointer is: over a frozen part it lands in the frozen cells, over the rest in the
       // cells scrolled there.
@@ -216,21 +229,21 @@ export default function SheetObjects({ ctrl, scrollRef }: SheetObjectsProps) {
       const b = d.box;
       const x = pointerContent(at.x - l.headerW, l.frozenW, ctrl.vp.scrollLeft, d.grabX);
       const y = pointerContent(at.y - l.headerH, l.frozenH, ctrl.vp.scrollTop, d.grabY);
-      d.next = movedAnchor(d.anchor, x - b.x, y - b.y, ctrl, b, top);
+      d.next = movedAnchor(d.anchor, x - b.x, y - b.y, ctrl);
     } else {
       // Its edges move with the pointer, in the box's own pane (scrolling there moves them too).
       const dx = e.clientX - d.x + (scrollsX(d.pane) ? ctrl.vp.scrollLeft - d.scrollLeft : 0);
       const dy = e.clientY - d.y + (scrollsY(d.pane) ? ctrl.vp.scrollTop - d.scrollTop : 0);
-      d.next = resizedAnchor(d.anchor, d.mode, dx, dy, ctrl, d.box, top);
+      d.next = resizedAnchor(d.anchor, d.mode, dx, dy, ctrl);
     }
     if (d.ghost && sameRect(prev, d.next)) return;
-    // The outline is drawn in the pane the chart would land in, where it would be drawn there.
+    // The outline is drawn in the pane the chart would land in, over its cells there.
     const { rows: fr1, cols: fc1 } = ctrl.frozen;
     const ghost = rootRef.current?.querySelector<HTMLElement>(`[data-pane="${paneOf(d.next.r0, d.next.c0, fr1, fc1)}"] .emp-chart-ghost`) ?? null;
     if (d.ghost && d.ghost !== ghost) d.ghost.style.display = 'none';
     d.ghost = ghost;
     if (ghost) {
-      const b = chartBoxAt(ctrl.charts, d.id, d.next, ctrl);
+      const b = anchorBox(d.next, ctrl);
       const st = ghost.style;
       st.transform = `translate(${b.x}px, ${b.y}px)`;
       st.width = `${b.w}px`;
@@ -247,8 +260,6 @@ export default function SheetObjects({ ctrl, scrollRef }: SheetObjectsProps) {
     if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
     if (d.ghost) d.ghost.style.display = 'none';
     if (e.type !== 'pointerup' || !d.moved || sameRect(d.next, d.anchor)) return;
-    // Over hidden rows, other cells can land in the same place on screen (held below a chart above it): no change.
-    if (ctrl.rows.hiddenCount && sameBox(chartBoxAt(ctrl.charts, d.id, d.next, ctrl), d.box)) return;
     void ctrl.moveChart(d.id, d.next);
   };
 
@@ -399,10 +410,9 @@ function ChartBox({ ctrl, chart, selected, editing, boxRef, onDragStart, onDragM
     if (k === 'ArrowUp' || k === 'ArrowDown' || k === 'ArrowLeft' || k === 'ArrowRight') {
       if (mod(e)) return;
       e.preventDefault();
-      // From where it is drawn, so each press moves it on screen; one that wouldn't (held below a chart) does nothing.
-      const box = chartBoxAt(ctrl.charts, chart.id, chart.anchor, ctrl);
-      const next = nudgedAnchor(chart.anchor, k, e.shiftKey, ctrl, box.y);
-      if (sameRect(next, chart.anchor) || (ctrl.rows.hiddenCount && sameBox(chartBoxAt(ctrl.charts, chart.id, next, ctrl), box))) return;
+      // By a row that shows, so each press moves it on screen; nothing else moves.
+      const next = nudgedAnchor(chart.anchor, k, e.shiftKey, ctrl);
+      if (sameRect(next, chart.anchor)) return;
       void ctrl.moveChart(chart.id, next);
     } else if (k === 'Delete' || k === 'Backspace') {
       e.preventDefault();

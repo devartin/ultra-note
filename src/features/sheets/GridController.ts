@@ -459,7 +459,7 @@ export class GridController {
     await (await objectActions()).updateChart(this, id, patch);
   }
 
-  /** Moves or resizes a chart; while the filter hides rows, the charts it pushes along on screen move with it. */
+  /** Moves or resizes a chart (its new cells; nothing else moves). */
   async moveChart(id: string, anchor: Rect): Promise<void> {
     await (await objectActions()).moveChart(this, id, anchor);
   }

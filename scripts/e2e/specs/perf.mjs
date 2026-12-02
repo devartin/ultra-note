@@ -19,8 +19,9 @@
 //       series) from its ask to its answer — Home asks them as it shows Money's glance,
 //       before the visit, and the app records each as an `emp:read` user-timing entry   ≤ 300 ms
 //       and the screen settled                                                          ≤ 300 ms
-//       and the visit does not ask those reads again (no duplicate reads, brief M1: seen on the IPC transport from
-//       the route change until a second after it settled)
+//       and each of those reads goes to Rust once in the launch, by Home or else by the visit (no duplicate reads,
+//       brief M1: every request the page sends on the IPC transport, from the app's start until a second after the
+//       visit settled)
 //       The first frame's reads come from Rust's stored first-frame views when Money's data has not changed since
 //       they were stored; the last launch follows a Money edit made with Money closed, so its visit cannot use them
 //       and meets the cold ledger build (started at Home's first render) instead: it is in the medians and
@@ -343,6 +344,20 @@ async function routeTime(s, hash) {
   );
 }
 
+/**
+ * From now until the page unloads: every command the page sends to Rust on the IPC transport (`window.__empIpc.sent`,
+ * `[time, command]`) and every `db:changed` it receives (`.events`, `[time, database, dependent]`). Installed as the
+ * app starts, before Home asks anything, so that `promptVisit` counts each read once however late its request leaves
+ * the page. Installed once per page (a second call keeps the first record).
+ */
+async function watchIpc(s) {
+  return s.exec(`if(window.__empIpc)return true;const w={at:performance.now(),sent:[],events:[]};window.__empIpc=w;
+    const of=window.fetch;window.fetch=function(x){const c=decodeURIComponent(String(x&&x.url||x).split('?')[0].split('/').pop()||'');if(c&&!/^plugin:/.test(c))w.sent.push([performance.now(),c]);return of.apply(this,arguments)};
+    const I=window.__TAURI_INTERNALS__;
+    if(I&&I.invoke&&I.transformCallback)Promise.resolve(I.invoke('plugin:event|listen',{event:'db:changed',target:{kind:'Any'},handler:I.transformCallback(e=>{const p=e&&e.payload||{};w.events.push([performance.now(),p.databaseId,!!p.dependent])})})).catch(()=>undefined);
+    return true`);
+}
+
 /** The reads of the Overview's first frame (their `emp:read` keys): the ledger, the month's overview, net worth. */
 const FIRST_FRAME_READS = ['finance_ledger', 'finance_overview', 'finance_networth_series'];
 
@@ -356,26 +371,36 @@ const FIRST_FRAME_READS = ['finance_ledger', 'finance_overview', 'finance_networ
  * `promptAfter` is the delay that really passed (Home's `emp:route-ready` event fires 100–200 ms after the moment it
  * marks, so the visit often follows the event at once). Rust starts the cold ledger build at Home's first render, so
  * the reads and the visit may meet that build under way.
- * `askedAgain`: first-frame reads the visit sent to Rust again (seen on the IPC transport from the route change until
- * a second after route-ready) although Home had already asked them, or sent twice (brief M1: no duplicate reads);
- * `ipc`: every command the visit sent meanwhile, so a transport the hook cannot see is noticed rather than read as 0.
+ * `askedAgain`: first-frame reads sent to Rust more than once in the launch (brief M1: no duplicate reads), counted on
+ * the record `watchIpc` keeps from the app's start until a second after route-ready. Each is sent once, by Home's
+ * warm-up or else by the visit, however late its request leaves the page: a warm-up read asked before the route change
+ * can be sent after it while the page is busy (fix1 r4: counting from the route change took that for the visit asking
+ * again). Without that record, or with one started after a first-frame read was asked, it falls back to the stricter
+ * view from the route change: any of those reads the visit sent although Home had asked it, or sent twice.
+ * `ipc`: every command the visit sent, so a transport the hook cannot see is noticed rather than read as 0.
+ * `events`: the `db:changed` events of the launch until then (times from the route change; `D`: dependent), which tell
+ * a read asked again because Money's data changed from a duplicate.
  */
 async function promptVisit(s, hash, after, since) {
   return s.execAsync(
     `const [hash,after,since,firstFrame,done]=arguments;let started=false;
      const visit=(homeAt)=>{const t0=performance.now();const promptAfter=Math.round(t0-homeAt);
-       const of=window.fetch;const sent=[];
-       window.fetch=function(x){const c=decodeURIComponent(String(x&&x.url||x).split('?')[0].split('/').pop()||'');if(c&&!/^plugin:/.test(c))sent.push(c);return of.apply(this,arguments)};
+       const w=window.__empIpc;const of=w?null:window.fetch;const own=[];
+       if(of)window.fetch=function(x){const c=decodeURIComponent(String(x&&x.url||x).split('?')[0].split('/').pop()||'');if(c&&!/^plugin:/.test(c))own.push([performance.now(),c]);return of.apply(this,arguments)};
        let ended=false;
        const end=(ms)=>{if(ended)return;ended=true;
          const reads=performance.getEntriesByName('emp:read').filter(e=>e.startTime>since&&firstFrame.some(c=>String(e.detail&&e.detail.key||'').startsWith(c+':')));
          const readMs=reads.length?Math.round(Math.max(...reads.map(e=>e.duration))):NaN;
          const readsAt=reads.length?Math.round(Math.max(...reads.map(e=>e.startTime+e.duration))-t0):NaN;
          const primed=new Set(reads.map(e=>String(e.detail.key).split(':')[0]));
-         setTimeout(()=>{window.fetch=of;
-           const asked=sent.filter(c=>firstFrame.includes(c));
-           const askedAgain=asked.filter((c,i)=>primed.has(c)||asked.indexOf(c)!==i);
-           done({ms,promptAfter,readMs,readsAt,reads:primed.size,askedAgain,ipc:sent.length})},1000)};
+         setTimeout(()=>{if(of)window.fetch=of;const t1=performance.now();
+           const sent=(w?w.sent:own).filter(x=>x[0]>since&&x[0]<=t1);const visitSent=sent.filter(x=>x[0]>=t0);
+           let askedAgain;
+           if(w&&w.at<=Math.min(t0,...reads.map(e=>e.startTime)))
+             askedAgain=firstFrame.map(c=>[c,sent.filter(x=>x[1]===c).map(x=>Math.round(x[0]-t0))]).filter(x=>x[1].length>1).map(x=>x[0]+' sent '+x[1].length+' times (at '+x[1].join(', ')+' ms from the route change)');
+           else{const asked=visitSent.map(x=>x[1]).filter(c=>firstFrame.includes(c));askedAgain=asked.filter((c,i)=>primed.has(c)||asked.indexOf(c)!==i)}
+           const events=w?w.events.filter(x=>x[0]>since&&x[0]<=t1).map(x=>Math.round(x[0]-t0)+(x[2]?'D':'')):[];
+           done({ms,promptAfter,readMs,readsAt,reads:primed.size,askedAgain,ipc:visitSent.length,events})},1000)};
        const on=(e)=>{if(e.detail&&e.detail.route==='home')return;window.removeEventListener('emp:route-ready',on);const at=e.detail&&typeof e.detail.at==='number'?e.detail.at:performance.now();end(Math.round(at-t0))};
        window.addEventListener('emp:route-ready',on);setTimeout(()=>end(NaN),15000);location.hash=hash};
      const start=(homeAt)=>{if(started)return;started=true;setTimeout(()=>visit(homeAt),Math.max(0,homeAt+after-performance.now()))};
@@ -483,11 +508,14 @@ async function measureLaunches(dataHome, shots, log, { encrypted = false, seeded
     const s = await session(dataHome);
     const u = ui(s, { shotsDir: shots, prefix: `${name}-${encrypted ? 'enc' : 'plain'}` });
     try {
-      await waitBoot(s, u);
-      const row = { launch: i };
       // Every launch after the first opens Money 150 ms after Home settled (scheduled in the page, below), so Home is
       // not waited for over WebDriver first: its timings are read from the page's marks afterwards.
       const prompting = !!moneyId && i > 0;
+      // The page's IPC requests from its start (before Home asks anything): the duplicate-read check of that visit.
+      if (prompting) await watchIpc(s).catch(() => false);
+      await waitBoot(s, u);
+      if (prompting) await watchIpc(s).catch(() => false);
+      const row = { launch: i };
       let unlockAt = 0;
       if (encrypted) {
         await u.waitText('Enter your password to unlock', 20000);
@@ -526,6 +554,7 @@ async function measureLaunches(dataHome, shots, log, { encrypted = false, seeded
         row.promptReadsAt = prompt.readsAt;
         row.promptAskedAgain = prompt.askedAgain ?? [];
         row.promptIpc = prompt.ipc ?? 0;
+        row.promptEvents = prompt.events ?? [];
         if (prompt.err) row.promptErr = prompt.err;
         // The cold build itself, from the app log (Rust's own timing, a wait for another build included).
         await sleep(300);
@@ -671,9 +700,10 @@ export default async function run({ shots }) {
       check(!unsettled.length, `${label}: Money Overview right after Home did not settle in launch ${unsettled.map((r) => `${r.launch}${r.promptErr ? ` (${r.promptErr})` : ''}`).join(', ')}`);
       check(p('coldBuild') <= LIMIT.money, `${label}: cold ledger build ${p('coldBuild')} ms (median of ${list('coldBuild')}; limit ${LIMIT.money})`);
       if (stale) check(stale.moneyPrompt <= LIMIT.moneyPrompt, `${label}: Money Overview opened right after Home with data changed since the last session ${stale.moneyPrompt} ms (limit ${LIMIT.moneyPrompt})`);
-      // No duplicate reads (brief M1): what Home asked for the first frame is not asked again by the visit.
+      // No duplicate reads (brief M1): each first-frame read goes to Rust once per launch, by Home or else by the visit.
+      // The launch's db:changed events are named so that a reload after a real change is told from a duplicate.
       const again = later.filter((r) => r.promptAskedAgain?.length);
-      check(!again.length, `${label}: right after Home, the visit asked its first-frame reads again: ${again.map((r) => `launch ${r.launch}: ${r.promptAskedAgain.join(', ')}`).join('; ')}`);
+      check(!again.length, `${label}: right after Home, the visit asked its first-frame reads again: ${again.map((r) => `launch ${r.launch}: ${r.promptAskedAgain.join(', ')} (db:changed until then: ${r.promptEvents?.length ? `${r.promptEvents.slice(0, 12).join(', ')} ms` : 'none'})`).join('; ')}`);
       check(later.some((r) => r.promptIpc > 0), `${label}: the visit's IPC calls could not be seen, so duplicate reads were not checked`);
     }
     if (first.tasksRoute !== undefined) check(first.tasksRoute <= LIMIT.route, `${label}: Tasks opened in ${first.tasksRoute} ms with ${N.tasks} tasks (limit ${LIMIT.route})`);

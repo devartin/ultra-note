@@ -39,6 +39,22 @@ describe("Getting started", () => {
       { appId: "tax-organizer", instanceId: "i-x" },
     ]);
     // A first-run app that is still building has no instance yet; it keeps its place.
-    expect(readyApps([{ appId: "life-os" }], []).map((a) => a.appId)).toEqual(["life-os"]);
+    expect(readyApps([{ appId: "life-os" }], [], true).map((a) => a.appId)).toEqual(["life-os"]);
+  });
+
+  test("the apps line leaves out first-run apps removed or detached since, and links a re-added one anew (r1-apps-r4#1)", async () => {
+    const { readyApps } = await import("./checklist");
+    const rows = [
+      { appId: "life-os", instanceId: "i-t-old" },
+      { appId: "habits", instanceId: "i-h" },
+      { appId: "money-hq", instanceId: "i-m" },
+    ];
+    // Tasks was removed and set up again (new instance), Habits detached, Money removed.
+    const installed = [
+      { appId: "life-os", id: "i-t-new" },
+      { appId: "habits", id: "i-h", detached: true },
+    ];
+    expect(readyApps(rows, installed)).toEqual([{ appId: "life-os", instanceId: "i-t-new" }]);
+    expect(readyApps(rows, [])).toEqual([]);
   });
 });

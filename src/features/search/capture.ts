@@ -182,7 +182,9 @@ function dayIso(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-const shortDay = (d: Date) => d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+/** "Wed, Dec 1", with the year when it is not this year's ("Wed, Dec 1, 2027"), so a date is never a year off unseen. */
+export const shortDay = (d: Date, now: Date = new Date()) =>
+  d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", ...(d.getFullYear() !== now.getFullYear() ? { year: "numeric" as const } : {}) });
 
 function instance(appId: string) {
   return useWorkspace.getState().lifeapps.find((i) => i.appId === appId && !i.detached);
@@ -237,7 +239,49 @@ function block(content: TipTapNode): TipTapNode {
   return { type: "blockContainer", attrs: { id: blockId(), color: null, bg: null, dir: "auto" }, content: [content] };
 }
 
-/** Appends one block to today's note (created if needed). Returns the page id and the new block id. */
+const nodeText = (n: TipTapNode | undefined): string => (n ? (n.text ?? "") + (n.content ?? []).map(nodeText).join("") : "");
+/** A top-level block's own content node (heading, to-do, paragraph…). */
+const head = (b: TipTapNode | undefined) => b?.content?.[0];
+/** The heading text of a section heading ("focus", "notes"), or null for any other block. */
+const headingOf = (b: TipTapNode) => (head(b)?.type === "heading" ? nodeText(head(b)).trim().toLowerCase() : null);
+/** An empty `type` block without children (the daily note's blank to-dos and its blank line under Notes). */
+const isBlank = (b: TipTapNode, type: string) => head(b)?.type === type && !nodeText(head(b)).trim() && b.content?.length === 1;
+
+/**
+ * Puts a captured block where a person expects it in today's note (fv-ee#2): a to-do fills the first blank to-do under
+ * Focus, else goes after Focus's last to-do; a note fills the blank line under Notes, else goes at the end of Notes. So
+ * nothing lands under "End of day" (the template's last block is that toggle). A note whose section heading was renamed
+ * or removed takes an empty last line, else goes at the end. `list` is the note's top-level blocks; it is changed.
+ */
+export function placeInDailyNote(list: TipTapNode[], b: TipTapNode): void {
+  const type = head(b)?.type ?? "paragraph";
+  const start = list.findIndex((x) => headingOf(x) === (type === "todoItem" ? "focus" : "notes"));
+  if (start >= 0) {
+    let end = start + 1;
+    while (end < list.length && headingOf(list[end]) === null) end++;
+    for (let i = start + 1; i < end; i++) {
+      if (isBlank(list[i], type)) {
+        list[i] = b;
+        return;
+      }
+    }
+    // After the section's last block of the same kind (its last to-do; its last note), else right under the heading.
+    let at = start + 1;
+    for (let i = end - 1; i > start; i--) {
+      if (head(list[i])?.type === type) {
+        at = i + 1;
+        break;
+      }
+    }
+    list.splice(at, 0, b);
+    return;
+  }
+  const last = list[list.length - 1];
+  if (last && isBlank(last, "paragraph")) list[list.length - 1] = b;
+  else list.push(b);
+}
+
+/** Adds one block to today's note (created if needed), where `placeInDailyNote` puts it. Returns the page and block ids. */
 export async function appendToTodayNote(node: TipTapNode): Promise<{ pageId: Id; blockId: string }> {
   const meta = await api.daily.noteOpen({ date: dayIso(new Date()) });
   useTree.getState().upsert([meta]);
@@ -249,12 +293,7 @@ export async function appendToTodayNote(node: TipTapNode): Promise<{ pageId: Id;
     doc.content.push(group);
   }
   const b = block(node);
-  // An empty trailing paragraph (the template's cursor line) is replaced instead of pushed below.
-  const list = (group.content ??= []);
-  const last = list[list.length - 1];
-  const lastContent = last?.content?.[0];
-  if (lastContent && lastContent.type === "paragraph" && !lastContent.content?.length && last.content?.length === 1) list[list.length - 1] = b;
-  else list.push(b);
+  placeInDailyNote((group.content ??= []), b);
   await api.page.saveDoc({ ownerId: meta.id, ownerKind: "page", doc, baseRev: page.docRev });
   return { pageId: meta.id, blockId: b.attrs!.id as string };
 }

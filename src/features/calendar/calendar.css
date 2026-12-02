@@ -57,25 +57,29 @@
 .cal-cell:hover .cal-add, .cal-add:focus-visible { opacity: 1; }
 .cal-add:hover { background: var(--state-active); color: var(--text-primary); }
 .cal-add:active { transform: scale(var(--press-scale)); }
-.cal-cell-list { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.cal-cell-list { display: flex; flex-direction: column; gap: 2px; min-width: 0; container-type: inline-size; }
 
-/* event chips: all-day = a tinted bar; timed = a coloured dot and the title, the time at the right (it wraps out of
-   sight when the title needs the room: titles first in narrow cells); a span continued from an earlier day = a 4px
-   bar in its colour */
+/* event chips: all-day = a tinted bar; timed = a coloured dot, the time (always shown) and the title, which truncates
+   to the room left (fv-ee#9); a span continued from an earlier day = a 4px bar in its colour */
 .cal-chip { position: relative; display: flex; flex: none; align-items: center; gap: 4px; height: 20px; padding: 0 5px; border-radius: 4px; min-width: 0; font-size: calc(11.5rem / 14); font-weight: 500; text-align: left; color: var(--c-fg); transition: background-color var(--dur-fast) var(--ease-out), opacity var(--dur-fast) var(--ease-out); }
 .cal-chip.is-allday { background: var(--c-bg); }
 .cal-chip.is-allday:hover { filter: brightness(0.97); }
 .cal-chip.is-cont { border-top-left-radius: 0; border-bottom-left-radius: 0; opacity: 0.85; }
 .cal-chip.is-bar { height: 4px; padding: 0; border-radius: 0 var(--radius-xs) var(--radius-xs) 0; opacity: 1; background: color-mix(in srgb, var(--c-fg) 40%, transparent); }
 .cal-chip.is-bar:hover { filter: none; background: color-mix(in srgb, var(--c-fg) 65%, transparent); }
-.cal-chip.is-timed { color: var(--text-primary); flex-wrap: wrap; align-content: flex-start; overflow: hidden; column-gap: 4px; row-gap: 0; padding: 0 4px; }
-.cal-chip.is-timed > * { height: 20px; }
-.cal-chip-main { display: flex; flex: 0 1 auto; align-items: center; gap: 4px; min-width: 0; }
+.cal-chip.is-timed { color: var(--text-primary); overflow: hidden; padding: 0 4px; }
+.cal-chip-title { flex: 1 1 auto; min-width: 0; }
 .cal-chip.is-timed:hover { background: var(--state-active); }
 .cal-chip:active { transform: scale(var(--press-scale)); }
 .cal-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 .cal-chip-dot { width: 6px; height: 6px; border-radius: 999px; flex: none; background: var(--c-fg); }
-.cal-chip-time { display: flex; align-items: center; flex: none; margin-left: auto; color: var(--text-tertiary); font-weight: 500; font-size: 11px; }
+.cal-chip-time { flex: none; color: var(--text-tertiary); font-weight: 500; font-size: 11px; }
+/* A narrow month cell (the default window, with the rail open): the time keeps its place and the title takes the dot's
+   room; the time carries the calendar's colour instead of the dot (fv-ee#9). */
+@container (max-width: 112px) {
+  .cal-chip.is-timed .cal-chip-dot { display: none; }
+  .cal-chip.is-timed .cal-chip-time { color: var(--c-fg); }
+}
 .cal-more { flex: none; align-self: flex-start; height: 18px; padding: 0 6px; border-radius: 4px; font-size: 11px; font-weight: 600; color: var(--text-tertiary); transition: background-color var(--dur-fast) var(--ease-out); }
 .cal-more:hover { background: var(--state-active); color: var(--text-primary); }
 

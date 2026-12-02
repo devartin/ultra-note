@@ -399,9 +399,10 @@ impl Workbook {
         self.transact("Chart", None, vec![Op::Charts { sheet, charts }])
     }
 
-    /// New cells for several charts at once, one undo step: a chart moved over rows the filter hides and the ones it
-    /// pushes along (the webview lays them out). Each id must be a chart of the sheet, named once; each anchor must fit
-    /// the sheet as in [`Workbook::upsert_chart`]. Nothing is written when one is refused.
+    /// New cells for one or more charts, one undo step (a drag, a handle or an arrow press moves one). Only charts of
+    /// the sheet move: a chart that is gone (deleted in another window) is refused, never brought back, as an upsert
+    /// would. Each id must be a chart of the sheet, named once; each anchor must fit the sheet as in
+    /// [`Workbook::upsert_chart`]. Nothing is written when one is refused.
     pub fn move_charts(
         &mut self,
         sheet: SheetId,
@@ -431,7 +432,12 @@ impl Workbook {
                 .ok_or_else(|| SheetError::NotFound("chart".into()))?;
             slot.anchor = *anchor;
         }
-        self.transact("Move charts", None, vec![Op::Charts { sheet, charts }])
+        let label = if moves.len() == 1 {
+            "Move chart"
+        } else {
+            "Move charts"
+        };
+        self.transact(label, None, vec![Op::Charts { sheet, charts }])
     }
 
     /// Removes a chart.

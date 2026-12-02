@@ -162,8 +162,9 @@ describe('What gets created', () => {
     expect(counts({ reminders: { first: 60, second: 3 } })).toBe('5 pages · 4 databases · 1 dashboard · 9 reminders');
     // Self-employment adds the mileage log and the Q4 estimated payment (Jan 15); Q1–Q3 are behind us.
     expect(counts({ income: ['employment', 'self_employment'] })).toBe('5 pages · 5 databases · 1 dashboard · 11 reminders');
-    // Outside the US there is no deadline pack, so no deadline reminders (Rust `pack.deadlines` is empty).
-    expect(counts({ jurisdiction: { country: 'CA', year: 2026 } })).toBe('5 pages · 4 databases · 1 dashboard');
+    // Outside the US there is no deadline pack, so no deadline reminders (Rust `pack.deadlines` is empty), and the
+    // US federal pages and the estimated payments database are not made (r1-apps-r4#2): the Generic organizer.
+    expect(counts({ jurisdiction: { country: 'CA', year: 2026 } })).toBe('3 databases · 1 dashboard');
     const money = mock('money-hq');
     const bills = { bills: [{ name: 'Rent', amount: 1800, schedule: 'FREQ=MONTHLY;BYMONTHDAY=1' }, { name: 'Gym', amount: 40 }] };
     // Only bills with a schedule get a reminder.
@@ -192,6 +193,32 @@ describe('What gets created', () => {
       const want = { page: plan.counts.page ?? 0, database: plan.counts.database ?? 0, dashboard: plan.counts.dashboard ?? 0, timed: (plan.counts.reminder ?? 0) + (plan.counts.recurring ?? 0) };
       expect({ appId, ...got }).toEqual({ appId, ...want });
     }
+  }, 60_000);
+
+  test('Taxes outside the US builds the Generic organizer, as Rust does (r1-apps-r4#2)', async () => {
+    const { api, ws } = await fresh();
+    const answers = { jurisdiction: { country: 'CA', year: 2026 } };
+    const plan = await api.lifeapp.preview({ appId: 'tax-organizer', answers, mode: 'guided', disabledKeys: [] });
+    expect(describeCounts(plan.counts)).toBe('3 databases · 1 dashboard');
+    const before = new Set((await api.workspace.open({ id: ws.id })).pages.map((p) => p.id));
+    const job = await api.lifeapp.install({ appId: 'tax-organizer', answers, mode: 'guided', disabledKeys: [], workspaceId: ws.id, sampleData: false });
+    await job.result;
+    const made = (await api.workspace.open({ id: ws.id })).pages.filter((p) => !before.has(p.id) && !p.deletedAt);
+    // No US federal pages. (The browser preview's finance seed still adds its "Estimated payments" table and a
+    // "Tax <year> ·" prefix to the tables it provisions: src/backend/mock/seed/finance.ts, finance-owned.)
+    expect(made.filter((p) => p.kind === 'doc')).toEqual([]);
+    for (const t of ['Deadlines', 'Deductions & credits', 'Document checklist']) expect(made.some((p) => p.kind === 'database' && p.title.endsWith(t))).toBe(true);
+    expect(await api.reminder.list({ from: 0, to: NOW + 800 * DAY })).toEqual([]);
+    // The documents to collect: no US forms (W-2, 1099s), just last year's return, as crates/emp-store builds it.
+    const docs = made.find((p) => p.title.endsWith('Document checklist'))!;
+    const schema = await api.db.getSchema({ id: docs.id });
+    const title = schema.properties.find((p) => p.type === 'title')!.id;
+    const r = await api.db.query({ databaseId: docs.id, window: { offset: 0, limit: 50 }, reqId: 1 });
+    const names = 'rows' in r ? r.rows.map((row) => { const v = row.values[title]; return v?.t === 'text' ? v.v.map((s) => s.text).join('') : ''; }) : [];
+    expect(names).toEqual(["Last year's tax return"]);
+    const deadlines = made.find((p) => p.title === 'Deadlines')!;
+    const d = await api.db.query({ databaseId: deadlines.id, window: { offset: 0, limit: 50 }, reqId: 2 });
+    expect('rows' in d ? d.rows.length : -1).toBe(0);
   }, 60_000);
 });
 

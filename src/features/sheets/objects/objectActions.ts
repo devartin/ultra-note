@@ -9,7 +9,7 @@ import { notify } from '@/stores/toasts';
 import type { Axis } from '../axis';
 import { MAX_COLS, MAX_ROWS, parseRect, rectsIntersect } from '../engine/addr';
 import type { GridController } from '../GridController';
-import { chartBoxAt, settledAnchors } from './geometry';
+import { sameRect } from './geometry';
 
 /** ⌘⇧F / the toolbar: turns the filter on for the table around the selection, or off. One cell goes to the backend as
  *  it is: it grows it to the whole table (every row, not just the tiles on screen). */
@@ -78,77 +78,76 @@ export async function insertChart(ctrl: GridController): Promise<void> {
   await writeChart(ctrl, { id, spec, anchor }, 'insert the chart', true);
   if (ctrl.sheetId !== sheetId || !ctrl.charts.some((c) => c.id === id)) return;
   ctrl.selectChart(id);
-  // The whole chart on screen when it fits (its top-left corner when it doesn't), where it is drawn: below its last
-  // row when the filter hides rows under it (a chart keeps its size), below a chart above it that reaches lower.
-  const box = chartBoxAt(ctrl.charts, id, anchor, ctrl);
-  ctrl.scrollIntoView?.(Math.max(anchor.r1, ctrl.rows.indexAt(box.y + box.h - 1)), anchor.c1);
-  ctrl.scrollIntoView?.(ctrl.rows.indexAt(box.y), anchor.c0);
+  // The whole chart on screen when it fits (its top-left corner when it doesn't).
+  ctrl.scrollIntoView?.(anchor.r1, anchor.c1);
+  ctrl.scrollIntoView?.(anchor.r0, anchor.c0);
 }
 
 /** Where a new chart of `rect` goes: two columns right of it (or under it near the sheet's edge), about 480 × 288,
  *  clear of the charts already there, and out of the frozen rows and columns (a chart starting there stays put while
- *  the sheet scrolls under it). Beside a tall table scrolled past its top, it goes level with the rows on screen.
- *  Sizes are the rows' own (a chart keeps its size over rows the filter hides, see `anchorBox`), so beside a filtered
- *  table it is as tall on screen as anywhere else; one placed under another is drawn under it (`chartBoxes`). */
+ *  the sheet scrolls under it). Beside a tall table scrolled past its top, it goes level with the rows on screen. It
+ *  spans rows that show (a chart moves and sizes with its cells), so beside a filtered table it is as tall on screen
+ *  as anywhere else, and it grows over the hidden rows when the filter shows them. */
 export function chartSlot(ctrl: Pick<GridController, 'rows' | 'cols' | 'charts' | 'frozen' | 'visible'>, rect: Rect): Rect {
   const W = 480;
   const H = 288;
-  const span = (axis: Axis, from: number, px: number, max: number) => {
+  /** The last index from `from` (which shows) that the size reaches, counting what shows, within a chart's span. */
+  const span = (axis: Axis, from: number, px: number, max: number, most: number) => {
     let i = from;
     let acc = 0;
-    while (i < max && acc + axis.storedSize(i) < px) acc += axis.storedSize(i++);
-    return Math.min(i, max);
+    const last = Math.min(max, from + most - 1);
+    while (i < last && acc + axis.size(i) < px) acc += axis.size(i++);
+    return axis.nextShown(i, -1, max);
   };
+  const shown = (r: number) => ctrl.rows.nextShown(r, 1, MAX_ROWS - 1);
   const { rows: fr, cols: fc } = ctrl.frozen;
   let c0 = Math.min(Math.max(rect.c1 + 2, fc), MAX_COLS - 8);
   // Off the first row: its top edge meets the column headings, which would cut the chart's top handles in half.
   const top = ctrl.visible().r0;
-  let r0 = Math.min(Math.max(rect.r0 < top && rect.r1 >= top ? top : rect.r0, 1, fr), MAX_ROWS - 20);
+  let r0 = shown(Math.min(Math.max(rect.r0 < top && rect.r1 >= top ? top : rect.r0, 1, fr), MAX_ROWS - 20));
   if (rect.c1 + 2 > MAX_COLS - 8) {
     c0 = Math.min(Math.max(rect.c0, fc), MAX_COLS - 8);
-    r0 = Math.min(Math.max(rect.r1 + 2, fr), MAX_ROWS - 20);
+    r0 = shown(Math.min(Math.max(rect.r1 + 2, fr), MAX_ROWS - 20));
   }
+  const slot = () => ({ r0, c0, r1: span(ctrl.rows, r0, H, MAX_ROWS - 1, 2_000), c1: span(ctrl.cols, c0, W, MAX_COLS - 1, 500) });
   for (let guard = 0; guard < 64; guard++) {
-    const c1 = span(ctrl.cols, c0, W, MAX_COLS - 1);
-    const r1 = span(ctrl.rows, r0, H, MAX_ROWS - 1);
-    const box = { r0, c0, r1, c1 };
+    const box = slot();
     if (!ctrl.charts.some((c) => rectsIntersect(c.anchor, box))) return box;
-    r0 = Math.min(r1 + 2, MAX_ROWS - 20);
+    // Under it, a row that shows between them.
+    r0 = shown(Math.min(shown(box.r1 + 1) + 1, MAX_ROWS - 20));
   }
-  return { r0, c0, r1: span(ctrl.rows, r0, H, MAX_ROWS - 1), c1: span(ctrl.cols, c0, W, MAX_COLS - 1) };
+  return slot();
 }
 
 /** Changes a chart (what it shows and / or where it sits). */
 export async function updateChart(ctrl: GridController, id: string, patch: { spec?: SheetChartSpec; anchor?: Rect }): Promise<void> {
   const cur = ctrl.charts.find((c) => c.id === id);
   if (!cur) return;
-  const next = { id, spec: patch.spec ?? cur.spec, anchor: patch.anchor ?? cur.anchor };
-  if (JSON.stringify(next) === JSON.stringify(cur)) return;
-  await writeChart(ctrl, next, patch.spec ? 'change the chart' : 'move the chart', !!patch.spec);
-}
-
-/** Moves or resizes a chart (drag, handles, arrows). While the filter hides rows the charts beside it are laid out
- *  together, the ones under it pushed along on screen, so their cells go there too (`settledAnchors`): every chart that
- *  moves is written at once, one undo step, and clearing the filter leaves them apart, as they were drawn. */
-export async function moveChart(ctrl: GridController, id: string, anchor: Rect): Promise<void> {
-  const moves = settledAnchors(ctrl.charts, id, anchor, ctrl);
-  if (moves.length === 1) {
-    await updateChart(ctrl, id, { anchor: moves[0].anchor });
+  if (!patch.spec) {
+    if (patch.anchor) await moveChart(ctrl, id, patch.anchor);
     return;
   }
+  const next = { id, spec: patch.spec, anchor: patch.anchor ?? cur.anchor };
+  if (JSON.stringify(next) === JSON.stringify(cur)) return;
+  await writeChart(ctrl, next, 'change the chart', true);
+}
+
+/** Moves or resizes a chart (drag, handles, arrows, or new cells from a command): its new cells, one undo step, and
+ *  nothing else moves. A chart deleted meanwhile (in another window) is not brought back: the move is refused and a
+ *  toast says why. */
+export async function moveChart(ctrl: GridController, id: string, anchor: Rect): Promise<void> {
+  const cur = ctrl.charts.find((c) => c.id === id);
+  if (!cur || sameRect(cur.anchor, anchor)) return;
   const sheetId = ctrl.sheetId;
   const meta = ctrl.sheet;
-  if (meta?.charts) {
-    const to = new Map(moves.map((m) => [m.id, m.anchor]));
-    ctrl.putMeta({ ...meta, charts: meta.charts.map((c) => (to.has(c.id) ? { ...c, anchor: to.get(c.id)! } : c)) });
-  }
+  if (meta?.charts) ctrl.putMeta({ ...meta, charts: meta.charts.map((c) => (c.id === id ? { ...c, anchor } : c)) });
   ctrl.lastMutation = performance.now();
   ctrl.chartWrites++;
   try {
-    await api.sheet.chartMove({ sheetId, moves });
+    await api.sheet.chartMove({ sheetId, moves: [{ id, anchor }] });
     ctrl.lastMutation = performance.now();
   } catch (e) {
-    writeFailed(e, 'Couldn’t move the charts');
+    writeFailed(e, 'Couldn’t move the chart');
   } finally {
     ctrl.chartWrites--;
     void ctrl.refreshMetaQuiet();
@@ -161,7 +160,8 @@ export async function deleteChart(ctrl: GridController, id: string): Promise<voi
   if (!cur) return;
   const sheetId = ctrl.sheetId;
   if (ctrl.selectedChart === id) ctrl.selectChart(null);
-  const ok = await writeChart(ctrl, { id, delete: true }, 'delete the chart', false);
+  // Already gone (deleted in another window) is what was asked for: no error.
+  const ok = await writeChart(ctrl, { id, delete: true }, 'delete the chart', false, (e) => hasCode(e, 'NOT_FOUND') && /^chart\b/i.test(errorMessage(e)));
   ctrl.focusGrid?.();
   if (!ok) return;
   notify.undo('Chart deleted', async () => {
@@ -187,8 +187,15 @@ export async function sortFilterColumn(ctrl: GridController, col: number, dir: '
 }
 
 /** Writes one chart — optimistic: the layer shows it at once — then reconciles with the stored meta (detected series
- *  flags, a refused write rolled back). False when the write was refused (a toast says why). */
-async function writeChart(ctrl: GridController, chart: { id: string; spec: SheetChartSpec; anchor: Rect } | { id: string; delete: true }, label: string, data: boolean): Promise<boolean> {
+ *  flags, a refused write rolled back). False when the write was refused (a toast says why), unless `fine` takes the
+ *  refusal as done. */
+async function writeChart(
+  ctrl: GridController,
+  chart: { id: string; spec: SheetChartSpec; anchor: Rect } | { id: string; delete: true },
+  label: string,
+  data: boolean,
+  fine?: (e: unknown) => boolean,
+): Promise<boolean> {
   const sheetId = ctrl.sheetId;
   const meta = ctrl.sheet;
   if (meta) {
@@ -208,6 +215,7 @@ async function writeChart(ctrl: GridController, chart: { id: string; spec: Sheet
     if (data) ctrl.dataVersion++;
     return true;
   } catch (e) {
+    if (fine?.(e)) return true;
     writeFailed(e, `Couldn’t ${label}`);
     return false;
   } finally {
@@ -216,15 +224,23 @@ async function writeChart(ctrl: GridController, chart: { id: string; spec: Sheet
   }
 }
 
-/** A refused chart write in a toast. A chart or sheet that is gone (deleted in another window) is said in a sentence,
- *  not as the backend's "chart not found"; the stored charts are shown again either way (`refreshMetaQuiet`). */
+/** A refused chart write in a toast. A chart, sheet or spreadsheet that is gone (deleted in another window) or in
+ *  Trash is said in a sentence, not as the backend's "chart not found"; the stored charts are shown again either way
+ *  (`refreshMetaQuiet`). */
 function writeFailed(e: unknown, title: string): void {
-  if (hasCode(e, 'NOT_FOUND')) {
-    const what = /^(chart|sheet|workbook)\b/i.exec(errorMessage(e))?.[1]?.toLowerCase() ?? 'chart';
-    notify.error(title, { description: `This ${what === 'workbook' ? 'spreadsheet' : what} was deleted, maybe in another window.` });
-    return;
-  }
-  notify.fromError(e, title);
+  const description = notFoundNote(e);
+  if (description) notify.error(title, { description });
+  else notify.fromError(e, title);
+}
+
+/** What a chart write refused with `NOT_FOUND` says: the thing that is gone, named as the backend names it ("chart not
+ *  found", "sheet not found", "This workbook is in Trash"); null for any other error. */
+export function notFoundNote(e: unknown): string | null {
+  if (!hasCode(e, 'NOT_FOUND')) return null;
+  const msg = errorMessage(e);
+  const what = /\b(chart|sheet|workbook)\b/i.exec(msg)?.[1]?.toLowerCase() ?? 'chart';
+  const name = what === 'workbook' ? 'spreadsheet' : what;
+  return /\bin (the )?trash\b/i.test(msg) ? `This ${name} is in Trash.` : `This ${name} was deleted, maybe in another window.`;
 }
 
 /** A chart id (unique within its sheet; the store keeps ids ≤ 64 characters). */

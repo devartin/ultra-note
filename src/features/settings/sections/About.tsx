@@ -69,7 +69,7 @@ export function AboutSection() {
       `Platform: ${info?.platform ?? "?"} ${info?.arch ?? ""} · ${info?.webview ?? ""}`,
       `Features: ${(info?.features ?? []).join(", ") || "none"}`,
       `Workspace: ${status?.encrypted ? "encrypted" : "not encrypted"} · schema ${status?.schemaVersion ?? "?"} · pending migrations ${status?.pendingMigrations ?? 0} · integrity ${status?.integrity ?? "?"} · keychain ${status?.keychainAvailable ? "yes" : "no"}`,
-      `Auto-lock: idle ${status?.autoLock.idleMinutes ?? "never"} · sleep ${status?.autoLock.onSleep ? "on" : "off"} · screen ${status?.autoLock.onScreenLock ? "on" : "off"}`,
+      `Auto-lock: idle ${status?.autoLock.idleMinutes ?? "never"} · sleep ${status?.autoLock.onSleep ? "on" : "off"}${status?.lockTriggers?.sleep === "unavailable" ? " (not available here)" : ""} · screen ${status?.autoLock.onScreenLock ? "on" : "off"}${status?.lockTriggers?.screenLock === "unavailable" ? " (not available here)" : ""}`,
       `Appearance: theme ${device?.theme} · accent ${device?.accent} · density ${device?.density} · text ${device?.textSize} · motion ${device?.motion} · contrast ${device?.contrast}`,
     ];
     try {

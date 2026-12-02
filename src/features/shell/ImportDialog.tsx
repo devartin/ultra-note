@@ -213,24 +213,23 @@ export function ImportDialog() {
         // One file makes one page: offer to open it (its name comes from the file's first heading).
         const only = r.rootIds?.length === 1 ? r.rootIds[0] : undefined;
         const title = only ? await api.page.getMeta({ ids: [only] }).then((m) => m[0]?.title, () => undefined) : undefined;
-        const summary = only && title ? `Imported “${title}”.` : `Imported ${r.pages} ${r.pages === 1 ? "page" : "pages"}.`;
+        const summary = only && title ? `Imported “${title}”.` : `Imported ${count(r.pages, "page", "pages")}.`;
         setPhase({ t: "done", summary, warnings: r.warnings, jobId: job.jobId, openId: only });
       } else if (kind === "notion_zip") {
         const job = await api.import.notion({ grantId: grant.grantId, workspaceId: wsId, parentId: null, onEvent });
         const r = await job.result;
-        const n = (k: number, one: string, many: string) => `${k} ${k === 1 ? one : many}`;
-        const parts = [n(r.pages, 'page', 'pages'), r.databases ? `${n(r.databases, 'database', 'databases')} (${n(r.rows, 'row', 'rows')})` : null, r.assets ? n(r.assets, 'attachment', 'attachments') : null].filter(Boolean);
-        const unresolved = r.unresolved.length ? [`${r.unresolved.length} links couldn't be matched: ${r.unresolved.slice(0, 3).map((u) => u.title).join(", ")}${r.unresolved.length > 3 ? "…" : ""}`] : [];
+        const parts = [count(r.pages, "page", "pages"), r.databases ? `${count(r.databases, "database", "databases")} (${count(r.rows, "row", "rows")})` : null, r.assets ? count(r.assets, "attachment", "attachments") : null].filter(Boolean);
+        const unresolved = r.unresolved.length ? [`${count(r.unresolved.length, "link", "links")} couldn’t be matched: ${r.unresolved.slice(0, 3).map((u) => u.title).join(", ")}${r.unresolved.length > 3 ? "…" : ""}`] : [];
         setPhase({ t: "done", summary: `Imported ${parts.join(", ")}.`, warnings: [...unresolved, ...r.warnings], jobId: job.jobId });
       } else if (kind === "ics") {
         const job = await api.import.ics({ grantId: grant.grantId, target: "calendar", onEvent });
         const r = await job.result;
-        setPhase({ t: "done", summary: `Added ${r.events} ${r.events === 1 ? "event" : "events"} to your calendar.`, warnings: [], jobId: job.jobId });
+        setPhase({ t: "done", summary: `Added ${count(r.events, "event", "events")} to your calendar.`, warnings: [], jobId: job.jobId });
       } else if (kind === "csv") {
         const title = grant.displayName.replace(/\.[^.]+$/, "") || "Imported data";
         const job = await api.db.importCsv({ grantId: grant.grantId, target: { workspaceId: wsId, parentId: null, title }, onEvent });
         const r = await job.result;
-        setPhase({ t: "done", summary: `Created “${title}” with ${r.inserted} rows.`, warnings: [], openId: r.databaseId });
+        setPhase({ t: "done", summary: `Created “${title}” with ${count(r.inserted, "row", "rows")}.`, warnings: [], openId: r.databaseId });
       } else if (kind === "xlsx") {
         const job = await api.sheet.importFile({ grantId: grant.grantId, workspaceId: wsId, parentId: null, asDatabase: false, onEvent });
         const r = await job.result;
@@ -384,14 +383,19 @@ function Ready({ grant, kind, details, onRun, onPickAgain, onPickFolder, onClose
   if (kind === "empbackup") {
     return <Redirect icon={FileArchive} title="Ultranote backup" body="Backups are restored from Settings, Backups and data. A restore always opens as a new workspace, so nothing here is overwritten." action="Open Backups" onAction={() => (onClose(), navigate({ t: "settings", section: "backups" }))} onPickAgain={onPickAgain} />;
   }
-  // A folder without a single Markdown file (Rust counts them in `markdownFiles`): say so, and offer another folder.
+  const zipped = details?.zip === true;
+  // A folder or zip without a single Markdown file (Rust counts them in `markdownFiles`): say so, and offer a folder.
   if (!info && typeof details?.markdownFiles === "number") {
     return (
       <Redirect
         icon={FolderOpen}
-        title="No Markdown files in this folder"
-        body={`Ultranote imports the Markdown (.md) files in a folder, and ${grant.displayName} has none. Choose an Obsidian vault or another folder of Markdown files.`}
-        again="Choose another folder"
+        title={zipped ? "No Markdown files in this zip" : "No Markdown files in this folder"}
+        body={
+          zipped
+            ? `Ultranote imports the Markdown (.md) files in a zip or a folder, and ${grant.displayName} has none. Choose an Obsidian vault or another folder of Markdown files.`
+            : `Ultranote imports the Markdown (.md) files in a folder, and ${grant.displayName} has none. Choose an Obsidian vault or another folder of Markdown files.`
+        }
+        again="Choose a folder…"
         onPickAgain={onPickFolder}
       />
     );
@@ -409,13 +413,14 @@ function Ready({ grant, kind, details, onRun, onPickAgain, onPickFolder, onClose
         <div className="min-w-0 flex-1">
           <p className="truncate text-body font-medium text-primary">{grant.displayName}</p>
           <p className="text-caption text-tertiary">
-            {/* A folder's grant size is the directory entry, not its contents: show only what it is. */}
-            {kind === "markdown_folder" ? info.label : `${info.label} · ${formatBytes(grant.size)}`}
+            {/* A folder's grant size is the directory entry, not its contents: show only what it is. A zipped folder
+                says how many Markdown files it holds. */}
+            {kind === "markdown_folder" ? (zipped ? `${mdCount(details)} in a zip · ${formatBytes(grant.size)}` : info.label) : `${info.label} · ${formatBytes(grant.size)}`}
           </p>
         </div>
       </div>
       <p className="text-body-sm text-secondary">
-        {info.note}
+        {kind === "markdown_folder" && zipped ? "Each Markdown file becomes a page; folders in the zip become parent pages." : info.note}
         {kind === "csv" && hasMoney ? ` A bank statement exported as CSV can go into ${money} instead.` : null}
       </p>
       <div className="flex justify-end gap-2">
@@ -441,6 +446,13 @@ function Ready({ grant, kind, details, onRun, onPickAgain, onPickFolder, onClose
     </div>
   );
 }
+
+/** "1 row", "3 rows". */
+function count(k: number, one: string, many: string): string {
+  return `${k} ${k === 1 ? one : many}`;
+}
+
+const mdCount = (details?: Record<string, unknown>) => (typeof details?.markdownFiles === "number" ? count(details.markdownFiles, "Markdown file", "Markdown files") : "Markdown files");
 
 function Redirect({ icon: Icon, title, body, action, onAction, onPickAgain, again = "Choose another" }: { icon: typeof FileText; title: string; body: string; action?: string; onAction?: () => void; onPickAgain: () => void; again?: string }) {
   return (

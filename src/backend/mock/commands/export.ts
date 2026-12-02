@@ -14,7 +14,6 @@
 import { BackendError } from '../../errors';
 import type { Id, PageMeta, TipTapDoc, TipTapNode } from '../../types';
 import type { GrantsService, MockCallCtx, MockCtx, MockHandlers, PageRecord } from '../ctx';
-import { inlineText } from '../lib/doc';
 import { dumpDb, sha256Hex } from './backup';
 import { eventsBetween } from './calendar';
 import { handlers as dbHandlers, type DbApi } from './db';
@@ -26,172 +25,342 @@ const enc = new TextEncoder();
 
 // ───────────────────────────────────────────────────────────────────────────── markdown serializer
 
+/*
+ * A port of Rust's `emp_store::doc::markdown::to_markdown` (fix round 2B, docs-2a2-r3#1/#4): the preview writes the
+ * same Markdown as the desktop app, character for character, so a file exported from either imports alike in both.
+ * `markdownParity.json` holds documents and the Markdown Rust writes for them; `markdownParity.test.ts` checks this
+ * port against it.
+ */
+
+/** What the export knows about other pages and assets (Rust `PageResolver`). */
 export interface MdOut {
-  /** Relative link for a page mention, from the current file. */
+  /** Title of a page the export knows: exported, or linked from it and not in the trash; null otherwise. */
+  title?: (pageId: Id) => string | null;
+  /** Relative link to a page's file in the export; null when the page is not part of it. */
   pageHref?: (pageId: Id) => string | null;
-  pageTitle?: (pageId: Id) => string;
-  /** Whether a page exists (an embedded database or spreadsheet outside the export then links to it by name). */
-  pageKnown?: (pageId: Id) => boolean;
-  /** Relative path for an asset (and records it for packaging). */
+  /** Relative path for an asset (and records it for packaging); null → `assets/<id>`. */
   assetHref?: (assetId: Id) => string | null;
 }
 
-const escapeMd = (s: string) => s.replace(/([\\`*_[\]#|<>])/g, '\\$1');
+const kids = (n: TipTapNode | undefined) => n?.content ?? [];
+const attrStr = (n: TipTapNode, k: string): string | null => {
+  const v = (n.attrs as Record<string, unknown> | undefined)?.[k];
+  return typeof v === 'string' ? v : null;
+};
+const isListItem = (kind: string) => kind === 'bulletItem' || kind === 'numberedItem' || kind === 'todoItem' || kind === 'toggle';
 
-function inlineMd(nodes: TipTapNode[] | undefined, out: MdOut): string {
-  if (!nodes) return '';
+/** Escapes Markdown punctuation in plain text (Rust `escape`). */
+export const escapeMd = (s: string) => s.replace(/[\\`*_[\]<>#|~$]/g, '\\$&');
+
+/** Rust `url`: spaces and parentheses percent-encoded. */
+const mdUrl = (href: string) => href.replace(/ /g, '%20').replace(/\(/g, '%28').replace(/\)/g, '%29');
+
+/** Rust `push_inline_text`: the text of a node's children (a mention as `@label` or `@date`). */
+function plainText(node: TipTapNode): string {
   let s = '';
-  for (const n of nodes) {
-    if (n.type === 'text') {
-      let t = escapeMd(n.text ?? '');
-      const marks = n.marks ?? [];
-      const has = (k: string) => marks.some((m) => m.type === k);
-      if (has('code')) t = `\`${n.text ?? ''}\``;
-      if (has('bold')) t = `**${t}**`;
-      if (has('italic')) t = `*${t}*`;
-      if (has('strike')) t = `~~${t}~~`;
-      if (has('highlight')) t = `==${t}==`;
-      const link = marks.find((m) => m.type === 'link');
-      if (link) t = `[${t}](${String((link.attrs as { href?: string } | undefined)?.href ?? '')})`;
-      s += t;
-    } else if (n.type === 'hardBreak') s += '  \n';
-    else if (n.type === 'mathInline') s += `$${String((n.attrs as { latex?: string } | undefined)?.latex ?? '')}$`;
-    else if (n.type === 'emoji') s += String((n.attrs as { native?: string } | undefined)?.native ?? '');
+  const push = (n: TipTapNode) => {
+    if (n.type === 'text') s += n.text ?? '';
+    else if (n.type === 'hardBreak') s += '\n';
     else if (n.type === 'mention') {
-      const a = (n.attrs ?? {}) as { kind?: string; pageId?: string; label?: string; date?: { start?: string; end?: string } };
-      if (a.kind === 'page' && a.pageId) {
-        const title = a.label || out.pageTitle?.(a.pageId) || 'Untitled';
-        const href = out.pageHref?.(a.pageId);
-        // A page outside the export keeps its name and an emp:// link a re-import resolves (as Rust writes it).
-        s += href ? `[${escapeMd(title)}](${encodeURI(href)})` : `[${escapeMd(title)}](emp://page/${a.pageId})`;
-      } else if (a.kind === 'date' && a.date?.start) s += a.date.end ? `${a.date.start} → ${a.date.end}` : a.date.start;
-      else s += inlineText(n);
-    } else s += inlineText(n);
+      const label = attrStr(n, 'label');
+      const date = (n.attrs as { date?: { start?: unknown; end?: unknown } } | undefined)?.date;
+      if (label !== null) s += `@${label}`;
+      else if (attrStr(n, 'kind') === 'date' && typeof date?.start === 'string') s += `@${date.start}${typeof date.end === 'string' && date.end ? `→${date.end}` : ''}`;
+    } else if (n.type === 'emoji') s += attrStr(n, 'native') ?? '';
+    else if (n.type === 'mathInline') s += attrStr(n, 'latex') ?? '';
+    else kids(n).forEach(push);
+  };
+  kids(node).forEach(push);
+  return s;
+}
+
+/** Rust `parse_internal_href`: the page id of an `emp://page/<id>[#block]` link. */
+function internalId(href: string): string | null {
+  if (!href.startsWith('emp://page/')) return null;
+  const id = href.slice('emp://page/'.length).split('#')[0];
+  return id && id.length <= 64 && /^[0-9a-z:_-]+$/.test(id) ? id : null;
+}
+
+function pageLink(id: string, r: MdOut): string {
+  const title = r.title?.(id) ?? null;
+  const href = r.pageHref?.(id) ?? null;
+  if (title !== null && href !== null) return `[${escapeMd(title)}](${mdUrl(href)})`;
+  // A page outside the export whose title is known: its name, linked the way Ultranote resolves on import.
+  if (title !== null && id) return `[${escapeMd(title.trim() ? title : 'Untitled')}](emp://page/${id})`;
+  if (title !== null) return escapeMd(title);
+  // A page outside the export: keep a link Ultranote can resolve when the file is imported again.
+  return id ? `[Linked page](emp://page/${id})` : '';
+}
+
+function renderInline(node: TipTapNode, r: MdOut): string {
+  let s = '';
+  for (const c of kids(node)) {
+    if (c.type === 'text') {
+      const raw = c.text ?? '';
+      let t: string;
+      if (c.marks?.some((m) => m.type === 'code')) {
+        const f = raw.includes('`') ? '``' : '`';
+        t = `${f}${raw}${f}`;
+      } else t = escapeMd(raw);
+      for (const m of c.marks ?? []) {
+        if (m.type === 'bold') t = `**${t}**`;
+        else if (m.type === 'italic') t = `*${t}*`;
+        else if (m.type === 'strike') t = `~~${t}~~`;
+        else if (m.type === 'underline') t = `<u>${t}</u>`;
+        else if (m.type === 'link') {
+          const raw = (m.attrs as { href?: unknown } | undefined)?.href;
+          const href = typeof raw === 'string' ? raw : '';
+          const id = internalId(href);
+          t = `[${t}](${mdUrl(id !== null ? (r.pageHref?.(id) ?? href) : href)})`;
+        }
+      }
+      s += t;
+    } else if (c.type === 'hardBreak') s += '  \n';
+    else if (c.type === 'mention') {
+      if (attrStr(c, 'kind') === 'date') {
+        const start = (c.attrs as { date?: { start?: unknown } } | undefined)?.date?.start;
+        s += `@${typeof start === 'string' ? start : ''}`;
+      } else s += pageLink(attrStr(c, 'pageId') ?? '', r);
+    } else if (c.type === 'emoji') s += attrStr(c, 'native') ?? '';
+    else if (c.type === 'mathInline') s += `$${attrStr(c, 'latex') ?? ''}$`;
   }
   return s;
 }
 
-function fence(node: TipTapNode): string {
-  return '```emp-block\n' + JSON.stringify(node) + '\n```';
+/**
+ * Escapes what would start a block at the start of each line of rendered text (Rust `escape_line_starts`): a bullet
+ * (`- `, `+ `, a lone `-`), an ordered item (`1. `, `2) `), a thematic break or a setext underline.
+ */
+export function escapeLineStarts(text: string): string {
+  return text
+    .split('\n')
+    .map((line) => {
+      const rest = line.replace(/^[ \t]+/, '');
+      const lead = line.slice(0, line.length - rest.length);
+      const endsMarker = (at: number) => at >= rest.length || rest[at] === ' ' || rest[at] === '\t';
+      const digits = /^[0-9]*/.exec(rest)?.[0].length ?? 0;
+      let at: number | null = null;
+      if ((rest[0] === '-' || rest[0] === '+') && endsMarker(1)) at = 0;
+      else if (rest[0] === '-' && /^[- \t]*$/.test(rest)) at = 0;
+      else if (rest[0] === '=' && /^=+$/.test(rest.replace(/\p{White_Space}+$/u, ''))) at = 0;
+      else if (digits > 0 && (rest[digits] === '.' || rest[digits] === ')') && endsMarker(digits + 1)) at = digits;
+      return at === null ? line : `${lead}${rest.slice(0, at)}\\${rest.slice(at)}`;
+    })
+    .join('\n');
 }
 
-/** Blocks of one blockGroup → Markdown lines. */
-function groupMd(group: TipTapNode | undefined, out: MdOut, indent = ''): string[] {
-  const lines: string[] = [];
-  let n = 0;
-  for (const c of group?.content ?? []) {
-    if (c.type !== 'blockContainer') continue;
-    const content = c.content?.[0];
-    const children = c.content?.[1]?.type === 'blockGroup' ? c.content[1] : undefined;
-    if (!content) continue;
-    const attrs = (content.attrs ?? {}) as Record<string, unknown>;
-    const text = () => inlineMd(content.content, out);
-    const kids = (pad = '  ') => (children ? groupMd(children, out, indent + pad) : []);
-    // A block after a line of text gets a blank line first, or it would be read as more of that text; a group under an
-    // item starts right after the item's line. Blocks under an item end with a blank line too, as Rust writes them.
-    const para = (s: string) => {
-      if (lines.length ? lines[lines.length - 1] !== '' : !!indent) lines.push('');
-      lines.push(...s.split('\n').map((l) => indent + l));
-      if (indent) lines.push('');
-    };
-    /** An item's line; the lines of its text after a line break start under its text, as Rust writes them. */
-    const item = (marker: string) => text().split('\n').map((l, k) => (k ? indent + ' '.repeat(marker.length) : indent + marker) + l);
-    n = content.type === 'numberedItem' ? n + 1 : 0;
-    switch (content.type) {
-      case 'paragraph':
-        para(text());
-        lines.push(...kids());
-        break;
-      case 'heading': {
-        const level = Math.min(3, Math.max(1, Number(attrs.level ?? 1)));
-        if (attrs.toggle || children) {
-          para(fence(c));
-          break;
-        }
-        para(`${'#'.repeat(level)} ${text()}`);
-        break;
-      }
-      case 'bulletItem':
-        lines.push(...item('- '), ...kids());
-        break;
-      case 'numberedItem':
-        // Nested blocks start where the item's text does ("10. " is four wide), as Rust writes them.
-        lines.push(...item(`${n}. `), ...kids(' '.repeat(`${n}. `.length)));
-        break;
-      case 'todoItem':
-        lines.push(...item(`- [${attrs.checked ? 'x' : ' '}] `), ...kids());
-        break;
-      case 'quote':
-        para(text().split('\n').map((l) => `> ${l}`).join('\n'));
-        break;
-      case 'codeBlock': {
-        const lang = String(attrs.language ?? '');
-        para('```' + (lang === 'plain' ? '' : lang) + '\n' + inlineText(content) + '\n```');
-        break;
-      }
-      case 'divider':
-        para('---');
-        break;
-      case 'mathBlock':
-        para(`$$\n${String(attrs.latex ?? '')}\n$$`);
-        break;
-      case 'image': {
-        const href = out.assetHref?.(String(attrs.assetId ?? ''));
-        para(href ? `![${escapeMd(String(attrs.caption ?? ''))}](${encodeURI(href)})` : fence(c));
-        break;
-      }
-      case 'file': {
-        const href = out.assetHref?.(String(attrs.assetId ?? ''));
-        para(href ? `[${escapeMd(href.split('/').pop() ?? 'file')}](${encodeURI(href)})` : fence(c));
-        break;
-      }
-      case 'pageLink':
-      case 'pageRef': {
-        const id = String(attrs.pageId ?? '');
-        const href = out.pageHref?.(id);
-        const title = out.pageTitle?.(id) ?? 'Untitled';
-        para(href ? `[${escapeMd(title)}](${encodeURI(href)})` : `[${escapeMd(title)}](emp://page/${id})`);
-        break;
-      }
-      case 'databaseView':
-      case 'sheetEmbed': {
-        // A database or spreadsheet: a link to its file when exported with the page, else to the page by name.
-        const id = String(attrs.databaseId ?? attrs.workbookId ?? '');
-        const href = id ? out.pageHref?.(id) : null;
-        if (id && (href || out.pageKnown?.(id))) {
-          const title = out.pageTitle?.(id) || (content.type === 'databaseView' ? 'Database' : 'Spreadsheet');
-          para(href ? `[${escapeMd(title)}](${encodeURI(href)})` : `[${escapeMd(title)}](emp://page/${id})`);
-        } else para(fence(c));
-        break;
-      }
-      case 'table': {
-        const rows = (content.content ?? []).map((r) => (r.content ?? []).map((cell) => inlineMd(cell.content, out).replace(/\|/g, '\\|').replace(/\n/g, ' ')));
-        if (!rows.length) break;
-        const width = Math.max(...rows.map((r) => r.length));
-        const fill = (r: string[]) => `| ${Array.from({ length: width }, (_, k) => r[k] ?? '').join(' | ')} |`;
-        para([fill(rows[0]), `| ${Array.from({ length: width }, () => '---').join(' | ')} |`, ...rows.slice(1).map(fill)].join('\n'));
-        break;
-      }
-      default:
-        // callout, toggle, columns, database views, toc … : lossless fence
-        para(fence(c));
+function pushLines(out: string[], indent: string, prefix: string, text: string) {
+  text.split('\n').forEach((line, k) => {
+    out.push(indent + (k ? ' '.repeat(Array.from(prefix).length) : prefix) + line + '\n');
+  });
+}
+
+/** Backslashes before `|` that `escapeMd` did not already escape (code spans, link targets) inside a table cell. */
+function escapePipes(s: string): string {
+  let out = '';
+  let backslashes = 0;
+  for (const ch of s) {
+    if (ch === '|' && backslashes % 2 === 0) out += '\\';
+    backslashes = ch === '\\' ? backslashes + 1 : 0;
+    out += ch;
+  }
+  return out;
+}
+
+function fenceFor(code: string): string {
+  let n = 3;
+  while (code.includes('`'.repeat(n))) n++;
+  return '`'.repeat(n);
+}
+
+/** A JSON value with its object keys sorted, as serde_json (a `BTreeMap` without `preserve_order`) writes it. */
+function sortedValue(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(sortedValue);
+  if (v && typeof v === 'object') {
+    const o: Record<string, unknown> = {};
+    for (const k of Object.keys(v).sort()) o[k] = sortedValue((v as Record<string, unknown>)[k]);
+    return o;
+  }
+  return v;
+}
+
+/** Rust `serde_json::to_string` of a node: `type`, `attrs`, `content`, `marks`, `text`, attribute keys sorted. */
+function nodeValue(n: TipTapNode): Record<string, unknown> {
+  const o: Record<string, unknown> = { type: n.type };
+  if (n.attrs !== undefined && n.attrs !== null) o.attrs = sortedValue(n.attrs);
+  if (n.content !== undefined && n.content !== null) o.content = n.content.map(nodeValue);
+  if (n.marks !== undefined && n.marks !== null) o.marks = n.marks.map((m) => (m.attrs !== undefined && m.attrs !== null ? { type: m.type, attrs: sortedValue(m.attrs) } : { type: m.type }));
+  if (n.text !== undefined && n.text !== null) o.text = n.text;
+  return o;
+}
+
+/** Renders one block's content; true when the whole block was written as an `emp-block` fence. */
+function renderBlock(block: TipTapNode, content: TipTapNode, r: MdOut, indent: string, nIndex: number, out: string[]): boolean {
+  const inline = () => escapeLineStarts(renderInline(content, r));
+  const linkOf = () => attrStr(content, 'databaseId') ?? attrStr(content, 'workbookId') ?? '';
+  switch (content.type) {
+    case 'paragraph':
+      pushLines(out, indent, '', inline());
+      out.push('\n');
+      return false;
+    case 'heading': {
+      const raw = (content.attrs as { level?: unknown } | undefined)?.level;
+      const level = Math.min(3, Math.max(1, typeof raw === 'number' && raw >= 0 ? Math.floor(raw) : 1));
+      pushLines(out, indent, `${'#'.repeat(level)} `, inline());
+      out.push('\n');
+      return false;
+    }
+    case 'bulletItem':
+    case 'toggle':
+      pushLines(out, indent, '- ', inline());
+      return false;
+    case 'numberedItem':
+      pushLines(out, indent, `${Math.max(1, nIndex)}. `, inline());
+      return false;
+    case 'todoItem':
+      pushLines(out, indent, (content.attrs as { checked?: unknown } | undefined)?.checked === true ? '- [x] ' : '- [ ] ', inline());
+      return false;
+    case 'quote':
+      pushLines(out, indent, '> ', inline().replace(/\n/g, '\n> '));
+      out.push('\n');
+      return false;
+    case 'callout':
+      out.push(indent, '> [!note]\n');
+      pushLines(out, indent, '> ', inline().replace(/\n/g, '\n> '));
+      out.push('\n');
+      return false;
+    case 'codeBlock': {
+      const lang = attrStr(content, 'language');
+      const code = plainText(content);
+      const fence = fenceFor(code);
+      pushLines(out, indent, '', `${fence}${lang !== null && lang !== 'plain' ? lang : ''}\n${code}\n${fence}`);
+      out.push('\n');
+      return false;
+    }
+    case 'divider':
+      pushLines(out, indent, '', '---');
+      out.push('\n');
+      return false;
+    case 'mathBlock':
+      pushLines(out, indent, '', `$$\n${attrStr(content, 'latex') ?? ''}\n$$`);
+      out.push('\n');
+      return false;
+    case 'image': {
+      const id = attrStr(content, 'assetId') ?? '';
+      const href = r.assetHref?.(id) ?? `assets/${id}`;
+      pushLines(out, indent, '', `![${escapeMd(attrStr(content, 'caption') ?? '')}](${mdUrl(href)})`);
+      out.push('\n');
+      return false;
+    }
+    case 'file': {
+      const id = attrStr(content, 'assetId') ?? '';
+      const href = r.assetHref?.(id) ?? `assets/${id}`;
+      pushLines(out, indent, '', `[${escapeMd(href.split('/').pop() ?? 'file')}](${mdUrl(href)})`);
+      out.push('\n');
+      return false;
+    }
+    case 'pageRef':
+    case 'pageLink':
+      pushLines(out, indent, '', pageLink(attrStr(content, 'pageId') ?? '', r));
+      out.push('\n');
+      return false;
+    case 'table':
+      renderTable(content, r, indent, out);
+      out.push('\n');
+      return false;
+    case 'columnList':
+      for (const col of kids(content))
+        for (const g of kids(col))
+          if (renderGroup(g, r, indent, false, out)) out.push('\n');
+      return false;
+    default:
+      break;
+  }
+  if (content.type === 'databaseView' || content.type === 'sheetEmbed') {
+    const id = linkOf();
+    const title = r.title?.(id) ?? null;
+    const href = r.pageHref?.(id) ?? null;
+    if (title !== null && href !== null) {
+      // An inline database or embedded spreadsheet that is part of the export: a link to its file.
+      const name = title.trim() ? title : content.type === 'databaseView' ? 'Database' : 'Spreadsheet';
+      pushLines(out, indent, '', `[${escapeMd(name)}](${mdUrl(href)})`);
+      out.push('\n');
+      return false;
+    }
+    if (id && title !== null) {
+      // A database or spreadsheet that is not part of the export: a readable link to it, not JSON.
+      pushLines(out, indent, '', pageLink(id, r));
+      out.push('\n');
+      return false;
     }
   }
-  return lines;
+  // Blocks only Ultranote has: the whole block as lossless fenced JSON (the importer reads a `blockContainer`).
+  pushLines(out, indent, '', '```emp-block\n' + JSON.stringify(nodeValue(block)) + '\n```');
+  out.push('\n');
+  return true;
 }
 
+function renderTable(t: TipTapNode, r: MdOut, indent: string, out: string[]) {
+  const rows = kids(t).map((row) => kids(row).map((cell) => escapePipes(renderInline(cell, r)).replace(/\n/g, '<br>')));
+  const cols = Math.max(0, ...rows.map((row) => row.length));
+  if (!cols) return;
+  rows.forEach((row, i) => {
+    const cells = Array.from({ length: cols }, (_, k) => row[k] ?? '');
+    pushLines(out, indent, '', `| ${cells.join(' | ')} |`);
+    if (i === 0) pushLines(out, indent, '', `|${' --- |'.repeat(cols)}`);
+  });
+}
+
+/** Renders a group's blocks; true when the last line written belongs to a list item (Rust `render_group`). */
+function renderGroup(group: TipTapNode, r: MdOut, indent: string, underItem: boolean, out: string[]): boolean {
+  let nIndex = 0;
+  // A paragraph straight under an item's line would be read as more of the item's text: it needs the blank line too.
+  let afterList = underItem;
+  const ends2 = () => {
+    const s = out.join('');
+    return s.endsWith('\n\n');
+  };
+  for (const c of kids(group)) {
+    if (c.type !== 'blockContainer') continue;
+    const [content, ...parts] = kids(c);
+    if (!content) continue;
+    nIndex = content.type === 'numberedItem' ? nIndex + 1 : 0;
+    const list = isListItem(content.type);
+    // Anything but another item straight after a list would be read as part of its last item (lazy continuation).
+    if (afterList && !list && out.length && !ends2()) out.push('\n');
+    const fenced = renderBlock(c, content, r, indent, nIndex, out);
+    afterList = list;
+    if (fenced) continue;
+    // Nested blocks start where the item's text does: two spaces under "- ", the marker's width under "1. ".
+    const width = content.type === 'numberedItem' ? `${Math.max(1, nIndex)}. `.length : 2;
+    const childIndent = indent + ' '.repeat(width);
+    for (const g of parts.filter((p) => p.type === 'blockGroup')) afterList = renderGroup(g, r, childIndent, list, out) || afterList;
+  }
+  return afterList;
+}
+
+/** A document as Markdown, as Rust's `to_markdown` writes it. */
 export function docToMarkdown(doc: TipTapDoc | null | undefined, out: MdOut = {}): string {
-  const lines: string[] = [];
-  for (const g of doc?.content ?? []) if (g.type === 'blockGroup') lines.push(...groupMd(g, out));
-  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
+  const parts: string[] = [];
+  for (const g of doc?.content ?? []) renderGroup(g, out, '', false, parts);
+  let s = parts.join('');
+  while (s.endsWith('\n\n')) s = s.slice(0, -1);
+  return s;
 }
 
-function frontMatter(p: PageRecord | PageMeta): string {
-  const yaml = (s: string) => (/[:#\-"'{}[\]|>&*!%@`]/.test(s) || !s ? JSON.stringify(s) : s);
-  const lines = ['---', `title: ${yaml(p.title || 'Untitled')}`];
-  if (p.icon?.t === 'emoji') lines.push(`icon: ${yaml(p.icon.v)}`);
-  lines.push(`created: ${new Date(p.createdAt).toISOString()}`, `updated: ${new Date(p.updatedAt).toISOString()}`, `emp_id: ${p.id}`, '---', '');
-  return lines.join('\n');
+/** chrono's `to_rfc3339` of a UTC time: `2026-12-02T13:55:48+00:00`, milliseconds when there are any. */
+const rfc3339 = (ms: number) => new Date(ms).toISOString().replace(/\.000Z$/, 'Z').replace(/Z$/, '+00:00');
+
+/** A page's title when the export knows it (it exists and is not in the trash), as Rust's export resolver. */
+const knownTitle = (ctx: MockCtx, id: Id): string | null => {
+  const p = ctx.pages.get(id);
+  return p && !p.deletedAt ? p.title : null;
+};
+
+/** A page file as Rust writes it: front matter (title, id, dates), the title as a heading, then the document. */
+function pageMarkdown(p: PageRecord | PageMeta, doc: TipTapDoc | null | undefined, out: MdOut): string {
+  const head = `---\ntitle: ${JSON.stringify(p.title)}\nid: ${p.id}\ncreated: ${rfc3339(p.createdAt)}\nupdated: ${rfc3339(p.updatedAt)}\n---\n\n# ${escapeMd(p.title)}\n\n`;
+  return head + (doc ? docToMarkdown(doc, out) + '\n' : '');
 }
 
 // ───────────────────────────────────────────────────────────────────────────── packaging
@@ -274,8 +443,7 @@ async function writePages(ctx: MockCallCtx, pack: Pack, order: PageRecord[], w: 
     const path = w.pathOf.get(p.id) as string;
     opts.step?.(`Writing “${p.title || 'Untitled'}”`);
     const out: MdOut = {
-      pageTitle: (id) => ctx.pages.get(id)?.title || 'Untitled',
-      pageKnown: (id) => !!ctx.pages.get(id) && !ctx.pages.get(id)?.deletedAt,
+      title: (id) => knownTitle(ctx, id),
       pageHref: (id) => {
         const target = w.pathOf.get(id);
         return target ? relative(path, target) : null;
@@ -308,7 +476,7 @@ async function writePages(ctx: MockCallCtx, pack: Pack, order: PageRecord[], w: 
         const v = r.values[titleProp];
         const title = v && v.t === 'text' ? v.v.map((x) => x.text).join('') : 'Untitled';
         const rowPath = pack.unique(folder, safeName(title), '.md');
-        pack.add(rowPath, `---\ntitle: ${JSON.stringify(title || 'Untitled')}\nemp_id: ${r.id}\n---\n\n${docToMarkdown(body, out)}`);
+        pack.add(rowPath, `---\ntitle: ${JSON.stringify(title)}\nid: ${r.id}\n---\n\n# ${escapeMd(title)}\n\n${docToMarkdown(body, out)}\n`);
         files++;
       }
     } else if (p.kind === 'sheet') {
@@ -318,7 +486,7 @@ async function writePages(ctx: MockCallCtx, pack: Pack, order: PageRecord[], w: 
         files++;
       }
     } else {
-      pack.add(path, frontMatter(p) + docToMarkdown(ctx.docs.get(p.id)?.doc, out));
+      pack.add(path, pageMarkdown(p, ctx.docs.get(p.id)?.doc, out));
       files++;
     }
     await ctx.sleep(0, ctx.signal);
@@ -390,7 +558,7 @@ export const handlers: MockHandlers = {
         // Not a zip destination: one Markdown document, sub-pages appended as sections.
         const parts = order
           .filter((p) => p.kind !== 'database' && p.kind !== 'sheet')
-          .map((p, k) => (k === 0 ? frontMatter(p) : `\n---\n\n# ${p.title || 'Untitled'}\n\n`) + docToMarkdown(ctx.docs.get(p.id)?.doc, { pageTitle: (id) => ctx.pages.get(id)?.title || 'Untitled', pageKnown: (id) => !!ctx.pages.get(id) && !ctx.pages.get(id)?.deletedAt }));
+          .map((p, k) => (k === 0 ? pageMarkdown(p, ctx.docs.get(p.id)?.doc, { title: (id) => knownTitle(ctx, id) }) : `\n---\n\n# ${escapeMd(p.title)}\n\n${docToMarkdown(ctx.docs.get(p.id)?.doc, { title: (id) => knownTitle(ctx, id) })}\n`));
         ctx.grants.write(req.grantId, parts.join(''), 'text/markdown');
         ctx.progress(order.length + 1, order.length + 1, 'Done');
         if (ctx.vault.isEncrypted()) ctx.vault.securityLog('export_plain');
@@ -402,7 +570,7 @@ export const handlers: MockHandlers = {
     }
     const p = order[0];
     step(`Writing “${p.title || 'Untitled'}”`);
-    ctx.grants.write(req.grantId, frontMatter(p) + docToMarkdown(ctx.docs.get(p.id)?.doc, { pageTitle: (id) => ctx.pages.get(id)?.title || 'Untitled', pageKnown: (id) => !!ctx.pages.get(id) && !ctx.pages.get(id)?.deletedAt }), 'text/markdown');
+    ctx.grants.write(req.grantId, pageMarkdown(p, ctx.docs.get(p.id)?.doc, { title: (id) => knownTitle(ctx, id) }), 'text/markdown');
     ctx.progress(order.length + 1, order.length + 1, 'Done');
     if (ctx.vault.isEncrypted()) ctx.vault.securityLog('export_plain');
     return { files: 1 };

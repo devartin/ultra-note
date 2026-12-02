@@ -11,6 +11,7 @@ describe('the Taxes profile from the setup wizard (fix1 r4: the hub said Single 
   };
   test('filing status, household, year, deductions and payments (keys in any order)', () => {
     expect(taxProfileFromAnswers(answers)).toEqual({
+      country: 'US',
       year: 2026,
       packId: 'us-federal-2026',
       filingStatus: 'mfj',
@@ -22,8 +23,9 @@ describe('the Taxes profile from the setup wizard (fix1 r4: the hub said Single 
       priorYearAgi: '98000',
     });
   });
-  test('another country keeps the Generic organizer; missing steps say nothing', () => {
-    expect(taxProfileFromAnswers({ jurisdiction: { country: 'CA', year: 2025 } })).toEqual({ year: 2025 });
+  test('another country is the Generic organizer, never the US pack (r1-apps-r4#2); missing steps say nothing', () => {
+    expect(taxProfileFromAnswers({ jurisdiction: { country: 'CA', year: 2025 } })).toEqual({ country: 'CA', packId: 'generic', year: 2025 });
+    expect(taxProfileFromAnswers({ jurisdiction: { country: 'gb' } })).toEqual({ country: 'GB', packId: 'generic' });
     expect(taxProfileFromAnswers({})).toEqual({});
   });
   test('a tune-up writes only the steps it changed', () => {

@@ -363,7 +363,7 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
   instancesTable(ctx).update(inst.id, (x) => {
     x.answers = next;
   });
-  progress(total, total, 'Tune-up complete');
+  progress(total, total, 'Done');
   return changed;
 }
 

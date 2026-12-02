@@ -1118,7 +1118,7 @@ export const handlers: MockHandlers = {
       if (at < 0) throw new BackendError('NOT_FOUND', 'chart not found');
       next[at] = { ...next[at], anchor: { r0: a.r0, c0: a.c0, r1: a.r1, c1: a.c1 } };
     }
-    metaChange(ctx, sheet, 'Move charts', ['charts'], () => {
+    metaChange(ctx, sheet, moves.length === 1 ? 'Move chart' : 'Move charts', ['charts'], () => {
       sheet.charts = next;
     });
   },

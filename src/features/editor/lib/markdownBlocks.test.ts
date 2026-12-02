@@ -68,7 +68,8 @@ describe('emp-block fences', () => {
       ],
     };
     const back = markdownToDoc(docToMarkdown(doc));
-    expect(tree(back)).toEqual(['paragraph', 'chart', '  paragraph', 'kpi', 'watchlist', 'toc', 'bulletItem', '  chart', 'bulletItem', '  bulletItem', '    chart', 'paragraph']);
+    // A chart cannot own blocks: as in Rust's import (its `normalize`), what was under it follows it.
+    expect(tree(back)).toEqual(['paragraph', 'chart', 'paragraph', 'kpi', 'watchlist', 'toc', 'bulletItem', '  chart', 'bulletItem', '  bulletItem', '    chart', 'paragraph']);
     expect(JSON.stringify(back)).toContain('"label":"Total"');
   });
 

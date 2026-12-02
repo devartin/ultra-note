@@ -13,10 +13,6 @@ export class Axis {
   private idx: number[] = [];
   private prefix: number[] = [];
   private dirty = false;
-  /** The same for the stored sizes alone (hidden indices at their own size). */
-  private sIdx: number[] = [];
-  private sPrefix: number[] = [];
-  private sDirty = false;
   /** Bumps whenever sizes or hidden indices change (callers cache geometry against it). */
   rev = 0;
 
@@ -29,7 +25,6 @@ export class Axis {
     if (size === null || size === this.def) this.sizes.delete(i);
     else this.sizes.set(i, size);
     this.dirty = true;
-    this.sDirty = true;
     this.rev++;
   }
 
@@ -40,24 +35,17 @@ export class Axis {
       else this.sizes.set(i, s);
     }
     this.dirty = true;
-    this.sDirty = true;
     this.rev++;
   }
 
   clear(): void {
     this.sizes.clear();
     this.dirty = true;
-    this.sDirty = true;
     this.rev++;
   }
 
   size(i: number): number {
     if (this.hidden.size && this.hidden.has(i)) return 0;
-    return this.sizes.get(i) ?? this.def;
-  }
-
-  /** The size an index has when it shows (hidden ones included). */
-  storedSize(i: number): number {
     return this.sizes.get(i) ?? this.def;
   }
 
@@ -127,33 +115,6 @@ export class Axis {
 
   end(i: number): number {
     return this.offset(i) + this.size(i);
-  }
-
-  /** Where index i would start if nothing were hidden (every index at its stored size). */
-  storedOffset(i: number): number {
-    if (this.sDirty) {
-      this.sIdx = [...this.sizes.keys()].sort((a, b) => a - b);
-      this.sPrefix = [];
-      let acc = 0;
-      for (const k of this.sIdx) {
-        acc += (this.sizes.get(k) ?? this.def) - this.def;
-        this.sPrefix.push(acc);
-      }
-      this.sDirty = false;
-    }
-    let lo = 0;
-    let hi = this.sIdx.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (this.sIdx[mid] < i) lo = mid + 1;
-      else hi = mid;
-    }
-    return i * this.def + (lo > 0 ? this.sPrefix[lo - 1] : 0);
-  }
-
-  /** The stored size of indices a..b (inclusive), hidden ones counted at their own size. */
-  storedSpan(a: number, b: number): number {
-    return b < a ? 0 : this.storedOffset(b + 1) - this.storedOffset(a);
   }
 
   total(): number {

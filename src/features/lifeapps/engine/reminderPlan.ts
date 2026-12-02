@@ -97,6 +97,27 @@ const US_TAX_DOCUMENTS: { when: string; docs: string[] }[] = [
   { when: 'event:sold_home', docs: ['1099-S'] },
 ];
 
+/** When each form usually arrives (us-federal-2026.json `expectedBy`, month-day of the following year). */
+const US_EXPECTED_BY: Record<string, string> = {
+  'W-2': '01-31',
+  '1099-INT': '01-31',
+  '1099-DIV': '01-31',
+  '1099-NEC': '01-31',
+  '1099-K': '01-31',
+  '1098': '01-31',
+  '1098-T': '01-31',
+  '1099-R': '01-31',
+  'SSA-1099': '01-31',
+  '1099-G': '01-31',
+  '1099-SA': '01-31',
+  '1095-A': '01-31',
+  '1099-B': '02-15',
+  'Consolidated 1099': '02-15',
+  '1099-S': '02-15',
+  'Schedule K-1': '03-15',
+  '5498-SA': '05-31',
+};
+
 /** A form's row key as Rust's `metrics::norm` writes it ("Schedule K-1" is `schedule_k_1`). */
 function normKey(s: string): string {
   return s.trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '_').replace(/^_+|_+$/g, '');
@@ -108,8 +129,11 @@ export interface TaxPack {
   id: string;
   deadlines: { name: string; date: string }[];
   periods: { id: string; due: string }[];
-  /** The forms the income, event and deduction answers call for, each once, in the pack's order (`key`: Rust `norm`). */
-  selectedDocuments: { name: string; key: string }[];
+  /**
+   * The forms the income, event and deduction answers call for, each once, in the pack's order (`key`: Rust `norm`),
+   * with the day each usually arrives (`expectedBy`, the pack's month-day in the year after the tax year).
+   */
+  selectedDocuments: { name: string; key: string; expectedBy?: string }[];
 }
 
 /** The pack's lists for a jurisdiction answer: the US pack, or the generic pack (no deadlines, no periods). */
@@ -131,10 +155,15 @@ export function taxPack(answers: Record<string, unknown>): TaxPack {
       return false;
     });
   const seen = new Set<string>();
-  const selectedDocuments: { name: string; key: string }[] = [];
+  const selectedDocuments: TaxPack['selectedDocuments'] = [];
   for (const g of US_TAX_DOCUMENTS) {
     if (!matches(g.when)) continue;
-    for (const name of g.docs) if (!seen.has(name)) (seen.add(name), selectedDocuments.push({ name, key: normKey(name) }));
+    for (const name of g.docs) {
+      if (seen.has(name)) continue;
+      seen.add(name);
+      const by = US_EXPECTED_BY[name];
+      selectedDocuments.push({ name, key: normKey(name), ...(by ? { expectedBy: `2027-${by}` } : {}) });
+    }
   }
   return { id: 'us-federal-2026', deadlines: US_TAX_DEADLINES, periods: US_ESTIMATED_PERIODS, selectedDocuments };
 }

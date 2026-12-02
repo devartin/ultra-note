@@ -3,11 +3,18 @@
 // infinite animations. Screens: Home, a document, a database, a spreadsheet (also after Ctrl+C, the copy marquee),
 // Money, Calendar, the Settings dialog, and the lock screen of an encrypted workspace.
 // The counters come from scripts/gates/idle-probe.mjs (installed before each screen mounts); CPU of the app and its
-// web process is reported alongside (not asserted: the machine is shared).
+// web process is reported alongside (not asserted: the machine is shared). Home is also held to DOM mutations: the
+// first window allows a few (one reload of Home's data may change a figure) but none that write a value back to what
+// it already was (re-render churn, R6: the capture field rewriting its input on every Home render), and a second
+// window allows none at all.
 import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
 import { waitBoot, onboardPlain, onboardEncrypted, endSession, waitHome, holdDevReloads } from '../lib/flows.mjs';
 import { installIdleProbe, idleWindow, formatIdle } from '../../gates/idle-probe.mjs';
+import { startMutationLog, mutationLog, describeMutations } from '../lib/mutations.mjs';
+
+/** DOM mutation records allowed in Home's first idle window: one reload of its data may change a figure or two. */
+const HOME_FIRST_MUTATIONS = 6;
 
 export const name = 'motion-idle';
 
@@ -25,6 +32,7 @@ export default async function run({ shots }) {
     if (r.raf > 0) problems.push(`${label}: ${r.raf} animation frames in 3s idle\n${line}`);
     if (r.subSecondTimers > 0) problems.push(`${label}: ${r.subSecondTimers} sub-second timers in 3s idle\n${line}`);
     if (r.infinite.length) problems.push(`${label}: ${r.infinite.length} infinite animations while idle\n${line}`);
+    return r;
   };
 
   // ── Plain workspace: every screen but the lock screen.
@@ -47,10 +55,19 @@ export default async function run({ shots }) {
       // with an empty list, which used to retry its measurement every frame. They must be on screen for this check.
       const empty = await s.exec(`return [...document.querySelectorAll('aside.emp-sidebar *')].filter(e=>e.children.length===0&&/^Add a (project|spreadsheet)/.test(e.textContent.trim())).length`);
       if (empty < 1) problems.push('Home: no empty sidebar section on screen (the idle check needs one: MOT-01)');
-      await check(s, 'Home');
-      // Nothing on Home keeps changing the page: a second idle window has no DOM mutations at all. (The first may see
-      // one reload of Home's data after the session's first upkeep pass fills an app's calculated columns; that
-      // happens once, and the capture field no longer rewrites itself when Home re-renders.)
+      // K8: the first window may see one reload of Home's data (the session's first upkeep pass fills an app's
+      // calculated columns), so it allows a few mutation records, but none that write an attribute or text back to the
+      // value it had: that is a re-render with nothing to show (R6, the capture field's input), and it repeats on
+      // every reload. The log covers the settle time too: nothing is typed or clicked in it either.
+      await startMutationLog(s);
+      const home = await check(s, 'Home');
+      const log = await mutationLog(s);
+      const churn = log ? log.churn.reduce((n, c) => n + c.n, 0) : 0;
+      if (home.muts > HOME_FIRST_MUTATIONS || churn > 0) {
+        const why = churn > 0 ? `${churn} wrote a value back to what it already was (re-render churn, counted from the settle on): ${describeMutations(log.churn)}` : `most: ${describeMutations(log && log.top)}`;
+        problems.push(`Home: ${home.muts} DOM mutations in the first 3s idle window (allowed ${HOME_FIRST_MUTATIONS}); ${why}`);
+      }
+      // Nothing on Home keeps changing the page: a second idle window has no DOM mutations at all.
       {
         const again = await idleWindow(s, { ms: 3000, settleMs: 300 });
         const line = formatIdle('Home (again)', again);
