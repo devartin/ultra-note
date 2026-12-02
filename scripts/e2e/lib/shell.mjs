@@ -4,7 +4,7 @@ import { execSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { sleep } from './wd.mjs';
+import { KEY, sleep } from './wd.mjs';
 import { onboardPlain } from './flows.mjs';
 
 /** The app can outlive its WebDriver session; a second launch on the same data must not meet the first. */
@@ -142,3 +142,31 @@ export async function setWindowSize(s, port, width, height) {
   const r = await fetch(`http://127.0.0.1:${port}/session/${s.id}/window/rect`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ width, height }) });
   if (!r.ok) throw new Error(`window resize failed: ${r.status}`);
 }
+
+/**
+ * `u.fill` that makes sure the field holds exactly `value` afterwards. `u.fill` clears with WebDriver's element clear,
+ * which does not always reset a React-controlled field that already held text (review fix1-shell r2 #3: Confirm held
+ * the old and the new password, 33 dots, in 1 run of 3), so the text is checked and, if need be, selected, deleted
+ * and typed again, as a person would. Fields without a `value` (contenteditable) are left as `u.fill` typed them.
+ */
+export function exactFill(s, u) {
+  const ref = (el) => [{ 'element-6066-11e4-a52e-4f735466cecf': el }];
+  const valueOf = (el) => s.exec('const e=arguments[0];return e&&"value" in e?e.value:null', ref(el)).catch(() => null);
+  return async (label, value, opts) => {
+    const el = await u.fill(label, value, opts);
+    for (let i = 0; i < 3; i++) {
+      const now = await valueOf(el);
+      if (now === null || now === value) return el;
+      await s.exec('arguments[0].focus()', ref(el));
+      await s.chord([KEY.ctrl], 'a');
+      await s.keys(KEY.backspace);
+      await s.keys(value);
+    }
+    const now = await valueOf(el);
+    if (now !== null && now !== value) throw new Error(`the "${label}" field would not take the text typed into it (it holds ${now.length} characters, not ${value.length})`);
+    return el;
+  };
+}
+
+/** `u` with `fill` replaced by `exactFill`, for flows (onboarding, password dialogs) that type into prefilled fields. */
+export const withExactFill = (s, u) => ({ ...u, fill: exactFill(s, u) });

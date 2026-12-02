@@ -26,13 +26,14 @@ import { preloadRoute } from "@/app/routes";
 import { SHORTCUTS, type ShortcutDef } from "@/app/shortcuts";
 import { api, latestRequest } from "@/backend";
 import type { Id, PageMeta, Quote, SearchHit } from "@/backend/types";
+import { dayAndTime } from "@/features/calendar/clock";
 import { identity } from "@/features/lifeapps/identity";
 import { PageIcon } from "@/features/shell/PageIcon";
 import { SECTIONS, SETTING_ENTRIES, settingAvailable } from "@/features/settings/meta";
 import { Sparkline } from "@/charts/Sparkline";
 import { cn } from "@/lib/cn";
 import { cancelIdle, requestIdle } from "@/lib/idle";
-import { formatDate, formatTime, isoDay } from "@/lib/dates";
+import { formatDate, isoDay } from "@/lib/dates";
 import { dayOfStart, eventIdOfHit, focusCalendar } from "@/features/calendar/focus";
 import { formatCurrency } from "@/lib/format";
 import { useNav } from "@/stores/nav";
@@ -176,6 +177,9 @@ function useContentHits(q: string, enabled: boolean, types?: SearchHit["kind"][]
   const [state, setState] = useState<{ q: string; hits: SearchHit[]; loading: boolean; ready: boolean }>({ q: "", hits: [], loading: false, ready: true });
   const latest = useMemo(() => latestRequest(), []);
   const typesKey = types?.join(",") ?? "";
+  // The index builds after the first screen has settled (or when the palette opens): a query answered while it was
+  // building ("Indexing…") runs again once `search:ready` says it is done.
+  const indexReady = useSearch((s) => s.indexReady);
   useEffect(() => {
     const query = q.trim();
     if (!enabled || !query) {
@@ -196,7 +200,7 @@ function useContentHits(q: string, enabled: boolean, types?: SearchHit["kind"][]
     }, 70);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, enabled, typesKey, latest]);
+  }, [q, enabled, typesKey, latest, indexReady]);
   return state;
 }
 
@@ -356,7 +360,9 @@ export default function CommandPalette() {
     const id = requestIdle(
       () => {
         void loadExtras().catch(() => undefined);
-        void useSearch.getState().load();
+        // Recents and frequencies only: asking the index status would start the post-unlock jobs (index build)
+        // beside Money's ledger warm-up; the real open asks it.
+        void useSearch.getState().load({ status: false });
         setWarm(true);
       },
       { timeout: 4000 },
@@ -592,7 +598,7 @@ function Palette({ initialScope, initialQuery, onClose, escRef, warm = false }: 
   const eventItem = useCallback(
     (h: SearchHit, query: string): Item => {
       const start = h.start ?? "";
-      const when = !start ? "" : start.length <= 10 ? formatDate(start, "full") : `${formatDate(start, "full")} ${formatTime(start)}`;
+      const when = !start ? "" : start.length <= 10 ? formatDate(start, "full") : dayAndTime(formatDate(start, "full"), start);
       return {
         id: `event:${h.id}`,
         group: "Events",
@@ -630,7 +636,7 @@ function Palette({ initialScope, initialQuery, onClose, escRef, warm = false }: 
         snippet: snippet ?? undefined,
         icon: (
           <span className="cmdk-icon cmdk-icon-page" aria-hidden>
-            <PageIcon icon={meta.icon} kind={meta.kind} size={18} />
+            <PageIcon page={meta} size={18} />
           </span>
         ),
         hint: meta.kind === "database" ? "Database" : meta.kind === "sheet" ? "Sheet" : meta.kind === "app" || meta.kind === "dashboard" ? "App" : undefined,

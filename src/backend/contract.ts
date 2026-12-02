@@ -613,6 +613,15 @@ export interface Commands {
   /** The person opened this page, spreadsheet or database: it goes to the front of the workspace's recents with the
    *  time (`page_get` is a read, not a visit). Pages in Trash and templates are not recorded. */
   workspace_touch_recent: C<{ pageId: Id }, void>;
+  // ── Sheet charts and filter (fix2)
+  /** What a chart draws from the sheet's current values (Rust computes it; the webview re-asks when cells change). */
+  sheet_chart_data: C<{ sheetId: Id; spec: T.SheetChartSpec }, T.SheetChartData>;
+  /** A chart for a selection: a single cell grows to its table; line for dates or many points, else bars. */
+  sheet_chart_suggest: C<{ sheetId: Id; rect: T.Rect }, T.SheetChartSpec>;
+  /** Filter on (`cols` left out: a single cell grows to its table), new conditions, or off (`null`). One undo step. */
+  sheet_filter_set: C<{ sheetId: Id; filter: { rect: T.Rect; cols?: T.SheetFilterColumn[] } | null }, T.SheetMeta>;
+  /** The values a filter column lists (rows hidden by other columns left out), with how many rows show each. */
+  sheet_filter_values: C<{ sheetId: Id; col: number }, T.SheetFilterValues>;
 }
 
 export type CommandName = keyof Commands;
@@ -930,6 +939,10 @@ export const COMMAND_FLAGS: { readonly [K in CommandName]: CommandFlags & (Comma
   market_symbols: none,
   market_bars_batch: none,
   workspace_touch_recent: none,
+  sheet_chart_data: none,
+  sheet_chart_suggest: none,
+  sheet_filter_set: none,
+  sheet_filter_values: none,
 };
 
 /** SPEC §11.3 normative list (must match `src-tauri/src/commands/mod.rs::ALL_COMMANDS`). */

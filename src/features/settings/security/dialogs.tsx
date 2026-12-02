@@ -161,13 +161,13 @@ export function EnableEncryptionDialog({ open, onOpenChange }: { open: boolean; 
         {phase === "password" ? (
           <m.div key="pw" {...step} className="flex flex-col gap-4">
             <NewPassword pw={pw} setPw={setPw} confirm={confirm} setConfirm={setConfirm} onStrength={setStrength} onEnter={() => void start()} />
-            <p className="st-hint">At least 10 characters and a “Strong” rating. Ultranote can’t recover a forgotten password — your recovery key is the only other way in.</p>
+            <p className="st-hint">At least 10 characters, rated Fair or better. Ultranote can’t recover a forgotten password — your recovery key is the only other way in.</p>
           </m.div>
         ) : null}
         {phase === "running" ? (
           <m.div key="run" {...step} className="flex flex-col gap-5 py-2">
             <EncryptingVisual />
-            <JobProgress state={job.state} title="Encrypting your workspace" onCancel={job.cancel} doneLabel="Every record is encrypted" />
+            <JobProgress state={job.state} title="Encrypting your workspace" doneTitle="Workspace encrypted" onCancel={job.cancel} doneLabel="Every record is encrypted" />
             <p className="st-hint">Keep Ultranote open. This usually takes under a minute.</p>
           </m.div>
         ) : null}
@@ -288,7 +288,7 @@ export function DisableEncryptionDialog({ open, onOpenChange }: { open: boolean;
       }
     >
       {running || done ? (
-        <JobProgress state={job.state} title="Decrypting your workspace" doneLabel="Encryption is off" />
+        <JobProgress state={job.state} title="Decrypting your workspace" doneTitle="Workspace decrypted" doneLabel="Encryption is off" />
       ) : (
         <div className="flex flex-col gap-4">
           <Banner tone="warning" inline icon={AlertTriangle}>

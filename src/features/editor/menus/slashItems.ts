@@ -60,7 +60,6 @@ import {
   insertColumns,
   insertDatabase,
   insertDateMention,
-  insertSpreadsheet,
   insertTable,
 } from '../lib/editorCommands';
 import { currentBlock, deleteBlocks, duplicateBlocks } from '../lib/blocks';
@@ -84,7 +83,7 @@ export interface SlashItem {
   /** Colour swatch for colour items. */
   swatch?: { kind: 'text' | 'bg'; color: string | null };
   /** Opens a second-level list instead of running. */
-  submenu?: 'turnInto' | 'color' | 'linkedDb' | 'moveTo';
+  submenu?: 'turnInto' | 'color' | 'linkedDb' | 'moveTo' | 'sheet';
   shortcut?: string;
   run?: (editor: Editor) => void | Promise<void>;
   /** Hidden unless the query matches (long tails such as colours). */
@@ -131,7 +130,7 @@ const BASE: SlashItem[] = [
   { id: 'db-linked', title: 'Existing database…', description: 'Show a database you already have.', group: 'Database', icon: Repeat2, aliases: ['linked', 'linked view', 'linked database', 'database', 'db'], submenu: 'linkedDb' },
   { id: 'db-page', title: 'Database page', description: 'A new database on its own page.', group: 'Database', icon: Database, aliases: ['database page', 'full page database', 'database', 'db'], run: (e) => insertDatabase(e, 'table', { fullPage: true }), searchOnly: true },
 
-  { id: 'sheet', title: 'Spreadsheet', description: 'A spreadsheet with formulas, right in the page.', group: 'Ultranote', icon: Sheet, aliases: ['excel', 'grid', 'formula', 'workbook', 'sheet'], run: (e) => insertSpreadsheet(e) },
+  { id: 'sheet', title: 'Spreadsheet', description: 'A new spreadsheet, or one you already have.', group: 'Ultranote', icon: Sheet, aliases: ['excel', 'grid', 'formula', 'workbook', 'sheet'], submenu: 'sheet' },
   { id: 'chart', title: 'Chart', description: 'Chart a database, a spreadsheet or an app.', group: 'Ultranote', icon: TrendingUp, aliases: ['graph', 'plot', 'visualise', 'visualize'], run: (e) => void insertAtom(e, 'chart', { source: null, spec: null }) },
   { id: 'kpi', title: 'Key number', description: 'One live number, such as a total or a count.', group: 'Ultranote', icon: Gauge, aliases: ['kpi', 'metric', 'number', 'stat', 'tile', 'total'], run: (e) => void insertAtom(e, 'kpi', { source: null, agg: 'sum', label: '', format: 'number' }) },
   { id: 'watchlist', title: 'Stock watchlist', description: 'Prices for the symbols you follow.', group: 'Ultranote', icon: TrendingUp, aliases: ['watchlist', 'stocks', 'quotes', 'tickers', 'market'], run: (e) => void insertAtom(e, 'watchlist', { watchlistId: null }), searchOnly: true },

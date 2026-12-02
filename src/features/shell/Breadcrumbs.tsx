@@ -8,7 +8,7 @@ import { useShallow } from "zustand/react/shallow";
 import { navigate, routePageId, useRoute, type AppRoute } from "@/app/router";
 import { api, listen } from "@/backend";
 import type { Id, PageMeta } from "@/backend/types";
-import { appIndexOf, isProject, selectAncestors, useTree, type AppIndex } from "@/stores/tree";
+import { appIndexOf, selectAncestors, useTree, type AppIndex } from "@/stores/tree";
 import { useWorkspace } from "@/stores/workspace";
 import { Input } from "@/ui/Input";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/ui/Menu";
@@ -102,7 +102,7 @@ function pageCrumb(m: PageMeta, apps: AppIndex, current: boolean): Crumb {
     const Glyph = id.icon;
     return { key: m.id, label: id.name, icon: <Glyph size={15} className="text-tertiary" aria-hidden />, route: { t: "app", instanceId: hub.instanceId } };
   }
-  return { key: m.id, label: m.title || "Untitled", icon: <PageIcon icon={m.icon} kind={m.kind} project={isProject(m)} size={16} />, route: { t: "page", id: m.id }, meta: current ? m : undefined };
+  return { key: m.id, label: m.title || "Untitled", icon: <PageIcon page={m} size={16} />, route: { t: "page", id: m.id }, meta: current ? m : undefined };
 }
 
 function useCrumbs(): Crumb[] {
@@ -131,7 +131,7 @@ function useCrumbs(): Crumb[] {
         return [
           { key: "trash", label: "Trash", icon: <Trash2 size={15} className="text-tertiary" aria-hidden />, route: { t: "trash" } },
           // Trashed pages above it open read-only too; the page itself is the last crumb.
-          ...outsideChain.map((m, i): Crumb => ({ key: m.id, label: m.title || "Untitled", icon: <PageIcon icon={m.icon} kind={m.kind} size={16} />, route: i < outsideChain.length - 1 ? { t: "page", id: m.id } : undefined })),
+          ...outsideChain.map((m, i): Crumb => ({ key: m.id, label: m.title || "Untitled", icon: <PageIcon page={m} size={16} />, route: i < outsideChain.length - 1 ? { t: "page", id: m.id } : undefined })),
         ];
       return [{ key: "loading", label: "…", icon: null }];
     }
@@ -260,7 +260,7 @@ function CurrentCrumb({ crumb, meta }: { crumb: Crumb; meta: PageMeta }) {
             onChange={(e) => setTitle(e.currentTarget.value)}
             placeholder="Untitled"
             aria-label="Page title"
-            icon={<PageIcon icon={meta.icon} kind={meta.kind} size={16} />}
+            icon={<PageIcon page={meta} size={16} />}
             autoFocus
             onFocus={(e) => e.currentTarget.select()}
           />

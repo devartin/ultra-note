@@ -36,8 +36,8 @@ use crate::query::model::{
     RowUpdate, SecretMask, TemplateValue,
 };
 use crate::repo::databases::{
-    bump, live_properties, load_db, load_world_cached, page_info, patch_cached_rows, save_db,
-    uid_value,
+    bump, bump_edited, live_properties, load_db, load_world_cached, page_info, patch_cached_rows,
+    save_db, uid_value,
 };
 use crate::repo::docs::{insert_or_replace_doc, load_doc};
 use crate::repo::views::load_view;
@@ -136,14 +136,26 @@ impl RawRow {
 
 /// Rows from which decoding is split across threads: below this one thread is quicker than starting more.
 const PARALLEL_DECODE_MIN: usize = 2_000;
+/// Rows per batch handed to a decoding thread while SQLite reads on.
+const DECODE_BATCH: usize = 500;
+
+/// Puts rows read in the index's order (sort key, then rowid) into manual order (sort key, then id): only rows that
+/// share a sort key move, and a stable sort of rows already in sort-key order is one pass.
+fn into_manual_order(rows: &mut [RawRow]) {
+    rows.sort_by(|a, b| a.sort_key.cmp(&b.sort_key).then_with(|| a.id.cmp(&b.id)));
+}
 
 /// Every live row of a database in manual order; damaged rows are skipped (the integrity check reports them).
 /// Reading from SQLite is sequential; decrypting and parsing the payloads (most of the cold cost at 20k rows:
-/// Money's transactions after unlock or a write) is spread over the available cores, keeping the order.
+/// Money's transactions after unlock or a write) is spread over the available cores, keeping the order. Past the
+/// first [`PARALLEL_DECODE_MIN`] rows the two overlap: the decoding threads take batches of rows while SQLite reads
+/// the next ones, so a cold read costs about the longer of the two rather than their sum. Rows come in the index's
+/// order and rows sharing a sort key are put in id order here: `ORDER BY sort_key, id` made SQLite copy every row,
+/// payload included, through a temporary b-tree, ~40% of the read (fix1 r2: Money's cold ledger build).
 pub(crate) fn load_rows(conn: &Connection, codec: &Codec, db_id: &str) -> Result<Vec<RowRec>> {
     let mut st = conn.prepare_cached(
         "SELECT r.id, r.sort_key, r.created_at, r.updated_at, r.rev, r.enc, r.payload FROM db_rows r \
-         WHERE r.database_id = ?1 AND r.deleted_at IS NULL ORDER BY r.sort_key, r.id",
+         WHERE r.database_id = ?1 AND r.deleted_at IS NULL ORDER BY r.sort_key",
     )?;
     // Rows with a body, in one pass (few rows have one): a per-row EXISTS probe cost ~10 ms on 20,000 rows.
     let bodies: HashSet<String> = conn
@@ -154,10 +166,12 @@ pub(crate) fn load_rows(conn: &Connection, codec: &Codec, db_id: &str) -> Result
         .query_map([db_id], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     let mut q = st.query([db_id])?;
-    let mut raw = Vec::new();
-    while let Some(r) = q.next()? {
+    let mut read_row = || -> Result<Option<RawRow>> {
+        let Some(r) = q.next()? else {
+            return Ok(None);
+        };
         let id: String = r.get(0)?;
-        raw.push(RawRow {
+        Ok(Some(RawRow {
             has_body: bodies.contains(&id),
             id,
             sort_key: r.get(1)?,
@@ -166,72 +180,172 @@ pub(crate) fn load_rows(conn: &Connection, codec: &Codec, db_id: &str) -> Result
             rev: r.get(4)?,
             enc: r.get(5)?,
             payload: r.get(6)?,
-        });
-    }
+        }))
+    };
     let threads = std::thread::available_parallelism()
         .map_or(1, std::num::NonZeroUsize::get)
         .min(8);
-    if raw.len() < PARALLEL_DECODE_MIN || threads < 2 {
-        let mut out = Vec::with_capacity(raw.len());
-        for r in raw {
-            if let Some(row) = r.decode(codec)? {
-                out.push(row);
-            }
-        }
-        return Ok(out);
-    }
-    let per = raw.len().div_ceil(threads);
-    let mut chunks: Vec<Vec<RawRow>> = Vec::with_capacity(threads);
-    let mut rest = raw.into_iter();
-    loop {
-        let c: Vec<RawRow> = rest.by_ref().take(per).collect();
-        if c.is_empty() {
+    // The first rows tell whether starting threads is worth it.
+    let mut first = Vec::new();
+    let mut past_first = None;
+    while let Some(r) = read_row()? {
+        if first.len() >= PARALLEL_DECODE_MIN {
+            past_first = Some(r);
             break;
         }
-        chunks.push(c);
+        first.push(r);
     }
-    let parts: Vec<Result<Vec<RowRec>>> = std::thread::scope(|sc| {
-        let handles: Vec<_> = chunks
-            .into_iter()
-            .map(|c| {
-                sc.spawn(move || {
-                    let mut out = Vec::with_capacity(c.len());
-                    for r in c {
-                        if let Some(row) = r.decode(codec)? {
-                            out.push(row);
+    let past_first = match past_first {
+        Some(r) if threads >= 2 => r,
+        rest => {
+            first.extend(rest);
+            while let Some(r) = read_row()? {
+                first.push(r);
+            }
+            into_manual_order(&mut first);
+            let mut out = Vec::with_capacity(first.len());
+            for r in first {
+                if let Some(row) = r.decode(codec)? {
+                    out.push(row);
+                }
+            }
+            return Ok(out);
+        }
+    };
+    let (tx, rx) = std::sync::mpsc::channel::<(usize, Vec<RawRow>)>();
+    let rx = Mutex::new(rx);
+    std::thread::scope(|sc| {
+        let rx = &rx;
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                sc.spawn(move || -> Result<Vec<(usize, Vec<RowRec>)>> {
+                    let mut done = Vec::new();
+                    loop {
+                        // The queue's lock is let go before decoding (bound first, not held by a `while let`).
+                        let job = rx.lock().recv();
+                        // Until the reader has handed out its last batch and the queue is empty.
+                        let Ok((i, batch)) = job else {
+                            break;
+                        };
+                        let mut out = Vec::with_capacity(batch.len());
+                        for r in batch {
+                            if let Some(row) = r.decode(codec)? {
+                                out.push(row);
+                            }
                         }
+                        done.push((i, out));
                     }
-                    Ok(out)
+                    Ok(done)
                 })
             })
             .collect();
-        handles
-            .into_iter()
-            .map(|h| {
-                h.join()
-                    .unwrap_or_else(|_| Err(StoreError::Internal("row decode thread".into())))
-            })
-            .collect()
-    });
-    let mut out = Vec::new();
-    for p in parts {
-        out.extend(p?);
+        // Batches end between sort keys, so rows sharing one are ordered within a batch.
+        let (mut batch, mut batches, mut err) = (Vec::with_capacity(DECODE_BATCH), 0usize, None);
+        let mut ready = first.into_iter().chain(std::iter::once(past_first));
+        loop {
+            let r = match ready.next() {
+                Some(r) => r,
+                None => match read_row() {
+                    Ok(Some(r)) => r,
+                    Ok(None) => break,
+                    Err(e) => {
+                        err = Some(e);
+                        break;
+                    }
+                },
+            };
+            if batch.len() >= DECODE_BATCH
+                && batch
+                    .last()
+                    .is_some_and(|l: &RawRow| l.sort_key != r.sort_key)
+            {
+                let mut full = std::mem::replace(&mut batch, Vec::with_capacity(DECODE_BATCH));
+                into_manual_order(&mut full);
+                // A send fails only once every decoding thread has stopped on an error, reported below.
+                let _ = tx.send((batches, full));
+                batches += 1;
+            }
+            batch.push(r);
+        }
+        if !batch.is_empty() {
+            into_manual_order(&mut batch);
+            let _ = tx.send((batches, batch));
+            batches += 1;
+        }
+        drop(tx);
+        let mut parts = Vec::with_capacity(batches);
+        for w in workers {
+            match w.join() {
+                Ok(Ok(done)) => parts.extend(done),
+                Ok(Err(e)) => {
+                    err.get_or_insert(e);
+                }
+                Err(_) => {
+                    err.get_or_insert(StoreError::Internal("row decode thread".into()));
+                }
+            }
+        }
+        if let Some(e) = err {
+            return Err(e);
+        }
+        parts.sort_unstable_by_key(|(i, _)| *i);
+        let mut out = Vec::with_capacity(parts.iter().map(|(_, p)| p.len()).sum());
+        for (_, p) in parts {
+            out.extend(p);
+        }
+        Ok(out)
+    })
+}
+
+/// Whether every key of `keys` (ascending) is in `live` (ascending): one pass over both.
+fn keys_within<'a>(keys: impl Iterator<Item = &'a String>, live: &[&str]) -> bool {
+    let mut j = 0;
+    for k in keys {
+        while j < live.len() && live[j] < k.as_str() {
+            j += 1;
+        }
+        if live.get(j) != Some(&k.as_str()) {
+            return false;
+        }
     }
-    Ok(out)
+    true
 }
 
 /// Every row of database `ord` of `world` as a [`RowDto`], in order. Large databases are materialised on several
 /// threads, one evaluator each (3c perf P1-6: 20,000 Money transactions took ~60-110 ms on one thread, a third of a
 /// cold ledger build).
 fn row_dtos(world: &World, ord: usize, ctx: DateCtx) -> Result<Vec<RowDto>> {
-    let n = world.at(ord).rows.len();
+    const NO_VALUES: &[String] = &[];
+    let d = world.at(ord);
+    let n = d.rows.len();
     let threads = std::thread::available_parallelism()
         .map_or(1, std::num::NonZeroUsize::get)
         .min(8);
+    // Without derived columns a row's values are exactly its stored ones (secrets are stored masked), so they are
+    // copied as one map rather than looked up and inserted a property at a time; a row that still holds a value of
+    // a deleted property takes the general path (fix1 r2: Money's cold ledger build).
+    let stored_only = d.props.iter().all(|p| {
+        !matches!(
+            p.kind,
+            PropType::Formula | PropType::Rollup | PropType::CreatedTime | PropType::UpdatedTime
+        )
+    });
+    let mut live: Vec<&str> = d.props.iter().map(|p| p.id.as_str()).collect();
+    live.sort_unstable();
+    let live = &live;
     let range = |from: usize, to: usize| {
         let ev = Evaluator::new(world, ctx);
         (from..to)
-            .filter_map(|i| ev.row_dto(ord, i, None))
+            .filter_map(|i| {
+                let values = &d.rows[i].payload.values;
+                if stored_only && keys_within(values.keys(), live) {
+                    let mut dto = ev.row_dto(ord, i, Some(NO_VALUES))?;
+                    dto.values = values.clone();
+                    Some(dto)
+                } else {
+                    ev.row_dto(ord, i, None)
+                }
+            })
             .collect::<Vec<_>>()
     };
     if n < PARALLEL_DECODE_MIN || threads < 2 {
@@ -1183,13 +1297,14 @@ impl Store {
                 &mut touched,
             )?;
             for d in &touched {
-                bump(tx, d, false, true)?;
+                bump_edited(tx, d, false, true, now)?;
             }
             Ok((id, touched, is_txn, linked))
         })?;
         if !linked {
             self.patch_cache(&s, &BTreeMap::from([(db_id.clone(), vec![id.clone()])]));
         }
+        self.db_edited(&touched);
         self.notify_dbs(touched);
         if is_txn {
             self.tour_tick_quiet("add_transaction");
@@ -1381,9 +1496,10 @@ impl Store {
                     .execute([sid])?;
             }
             save_row_payload(tx, codec, &rid, r.rev, &pl, now)?;
-            bump(tx, &db, false, true)?;
+            bump_edited(tx, &db, false, true, now)?;
             Ok(db)
         })?;
+        self.db_edited([&db]);
         self.db_changed_rows(&db, Some(vec![row_id.to_owned()]));
         self.rows_dto(&s, &db, &[row_id.to_owned()])?
             .pop()
@@ -1457,7 +1573,7 @@ impl Store {
                 by_db.entry(db).or_default().push(r.id);
             }
             for d in &touched {
-                bump(tx, d, false, true)?;
+                bump_edited(tx, d, false, true, now)?;
             }
             Ok((by_db, touched, relations_changed, rewritten))
         })?;
@@ -1470,6 +1586,7 @@ impl Store {
         }
         self.patch_cache(&s, &patch);
         // Relation edits also rewrite paired rows (and rollups elsewhere): those need a full re-query.
+        self.db_edited(&touched);
         self.notify_dbs_rows(touched, (!relations_changed).then_some(&by_db));
         let mut out = Vec::new();
         for (db, ids) in by_db {
@@ -1501,7 +1618,7 @@ impl Store {
                 by_db.entry(db).or_default().push(id);
             }
             for d in by_db.keys() {
-                bump(tx, d, false, true)?;
+                bump_edited(tx, d, false, true, now)?;
             }
             Ok(by_db)
         })?;
@@ -1516,6 +1633,7 @@ impl Store {
         if !touched.is_empty() {
             self.search_drop_snapshot(&s);
         }
+        self.db_edited(&touched);
         self.notify_dbs(touched);
         Ok(())
     }
@@ -1526,6 +1644,7 @@ impl Store {
             return Err(StoreError::TooLarge("too many rows"));
         }
         let s = self.session()?;
+        let now = self.now();
         let ids_v = ids.to_vec();
         let by_db: BTreeMap<String, Vec<String>> = self.write(move |tx| {
             let mut by: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -1542,11 +1661,12 @@ impl Store {
                 by.entry(db).or_default().push(id);
             }
             for d in by.keys() {
-                bump(tx, d, false, true)?;
+                bump_edited(tx, d, false, true, now)?;
             }
             Ok(by)
         })?;
         self.patch_cache(&s, &by_db);
+        self.db_edited(by_db.keys());
         let mut out = Vec::new();
         for (db, ids) in by_db {
             self.db_changed(&db);
@@ -1712,7 +1832,7 @@ impl Store {
                 }
             }
             for d in &touched {
-                bump(tx, d, false, true)?;
+                bump_edited(tx, d, false, true, now)?;
             }
             let linked = gv
                 .as_ref()
@@ -1722,6 +1842,7 @@ impl Store {
         if !linked {
             self.patch_cache(&s, &BTreeMap::from([(db.clone(), ids.to_vec())]));
         }
+        self.db_edited(&touched);
         self.notify_dbs(touched);
         self.rows_dto(&s, &db, ids)
     }
@@ -1782,13 +1903,14 @@ impl Store {
                 by.entry(db).or_default().push(new);
             }
             for d in &touched {
-                bump(tx, d, false, true)?;
+                bump_edited(tx, d, false, true, now)?;
             }
             Ok((by, touched))
         })?;
         // The copies join the cached databases row by row (a database copied into is bumped once); databases
         // whose rows a two-way relation rewrote reload on demand.
         self.patch_cache(&s, &by_db);
+        self.db_edited(&touched);
         self.notify_dbs(touched);
         let mut out = Vec::new();
         for (db, ids) in by_db {
@@ -1847,8 +1969,9 @@ impl Store {
                 },
             );
             save_row_payload(tx, codec, &rid, r.rev, &pl, now)?;
-            bump(tx, &db2, false, true)
+            bump_edited(tx, &db2, false, true, now)
         })?;
+        self.db_edited([&db]);
         self.db_changed_rows(&db, Some(vec![row_id.to_owned()]));
         self.rows_dto(&s, &db, &[row_id.to_owned()])?
             .pop()
@@ -2224,12 +2347,13 @@ impl Store {
                 )?);
             }
             for d in &touched {
-                bump(tx, d, false, true)?;
+                bump_edited(tx, d, false, true, now)?;
             }
             Ok((ids, touched, is_txn))
         })?;
         // New rows join the cached copy of the database instead of every row being decoded again.
         self.patch_cache(&s, &BTreeMap::from([(database_id.to_owned(), ids.clone())]));
+        self.db_edited(&touched);
         self.notify_dbs(touched);
         if is_txn && user_rows {
             self.tour_tick_quiet("add_transaction");
@@ -2285,5 +2409,73 @@ impl Store {
         Ok((0..d.rows.len())
             .map(|i| (d.rows[i].id.clone(), d.row_title(i)))
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod load_rows_tests {
+    use super::*;
+    use emp_crypto::{Dek, VaultId, VaultKeys};
+
+    fn conn() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE db_rows (id TEXT PRIMARY KEY, database_id TEXT NOT NULL, sort_key TEXT NOT NULL, \
+             created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER, \
+             rev INTEGER NOT NULL DEFAULT 0, enc INTEGER NOT NULL, payload BLOB NOT NULL) STRICT; \
+             CREATE INDEX db_rows_db ON db_rows(database_id, sort_key) WHERE deleted_at IS NULL; \
+             CREATE TABLE page_docs (owner_id TEXT PRIMARY KEY, owner_kind TEXT NOT NULL, \
+             rev INTEGER NOT NULL, updated_at INTEGER NOT NULL, enc INTEGER NOT NULL, payload BLOB NOT NULL) STRICT;",
+        )
+        .unwrap();
+        c
+    }
+
+    /// Rows come back in manual order (sort key, then id) however many there are (decoded on this thread, or on
+    /// several while SQLite reads on) and in whatever order they were written: here ids fall as rowids rise, and
+    /// runs of rows share a sort key, one across the first 2,000 rows and others across the 500-row batches.
+    #[test]
+    fn rows_load_in_manual_order_with_shared_sort_keys_ordered_by_id() {
+        let keys = Arc::new(
+            VaultKeys::derive(&Dek::generate(1).unwrap(), &VaultId::generate().unwrap()).unwrap(),
+        );
+        for encrypt in [false, true] {
+            let codec = Codec::new(Arc::clone(&keys), encrypt);
+            for n in [10usize, 2_000, 2_001, 2_600] {
+                let c = conn();
+                let mut expected = Vec::new();
+                for i in 0..n {
+                    let id = format!("r{:05}", n - i);
+                    let key = format!("k{:05}", i / 7 * 7);
+                    let p = RowPayload {
+                        v: 1,
+                        values: BTreeMap::from([("t".to_owned(), CellValue::text(&id))]),
+                        ..RowPayload::default()
+                    };
+                    let e = codec.encode(&row_loc(&id, 1), &p).unwrap();
+                    c.execute(
+                        "INSERT INTO db_rows (id, database_id, sort_key, created_at, updated_at, rev, enc, payload) \
+                         VALUES (?1, 'db', ?2, 0, 0, 1, ?3, ?4)",
+                        params![id, key, e.enc, e.payload],
+                    )
+                    .unwrap();
+                    expected.push((key, id));
+                }
+                expected.sort();
+                let got: Vec<(String, String)> = load_rows(&c, &codec, "db")
+                    .unwrap()
+                    .into_iter()
+                    .map(|r| {
+                        assert_eq!(
+                            r.payload.values.get("t"),
+                            Some(&CellValue::text(&r.id)),
+                            "each row keeps its own payload"
+                        );
+                        (r.sort_key, r.id)
+                    })
+                    .collect();
+                assert_eq!(got, expected, "{n} rows, encrypted: {encrypt}");
+            }
+        }
     }
 }

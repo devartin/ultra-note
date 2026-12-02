@@ -1,14 +1,14 @@
 /**
  * React overlays requested by plain-DOM node views and keymaps: callout icon (curated Lucide glyphs; the app never
- * offers emoji), code language, inline equation, date mention, link editing and paste prompts ("Paste as mention",
- * "Insert as database / spreadsheet").
+ * offers emoji), code language, inline equation, date mention, link editing, paste prompts ("Paste as mention",
+ * "Insert as database / spreadsheet") and a spreadsheet embed's sheet and range.
  */
 import type { Editor } from '@tiptap/core';
 import { TextSelection } from '@tiptap/pm/state';
 import { ArrowRight, AtSign, Check, ExternalLink, FileText, Link2, Pencil, Sheet as SheetIcon, Table2, Trash2, X, Database } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '@/backend';
-import type { CellValue, DateValue } from '@/backend/types';
+import type { CellValue, DateValue, PageMeta } from '@/backend/types';
 import { cn } from '@/lib/cn';
 import { formatDateValue, isoDay } from '@/lib/dates';
 import { parseNatural } from '@/lib/nlp';
@@ -24,10 +24,12 @@ import { editorContext } from '../lib/context';
 import { renderKatex } from '../lib/katex';
 import { LANGUAGES, resolveLanguage } from '../lib/languages';
 import { normaliseHref, parseInternalHref } from '../lib/links';
+import { usePageMeta } from '../lib/pageInfo';
 import { shortcutLabel } from '@/lib/platform';
 import { fuzzy } from '../lib/fuzzy';
 import { openHref } from '../extensions/keymap';
 import { findBlockById, currentBlock } from '../lib/blocks';
+import { isBoxRange, SheetPickFields, type SheetPick } from '../nodeviews/sheetSource';
 import { Floating } from './Floating';
 import { useOverlay, type OverlayRequest } from './overlay';
 
@@ -59,6 +61,8 @@ export function OverlayHost({ editor }: { editor: Editor }) {
       return <LinkCard key={`${req.pos}:${req.to}`} editor={editor} req={req} onDone={close} />;
     case 'pastePrompt':
       return <PastePrompt key={req.pos} editor={editor} req={req} onDone={close} />;
+    case 'sheetRange':
+      return <SheetRangeOverlay key={req.pos} editor={editor} req={req} onDone={done} />;
     default:
       return null;
   }
@@ -327,9 +331,20 @@ function DateOverlay({ editor, req, onDone }: { editor: Editor; req: OverlayRequ
 
 // ───────────────────────────────────────────────────────────────────────────── link
 
+/** Where a pasted "Copy link" goes (ED-28): the page's name, that it is in Trash, or that it is gone. */
+function linkedPageText(page: PageMeta | null | undefined): string {
+  if (page === undefined) return 'Looking up the page…';
+  if (!page) return 'A page that no longer exists';
+  const name = `“${page.title || 'Untitled'}”`;
+  return page.deletedAt ? `Links to ${name}, which is in Trash` : `Links to ${name}`;
+}
+
 function LinkOverlay({ editor, req, onDone }: { editor: Editor; req: OverlayRequest; onDone: () => void }) {
   const [value, setValue] = useState(String(req.data?.href ?? ''));
   const [invalid, setInvalid] = useState(false);
+  // A pasted "Copy link" (emp://page/<id>) is named: the person sees which page the link goes to (ED-28).
+  const internal = parseInternalHref(value);
+  const target = usePageMeta(internal?.pageId);
   const from = req.pos;
   const to = req.to ?? req.pos;
   const apply = () => {
@@ -374,6 +389,12 @@ function LinkOverlay({ editor, req, onDone }: { editor: Editor; req: OverlayRequ
         />
       </div>
       {invalid ? <div className="emp-link-error">Links must start with https://, http:// or mailto:</div> : null}
+      {internal ? (
+        <div className="flex min-w-0 items-center gap-1.5 text-caption text-secondary">
+          <FileText size={13} aria-hidden />
+          <span className="truncate">{linkedPageText(target)}</span>
+        </div>
+      ) : null}
       <div className="emp-link-actions">
         {req.data?.href ? (
           <>
@@ -409,7 +430,7 @@ function LinkOverlay({ editor, req, onDone }: { editor: Editor; req: OverlayRequ
 function LinkCard({ editor, req, onDone }: { editor: Editor; req: OverlayRequest; onDone: () => void }) {
   const href = String(req.data?.href ?? '');
   const internal = parseInternalHref(href);
-  const page = useTree((s) => (internal ? s.byId.get(internal.pageId) : undefined));
+  const page = usePageMeta(internal?.pageId);
   const from = req.pos;
   const to = req.to ?? req.pos;
   useEffect(() => {
@@ -432,7 +453,9 @@ function LinkCard({ editor, req, onDone }: { editor: Editor; req: OverlayRequest
   let label = href;
   let detail = '';
   if (internal) {
-    label = page ? page.title || 'Untitled' : 'A page that no longer exists';
+    // A page in Trash keeps its name and still opens (read-only, with Restore); a deleted one cannot.
+    label = page ? page.title || 'Untitled' : page === null ? 'A page that no longer exists' : 'Page';
+    if (page?.deletedAt) detail = 'In Trash';
   } else if (href.startsWith('mailto:')) {
     label = href.slice(7);
   } else {
@@ -601,6 +624,53 @@ function PastePrompt({ editor, req, onDone }: { editor: Editor; req: OverlayRequ
       <button type="button" className="emp-paste-option is-muted" onClick={onDone} aria-label="Dismiss">
         <X size={14} />
       </button>
+    </Floating>
+  );
+}
+
+// ───────────────────────────────────────────────────────────────────────────── spreadsheet embed range
+
+/**
+ * A spreadsheet embed's spreadsheet, sheet and range (SH-31): opened when "/sheet" embeds a spreadsheet you already
+ * have, and by the block menu's "Change range…". An empty range shows the whole sheet as it grows.
+ */
+function SheetRangeOverlay({ editor, req, onDone }: { editor: Editor; req: OverlayRequest; onDone: () => void }) {
+  const node = editor.state.doc.nodeAt(req.pos);
+  const attrs = node?.type.name === 'sheetEmbed' ? (node.attrs as { workbookId: string | null; sheetId: string | null; range: string | null }) : null;
+  const [pick, setPick] = useState<SheetPick>(() => ({ workbookId: attrs?.workbookId ?? null, sheetId: attrs?.sheetId ?? null, range: attrs?.range ?? '', touched: !!attrs?.range }));
+  const picking = useRef(false);
+  const ref = pick.range.trim();
+  const badRange = !!ref && !isBoxRange(ref);
+  const valid = !!pick.workbookId && !badRange;
+  const save = () => {
+    if (!valid) return;
+    const n = editor.state.doc.nodeAt(req.pos);
+    if (n?.type.name === 'sheetEmbed') editor.view.dispatch(editor.state.tr.setNodeMarkup(req.pos, undefined, { ...n.attrs, workbookId: pick.workbookId, sheetId: pick.sheetId, range: ref.toUpperCase() }));
+    onDone();
+  };
+  if (!attrs) return null;
+  return (
+    <Floating open anchor={req.rect} onClose={() => !picking.current && onDone()} placement="bottom-start" className="emp-popover-card emp-sheet-range" role="dialog" ariaLabel="Spreadsheet range" zIndex={45} minWidth={320}>
+      <div
+        className="emp-source-body"
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && e.target instanceof HTMLInputElement) {
+            e.preventDefault();
+            save();
+          }
+        }}
+      >
+        <SheetPickFields value={pick} onChange={setPick} fill="whole" autoFocus onPicking={(open) => (picking.current = open)} />
+      </div>
+      <div className="emp-link-actions">
+        <span className="flex-1" />
+        <Button size="xs" variant="ghost" onClick={onDone}>
+          Cancel
+        </Button>
+        <Button size="xs" variant="primary" kbd="enter" disabled={!valid} onClick={save}>
+          Save
+        </Button>
+      </div>
     </Floating>
   );
 }

@@ -33,14 +33,16 @@ export function AppHeader<V extends string>({ instance, title, subtitle, kpis, t
     <header className="la-hero" style={appVars(instance.appId)}>
       <div className="la-hero-inner">
         <div className="la-hero-row">
-          <div className="min-w-0 flex-1">
+          {/* The title keeps its whole width: when it and the actions don't fit on one line (a narrow window), the
+              actions move to a line of their own instead of cutting the title short (fix1 r2, "Spreadshe…" at 900 px). */}
+          <div className="la-hero-title">
             <div className="flex items-center gap-2">
               <h1 className="truncate">{title}</h1>
               {instance.upgradeAvailable ? <Badge tone="accent" dot>Update available</Badge> : null}
             </div>
-            {subtitle !== undefined && subtitle !== false && subtitle !== "" ? <div className="mt-0.5 truncate text-body-sm text-secondary">{subtitle ?? "\u00a0"}</div> : null}
+            {subtitle !== undefined && subtitle !== false && subtitle !== "" ? <div className="la-hero-sub mt-0.5 truncate text-body-sm text-secondary">{subtitle ?? "\u00a0"}</div> : null}
           </div>
-          <div className="flex items-center gap-1">
+          <div className="la-hero-actions">
             {actions}
             <Button variant="secondary" size="sm" icon={Settings2} onClick={() => openWizard(instance.appId, { tuneup: instance.id })}>
               Tune up

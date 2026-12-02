@@ -4,11 +4,12 @@
 //   - text typed right before Ctrl+Shift+L survives the lock; the lock screen says it was locked by you; unlocking
 //     returns to the same page; a wrong password and wrong recovery words get plain messages;
 //   - after a restart the lock screen shows (without claiming an automatic lock) and unlocks into Home.
-import { mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { desktopSession, sleep } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
+import { withExactFill } from '../lib/shell.mjs';
 import { endSession, onboardEncrypted, waitBoot, waitHome } from '../lib/flows.mjs';
 
 export const name = 'firstrun-encrypted';
@@ -62,7 +63,7 @@ export default async function run({ shots }) {
   const keyFile = join(keyDir, 'my recovery key.txt');
   let s = await desktopSession({ port: PORT, nativePort: PORT + 1 });
   const home = s.dataHome;
-  let u = ui(s, { shotsDir: shots, prefix: name });
+  let u = withExactFill(s, ui(s, { shotsDir: shots, prefix: name }));
   try {
     await waitBoot(s, u);
     await u.waitText('Welcome to Ultranote', 20000);
@@ -155,7 +156,7 @@ export default async function run({ shots }) {
     // ── restart: the lock screen, without claiming an automatic lock
     await endSession(s);
     s = await desktopSession({ port: PORT + 2, nativePort: PORT + 3, dataHome: home });
-    u = ui(s, { shotsDir: shots, prefix: name });
+    u = withExactFill(s, ui(s, { shotsDir: shots, prefix: name }));
     const vis = await visibleAt(s);
     check(vis !== null && vis <= VISIBLE_MS, `relaunch: lock screen visible after ${vis} ms (want ≤ ${VISIBLE_MS})`);
     await waitLockScreen(s, u);
@@ -172,6 +173,7 @@ export default async function run({ shots }) {
     await u.shot('08-relaunch-home');
   } finally {
     await endSession(s);
+    rmSync(keyDir, { recursive: true, force: true });
   }
   return failures;
 }

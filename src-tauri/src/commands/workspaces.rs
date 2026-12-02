@@ -150,7 +150,13 @@ pub struct TouchRecentReq {
 #[tauri::command]
 pub async fn workspace_touch_recent(app: AppHandle, req: TouchRecentReq) -> ApiResult<()> {
     validate::id("pageId", &req.page_id)?;
-    blocking(move || Ok(app.state::<AppState>().session()?.page_visited(&req.page_id)?)).await
+    blocking(move || {
+        Ok(app
+            .state::<AppState>()
+            .session()?
+            .page_visited(&req.page_id)?)
+    })
+    .await
 }
 
 #[cfg(test)]

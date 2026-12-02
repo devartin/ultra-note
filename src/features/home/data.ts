@@ -371,16 +371,31 @@ export function useMoneyGlance(today: string): MoneyGlance | null | undefined {
 
 // ───────────────────────────────────────────────────────────────────────────── recents
 
-export function useRecentPages(limit = 6): PageMeta[] {
+export interface RecentPage {
+  meta: PageMeta;
+  /** When it was last used (ms): opened or edited, whichever is later. */
+  at: number;
+}
+
+/**
+ * The pages you used last (spreadsheets and databases too), most recent first, each with when it was last used: the
+ * later of when it was opened (`recentAt`, kept by the backend) and when it was edited (`updatedAt`). A page opened
+ * before the open time was recorded has only its edited time. Ties keep the order pages were opened in.
+ */
+export function useRecentPages(limit = 6): RecentPage[] {
   const recents = useWorkspace((s) => s.recents);
-  return useTree(
-    useShallow((s) =>
-      recents
-        .map((id) => s.byId.get(id))
-        .filter((p): p is PageMeta => !!p && !p.flags.template && !p.deletedAt)
-        .slice(0, limit),
-    ),
-  );
+  const recentAt = useWorkspace((s) => s.recentAt);
+  const metas = useTree(useShallow((s) => recents.map((id) => s.byId.get(id)).filter((p): p is PageMeta => !!p && !p.flags.template && !p.deletedAt)));
+  return useMemo(() => recentByLastUse(metas, recentAt, limit), [metas, recentAt, limit]);
+}
+
+/** `useRecentPages`' order: `metas` in the order they were opened (newest first), `recentAt` their open times. */
+export function recentByLastUse(metas: readonly PageMeta[], recentAt: Readonly<Record<string, number>>, limit: number): RecentPage[] {
+  return metas
+    .map((meta, i) => ({ meta, at: Math.max(recentAt[meta.id] ?? 0, meta.updatedAt), i }))
+    .sort((a, b) => b.at - a.at || a.i - b.i)
+    .slice(0, limit)
+    .map(({ meta, at }) => ({ meta, at }));
 }
 
 export { localDay };

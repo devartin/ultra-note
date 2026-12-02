@@ -676,6 +676,11 @@ pub fn run() {
             commands::market::market_bars_batch,
             // ── Recent pages (fix1): the shell records a visit to a page, spreadsheet or database
             commands::workspaces::workspace_touch_recent,
+            // ── Sheet charts and filter (fix2)
+            commands::sheet::sheet_chart_data,
+            commands::sheet::sheet_chart_suggest,
+            commands::sheet::sheet_filter_set,
+            commands::sheet::sheet_filter_values,
             // ── END DOMAIN COMMANDS ───────────────────────────────────────────────────────────────────────────
         ]);
 

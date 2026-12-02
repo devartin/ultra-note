@@ -11,7 +11,10 @@ import { TITLE_MAX } from '../lib/pages';
 import { byNewest, type VersionRecord } from '../lib/versions';
 import { kvRead, kvWrite } from './kv';
 
-const RECENTS_MAX = 20;
+/** Rust `MAX_RECENTS`. */
+const RECENTS_MAX = 50;
+/** Rust `RECENT_REWRITE_MS`: opening the most recent page again within a minute writes nothing. */
+const RECENT_REWRITE_MS = 60_000;
 const AUTO_VERSION_MIN_AGE = 10 * 60_000;
 const AUTO_VERSION_MIN_CHARS = 64;
 
@@ -23,12 +26,18 @@ function breadcrumbs(ctx: MockCtx, rec: PageRecord) {
   });
 }
 
+/** A visit (Rust `workspace_touch_recent`): the page goes first in the workspace's recents with the time. */
 export function pushRecent(ctx: MockCtx, workspaceId: Id, pageId: Id): void {
   const t = ctx.db.table<WorkspaceRecord>('workspaces');
   const ws = t.get(workspaceId);
-  if (!ws || ws.recents[0] === pageId) return;
+  if (!ws) return;
+  const now = ctx.clock.now();
+  const at = ws.recentAt?.[pageId];
+  if (ws.recents[0] === pageId && at !== undefined && now - at < RECENT_REWRITE_MS) return;
   t.update(workspaceId, (w) => {
     w.recents = [pageId, ...w.recents.filter((r) => r !== pageId)].slice(0, RECENTS_MAX);
+    const kept = new Set(w.recents);
+    w.recentAt = Object.fromEntries(Object.entries({ ...w.recentAt, [pageId]: now }).filter(([id]) => kept.has(id)));
   });
 }
 
@@ -136,12 +145,12 @@ export const handlers: MockHandlers = {
     window.setTimeout(() => window.print(), 50);
   },
 
-  // As Rust: a page in Trash still opens (read-only, with Restore: ED-23); only a purged one is NOT_FOUND.
+  // As Rust: a page in Trash still opens (read-only, with Restore: ED-23); only a purged one is NOT_FOUND. A read, not
+  // a visit: the shell records visits with workspace_touch_recent.
   page_get: (req, ctx) => {
     const rec = ctx.pages.get(req.id);
     if (!rec) throw new BackendError('NOT_FOUND', 'Page not found');
     const { doc, rev } = pageDocOrNull(ctx, rec);
-    if (!ctx.seeding && !rec.flags.template && !rec.deletedAt) pushRecent(ctx, rec.workspaceId, rec.id);
     return { meta: ctx.pages.toMeta(rec), doc, docRev: rev, breadcrumbs: breadcrumbs(ctx, rec) };
   },
 
@@ -192,7 +201,6 @@ export const handlers: MockHandlers = {
       afterId: req.afterId,
       doc,
     });
-    pushRecent(ctx, rec.workspaceId, rec.id);
     if (!ctx.seeding) ctx.events.internal('gettingStarted:tick', { item: 'create_page' });
     return { meta: ctx.pages.toMeta(rec), docRev: ctx.docs.get(rec.id)?.rev ?? 0 };
   },
@@ -219,11 +227,11 @@ export const handlers: MockHandlers = {
       const rec = ctx.pages.require(req.ownerId);
       if (rec.flags.locked) throw new BackendError('INVALID', 'This page is locked. Unlock it to edit.');
       const saved = ctx.docs.save(req.ownerId, 'page', req.doc, req.baseRev);
+      // As Rust: the tree gets the new edited time (touch sends tree:changed) before page:changed.
       ctx.pages.touch(rec.id);
       maybeAutoVersion(ctx, rec.id, saved.doc);
       ctx.events.internal('doc:saved', { ownerId: rec.id, ownerKind: 'page', rev: saved.rev });
       ctx.emit('page:changed', { id: rec.id, docRev: saved.rev });
-      ctx.pages.emitTree(rec.workspaceId, [rec.id]);
       return { rev: saved.rev };
     }
     const saved = ctx.docs.save(req.ownerId, 'row', req.doc, req.baseRev);

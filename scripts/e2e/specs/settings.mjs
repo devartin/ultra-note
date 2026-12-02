@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
+import { withExactFill } from '../lib/shell.mjs';
 import { endSession, onboardPlain, waitBoot, waitHome } from '../lib/flows.mjs';
 
 export const name = 'settings';
@@ -141,7 +142,7 @@ export default async function run({ shots }) {
   };
   let s = await desktopSession({ app, port, nativePort: port + 1 });
   const dataHome = s.dataHome;
-  let u = ui(s, { shotsDir: shots, prefix: name });
+  let u = withExactFill(s, ui(s, { shotsDir: shots, prefix: name }));
   try {
     await waitBoot(s, u);
     await onboardPlain(s, u, { name: 'Alex', tasks: false, waitApps: false });
@@ -257,6 +258,9 @@ export default async function run({ shots }) {
     // "Also back up automatically" is ticked by default, so this also turns automatic backups on (checked below).
     await u.click('Save and back up');
     await u.waitText('Backup saved', 30000);
+    // walk-enc#20c: the finished job row is titled "Backup saved" beside its check, not still "Backing up".
+    const jobTitle = await s.exec(`return [...document.querySelectorAll('.st-job[data-phase="done"] .st-job-title')].map(e=>e.textContent.trim())`);
+    check(jobTitle.length === 1 && jobTitle[0] === 'Backup saved', `finished backup row titled ${JSON.stringify(jobTitle)} (want "Backup saved")`);
     await sleep(800);
     const snaps = snapshotsIn(dataHome);
     check(snaps.length === before + 1, `Back up now wrote ${snaps.length - before} snapshot files`);
@@ -264,6 +268,41 @@ export default async function run({ shots }) {
     const auto = await s.exec(`return document.querySelector('button[role=switch][aria-label="Automatic backups"]')?.getAttribute('aria-checked')`);
     check(auto === 'true', `automatic backups not on after setting a password (${auto})`);
     await u.shot('04-backup');
+
+    // ── walk-plain#3: Connections says how keys are kept in this unencrypted workspace (no lock, no "stored
+    // encrypted" claim), in the security checklist's words.
+    await openSettings(s, u, 'connections');
+    const connLine = await s.exec(`return document.querySelector('.st-pane .st-desc, .st-pane .st-title + p, .st-pane p')?.textContent.trim() ?? ''`);
+    const paneText = await s.exec(`return document.querySelector('.st-pane')?.innerText ?? ''`);
+    check(!/only while Ultranote is unlocked|keys are stored encrypted/.test(paneText), `Connections claims a lock or encrypted keys in an unencrypted workspace: ${JSON.stringify(connLine)}`);
+    check(/keychain|obfuscated/.test(paneText), `Connections does not say how keys are kept: ${JSON.stringify(connLine)}`);
+    // The key fields say the same (review fix1-shell #4): a market-data key field and Google's client secret.
+    await u.click('Sources and keys');
+    const keyHelpers = await (async () => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < 8000) {
+        const h = await s.exec(`return [...document.querySelectorAll('.ig-prov *')].filter(e=>e.children.length===0&&/Only ever sent to/.test(e.textContent)).map(e=>e.textContent.trim())`);
+        if (h.length) return h;
+        await sleep(200);
+      }
+      return [];
+    })();
+    check(keyHelpers.length > 0, 'no market-data key field under Sources and keys');
+    check(keyHelpers.every((h) => /^(Obfuscated on this computer, not protected\.|Protected by this computer’s keychain\.) Only ever sent to /.test(h)), `a key field in an unencrypted workspace: ${JSON.stringify(keyHelpers)}`);
+    await u.shot('04b-connections-plain');
+    await openSettings(s, u, 'connections');
+    await u.click('Connect Google…');
+    let secretNote = null;
+    for (let i = 0; i < 4 && secretNote === null; i++) {
+      await sleep(700);
+      secretNote = await s.exec(`const l=[...document.querySelectorAll('label')].find(l=>l.textContent.trim()==='Client secret');return l?(l.closest('div')?.parentElement?.innerText??''):null`);
+      if (secretNote === null) await u.click('Continue').catch(() => undefined);
+    }
+    check(secretNote !== null && /obfuscated on this computer, not protected|keychain/i.test(secretNote) && !/stored encrypted/i.test(secretNote), `Google's client secret field in an unencrypted workspace: ${JSON.stringify(secretNote)}`);
+    await u.shot('04c-google-secret-plain');
+    await s.keys(KEY.escape);
+    await sleep(400);
+    await openSettings(s, u, 'data');
 
     // ── Backup folder through the native folder dialog; the next backup lands there and the earlier one stays.
     const folder = mkdtempSync(join(tmpdir(), 'ultranote-backups-'));
@@ -335,6 +374,19 @@ export default async function run({ shots }) {
     const switches = await s.exec(`return [...document.querySelectorAll('.st-pane button[role=switch]')].map(b=>b.getAttribute('aria-label'))`);
     check(JSON.stringify(switches) === JSON.stringify(['Check for updates automatically']), `About switches: ${JSON.stringify(switches)}`);
     await u.shot('05-about');
+    // Review fix1-shell r2 #4: the FAQ says how keys are kept in this unencrypted workspace, in the key fields' words
+    // (never "always stored encrypted").
+    const faqQ = 'Does Ultranote connect to the internet?';
+    await s.exec(`const b=[...document.querySelectorAll('.st-faq-q')].find(b=>b.textContent.trim()===arguments[0]);if(b){b.scrollIntoView({block:'center'});b.click()}`, [faqQ]);
+    const keysKept = keyHelpers.some((h) => h.startsWith('Protected by this computer’s keychain')) ? /protected by this computer’s keychain/ : /obfuscated on this computer, not protected/;
+    let faq = null;
+    for (const t0 = Date.now(); Date.now() - t0 < 5000; await sleep(150)) {
+      faq = await s.exec(`const b=[...document.querySelectorAll('.st-faq-q')].find(b=>b.textContent.trim()===arguments[0]);const it=b&&b.closest('.st-faq-item');return it&&it.hasAttribute('data-open')?it.querySelector('.st-faq-a').textContent:null`, [faqQ]);
+      if (faq && keysKept.test(faq)) break;
+    }
+    await u.shot('05b-about-faq');
+    check(faq !== null && !/always stored encrypted|stored encrypted/i.test(faq), `About FAQ in an unencrypted workspace claims encrypted keys: ${JSON.stringify(faq)}`);
+    check(faq !== null && keysKept.test(faq), `About FAQ does not say what the key fields say (${keysKept}): ${JSON.stringify(faq)}`);
 
     // ── Escape closes Settings and returns to Home.
     await s.keys(KEY.escape);
@@ -351,7 +403,7 @@ export default async function run({ shots }) {
     // ── Restart with the same data folder: everything persisted.
     await endSession(s);
     s = await desktopSession({ app, dataHome, port, nativePort: port + 1 });
-    u = ui(s, { shotsDir: shots, prefix: `${name}-restart` });
+    u = withExactFill(s, ui(s, { shotsDir: shots, prefix: `${name}-restart` }));
     await waitBoot(s, u);
     await waitHome(s);
     await sleep(800);
@@ -403,7 +455,7 @@ export default async function run({ shots }) {
       await sleep(2500);
       await endSession(s);
       s = await desktopSession({ app, dataHome, port, nativePort: port + 1 });
-      u = ui(s, { shotsDir: shots, prefix: `${name}-restored` });
+      u = withExactFill(s, ui(s, { shotsDir: shots, prefix: `${name}-restored` }));
       await waitBoot(s, u);
       await waitHome(s);
       const list = await call(s, 'backup_vaults');
@@ -419,7 +471,7 @@ export default async function run({ shots }) {
         await sleep(3000);
         await endSession(s);
         s = await desktopSession({ app, dataHome, port, nativePort: port + 1 });
-        u = ui(s, { shotsDir: shots, prefix: `${name}-switched` });
+        u = withExactFill(s, ui(s, { shotsDir: shots, prefix: `${name}-switched` }));
         await waitBoot(s, u);
         await waitHome(s);
         const back = (await call(s, 'backup_vaults')).find((v) => v.current)?.dir;

@@ -131,16 +131,57 @@ export function fuzzyAny(query: string, title: string, keywords: readonly string
   return best;
 }
 
+/** Optimal string alignment distance (Damerau–Levenshtein with adjacent swaps), stopping early past `max`. */
+function editDistance(a: string, b: string, max: number): number {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let prev2: number[] = [];
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    let rowMin = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let d = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d = Math.min(d, prev2[j - 2] + 1);
+      cur.push(d);
+      rowMin = Math.min(rowMin, d);
+    }
+    if (rowMin > max) return max + 1;
+    prev2 = prev;
+    prev = cur;
+  }
+  return prev[b.length];
+}
+
+/**
+ * Whether a typed word is a slip of the keys away from a word of the title, or from the start of one (one wrong,
+ * missing, extra or swapped letter; two in words of eight letters or more): "contributons" → "contributions",
+ * "dentst" → "Dentist", "mortage" → "Mortgage", "contribtu" → "contributions" while still typing.
+ */
+function nearWord(token: string, words: string[]): boolean {
+  if (token.length < 4) return false;
+  const max = token.length >= 8 ? 2 : 1;
+  return words.some((w) => {
+    for (let len = Math.max(1, token.length - max); len <= Math.min(w.length, token.length + max); len++) {
+      if (editDistance(token, w.slice(0, len), max) <= max) return true;
+    }
+    return false;
+  });
+}
+
 /**
  * A title that matches the query only as a loose subsequence: a weak score, more matched pieces than words typed, and
  * some piece starting mid-word ("lisbon" → "Last day for 2026 IRA and HSA contributions" picks l·i·s·b·o·n out of
  * five words). Search results the backend found by title alone (no content snippet) drop these. Initials stay
  * ("hsa" → Health Savings Account: every piece starts a word), and so does a title that does not hold the query as a
- * subsequence at all (a stemmed full-text match: "moving costs" → "Moving cost").
+ * subsequence at all (a stemmed full-text match: "moving costs" → "Moving cost"). So does a typo: every typed word
+ * is within a letter or two of a title word ("contributons" → "IRA contributions"), as pages are matched.
  */
 export function looseTitleMatch(query: string, title: string): boolean {
   const r = fuzzy(query, title);
   if (!r || r.match >= 0.45) return false;
-  const words = query.trim().split(/\s+/).filter(Boolean).length;
-  return r.ranges.length > words && !r.ranges.every(([start]) => isWordStart(title, start));
+  const tokens = fold(query).split(/\s+/).filter(Boolean);
+  if (r.ranges.length <= tokens.length || r.ranges.every(([start]) => isWordStart(title, start))) return false;
+  const words = fold(title).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  return !tokens.every((t) => nearWord(t, words));
 }

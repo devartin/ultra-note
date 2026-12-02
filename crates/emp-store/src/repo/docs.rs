@@ -139,7 +139,7 @@ impl Store {
                 new_rev,
                 now,
             )?;
-            // A row body edit is a row edit (§8.1 `updated_time`): touch the row and its database's data rev.
+            // A row body edit is a row edit (§8.1 `updated_time`): touch the row, its database's data rev and edited time.
             let row_db = if owner_kind == DocOwnerKind::Row {
                 tx.prepare_cached("UPDATE db_rows SET updated_at = ?2 WHERE id = ?1")?
                     .execute(rusqlite::params![owner, now])?;
@@ -148,7 +148,7 @@ impl Store {
                     [&owner],
                     |r| r.get(0),
                 )?;
-                crate::repo::databases::bump(tx, &db, false, true)?;
+                crate::repo::databases::bump_edited(tx, &db, false, true, now)?;
                 Some(db)
             } else {
                 None
@@ -188,6 +188,7 @@ impl Store {
         if let Some(db) = row_db {
             // Re-index the row (its body is searchable) before telling views about it.
             let _ = self.rows_dto(&s, &db, &[owner_id.to_owned()]);
+            self.db_edited([&db]);
             self.db_changed_rows(&db, Some(vec![owner_id.to_owned()]));
         }
         if owner_kind == DocOwnerKind::Page

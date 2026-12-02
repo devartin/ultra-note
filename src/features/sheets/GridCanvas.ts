@@ -1148,9 +1148,12 @@ export class GridCanvas {
     for (let r = 0; r < l.fr; r++) rowsToDraw.push(r);
     for (let r = v.r0; r <= v.r1; r++) rowsToDraw.push(r);
     const fy = l.headerH + l.frozenH;
+    // Rows a filter leaves showing are numbered in the accent (Excel's cue that rows are hidden around them).
+    const filter = ctrl.rows.hiddenCount ? ctrl.sheet?.filter : undefined;
     for (const r of rowsToDraw) {
       const y = ctrl.rowY(r, l);
       const h = ctrl.rows.size(r);
+      if (h <= 0) continue;
       ctx.save();
       ctx.beginPath();
       if (r >= l.fr) ctx.rect(0, fy, l.headerW, this.h - fy);
@@ -1168,7 +1171,7 @@ export class GridCanvas {
         ctx.fillRect(0, y, l.headerW, h);
       }
       ctx.font = s ? fontSel : font;
-      ctx.fillStyle = s ? th.headerSelText : th.headerText;
+      ctx.fillStyle = s ? th.headerSelText : filter && r > filter.rect.r0 && r <= filter.rect.r1 ? th.accent : th.headerText;
       ctx.fillText(String(r + 1), l.headerW - 8, y + h / 2 + 0.5);
       ctx.fillStyle = th.headerBorder;
       ctx.fillRect(6, Math.round(y + h) - 1, l.headerW - 12, 1 / this.dpr);

@@ -1251,6 +1251,18 @@
 .st-strength-bar[data-level="4"] i[data-on] {
   background: var(--gain);
 }
+/* The meter's word for the row, in the meter's tone (vault/PasswordField StrengthHelper). */
+.st-table td.st-strength-word {
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--loss-text);
+}
+.st-table td.st-strength-word[data-level="2"] {
+  color: var(--warning-text);
+}
+.st-table td.st-strength-word:is([data-level="3"], [data-level="4"]) {
+  color: var(--gain-text);
+}
 
 .st-lic-group + .st-lic-group {
   border-top: 1px solid var(--border-subtle);

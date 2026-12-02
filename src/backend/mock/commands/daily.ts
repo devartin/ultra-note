@@ -2,7 +2,6 @@
 import { BackendError } from '../../errors';
 import type { MockHandlers, PageRecord } from '../ctx';
 import { dailyNoteDoc, dailyTitle, isIsoDate } from '../lib/templates';
-import { pushRecent } from './page';
 
 export const handlers: MockHandlers = {
   daily_note_open: (req, ctx) => {
@@ -11,10 +10,7 @@ export const handlers: MockHandlers = {
     const pages = ctx.pages.table();
     const key = `daily:${req.date}`;
     const existing = pages.find((p) => p.templateKey === key && !p.deletedAt && p.workspaceId === workspaceId);
-    if (existing) {
-      pushRecent(ctx, workspaceId, existing.id);
-      return ctx.pages.toMeta(existing);
-    }
+    if (existing) return ctx.pages.toMeta(existing);
     let root: PageRecord | undefined = pages.find((p) => p.templateKey === 'daily:root' && !p.deletedAt && p.workspaceId === workspaceId);
     if (!root) {
       root = ctx.pages.create({
@@ -39,7 +35,6 @@ export const handlers: MockHandlers = {
       beforeId: before?.id,
       doc: dailyNoteDoc(),
     });
-    pushRecent(ctx, workspaceId, rec.id);
     return ctx.pages.toMeta(rec);
   },
 };

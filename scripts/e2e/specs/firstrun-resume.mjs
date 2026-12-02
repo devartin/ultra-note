@@ -4,6 +4,7 @@
 // save the recovery key, which can be done from there (password → the same 24 words → "I've saved my recovery key").
 import { desktopSession, sleep } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
+import { withExactFill } from '../lib/shell.mjs';
 import { endSession, waitBoot, waitForApps, waitHome } from '../lib/flows.mjs';
 
 export const name = 'firstrun-resume';
@@ -19,7 +20,7 @@ export default async function run({ shots }) {
   };
   let s = await desktopSession({ port: PORT, nativePort: PORT + 1 });
   const home = s.dataHome;
-  let u = ui(s, { shotsDir: shots, prefix: name });
+  let u = withExactFill(s, ui(s, { shotsDir: shots, prefix: name }));
   let words = [];
   try {
     await waitBoot(s, u);
@@ -45,7 +46,7 @@ export default async function run({ shots }) {
   }
 
   s = await desktopSession({ port: PORT + 2, nativePort: PORT + 3, dataHome: home });
-  u = ui(s, { shotsDir: shots, prefix: name });
+  u = withExactFill(s, ui(s, { shotsDir: shots, prefix: name }));
   try {
     await waitBoot(s, u);
     await u.waitText('Enter your password to unlock', 20000);

@@ -202,7 +202,8 @@ export async function boot(): Promise<AppPhase> {
 export async function enterShell(opts: { route?: AppRoute } = {}): Promise<void> {
   mark('shell:enter');
   const ui = useUi.getState();
-  await Promise.all([useSettings.getState().load(), ui.loadPrefs(), useSearch.getState().load()]);
+  // Not the index status: asking it starts the post-unlock jobs (index build) during Home's first render.
+  await Promise.all([useSettings.getState().load(), ui.loadPrefs(), useSearch.getState().load({ status: false })]);
   const ws = await useWorkspace.getState().openDefault();
   const vault = useSettings.getState().vault;
 

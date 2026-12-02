@@ -1,5 +1,6 @@
 //! Sheet storage: sparse cells per column, spill bookkeeping, sizes, merges, conditional formats.
 
+use super::objects::{AutoFilter, SheetChart};
 use crate::address::{Rect, SheetId};
 use crate::ast::Expr;
 use crate::value::Value;
@@ -129,8 +130,10 @@ pub struct Sheet {
     pub merges: Vec<Rect>,
     /// Conditional formats.
     pub cond_formats: Vec<CondFormatRule>,
-    /// Charts (opaque to the engine; stored for the UI and xlsx export).
-    pub charts: Vec<serde_json::Value>,
+    /// Charts floating over the sheet (see `objects.rs`).
+    pub charts: Vec<SheetChart>,
+    /// The sheet's filter (an autofilter), if any.
+    pub filter: Option<AutoFilter>,
 }
 
 impl Sheet {
@@ -152,6 +155,7 @@ impl Sheet {
             merges: Vec::new(),
             cond_formats: Vec::new(),
             charts: Vec::new(),
+            filter: None,
         }
     }
 

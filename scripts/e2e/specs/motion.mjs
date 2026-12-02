@@ -398,9 +398,13 @@ export default async function run({ shots }) {
     // Tasks' header counts (MOT-02 on the mounted component): a tick rolls them; opening the page again does not.
     await clickTag('aside.emp-sidebar button, aside.emp-sidebar a, aside.emp-sidebar [role=treeitem]', 'Tasks');
     await sleep(1200);
-    // Tasks with a due day are listed under Next, not the Inbox Tasks opens on.
-    await s.exec(`const b=[...document.querySelectorAll('.emp-route button, .emp-route [role=tab], .emp-route [role=radio]')].find(b=>b.textContent.trim()==='Next');if(b)b.click();`);
-    await sleep(1200);
+    // Tasks with a due day are listed under Next or Scheduled (whichever list the app files them in), not always the
+    // Inbox Tasks opens on: the first of those lists with an open task.
+    for (const tab of ['Next', 'Scheduled', 'Inbox']) {
+      await s.exec(`const b=[...document.querySelectorAll('.emp-route button, .emp-route [role=tab], .emp-route [role=radio]')].find(b=>b.textContent.trim().replace(/\\s*\\d+$/,'')===arguments[0]);if(b)b.click();`, [tab]);
+      await sleep(1200);
+      if (await s.exec(`return !!document.querySelector('.lo-task:not([data-done]) .lo-check, .lo-task:not([data-done]) [role=checkbox]')`)) break;
+    }
     if (await s.exec(`return !!document.querySelector('.lo-task:not([data-done]) .lo-check, .lo-task:not([data-done]) [role=checkbox]')`)) {
       const rolled = await sampleFrames(`return [document.querySelectorAll('.emp-roll-overlay').length]`, () => s.exec(`const c=document.querySelector('.lo-task:not([data-done]) .lo-check, .lo-task:not([data-done]) [role=checkbox]');c.click();`), 900);
       const rolledAny = rolled.some((f) => f[1] > 0);

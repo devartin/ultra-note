@@ -238,7 +238,7 @@
     "single-value.js": 2418,
     "Slider.js": 4509,
     "sortable.esm.js": 14055,
-    "sources.js": 4406,
+    "sources.js": 5253,
     "Sparkline.js": 978,
     "sql.js": 2396,
     "Studio.js": 2666,
@@ -368,6 +368,16 @@
       "css": "unchanged",
       "grew": [
         "data.js 4.8 KB → 5.5 KB"
+      ]
+    },
+    {
+      "date": "2026-12-02",
+      "reason": "fix2 docs-db review rounds (hand edit of one entry, nothing else re-snapshotted). sources.js is the editor's chart / key number source module (features/editor/nodeviews/sources.tsx), loaded with the first chart or key number block, not on Home's path. It now reads a spreadsheet source by sheet id and range with the sheet picker fields, and says in words, with the button that fixes it, why a block has nothing to show (its spreadsheet is in Trash or was deleted, its sheet was removed) instead of an endless skeleton or a backend message; the source form opened from that button focuses the picker or the Sheet field and will not save a spreadsheet in Trash.",
+      "homeBoot": "unchanged",
+      "js": "+0.8 KB",
+      "css": "unchanged",
+      "grew": [
+        "sources.js 4.3 KB → 5.1 KB"
       ]
     }
   ]

@@ -5,7 +5,8 @@
 //     "-7,50 tea" become transactions of exactly −12.50 and −7.50 (the preview says −$7.50).
 //   - Plain search (Ctrl+K) finds a page and a database row (the row under "Rows", with its database as the path);
 //     the backend answers fast; a row whose title holds the query only as scattered letters is not listed
-//     ("lisbon" never lists "Last day for 2026 IRA and HSA contributions", fix1 walk-enc#10).
+//     ("lisbon" never lists "Last day for 2026 IRA and HSA contributions", fix1 walk-enc#10), while a typo still finds
+//     its row ("contributons", "dentst", fix1 r2).
 //   - Palette prefixes: > commands, # databases, @ dates, = calculator, $ quotes (offline says so), ? shortcuts.
 //   - Trash: Restore and Delete forever are visible without hovering; restore, delete forever and Empty trash work
 //     and confirm first.
@@ -215,6 +216,13 @@ export default async function run({ shots } = {}) {
     const ira = await palette(s, 'ira contributions');
     check(ira.some((l) => /^Rows \| Last day for 2026 IRA and HSA contributions/.test(l)), `"ira contributions" does not find the row: ${JSON.stringify(ira)}`);
     await closePalette(s);
+    // fix1 r2: a typo still finds it, as it finds a page (one missing letter is not a scattered match).
+    for (const typo of ['contributons', 'contributios', 'dentst']) {
+      const hits = await palette(s, typo);
+      const want = typo === 'dentst' ? /^Rows \| call the dentist/ : /^Rows \| Last day for 2026 IRA and HSA contributions/;
+      check(hits.some((l) => want.test(l)), `"${typo}" (a typo) does not find the row: ${JSON.stringify(hits)}`);
+      await closePalette(s);
+    }
     const dentist = await palette(s, 'dentist');
     check(dentist.some((l) => /^Rows \| call the dentist \| Tasks/.test(l)), `"dentist" does not find the task row: ${JSON.stringify(dentist)}`);
     await u.shot('palette-row');

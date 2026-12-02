@@ -114,8 +114,9 @@ export async function toSheet(s, nameOrIndex) {
 export async function wdActions(s, port, actions) {
   const base = `http://127.0.0.1:${port}/session/${s.id}`;
   const r = await fetch(`${base}/actions`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ actions }) });
+  const body = r.ok ? '' : await r.text().catch(() => '');
   await fetch(`${base}/actions`, { method: 'DELETE' });
-  if (!r.ok) throw new Error(`actions ${r.status}`);
+  if (!r.ok) throw new Error(`actions ${r.status} ${body.slice(0, 300)}`);
 }
 const mouse = (s, port, acts) => wdActions(s, port, [{ type: 'pointer', id: 'm', parameters: { pointerType: 'mouse' }, actions: acts }]);
 /** Viewport point of a cell or header. */
@@ -284,8 +285,8 @@ export default async function run({ shots }) {
         }
         expect(g.spill === 0, `${w}px: a toolbar group spills ${g.spill}px past the bar`);
         if (inner >= 1280) expect(['num', 'font', 'fx'].every((k) => g.shown.includes(k)), `${w}px: the toolbar shows ${g.shown.join(', ')}; Number, Text and Functions should stay on it`);
-        // Collapsing follows the priority: data first, then align, then num, fx, font.
-        const order = ['data', 'align', 'num', 'fx', 'font'];
+        // Collapsing follows the priority: data first, then align, insert (filter, chart), then num, fx, font.
+        const order = ['data', 'align', 'insert', 'num', 'fx', 'font'];
         const k = g.collapsed.length;
         expect(order.slice(0, k).every((x) => g.collapsed.includes(x)), `${w}px: collapsed ${g.collapsed.join(', ') || 'nothing'}, expected the first ${k} of ${order.join(', ')}`);
         const page = await s.exec(`const c=document.querySelector('.emp-content');return {sh:c.scrollHeight,ch:c.clientHeight,sw:c.scrollWidth,cw:c.clientWidth}`);

@@ -28,6 +28,19 @@ describe('looseTitleMatch (search rows by title)', () => {
     expect(looseTitleMatch('lisbon move', 'Move to Lisbon')).toBe(false);
     expect(looseTitleMatch('moving costs', 'Moving cost')).toBe(false);
   });
+  test('a typo of a title word stays, as for pages (fix1 r2): one wrong, missing, extra or swapped letter', () => {
+    const ira = 'Last day for 2026 IRA and HSA contributions';
+    expect(looseTitleMatch('contributons', ira)).toBe(false);
+    expect(looseTitleMatch('contributios', ira)).toBe(false);
+    expect(looseTitleMatch('ira contributons', ira)).toBe(false);
+    expect(looseTitleMatch('dentst', 'Dentist')).toBe(false);
+    expect(looseTitleMatch('mortage', 'Mortgage payment')).toBe(false);
+    expect(looseTitleMatch('estimted', 'Estimated payments')).toBe(false);
+    expect(looseTitleMatch('contribtu', ira)).toBe(false);
+    // still loose: scattered letters that are no title word, typo or not
+    expect(looseTitleMatch('lisbon', ira)).toBe(true);
+    expect(looseTitleMatch('lisbn', ira)).toBe(true);
+  });
 });
 
 describe('calculator', () => {

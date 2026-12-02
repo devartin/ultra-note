@@ -62,13 +62,21 @@ pub fn push_inline_text(node: &TipTapNode, out: &mut String) {
                 out.push('@');
                 out.push_str(label);
             } else if node.attr_str("kind") == Some("date")
-                && let Some(start) = node
-                    .attr("date")
-                    .and_then(|d| d.get("start"))
-                    .and_then(Value::as_str)
+                && let Some(date) = node.attr("date")
+                && let Some(start) = date.get("start").and_then(Value::as_str)
             {
+                // `@2027-03-08`, or a range as `@2027-03-08→2027-03-10` (the page shows both ends, so does a
+                // backlink snippet read from this text).
                 out.push('@');
                 out.push_str(start);
+                if let Some(end) = date
+                    .get("end")
+                    .and_then(Value::as_str)
+                    .filter(|e| !e.is_empty())
+                {
+                    out.push('→');
+                    out.push_str(end);
+                }
             }
         }
         "emoji" => out.push_str(node.attr_str("native").unwrap_or("")),
@@ -267,6 +275,27 @@ mod tests {
         let mut seen = Vec::new();
         for_each_block(&doc, &mut |b| seen.push((block_text(b.content), b.depth)));
         assert_eq!(seen, vec![("parent".into(), 0), ("child".into(), 1)]);
+    }
+
+    #[test]
+    fn date_mentions_keep_both_ends_of_a_range() {
+        let date = |v: serde_json::Value| {
+            TipTapNode::new("mention")
+                .with_attr("kind", serde_json::json!("date"))
+                .with_attr("date", v)
+        };
+        let p = TipTapNode::new("paragraph").with_content(vec![
+            TipTapNode::text("from "),
+            date(serde_json::json!({ "start": "2027-03-08", "end": "2027-03-10" })),
+            TipTapNode::text(" and "),
+            date(serde_json::json!({ "start": "2027-03-05T15:30", "time": true })),
+            TipTapNode::text(" "),
+            date(serde_json::json!({ "start": "2027-03-06", "end": null })),
+        ]);
+        assert_eq!(
+            inline_text(&p),
+            "from @2027-03-08→2027-03-10 and @2027-03-05T15:30 @2027-03-06"
+        );
     }
 
     #[test]

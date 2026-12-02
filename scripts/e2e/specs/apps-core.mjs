@@ -16,6 +16,9 @@
 //     task list comes back from the hub's "Bring it back" (tune-up). Studio: "Import a file" opens the import dialog
 //     and makes no spreadsheet; the spreadsheet picked at setup lists under Spreadsheets.
 //   - Everything is still there after a restart.
+//   - An encrypted first run quit on the recovery-key screen resumes on Home after unlocking, and Home holds still once
+//     it has settled: To do and the habits line are there from the first settled frame and Recent does not move
+//     (fix1 e2e-a#6).
 //   - With E2E_OLD_HOME (an XDG data home written by Ultranote 0.3.0 with Tasks and Habits installed), the upgrade
 //     runs when the vault opens: roles and 1.0 names are in place before any app hub is opened.
 // Run: DISPLAY=:99 dbus-run-session -- node scripts/e2e/run.mjs apps-core
@@ -26,7 +29,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { desktopSession, sleep } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
-import { waitBoot, onboardPlain, endSession } from '../lib/flows.mjs';
+import { waitBoot, onboardPlain, endSession, waitHome } from '../lib/flows.mjs';
 
 export const name = 'apps-core';
 
@@ -81,6 +84,33 @@ function waitField(s, label, ms = 15000) {
   );
 }
 
+/**
+ * Taxes' Quick setup reminders today: a first (14 days) and a final (3 days) reminder at 9:00 local before each US
+ * federal 2026 pack deadline still ahead (crates/emp-finance/packs/tax/us-federal-2026.json).
+ */
+function taxReminders(now = Date.now()) {
+  const dates = ['2027-01-31', '2027-02-15', '2027-04-15', '2027-04-15', '2027-10-15'];
+  let n = 0;
+  for (const day of dates) {
+    const [y, m, d] = day.split('-').map(Number);
+    for (const before of [14, 3]) if (new Date(y, m - 1, d - before, 9, 0).getTime() > now) n++;
+  }
+  return n;
+}
+
+/** The wizard's "What gets created" line for Quick setup with the defaults (Studio: "Import a file"). */
+const DESKTOP_COUNTS = {
+  'life-os': () => '2 pages · 4 databases · 1 dashboard · 4 recurring items',
+  habits: () => '2 pages · 2 databases · 1 dashboard · 1 recurring item',
+  'spreadsheet-studio': () => '1 page',
+  'money-hq': () => '5 pages · 10 databases · 1 dashboard · 2 recurring items',
+  portfolio: () => '3 pages · 8 databases · 1 dashboard · 1 recurring item',
+  'tax-organizer': () => {
+    const n = taxReminders();
+    return `5 pages · 4 databases · 1 dashboard${n ? ` · ${n} reminder${n === 1 ? '' : 's'}` : ''}`;
+  },
+};
+
 const APPS = [
   { id: 'life-os', name: 'Tasks' },
   { id: 'habits', name: 'Habits' },
@@ -99,7 +129,7 @@ function wizardScreen(s) {
     `const w=document.querySelector('.la-wiz');if(!w)return null;` +
       `const on=w.querySelector('.la-optrow.is-on'),body=w.querySelector('.la-optlist-body');let vis=null;` +
       `if(on&&body){const a=on.getBoundingClientRect(),b=body.getBoundingClientRect();vis=a.top>=b.top-1&&a.bottom<=b.bottom+1}` +
-      `return {text:w.innerText,rituals:[...w.querySelectorAll('.la-rec-label')].map(e=>e.textContent.trim()),picked:on?on.textContent.trim():null,pickedVisible:vis}`,
+      `return {text:w.innerText,rituals:[...w.querySelectorAll('.la-rec-label')].map(e=>e.textContent.trim()),picked:on?on.textContent.trim():null,pickedVisible:vis,counts:w.querySelector('.la-preview-counts')?.textContent.trim()||''}`,
   );
 }
 
@@ -235,6 +265,12 @@ export default async function run({ shots }) {
       if (['money-hq', 'portfolio', 'tax-organizer'].includes(app.id)) {
         check(/turn encryption on any time in Settings, Privacy & security\./.test(all), `${app.name}: the review step does not say where encryption can be turned on`);
       }
+      // fix1 r2: "What gets created" counts every kind the preview lists, in words (Rust keys the counts by item kind).
+      const counts = screens.map((x) => x.counts).filter(Boolean).pop() ?? '';
+      // fix1 r3: the exact lines the browser preview shows too (src/features/lifeapps/engine/manifests.test.ts holds
+      // the mock to the same strings), so the two backends cannot drift apart again.
+      const want = DESKTOP_COUNTS[app.id]?.();
+      check(!want || counts === want, `${app.name}: the "What gets created" counts line reads ${JSON.stringify(counts)} (want ${JSON.stringify(want)})`);
       if (app.id === 'life-os') {
         // fix1 walk-plain#6: the Simple setup says what it builds (an inbox and the Next/Scheduled/Waiting/Someday lists).
         check(/One inbox for everything, then a few lists: Next, Scheduled, Waiting and Someday\./.test(all) && !/Today and Upcoming/.test(all), 'Tasks: the Simple setup card does not describe the lists it builds');
@@ -737,8 +773,78 @@ export default async function run({ shots }) {
     await endSession(s2);
   }
 
+  failures.push(...(await resumedHome(shots)));
+
   // ── Optional: a workspace written by Ultranote 0.3.0 is upgraded when the vault opens.
   if (process.env.E2E_OLD_HOME) failures.push(...(await oldVault(process.env.E2E_OLD_HOME, shots)));
+  return failures;
+}
+
+/**
+ * fix1 e2e-a#6: an interrupted encrypted first run (Tasks and Habits picked, quit on "Save your recovery key") finishes
+ * its setup on Home after the unlock. Home may only mark itself settled once the apps it shows are in: from then on
+ * To do and the habits line stay and the Recent heading does not move for 4 s.
+ */
+async function resumedHome(shots) {
+  const failures = [];
+  const PASSWORD = 'plinth-ocelot-marzipan-quaver-87';
+  let s = await desktopSession({ app: APP, port: PORT, nativePort: PORT + 1 });
+  const home = s.dataHome;
+  let u = ui(s, { shotsDir: shots, prefix: `${name}-resume` });
+  try {
+    await waitBoot(s, u);
+    await u.waitText('Welcome to Ultranote', 20000);
+    await u.fill('Your first name', 'Kai');
+    for (const card of ['Tasks', 'Habits']) {
+      await s.exec(`[...document.querySelectorAll('.onb-cards [role=checkbox]')].find(e=>e.querySelector('.emp-choice-title')?.textContent.trim()===arguments[0]).click()`, [card]);
+    }
+    await u.click('Continue');
+    await u.click('Lock with a password');
+    await u.fill('Password', PASSWORD);
+    await u.fill('Confirm password', PASSWORD);
+    await sleep(1200);
+    await u.click('Continue', { within: '.onb-foot' });
+    await u.waitText('Save your recovery key', 30000);
+    await sleep(1500);
+  } catch (e) {
+    failures.push(`resume: first run: ${e.message}`);
+  } finally {
+    await endSession(s);
+  }
+  if (failures.length) return failures;
+  s = await desktopSession({ app: APP, port: PORT, nativePort: PORT + 1, dataHome: home });
+  u = ui(s, { shotsDir: shots, prefix: `${name}-resume` });
+  try {
+    await waitBoot(s, u);
+    await u.waitText('Enter your password to unlock', 20000);
+    await u.fill('Password', PASSWORD);
+    await s.keys('\uE007');
+    await waitHome(s, 20000);
+    const snap = () =>
+      s.exec(
+        `const p=document.querySelector('.hm-page');const t=p?p.innerText:'';` +
+          `const r=[...document.querySelectorAll('.hm-section-title')].find(e=>e.textContent.trim()==='Recent');` +
+          `return {todo:/To do/.test(t),habits:/Habits · \\d+ of \\d+ done/.test(t),recent:r?Math.round(r.getBoundingClientRect().top):null}`,
+      );
+    const first = await snap();
+    await u.shot('80-resumed-home');
+    if (!first.todo) failures.push('resume: Home settled before To do was in');
+    if (!first.habits) failures.push('resume: Home settled before the habits line was in');
+    const t0 = Date.now();
+    while (Date.now() - t0 < 4000) {
+      const now = await snap();
+      if (JSON.stringify(now) !== JSON.stringify(first)) {
+        failures.push(`resume: Home changed ${Date.now() - t0} ms after it settled: ${JSON.stringify(first)} → ${JSON.stringify(now)}`);
+        await u.shot('81-resumed-home-moved');
+        break;
+      }
+      await sleep(100);
+    }
+  } catch (e) {
+    failures.push(`resume: ${e.message}`);
+  } finally {
+    await endSession(s);
+  }
   return failures;
 }
 

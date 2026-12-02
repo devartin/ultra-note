@@ -149,13 +149,28 @@ export const useTree = create<TreeState>()((set, get) => {
     applyChange(change) {
       const ws = get().workspaceId;
       if (ws && change.workspaceId !== ws) return;
-      const byId = new Map(get().byId);
+      const cur = get().byId;
+      const byId = new Map(cur);
+      let structural = change.removed.length > 0;
       for (const id of change.removed) byId.delete(id);
       for (const m of change.upserted) {
-        if (m.deletedAt) byId.delete(m.id);
-        else byId.set(m.id, m);
+        const prev = cur.get(m.id);
+        if (m.deletedAt) {
+          if (byId.delete(m.id)) structural = true;
+          continue;
+        }
+        // An optimistic edit still on its way (a newer rev here) keeps its fields; the edited time still moves on
+        // (a document save sends the page's meta with its new `updatedAt`).
+        if (prev && prev.rev > m.rev) {
+          if (m.updatedAt > prev.updatedAt) byId.set(m.id, { ...prev, updatedAt: m.updatedAt });
+          continue;
+        }
+        if (!prev || prev.parentId !== m.parentId || prev.sortKey !== m.sortKey) structural = true;
+        // Same place in the tree: its children are unchanged, so is whether it has any.
+        byId.set(m.id, structural || !prev ? m : { ...m, hasChildren: prev.hasChildren });
       }
-      commit(byId);
+      if (structural) commit(byId);
+      else set((s) => ({ byId, version: s.version + 1 }));
     },
 
     reset: () => set({ workspaceId: null, byId: new Map(), children: new Map(), expanded: new Set(), leaving: new Set(), version: 0 }),

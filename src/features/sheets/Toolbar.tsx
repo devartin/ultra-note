@@ -10,9 +10,11 @@ import {
   ArrowUpAZ,
   Baseline,
   Bold,
+  ChartColumn,
   ChevronDown,
   DollarSign,
   Ellipsis,
+  Funnel,
   Grid2x2,
   Hash,
   Italic,
@@ -79,15 +81,15 @@ export interface ToolbarProps {
 }
 
 /** The toolbar's groups after Undo / Redo (which never collapse), in the order they show. */
-const GROUPS = ['num', 'font', 'align', 'data', 'fx'] as const;
+const GROUPS = ['num', 'font', 'align', 'data', 'insert', 'fx'] as const;
 type GroupId = (typeof GROUPS)[number];
 /**
  * As the toolbar narrows, groups move into the "More" menu in this order: the least-used first (freeze, sort and
  * conditional formatting; then alignment, borders and merge), so the basics (number formats, bold / italic / colour)
  * and Σ Functions stay on the bar at a 1280 px window and the text basics stay longest.
  */
-const COLLAPSE_ORDER: readonly GroupId[] = ['data', 'align', 'num', 'fx', 'font'];
-const GROUP_LABEL: Record<GroupId, string> = { num: 'Number', font: 'Text', align: 'Layout', data: 'Data', fx: 'Functions' };
+const COLLAPSE_ORDER: readonly GroupId[] = ['data', 'align', 'insert', 'num', 'fx', 'font'];
+const GROUP_LABEL: Record<GroupId, string> = { num: 'Number', font: 'Text', align: 'Layout', data: 'Data', insert: 'Insert', fx: 'Functions' };
 const FUNCTIONS = ['SUM', 'AVERAGE', 'COUNT', 'MAX', 'MIN'];
 const MORE_W = 46; // separator + square key, used before the More key has been measured
 const GAP = 2; // .emp-sheet-toolbar gap
@@ -104,7 +106,7 @@ export const Toolbar = memo(function Toolbar({ ctrl, cfOpen, onCfOpenChange }: T
     const s = c.activeStyle;
     const fo = s.font;
     // Only what the keys show: moving between cells that look the same doesn't re-render the toolbar.
-    return [s.numFmt ?? '', fo?.b ? 1 : 0, fo?.i ? 1 : 0, fo?.u ? 1 : 0, fo?.s ? 1 : 0, fo?.color ?? '', s.fill ?? '', s.align?.h ?? '', s.align?.wrap ? 1 : 0, p.r1 > p.r0 || p.c1 > p.c0 ? 1 : 0, c.mergeAt(c.active.r, c.active.c) ? 1 : 0, f.rows, f.cols].join('|');
+    return [s.numFmt ?? '', fo?.b ? 1 : 0, fo?.i ? 1 : 0, fo?.u ? 1 : 0, fo?.s ? 1 : 0, fo?.color ?? '', s.fill ?? '', s.align?.h ?? '', s.align?.wrap ? 1 : 0, p.r1 > p.r0 || p.c1 > p.c0 ? 1 : 0, c.mergeAt(c.active.r, c.active.c) ? 1 : 0, f.rows, f.cols, c.filter ? 1 : 0].join('|');
   });
   const st = ctrl.activeStyle;
   const h = st.align?.h;
@@ -112,6 +114,7 @@ export const Toolbar = memo(function Toolbar({ ctrl, cfOpen, onCfOpenChange }: T
   const multi = p.r1 > p.r0 || p.c1 > p.c0;
   const merged = !!ctrl.mergeAt(ctrl.active.r, ctrl.active.c);
   const frozen = ctrl.frozen;
+  const filterOn = !!ctrl.filter;
   const fmtLabel = labelForFormat(st.numFmt);
   const style = (patch: Partial<CellStyle>) => void ctrl.applyStyle(patch).then(() => ctrl.focusGrid?.());
   const setAlign = (to: 'left' | 'center' | 'right') => style({ align: { h: h === to ? (null as unknown as 'left') : to } });
@@ -222,6 +225,11 @@ export const Toolbar = memo(function Toolbar({ ctrl, cfOpen, onCfOpenChange }: T
         <IconButton size="sm" icon={ArrowDownAZ} label="Sort A → Z" onClick={() => void ctrl.sort('asc')} />
         <IconButton size="sm" icon={ArrowUpAZ} label="Sort Z → A" onClick={() => void ctrl.sort('desc')} />
         <CondFormatPopover ctrl={ctrl} open={cfOpen} onOpenChange={onCfOpenChange} fallbackAnchor={moreRef} />
+      </div>
+      <div {...groupProps('insert')}>
+        <Sep />
+        <IconButton size="sm" icon={Funnel} label={filterOn ? 'Turn filter off' : 'Turn filter on'} shortcut="mod+shift+f" active={filterOn} aria-pressed={filterOn} onClick={() => void ctrl.toggleFilter()} />
+        <IconButton size="sm" icon={ChartColumn} label="Insert chart" onClick={() => void ctrl.insertChart()} />
       </div>
       <div {...groupProps('fx')}>
         <Sep />
@@ -338,6 +346,15 @@ export const Toolbar = memo(function Toolbar({ ctrl, cfOpen, onCfOpenChange }: T
                       </MenuItem>
                       <MenuItem icon={Paintbrush} onSelect={() => (afterClose.current = () => onCfOpenChange(true))}>
                         Conditional formatting…
+                      </MenuItem>
+                    </>
+                  ) : g === 'insert' ? (
+                    <>
+                      <MenuCheckboxItem icon={Funnel} shortcut="mod+shift+f" checked={filterOn} keepOpen={false} onCheckedChange={() => void ctrl.toggleFilter()}>
+                        Filter
+                      </MenuCheckboxItem>
+                      <MenuItem icon={ChartColumn} onSelect={() => void ctrl.insertChart()}>
+                        Chart
                       </MenuItem>
                     </>
                   ) : (

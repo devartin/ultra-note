@@ -10,7 +10,9 @@ rust-version.workspace = true
 
 [lib]
 name = "emp_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Desktop only: the binary links the rlib. The staticlib/cdylib outputs are only for Tauri's
+# mobile targets, which 1.0 does not ship, and they cost ~1.2 GB and a long link per build.
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = ["isolation"] }

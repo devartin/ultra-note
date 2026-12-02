@@ -338,6 +338,11 @@ pub const ALL_COMMANDS: &[&str] = &[
     "market_bars_batch",
     // ── Recent pages (fix1)
     "workspace_touch_recent",
+    // ── Sheet charts and filter (fix2)
+    "sheet_chart_data",
+    "sheet_chart_suggest",
+    "sheet_filter_set",
+    "sheet_filter_values",
 ];
 
 /// The request of commands that take `{}`.
@@ -366,7 +371,7 @@ mod tests {
                 "{c}"
             );
         }
-        assert_eq!(ALL_COMMANDS.len(), 275);
+        assert_eq!(ALL_COMMANDS.len(), 279);
     }
 
     /// The command names in SPEC §11.3 code blocks (`name(` at the start of a line).

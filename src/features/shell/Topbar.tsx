@@ -8,7 +8,7 @@
  */
 import { ArrowLeft, ArrowRight, Eye, EyeOff, PanelLeft, PanelRight } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { runCommand, showSidebar } from "@/app/commands";
 import { routePageId, useRoute } from "@/app/router";
 import { listen } from "@/backend";
@@ -30,19 +30,42 @@ import { showsMoney } from "./moneyScreens";
 function EditedIndicator({ pageId }: { pageId: string }) {
   const updatedAt = useTree((s) => s.byId.get(pageId)?.updatedAt);
   const [visibleUntil, setVisibleUntil] = useState(0);
+  // A document save is an edit made now, whatever time the tree still has (it follows with `tree:changed`).
+  const [savedAt, setSavedAt] = useState(0);
   const [, force] = useState(0);
+  const timer = useRef<number | undefined>(undefined);
+  const reveal = useCallback(() => {
+    setVisibleUntil(Date.now() + 3000);
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => force((n) => n + 1), 3050);
+  }, []);
   useEffect(() => {
     setVisibleUntil(0);
-    return listen("page:changed", (e) => {
+    setSavedAt(0);
+    const off = listen("page:changed", (e) => {
       if (e.id !== pageId || e.docRev === undefined) return;
-      setVisibleUntil(Date.now() + 3000);
-      window.setTimeout(() => force((n) => n + 1), 3050);
+      setSavedAt(Date.now());
+      reveal();
     });
-  }, [pageId]);
+    return () => {
+      off();
+      window.clearTimeout(timer.current);
+    };
+  }, [pageId, reveal]);
+  // Any other edit that moves the page's edited time while it is open (a spreadsheet or database save, a rename)
+  // shows the same way: the tree hears of it from `tree:changed`.
+  const seen = useRef<{ id: string; at: number } | null>(null);
+  useEffect(() => {
+    if (updatedAt === undefined) return;
+    const prev = seen.current;
+    seen.current = { id: pageId, at: updatedAt };
+    if (prev && prev.id === pageId && updatedAt > prev.at) reveal();
+  }, [pageId, updatedAt, reveal]);
   const show = visibleUntil > Date.now();
+  const editedAt = Math.max(updatedAt ?? 0, savedAt);
   return (
     <AnimatePresence>
-      {show && updatedAt ? (
+      {show && editedAt ? (
         <m.span
           key="edited"
           className="emp-edited"
@@ -52,7 +75,7 @@ function EditedIndicator({ pageId }: { pageId: string }) {
           exit={{ opacity: 0, transition: { duration: 0.16 } }}
           aria-live="polite"
         >
-          Edited {formatRelative(Math.min(updatedAt, Date.now()))}
+          Edited {formatRelative(Math.min(editedAt, Date.now()))}
         </m.span>
       ) : null}
     </AnimatePresence>

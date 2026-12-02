@@ -13,7 +13,8 @@ export type OverlayKind =
   | 'linkCard'
   | 'blockMenu'
   | 'tableMenu'
-  | 'pastePrompt';
+  | 'pastePrompt'
+  | 'sheetRange';
 
 export interface OverlayRequest {
   kind: OverlayKind;

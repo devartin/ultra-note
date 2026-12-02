@@ -301,9 +301,15 @@ export function openLinkPopover(editor: Editor): boolean {
   if (empty || inCode(editor)) return false;
   const start = editor.view.coordsAtPos(from);
   const end = editor.view.coordsAtPos(to);
-  const link = state.doc.rangeHasMark(from, to, state.schema.marks.link)
-    ? state.selection.$from.marks().find((m) => m.type.name === 'link')?.attrs.href
-    : undefined;
+  // The link inside the selection: `$from.marks()` reads the text before `from`, so a selection that starts exactly
+  // where the link starts (double-click, select the whole link) found no link and offered an empty field (ED-28).
+  let link: string | undefined;
+  state.doc.nodesBetween(from, to, (n) => {
+    if (link) return false;
+    const m = n.isText ? n.marks.find((x) => x.type === state.schema.marks.link) : undefined;
+    if (m?.attrs.href) link = String(m.attrs.href);
+    return true;
+  });
   openOverlay({
     kind: 'link',
     editorId: editor.instanceId,

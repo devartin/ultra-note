@@ -635,20 +635,24 @@ export function TableView() {
     e.preventDefault();
     const body = gridRef.current?.querySelector<HTMLElement>('.edb-tbody');
     if (!body) return;
+    // The drag's state lives in this closure; React state only draws it. The move runs once, from the pointer-up
+    // handler (K5: a state updater may run twice, so it must not move the row).
+    let drag = { id: row.id, from: index, to: index };
     const move = (ev: PointerEvent) => {
       const y = ev.clientY - body.getBoundingClientRect().top;
       const to = Math.max(0, Math.min(totalRef.current, Math.round(y / rowH)));
-      setRowDrag({ id: row.id, from: index, to });
+      if (to === drag.to) return;
+      drag = { ...drag, to };
+      setRowDrag(drag);
     };
     const up = () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
-      setRowDrag((d) => {
-        if (d && d.to !== d.from && d.to !== d.from + 1) void controller.moveRow(d.id, d.to > d.from ? d.to - 1 : d.to);
-        return null;
-      });
+      setRowDrag(null);
+      const d = drag;
+      if (d.to !== d.from && d.to !== d.from + 1) void controller.moveRow(d.id, d.to > d.from ? d.to - 1 : d.to);
     };
-    setRowDrag({ id: row.id, from: index, to: index });
+    setRowDrag(drag);
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
   }, [controller, rowH]);
@@ -934,11 +938,19 @@ function GroupedBody({ snap, rowProps, onNew, totalW }: { snap: ControllerSnapsh
                 </span>
               </button>
               <span className="edb-group-aggs">
-                {Object.entries(g.aggs).filter(([pid]) => view.footerAggs[pid] !== 'count').map(([pid, v]) => (
-                  <span key={pid} className="edb-group-agg">
-                    <span className="text-tertiary">{propsById.get(pid)?.name}</span> <span className="tabular-nums">{v}</span>
-                  </span>
-                ))}
+                {Object.entries(g.aggs).filter(([pid]) => view.footerAggs[pid] !== 'count').map(([pid, v]) => {
+                  const p = propsById.get(pid);
+                  const fn = view.footerAggs[pid];
+                  // The same figure as the footer and the cells ("$30.35", not "30.35"; ed-db#5).
+                  return (
+                    <span key={pid} className="edb-group-agg">
+                      <span className="text-tertiary">{p?.name}</span>{' '}
+                      <span className="tabular-nums" data-sensitive={p?.type === 'money' ? '' : undefined}>
+                        {p && fn ? displayAgg(fn, v, p) : v}
+                      </span>
+                    </span>
+                  );
+                })}
               </span>
               {!readOnly && groupValue !== undefined ? (
                 <IconButton size="xs" icon={Plus} label={`New in ${g.label}`} onClick={() => onNew(g.key, groupValue && gp ? { [gp.id]: groupValue } : undefined)} />

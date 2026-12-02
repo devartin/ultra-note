@@ -223,6 +223,22 @@ function StartRow() {
 
 // ───────────────────────────────────────────────────────────────────────────── setup progress
 
+/** Apps with a part on Home's day: Tasks (To do), Habits (its line in To do) and Money (its line). */
+const HOME_APPS = new Set(["life-os", "habits", "money-hq"]);
+const NO_ROWS: readonly { appId: string; state: string }[] = [];
+
+/**
+ * Whether first-run setup is still to land an app that adds a part to Home's day: being built, or built and not yet in
+ * the workspace's app list. Home's settle waits on it (bounded by its cap), so a first run resumed on relaunch comes
+ * up whole instead of growing To do and the habits line after it settled (fix1 e2e-a#6). Apps without a part on Home
+ * (Investments, Taxes, Spreadsheet Studio) build in the background without holding anything.
+ */
+export function useSetupLandingOnHome(): boolean {
+  const rows = useSetup((s) => (s.active && s.running ? s.rows : NO_ROWS));
+  const installed = useWorkspace((s) => s.lifeapps);
+  return rows.some((r) => HOME_APPS.has(r.appId) && r.state !== "error" && (r.state !== "done" || !installed.some((a) => a.appId === r.appId && !a.detached)));
+}
+
 /** Whether the apps picked in first run are still on Home (building, failed, or built and not yet put away). */
 const useSetupShown = () => useSetup((s) => s.active && s.rows.length > 0);
 /** Whether that part is the one ticked line "Your apps are ready" (every app built). */

@@ -3,7 +3,6 @@ import type { Id } from '@/backend/types';
 import type { MockCtx } from '@/backend/mock/ctx';
 import { createWorkbook } from '@/backend/mock/commands/sheet';
 import { SHEET_TITLES } from '../engine/plan';
-import { md } from './content';
 import { isoDay, lucide, type Env, type InstanceRecord } from './env';
 import { vaultSettings } from '@/backend/mock/lib/settings';
 import { buildForIntent, sheetDateFormat } from './workbooks';
@@ -41,18 +40,5 @@ export async function installSheets(env: Env): Promise<void> {
   if (intent !== 'import') {
     await env.step(`Building your ${SHEET_TITLES[intent] ?? 'spreadsheet'}`);
     addStudioSpreadsheet(ctx, env.inst, intent, structure);
-  }
-  if (env.on('guide')) {
-    await env.step('Writing the build guide');
-    env.page('guide', {
-      title: 'How these spreadsheets are built',
-      icon: lucide('ruler'),
-      blocks: md(`Every Spreadsheet Studio spreadsheet follows the same conventions, so anyone can audit it.
-- **Inputs** are tinted with your accent colour. Change these; leave formulas alone.
-- **Outputs** are bold.
-- Constants live in **named ranges** on the Inputs sheet.
-- A **Checks** row turns green when the model is consistent.
-- Header rows are frozen and dates show in your workspace's date format (Settings, General).`),
-    });
   }
 }

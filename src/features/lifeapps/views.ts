@@ -173,8 +173,13 @@ export function useTodayTasks(today: string): { instanceId: Id | undefined; task
 export function useHabitsToday(today: string): { instanceId: Id; done: number; total: number } | null | undefined {
   const inst = useWorkspace((s) => s.lifeapps.find((i) => i.appId === "habits" && !i.detached));
   const { view } = useHabitsView(inst?.id, today, 0);
-  if (!inst) return undefined;
+  const instanceId = inst?.id;
+  const ok = !!view?.habitsDatabaseId && !!view.logDatabaseId && !!view.due;
+  const done = view?.done ?? 0;
+  const total = view?.due ?? 0;
+  // One object per answer (Home holds the last answer while the next one loads, by identity).
+  const line = useMemo(() => (instanceId && ok ? { instanceId, done, total } : undefined), [instanceId, ok, done, total]);
+  if (!instanceId) return undefined;
   if (!view) return null;
-  if (!view.habitsDatabaseId || !view.logDatabaseId || !view.due) return undefined;
-  return { instanceId: inst.id, done: view.done, total: view.due };
+  return line;
 }

@@ -90,6 +90,19 @@ export function computeChecklist(status: VaultStatus | null, vault: VaultSetting
   ];
 }
 
+/**
+ * How the keys these connections use are kept, in the words of the security checklist (security/score.ts "API keys"):
+ * sealed with the workspace key and usable only while unlocked when encryption is on; otherwise the device key in this
+ * computer's keychain, or only obfuscated when there is no keychain. A workspace without encryption never locks.
+ */
+export function connectionsLine(status: { encrypted: boolean; keychainAvailable: boolean } | null | undefined): string {
+  if (!status) return "Optional.";
+  if (status.encrypted) return "Optional. They work only while Ultranote is unlocked, and keys are stored encrypted.";
+  return status.keychainAvailable
+    ? "Optional. Keys are protected by this computer’s keychain."
+    : "Optional. Keys are obfuscated, not protected. Turn on encryption in Privacy & security to protect them.";
+}
+
 export function useChecklist(): CheckItem[] | null {
   const status = useVault((s) => s.status);
   const vault = useSettings((s) => s.vault);

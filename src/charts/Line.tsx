@@ -54,6 +54,8 @@ export interface LineChartProps<T extends Datum> {
   /** Fires with the hovered/keyboard-scrubbed index (null on leave) — header readout pattern. */
   onScrub?: (index: number | null) => void;
   summaryLabel?: string;
+  /** The accessible summary, when the caller describes its numbers better than the default one does. */
+  summary?: string;
   loading?: boolean;
   empty?: boolean | string;
   cached?: boolean | string;
@@ -160,6 +162,7 @@ export function LineChart<T extends Datum>({
   tooltip = true,
   onScrub,
   summaryLabel = "Chart",
+  summary: summaryOverride,
   loading,
   empty,
   cached,
@@ -219,7 +222,7 @@ export function LineChart<T extends Datum>({
     const maxPts = Math.max(64, width * 2);
     const plotted = data.length > maxPts && visible.length === 1 ? lttb(data, maxPts, (_d, i) => i, (d) => Number(d[visible[0].key])) : data;
     const values: number[] = [];
-    for (const d of plotted) for (const s of series) values.push(Number(d[s.key]));
+    for (const d of plotted) for (const s of series) values.push(d[s.key] == null ? NaN : Number(d[s.key]));
     if (extraDomainValues) values.push(...extraDomainValues);
     const { domain, ticks } = niceDomain(values, { includeZero });
     const yWidth = yAxis === "none" ? 0 : axisWidth(ticks.map(tf), t.fontFamily);
@@ -371,13 +374,15 @@ export function LineChart<T extends Datum>({
   };
 
   const summary = useMemo(() => {
+    if (summaryOverride) return summaryOverride;
     const s = visible[0];
     if (!s) return summaryLabel;
     // The span names years when the range needs them ("from Dec 2025 to Nov 2026"), not the axis's short labels.
     const span = data.length ? spanLabel(data[0][x], data[data.length - 1][x], (v) => xFormat(v)) : "";
-    return summarizeSeries(summaryLabel, data.map((d) => Number(d[s.key])), fmt, undefined, undefined, span);
+    // A missing value (a blank cell) is a gap, not a 0.
+    return summarizeSeries(summaryLabel, data.map((d) => (d[s.key] == null ? NaN : Number(d[s.key]))), fmt, undefined, undefined, span);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, summaryLabel]);
+  }, [data, summaryLabel, summaryOverride]);
 
   // Built lazily — only when "View as table" is opened (formatting every row × series on each render is costly).
   const seriesLabels = series.map((s) => `${s.key}\u0000${s.label}`).join("\u0001");
@@ -386,7 +391,7 @@ export function LineChart<T extends Datum>({
       const { xFormat: xf, xTooltipFormat: xtf, fmt: f } = fmtRef.current;
       return {
         columns: [String(x), ...series.map((s) => s.label)],
-        rows: data.map((d) => [(xtf ?? xf)(d[x]), ...series.map((s) => f(Number(d[s.key])))]),
+        rows: data.map((d) => [(xtf ?? xf)(d[x]), ...series.map((s) => (d[s.key] == null ? "" : f(Number(d[s.key]))))]),
         sensitiveCols: series.map((_, i) => i + 1),
       };
     },

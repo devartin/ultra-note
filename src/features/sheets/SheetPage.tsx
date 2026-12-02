@@ -6,6 +6,7 @@ import { AnimatePresence, m } from 'motion/react';
 import { ChevronDown, Download, FileSpreadsheet, FileText, FileUp, Search, Sheet as SheetIcon, TableProperties } from 'lucide-react';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { registerFlush } from '@/app/boot';
+import { registerCommands } from '@/app/commands';
 import { navigate } from '@/app/router';
 import { api, hasCode } from '@/backend';
 import type { Id } from '@/backend/types';
@@ -59,6 +60,16 @@ export default function SheetPage({ pageId, sheetId }: SheetPageProps) {
   useEffect(() => {
     if (sheetId && ctrl.loaded) void ctrl.setSheet(sheetId);
   }, [sheetId, ctrl]);
+
+  // Palette commands while a spreadsheet is open.
+  useEffect(
+    () =>
+      registerCommands([
+        { id: 'sheet.insertChart', title: 'Insert chart', section: 'Spreadsheet', icon: 'sheet', keywords: ['chart', 'graph', 'plot', 'bar', 'line', 'pie'], when: () => ctrl.loaded, run: () => ctrl.insertChart() },
+        { id: 'sheet.filter', title: 'Turn filter on or off', section: 'Spreadsheet', icon: 'sheet', shortcut: 'mod+shift+f', keywords: ['filter', 'autofilter', 'hide rows'], when: () => ctrl.loaded, run: () => ctrl.toggleFilter() },
+      ]),
+    [ctrl],
+  );
 
   const ui = useMemo(
     () => ({

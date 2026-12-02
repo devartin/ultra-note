@@ -311,6 +311,7 @@ pub fn build(
                     .filter_map(|c| serde_json::to_value(c).ok())
                     .collect(),
                 charts: sf.charts.clone(),
+                filter: sf.filter.clone(),
                 max_row: mr,
                 max_col: mc,
             },

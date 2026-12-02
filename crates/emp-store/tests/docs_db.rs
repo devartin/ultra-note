@@ -227,3 +227,87 @@ fn markdown_export_ends_a_list_before_the_next_block() {
     assert!(md.contains("1. second\n\nSome text"), "{md}");
     assert!(md.contains("- [x] order seeds\n\nAfter"), "{md}");
 }
+
+#[test]
+fn chart_key_number_watchlist_and_contents_blocks_survive_markdown_export_and_import() {
+    // Review r3: exported as `emp-block` fences and imported again, each block comes back as itself (not as a code
+    // block of JSON), through the same store calls the export_pages and import_markdown commands make.
+    use emp_store::import::files::ImportFile;
+    let e = env(false);
+    let ws = e.workspace();
+    let t = |s: &str| TipTapNode::text(s);
+    let source = json!({
+        "kind": "sheet",
+        "workbookId": "01a2361b-7713-724c-b3fe-09243fb267a2",
+        "range": "Data!A1:B3",
+        "sheetId": "01a2361b-773e-7068-8b4e-a5776380e467"
+    });
+    let chart = TipTapNode::new("chart")
+        .with_attr("source", source.clone())
+        .with_attr(
+            "spec",
+            json!({"type": "bar", "x": {"prop": "$created"}, "y": [{"agg": "sum"}]}),
+        );
+    let kpi = TipTapNode::new("kpi")
+        .with_attr("source", source)
+        .with_attr("agg", json!("sum"))
+        .with_attr("label", json!("Total"));
+    let page = e
+        .store
+        .page_create({
+            let mut req = PageCreate::new(&ws, None, PageKind::Doc, "Dashboard");
+            req.doc = Some(doc(vec![
+                TipTapNode::new("paragraph").with_content(vec![t("Before")]),
+                chart.clone(),
+                kpi.clone(),
+                TipTapNode::new("watchlist").with_attr("watchlistId", json!("w1")),
+                TipTapNode::new("toc"),
+                TipTapNode::new("paragraph").with_content(vec![t("After")]),
+            ]));
+            req
+        })
+        .unwrap()
+        .meta;
+    let out = tempfile::tempdir().unwrap();
+    e.store
+        .export_pages(
+            std::slice::from_ref(&page.id),
+            out.path(),
+            ExportOptions {
+                format: ExportFormat::Markdown,
+                include_children: false,
+                include_assets: false,
+            },
+            &NoProgress,
+        )
+        .unwrap();
+    let md = std::fs::read_to_string(out.path().join("Dashboard.md")).unwrap();
+    assert_eq!(md.matches("```emp-block\n").count(), 4, "{md}");
+    let r = e
+        .store
+        .import_markdown(
+            &ws,
+            None,
+            vec![ImportFile {
+                path: "Dashboard.md".into(),
+                bytes: md.into_bytes(),
+            }],
+            &NoProgress,
+        )
+        .unwrap();
+    assert_eq!(r.root_ids.len(), 1);
+    let back = e.store.page_get(&r.root_ids[0]).unwrap().doc.unwrap();
+    let blocks: Vec<&TipTapNode> = back.content[0]
+        .children()
+        .iter()
+        .filter_map(|c| c.children().first())
+        .collect();
+    let kinds: Vec<&str> = blocks.iter().map(|n| n.kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        vec!["paragraph", "chart", "kpi", "watchlist", "toc", "paragraph"]
+    );
+    assert_eq!(blocks[1].attrs, chart.attrs);
+    assert_eq!(blocks[2].attrs, kpi.attrs);
+    assert_eq!(blocks[3].attr_str("watchlistId"), Some("w1"));
+}

@@ -15,6 +15,7 @@ import {
   cloneWithNewIds,
   currentBlock,
   deleteBlocks,
+  infoAt,
   insertBlock,
   isEmptyParagraph,
   makeContainer,
@@ -25,6 +26,7 @@ import {
 import { editorContext } from './context';
 import { rememberPage } from './pageInfo';
 import { normaliseDocJson } from './normalize';
+import { openSheetRange } from './sheetRangeOverlay';
 
 const dispatchOf = (editor: Editor) => (tr: Parameters<Editor['view']['dispatch']>[0]) => editor.view.dispatch(tr);
 
@@ -166,6 +168,18 @@ export async function insertSpreadsheet(editor: Editor): Promise<void> {
   } catch (e) {
     notify.fromError(e, "Couldn't create the spreadsheet");
   }
+}
+
+/**
+ * "/sheet" → an existing spreadsheet (SH-31): embed it (its first sheet, whole) and offer the sheet and range at once.
+ */
+export function insertExistingSpreadsheet(editor: Editor, workbookId: Id): void {
+  const pos = insertAtom(editor, 'sheetEmbed', { workbookId, sheetId: null, range: '' }, 'after');
+  const info = pos == null ? null : infoAt(editor.state.doc, pos);
+  if (!info) return;
+  const at = info.contentPos;
+  // A frame later: the embed is laid out, so the settings open under its header.
+  requestAnimationFrame(() => openSheetRange(editor, at));
 }
 
 /** Move blocks to the end of another page (block menu "Move to…"). */

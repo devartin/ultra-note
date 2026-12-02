@@ -157,8 +157,11 @@ export const handlers: MockHandlers = {
   // Rust `market_search`: the provider first; offline, or when it finds nothing, the securities already in Investments
   // (fix1 K7). Offline with none of those either, the provider's error.
   market_search: (req, ctx) => {
-    const q = String(req.q ?? '').slice(0, 512).trim();
-    const limit = Math.max(1, Math.min(50, req.limit || 10));
+    // Rust validates rather than clamps: `validate::query` (≤ 512 characters) and `validate::limit` (1–50).
+    if ([...String(req.q ?? '')].length > 512) ctx.fail('INVALID', 'must be at most 512 characters', { field: 'q' });
+    if (!Number.isInteger(req.limit) || req.limit < 1 || req.limit > 50) ctx.fail('INVALID', 'must be 1–50', { field: 'limit' });
+    const q = String(req.q ?? '').trim();
+    const limit = req.limit;
     if (!q) return { reqId: req.reqId, results: [] };
     const found = ctx.isOffline() ? null : search(q, limit);
     if (found?.length) return { reqId: req.reqId, results: found };

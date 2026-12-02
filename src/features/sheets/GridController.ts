@@ -6,7 +6,7 @@
  */
 import { useSyncExternalStore } from 'react';
 import { api, listen, type Unlisten } from '@/backend';
-import type { CellStyle, CondFormatRule, PackedCells, Rect, SheetMeta } from '@/backend/types';
+import type { CellStyle, CondFormatRule, PackedCells, Rect, SheetChart, SheetChartSpec, SheetFilter, SheetMeta } from '@/backend/types';
 import { notify } from '@/stores/toasts';
 import { markUserEdit } from '@/ui/motion/RollingNumber';
 import { Axis } from './axis';
@@ -14,8 +14,11 @@ import { cellKey, cellName, colName, keyCol, MAX_COLS, MAX_ROWS, normRect, parse
 import { tokenize } from './engine/lexer';
 import { friendlyFormulaError } from './formula';
 import { adjustDecimals } from './engine/numfmt';
-import { toTSV } from './engine/ops';
+import { toTSV } from './engine/tsv';
 import { shiftFormula } from './engine/refs';
+
+/** The chart and filter commands, loaded on first use (the first paint of a spreadsheet doesn't need them). */
+const objectActions = () => import('./objects/objectActions');
 
 export const TILE_ROWS = 256;
 export const TILE_COLS = 32;
@@ -159,6 +162,14 @@ export class GridController {
   focusGrid: (() => void) | null = null;
   /** Set by the renderer: called after a single-cell commit is written (S15 committed results roll). */
   onCommitted: ((r: number, c: number, before: string, sheetId: string) => void) | null = null;
+  /** The chart picked on the active sheet (it has the keyboard; the grid selection stays as it was). */
+  selectedChart: string | null = null;
+  /** The chart whose edit popover is open. */
+  editingChart: string | null = null;
+  /** Bumps when the active sheet's charts, filter or chart selection change (the objects layer re-renders on it). */
+  objectsVersion = 0;
+  /** Set by the objects layer: opens a filter column's menu. */
+  openFilterMenu: ((col: number) => void) | null = null;
 
   private tiles = new Map<string, Tile>();
   private listeners = new Set<() => void>();
@@ -170,7 +181,8 @@ export class GridController {
   private fetchQueued = false;
   private stylesFetching = false;
   private infoReq = 0;
-  private lastMutation = 0;
+  /** @internal (also objects/objectActions) */
+  lastMutation = 0;
   private unlisten: Unlisten | null = null;
   private clip: { sheetId: string; rect: Rect; tsv: string; token: string | null; cut: boolean } | null = null;
   private disposed = false;
@@ -251,6 +263,8 @@ export class GridController {
         if (performance.now() - this.lastMutation < 600) return;
         if (e.sheetId === this.sheetId) {
           for (const r of e.rects) this.invalidate(r);
+          // Charts redraw from the new values.
+          this.dataVersion++;
           void this.refreshMeta();
         }
       });
@@ -277,6 +291,10 @@ export class GridController {
       this.vp = { ...this.vp, scrollLeft: back.left, scrollTop: back.top };
       this.scrollTo?.(back.left, back.top);
     }
+    if (this.sheetId !== sheetId) {
+      this.selectedChart = null;
+      this.editingChart = null;
+    }
     this.sheetId = sheetId;
     this.tiles.clear();
     this.merges.clear();
@@ -293,6 +311,7 @@ export class GridController {
     if (this.sheetId !== sheetId || this.disposed) return;
     this.cols.setMany(colStrip.colWidths);
     this.rows.setMany(rowStrip.rowHeights);
+    this.metaChanged();
     this.cf = colStrip.rules ?? [];
     this.updateCounts();
     this.ensureTiles();
@@ -318,6 +337,7 @@ export class GridController {
         const next = this.sheets.find((s) => !s.hidden) ?? this.sheets[0];
         if (next) await this.activate(next.id, false);
       }
+      this.metaChanged();
       this.updateCounts();
       this.paint();
       this.emit();
@@ -325,6 +345,128 @@ export class GridController {
       /* keep the last known meta */
     }
   }
+
+  // ───────────────────────────────────────────────────────────── charts and filter
+
+  /** Charts floating over the active sheet. */
+  get charts(): SheetChart[] {
+    return this.sheet?.charts ?? [];
+  }
+
+  /** The active sheet's filter. */
+  get filter(): SheetFilter | undefined {
+    return this.sheet?.filter;
+  }
+
+  /** What the objects layer shows, as a key (charts, filter, chart selection). */
+  private objectsKey = '';
+
+  /** After any change to `sheets`: hide the rows the filter hides and re-render the objects layer if it changed. */
+  private metaChanged(): void {
+    this.applyFilterRows();
+    const s = this.sheet;
+    const key = `${this.sheetId}|${JSON.stringify(s?.charts ?? null)}|${JSON.stringify(s?.filter ?? null)}`;
+    if (key !== this.objectsKey) {
+      this.objectsKey = key;
+      if (this.selectedChart && !this.charts.some((c) => c.id === this.selectedChart)) this.selectedChart = null;
+      if (this.editingChart && !this.charts.some((c) => c.id === this.editingChart)) this.editingChart = null;
+      this.objectsVersion++;
+    }
+  }
+
+  private applyFilterRows(): void {
+    if (this.rows.setHidden(this.sheet?.filter?.hiddenRows ?? [])) {
+      this.ensureTiles();
+      this.paint();
+    }
+  }
+
+  /** @internal objects/objectActions: replaces the active sheet's meta (a command's response). */
+  putMeta(meta: SheetMeta): void {
+    this.sheets = this.sheets.map((s) => (s.id === meta.id ? meta : s));
+    this.metaChanged();
+    this.updateCounts();
+    this.paint();
+    this.emit();
+  }
+
+  /** Picks a chart (null: back to the cells); `edit` opens or closes its edit popover (left out: unchanged). */
+  selectChart(id: string | null, opts: { edit?: boolean } = {}): void {
+    const edit = opts.edit === undefined ? (this.editingChart === id ? id : null) : opts.edit ? id : null;
+    if (id === this.selectedChart && edit === this.editingChart) return;
+    this.selectedChart = id;
+    this.editingChart = edit;
+    this.objectsVersion++;
+    this.emit();
+    if (!id) this.focusGrid?.();
+  }
+
+  /** @internal objects/actions: the cells a new chart or filter covers — the selection (whole rows / columns: the
+   *  part with data), or the active cell alone, which the backend grows to the table around it (it reads every row;
+   *  the grid only holds the tiles on screen, so it can't). Null when that cell and the cells around it are empty. */
+  tableAroundSelection(): Rect | null {
+    const p = this.primary;
+    if (p.r0 !== p.r1 || p.c0 !== p.c1) {
+      const maxR = Math.max(this.sheet?.maxRow ?? 0, this.extentByUse.r);
+      const maxC = Math.max(this.sheet?.maxCol ?? 0, this.extentByUse.c);
+      return { r0: p.r0, c0: p.c0, r1: Math.min(p.r1, Math.max(p.r0, maxR)), c1: Math.min(p.c1, Math.max(p.c0, maxC)) };
+    }
+    const { r, c } = this.sel.active;
+    return this.loneEmptyCell(r, c) ? null : { r0: r, c0: c, r1: r, c1: c };
+  }
+
+  /** The cell and its eight neighbours are on screen and empty: there's no table around it. */
+  private loneEmptyCell(r: number, c: number): boolean {
+    for (let rr = Math.max(0, r - 1); rr <= r + 1; rr++)
+      for (let cc = Math.max(0, c - 1); cc <= c + 1; cc++) {
+        if (!this.isLoaded(rr, cc) || (this.cell(rr, cc)?.k ?? 0) !== 0) return false;
+      }
+    return true;
+  }
+
+  /** ⌘⇧F / the toolbar: turns the filter on for the table around the selection, or off. */
+  async toggleFilter(): Promise<void> {
+    await (await objectActions()).toggleFilter(this);
+  }
+
+  /** Hides the rows whose `col` shows one of `hidden` (an empty list shows them all). */
+  async setFilterColumn(col: number, hidden: string[]): Promise<void> {
+    await (await objectActions()).setFilterColumn(this, col, hidden);
+  }
+
+  /** Shows every row again and keeps the filter. */
+  async clearFilterConditions(): Promise<void> {
+    await (await objectActions()).clearFilterConditions(this);
+  }
+
+  /** The values a filter column lists (for its menu). */
+  filterValues(col: number) {
+    return api.sheet.filterValues({ sheetId: this.sheetId, col });
+  }
+
+  /** Sorts the filtered table by one of its columns (its header row stays on top). */
+  async sortFilterColumn(col: number, dir: 'asc' | 'desc'): Promise<void> {
+    await (await objectActions()).sortFilterColumn(this, col, dir);
+  }
+
+  /** Toolbar / palette: a chart of the selection (or the table around the active cell), placed beside it. */
+  async insertChart(): Promise<void> {
+    await (await objectActions()).insertChart(this);
+  }
+
+  /** Changes a chart (what it shows and / or where it sits). */
+  async updateChart(id: string, patch: { spec?: SheetChartSpec; anchor?: Rect }): Promise<void> {
+    await (await objectActions()).updateChart(this, id, patch);
+  }
+
+  /** Deletes a chart (⌘Z, or Undo on the toast, brings it back). */
+  async deleteChart(id: string): Promise<void> {
+    await (await objectActions()).deleteChart(this, id);
+  }
+
+  /** @internal objects/objectActions: chart writes in flight — a meta refresh that lands meanwhile keeps the charts
+   *  shown (they are newer). */
+  chartWrites = 0;
 
   private async refreshStyles(): Promise<void> {
     if (this.stylesFetching) return;
@@ -689,7 +831,8 @@ export class GridController {
       const p = this.primary;
       const a = this.sel.anchor;
       const head = { r: a.r === p.r0 ? p.r1 : p.r0, c: a.c === p.c0 ? p.c1 : p.c0 };
-      this.extendTo({ r: clamp(head.r + dr, 0, MAX_ROWS - 1), c: clamp(head.c + dc, 0, MAX_COLS - 1) });
+      const hr = clamp(head.r + dr, 0, MAX_ROWS - 1);
+      this.extendTo({ r: dr ? this.rows.nextShown(hr, dr > 0 ? 1 : -1, MAX_ROWS - 1) : hr, c: clamp(head.c + dc, 0, MAX_COLS - 1) });
       return;
     }
     const a = this.sel.active;
@@ -700,7 +843,10 @@ export class GridController {
       if (dr > 0) r = m.r1 + 1;
       if (dc > 0) c = m.c1 + 1;
     }
-    this.select({ r: clamp(r, 0, MAX_ROWS - 1), c: clamp(c, 0, MAX_COLS - 1) });
+    r = clamp(r, 0, MAX_ROWS - 1);
+    // Rows a filter hides are stepped over.
+    if (dr) r = this.rows.nextShown(r, dr > 0 ? 1 : -1, MAX_ROWS - 1);
+    this.select({ r, c: clamp(c, 0, MAX_COLS - 1) });
   }
 
   /** Loads the tiles a Ctrl+Arrow scan from `from` will cross (up to the used area), so the jump isn't cut short at
@@ -793,6 +939,19 @@ export class GridController {
       return;
     }
     let { r, c } = this.sel.active;
+    for (let guard = 0; guard < 1_000_000; guard++) {
+      ({ r, c } = this.cycleStep(r, c, dir, p));
+      if (!this.rows.isHidden(r) || (r === this.sel.active.r && c === this.sel.active.c)) break;
+    }
+    this.sel = { ...this.sel, active: { r, c } };
+    this.scrollIntoView?.(r, c);
+    this.paint('overlay');
+    void this.refreshActive();
+    this.emit();
+  }
+
+  /** One Enter / Tab step inside the selection, wrapping at its edges. */
+  private cycleStep(r: number, c: number, dir: 'down' | 'up' | 'right' | 'left', p: Rect): Pos {
     if (dir === 'down' || dir === 'up') {
       r += dir === 'down' ? 1 : -1;
       if (r > p.r1) {
@@ -812,11 +971,7 @@ export class GridController {
         r = r - 1 < p.r0 ? p.r1 : r - 1;
       }
     }
-    this.sel = { ...this.sel, active: { r, c } };
-    this.scrollIntoView?.(r, c);
-    this.paint('overlay');
-    void this.refreshActive();
-    this.emit();
+    return { r, c };
   }
 
   pageMove(dir: 1 | -1, extend = false): void {
@@ -1047,30 +1202,40 @@ export class GridController {
   }
 
   private metaTimer: ReturnType<typeof setTimeout> | null = null;
-  private refreshMetaQuiet(): Promise<void> {
+  private metaWaiters: (() => void)[] = [];
+  /** @internal (also objects/objectActions): the workbook meta again, debounced. */
+  refreshMetaQuiet(): Promise<void> {
     if (this.metaTimer) clearTimeout(this.metaTimer);
     return new Promise((resolve) => {
+      // A call the next one supersedes resolves with it (debounced, never left pending).
+      this.metaWaiters.push(resolve);
       this.metaTimer = setTimeout(() => {
         this.metaTimer = null;
+        const waiters = this.metaWaiters.splice(0);
         void api.sheet
           .workbookGet({ id: this.workbookId })
           .then((wb) => {
-            this.sheets = wb.sheets;
+            const local = this.chartWrites ? this.sheet : undefined;
+            this.sheets = local ? wb.sheets.map((s) => (s.id === local.id ? { ...s, charts: local.charts } : s)) : wb.sheets;
             this.styles = wb.styles;
             this.names = wb.namedRanges;
+            this.metaChanged();
             this.updateCounts();
             this.paint();
             this.emit();
           })
           .catch(() => undefined)
-          .finally(resolve);
+          .finally(() => {
+            for (const w of waiters) w();
+          });
       }, 120);
     });
   }
 
   // ───────────────────────────────────────────────────────────── commands
 
-  private async run<T>(label: string, fn: () => Promise<T>, opts: { reload?: 'tiles' | 'all' | 'none' } = {}): Promise<T | undefined> {
+  /** @internal (also objects/objectActions): runs a command — errors become a toast, the grid reconciles after. */
+  async run<T>(label: string, fn: () => Promise<T>, opts: { reload?: 'tiles' | 'all' | 'none' } = {}): Promise<T | undefined> {
     this.lastMutation = performance.now();
     try {
       const out = await fn();
@@ -1157,10 +1322,8 @@ export class GridController {
   async freeze(rows: number, cols: number): Promise<void> {
     const meta = await this.run('freeze panes', () => api.sheet.freeze({ sheetId: this.sheetId, rows, cols }), { reload: 'none' });
     if (meta) {
-      this.sheets = this.sheets.map((s) => (s.id === meta.id ? meta : s));
+      this.putMeta(meta);
       this.ensureTiles();
-      this.paint();
-      this.emit();
     }
   }
 
@@ -1239,40 +1402,14 @@ export class GridController {
   }
 
   async sort(dir: 'asc' | 'desc'): Promise<void> {
-    let rect = this.primary;
+    const rect = this.primary;
     const single = rect.r0 === rect.r1 && rect.c0 === rect.c1;
     const col = this.sel.active.c;
-    if (single) {
-      // Sort the contiguous data region around the active cell.
-      rect = this.currentRegion(this.sel.active);
-    }
-    // An explicit selection is sorted whole unless its first row is styled as a header; the region found around a
-    // single cell keeps a header row that looks like one.
-    const hasHeader = single ? this.looksLikeHeader(rect) : this.boldTopRow(rect);
+    // One cell sorts the table around it: the backend finds that table from every row (the grid only holds the tiles
+    // on screen) and keeps its first row on top when it looks like headings. An explicit selection is sorted whole
+    // unless its first row is styled as a header.
+    const hasHeader = single ? false : this.boldTopRow(rect);
     await this.run('sort', () => api.sheet.sort({ sheetId: this.sheetId, rect, keys: [{ col, dir }], hasHeader }));
-  }
-
-  /** The contiguous non-empty block around a cell (Excel's "current region"), from loaded tiles. */
-  currentRegion(p: Pos): Rect {
-    const filled = (r: number, c: number) => (this.cell(r, c)?.k ?? 0) !== 0;
-    let rect = { r0: p.r, c0: p.c, r1: p.r, c1: p.c };
-    for (let guard = 0; guard < 6; guard++) {
-      let grew = false;
-      const tryGrow = (cond: boolean, fn: () => void) => {
-        if (cond) {
-          fn();
-          grew = true;
-        }
-      };
-      const rowHas = (r: number) => r >= 0 && Array.from({ length: rect.c1 - rect.c0 + 3 }, (_, i) => rect.c0 - 1 + i).some((c) => c >= 0 && filled(r, c));
-      const colHas = (c: number) => c >= 0 && Array.from({ length: rect.r1 - rect.r0 + 3 }, (_, i) => rect.r0 - 1 + i).some((r) => r >= 0 && filled(r, c));
-      while (rowHas(rect.r0 - 1)) tryGrow(true, () => (rect = { ...rect, r0: rect.r0 - 1 }));
-      while (rowHas(rect.r1 + 1) && rect.r1 < 100_000) tryGrow(true, () => (rect = { ...rect, r1: rect.r1 + 1 }));
-      while (colHas(rect.c0 - 1)) tryGrow(true, () => (rect = { ...rect, c0: rect.c0 - 1 }));
-      while (colHas(rect.c1 + 1) && rect.c1 < 1000) tryGrow(true, () => (rect = { ...rect, c1: rect.c1 + 1 }));
-      if (!grew) break;
-    }
-    return rect;
   }
 
   private boldTopRow(rect: Rect): boolean {
@@ -1282,21 +1419,6 @@ export class GridController {
       if (top && this.style(top.s).font?.b) return true;
     }
     return false;
-  }
-
-  /** A header row: bold, or all text over a row where some column holds a number under a text heading. */
-  private looksLikeHeader(rect: Rect): boolean {
-    if (rect.r1 <= rect.r0) return false;
-    if (this.boldTopRow(rect)) return true;
-    let allText = true;
-    let textOverNumber = false;
-    for (let c = rect.c0; c <= Math.min(rect.c1, rect.c0 + 20); c++) {
-      const top = this.cell(rect.r0, c);
-      const below = this.cell(rect.r0 + 1, c);
-      if (top && top.k !== 0 && top.k !== 2) allText = false;
-      if (top?.k === 2 && below?.k === 1) textOverNumber = true;
-    }
-    return allText && textOverNumber;
   }
 
   async fill(source: Rect, target: Rect, mode: 'series' | 'copy' = 'series'): Promise<void> {

@@ -289,7 +289,12 @@
     "allow-finance-glance",
     "allow-app-settled",
     "allow-market-symbols",
-    "allow-market-bars-batch"
+    "allow-market-bars-batch",
+    "allow-workspace-touch-recent",
+    "allow-sheet-chart-data",
+    "allow-sheet-chart-suggest",
+    "allow-sheet-filter-set",
+    "allow-sheet-filter-values"
   ],
   "windows": [
     "main"

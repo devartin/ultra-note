@@ -11,7 +11,8 @@ import { LineChart } from '@/charts/Line';
 import { categoricalVar } from '@/lib/hash';
 import { Skeleton } from '@/ui/Skeleton';
 import { IconButton } from '@/ui/IconButton';
-import { isSource, loadMetric, loadSchema, loadSheetData, SourceSetup, humanMetric, type BlockSource } from './sources';
+import { blockNote, BlockProblem, focusFor, isSource, loadMetric, loadSchema, loadSheetChart, sheetChartProblem, SourceSetup, humanMetric, useSourceBook, type BlockNote, type BlockSource, type SetupFocus } from './sources';
+import { captionSeries } from '../lib/sheetRange';
 
 function metricToData(value: unknown, label: string): ChartData | null {
   if (Array.isArray(value)) {
@@ -32,34 +33,58 @@ export default function ChartBlockView({ node, updateAttributes, editor }: NodeV
   const spec = node.attrs.spec as ChartSpec | null;
   const [data, setData] = useState<ChartData | null>(null);
   const [title, setTitle] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [editing, setEditing] = useState(false);
-  const key = JSON.stringify([source, spec]);
+  /** The source cannot be read (a database that is gone, an app number no longer kept): said in words. */
+  const [error, setError] = useState<BlockNote | null>(null);
+  /**
+   * The source reads fine but has nothing to plot (a sheet range of words only, a spreadsheet in Trash or deleted, a
+   * sheet that is gone): say so, with a way to fix it.
+   */
+  const [note, setNote] = useState<BlockNote | null>(null);
+  /** What the categories are ("Month", "Status"): the first column of "View as table". */
+  const [xName, setXName] = useState('');
+  /** The settings are open, and where their focus goes (the button that opened them is gone). */
+  const [editing, setEditing] = useState<SetupFocus | false>(false);
+  // A spreadsheet source follows its spreadsheet: a new title renames the caption, and moving it to Trash or
+  // restoring it reads the chart again.
+  const book = useSourceBook(source);
+  const key = JSON.stringify([source, spec, book]);
 
   useEffect(() => {
     if (!isSource(source)) return;
     let live = true;
     setError(null);
+    setNote(null);
     setData(null);
-    const run = async () => {
+    const run = async (): Promise<{ d: ChartData; t: string; note?: BlockNote; xName?: string }> => {
       if (source.kind === 'db') {
         const [schema, d] = await Promise.all([loadSchema(source.databaseId), api.db.chartData({ databaseId: source.databaseId, viewId: source.viewId, spec: spec ?? { type: 'bar', x: { prop: '$created', bucket: 'month' }, y: [{ agg: 'count' }] }, maxPoints: 120 })]);
         const xProp = schema.properties.find((p) => p.id === spec?.x.prop);
-        return { d, t: `${schema.database.title || 'Untitled'}${xProp ? ` · by ${xProp.name}` : ''}` };
+        return { d, t: `${schema.database.title || 'Untitled'}${xProp ? ` · by ${xProp.name}` : ''}`, xName: xProp?.name ?? (spec?.x.prop === '$created' ? 'Created' : '') };
       }
-      if (source.kind === 'sheet') return { d: await loadSheetData(source), t: `Range ${source.range}` };
+      if (source.kind === 'sheet') {
+        // Name the data, not its address: "Sales · Revenue by Month", not "Range A1:B4" (walk-plain#12).
+        const { book: name, trashed, gone, missingSheet, sheetName, multiSheet, xLabel, noNumbers, ...d } = await loadSheetChart(source);
+        const bookName = name || 'Untitled spreadsheet';
+        const problem = sheetChartProblem({ book: name, trashed, gone, missingSheet });
+        if (problem) return { d, t: gone ? 'Chart' : bookName, note: problem };
+        const series = captionSeries(d.series.map((s) => s.label));
+        const t = `${bookName}${multiSheet && sheetName ? ` · ${sheetName}` : ''}${series ? ` · ${series}${xLabel ? ` by ${xLabel}` : ''}` : ''}`;
+        return { d, t, note: noNumbers ? { text: 'This range has no numbers to chart.', action: 'Change range' } : undefined, xName: xLabel };
+      }
       const m = await loadMetric(source);
       const d = m ? metricToData(m.value, humanMetric(source.metric)) : null;
-      if (!d) throw new Error('This metric has no series to chart');
+      if (!d) throw new BlockProblem('This app number has no history to chart.');
       return { d, t: humanMetric(source.metric) };
     };
     run()
-      .then(({ d, t }) => {
+      .then(({ d, t, note: n, xName: xn }) => {
         if (!live) return;
         setData(d);
         setTitle(t);
+        setNote(n ?? null);
+        setXName(xn ?? '');
       })
-      .catch((e) => live && setError(e instanceof Error ? e.message : 'This chart’s data isn’t available'));
+      .catch((e) => live && setError(blockNote(e, source.kind, 'chart')));
     const off = source.kind === 'db' ? null : null;
     return () => {
       live = false;
@@ -68,14 +93,16 @@ export default function ChartBlockView({ node, updateAttributes, editor }: NodeV
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
+  // The category key names the first column of "View as table" ("Month", not "x").
+  const xKey = xName && !data?.series.some((s) => s.key === xName) ? xName : 'Category';
   const rows = useMemo(() => {
     if (!data) return [];
     return data.x.map((x, i) => {
-      const r: Record<string, unknown> = { x: String(x) };
+      const r: Record<string, unknown> = { [xKey]: String(x) };
       for (const s of data.series) r[s.key] = s.values[i] ?? null;
       return r;
     });
-  }, [data]);
+  }, [data, xKey]);
 
   if (!isSource(source) || editing) {
     return (
@@ -90,6 +117,7 @@ export default function ChartBlockView({ node, updateAttributes, editor }: NodeV
           <SourceSetup
             mode="chart"
             initial={isSource(source) ? { source, spec: spec ?? undefined } : null}
+            focus={editing || undefined}
             onCancel={editing ? () => setEditing(false) : undefined}
             onDone={(v) => {
               updateAttributes({ source: v.source, spec: v.spec ?? null });
@@ -111,14 +139,14 @@ export default function ChartBlockView({ node, updateAttributes, editor }: NodeV
     <div className="emp-chart-block">
       <div className="emp-chart-head">
         <span className="emp-chart-title">{title || 'Chart'}</span>
-        {editor.isEditable ? <IconButton icon={Settings2} label="Edit chart" size="xs" onClick={() => setEditing(true)} /> : null}
+        {editor.isEditable ? <IconButton icon={Settings2} label="Edit chart" size="xs" onClick={() => setEditing('first')} /> : null}
       </div>
-      {error ? (
-        <div className="emp-embed-error" role="alert">
-          <span>{error}</span>
+      {error || note ? (
+        <div className="emp-embed-error" role="status" data-chart-note="">
+          <span>{(error ?? note)?.text}</span>
           {editor.isEditable ? (
-            <button type="button" className="emp-embed-retry" onClick={() => setEditing(true)}>
-              Change source
+            <button type="button" className="emp-embed-retry shrink-0" onClick={() => setEditing(focusFor((error ?? note)?.action))}>
+              {(error ?? note)?.action}
             </button>
           ) : null}
         </div>
@@ -127,11 +155,11 @@ export default function ChartBlockView({ node, updateAttributes, editor }: NodeV
       ) : type === 'donut' ? (
         <Donut data={(data.x as (string | number)[]).map((x, i) => ({ id: String(x), label: String(x), value: Math.max(0, data.series[0]?.values[i] ?? 0) }))} format={format} currency={data.currency} size={180} summaryLabel={title} />
       ) : type === 'line' ? (
-        <LineChart data={rows} x="x" series={series} height={220} format={format} currency={data.currency} yAxis="left" summaryLabel={title} empty={empty} />
+        <LineChart data={rows} x={xKey} series={series} height={220} format={format} currency={data.currency} yAxis="left" summaryLabel={title} empty={empty} />
       ) : type === 'area' || type === 'stacked_area' ? (
-        <AreaChart data={rows} x="x" series={series} height={220} format={format} currency={data.currency} yAxis="left" summaryLabel={title} empty={empty} />
+        <AreaChart data={rows} x={xKey} series={series} height={220} format={format} currency={data.currency} yAxis="left" summaryLabel={title} empty={empty} />
       ) : (
-        <BarChart data={rows} x="x" series={series} height={220} format={format} currency={data.currency} horizontal={type === 'hbar'} stacked={!!spec?.stacked} summaryLabel={title} empty={empty} />
+        <BarChart data={rows} x={xKey} series={series} height={220} format={format} currency={data.currency} horizontal={type === 'hbar'} stacked={!!spec?.stacked} summaryLabel={title} empty={empty} />
       )}
     </div>
   );

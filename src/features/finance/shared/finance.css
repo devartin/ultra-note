@@ -218,6 +218,28 @@ button.fh-row:focus-visible { outline: 2px solid var(--ring); outline-offset: 1p
   .fh-txn-amt { width: 92px; }
   .fh-txn-split { padding-left: 96px; }
 }
+/* Narrower than the one-line columns need (about 508 px: the side panel open at an 1100 px window leaves a 424 px card),
+   a row takes two lines (fix1 review): the payee and the amount on the first, the day and the category on the second,
+   the checkbox and the menu beside both. Nothing is cut off and nothing hangs past the card. */
+@container fh-txns (max-width: 520px) {
+  .fh-txn-head .fh-txn-date, .fh-txn-head .fh-txn-cat { display: none; }
+  .fh-txn-head .fh-txn-amt { width: auto; }
+  .fh-txn-main {
+    display: grid; grid-template-columns: 24px auto minmax(0, 1fr) auto 32px;
+    grid-template-areas: "sel payee payee amt more" "sel date cat cat more";
+    column-gap: 0; row-gap: 4px; padding: 8px 8px 8px 12px;
+  }
+  /* Margins, not column gaps: a row without a day label (not the first of its day) then lines its category up with
+     the payee above it. */
+  .fh-txn-main > :first-child { grid-area: sel; }
+  .fh-txn-main > .fh-txn-date { grid-area: date; width: auto; margin-left: 8px; }
+  .fh-txn-main > .fh-txn-date:empty { display: none; }
+  .fh-txn-main > .fh-txn-payee { grid-area: payee; min-width: 0; margin-left: 8px; }
+  .fh-txn-main > .fh-txn-cat { grid-area: cat; width: auto; justify-self: start; max-width: calc(100% - 8px); margin-left: 8px; }
+  .fh-txn-main > .fh-txn-amt { grid-area: amt; width: auto; margin-left: 8px; }
+  .fh-txn-main > :last-child { grid-area: more; }
+  .fh-txn-split { padding-left: 44px; }
+}
 .fh-txn { border-top: 1px solid transparent; }
 .fh-txn.is-newday { border-top-color: color-mix(in oklab, var(--groove-dark) 80%, transparent); }
 .fh-txn:first-child { border-top-color: transparent; }
@@ -281,6 +303,13 @@ button.fh-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2
 @container fh-bud (max-width: 640px) {
   .fh-bud-row { gap: 10px; padding: 0 12px; }
   .fh-bud-num { width: 96px; }
+}
+/* Narrower still (the side panel open at an 1100 px window: a 424 px card), a row takes two lines (fix1 review): the
+   name on the first at full width, its money under it in the same three columns as the header. */
+@container fh-bud (max-width: 520px) {
+  .fh-bud-row { flex-wrap: wrap; justify-content: flex-end; row-gap: 2px; padding-block: 6px; }
+  .fh-bud-row > :first-child { flex: 1 0 100%; }
+  .fh-bud-num { width: 88px; }
 }
 /* Inline Assigned field: at rest it reads as plain "$2,150.00" money text whose right edge lines up with the header and
    the group totals (the well's 8px padding hangs into the column gap). The input sizes to its content so the tertiary

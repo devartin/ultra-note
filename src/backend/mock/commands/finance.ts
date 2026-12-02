@@ -450,18 +450,19 @@ function portfolioFirstDate(ctx: MockCtx): string | null {
 function manualSnapshots(ctx: MockCtx, set: FinSet): Map<string, NetWorthPoint> {
   const out = new Map<string, NetWorthPoint>();
   if (!set.instanceId) return out;
-  const db = dbs(ctx).find((d) => d.appInstanceId === set.instanceId && !!d.roles['nw.assets'] && !ctx.pages.get(d.id)?.deletedAt);
-  if (!db) return out;
-  const src = findProp(ctx, db.id, 'Source');
-  for (const r of liveRows(ctx, db.id)) {
-    const source = optionName(ctx, src, selOf(r.values[src])).toLowerCase();
-    if (source === 'auto' || source === 'automatic') continue;
-    const title = text(r.values[db.primaryPropId]).trim();
-    const month = /^\d{4}-\d{2}$/.test(title) ? title : dateOf(r.values[db.roles['nw.date']])?.slice(0, 7);
-    if (!month) continue;
-    const assets = moneyOf(r.values[db.roles['nw.assets']]) ?? 0;
-    const liabilities = Math.abs(moneyOf(r.values[db.roles['nw.liabilities']]) ?? 0);
-    out.set(month, { assets, liabilities, investments: null });
+  // Every live Net worth database of the instance (the app makes one, as on desktop; a user may add another).
+  for (const db of dbs(ctx).filter((d) => d.appInstanceId === set.instanceId && !!d.roles['nw.assets'] && !ctx.pages.get(d.id)?.deletedAt)) {
+    const src = findProp(ctx, db.id, 'Source');
+    for (const r of liveRows(ctx, db.id)) {
+      const source = optionName(ctx, src, selOf(r.values[src])).toLowerCase();
+      if (source === 'auto' || source === 'automatic') continue;
+      const title = text(r.values[db.primaryPropId]).trim();
+      const month = /^\d{4}-\d{2}$/.test(title) ? title : dateOf(r.values[db.roles['nw.date']])?.slice(0, 7);
+      if (!month) continue;
+      const assets = moneyOf(r.values[db.roles['nw.assets']]) ?? 0;
+      const liabilities = Math.abs(moneyOf(r.values[db.roles['nw.liabilities']]) ?? 0);
+      out.set(month, { assets, liabilities, investments: null });
+    }
   }
   return out;
 }
@@ -1594,6 +1595,13 @@ export const handlers: MockHandlers = {
         if (name !== t.payee) {
           values[l.primary.txn] = V.text(name);
           for (const part of parts) out.push({ id: part.id, values: { [l.primary.txn]: V.text(name) } });
+          // Rust finds payees regardless of capitals and shows the payee's own name, so a new spelling of a payee
+          // renames it on all of its transactions (fix1 review: a case-only rename).
+          const same = name.toLowerCase();
+          for (const o of l.txns) {
+            if (o.id === t.id || o.splitParent === t.id || o.payee === name || o.payee.toLowerCase() !== same) continue;
+            out.push({ id: o.id, values: { [l.primary.txn]: V.text(name) } });
+          }
         }
       }
       if ('categoryId' in u && u.categoryId !== undefined) {
@@ -1660,8 +1668,11 @@ export const handlers: MockHandlers = {
     if (!acct) return ctx.fail('INVALID', 'unknown account', { field: 'accountId' });
     if (req.categoryId && !l.catById.has(req.categoryId)) ctx.fail('INVALID', 'unknown category', { field: 'categoryId' });
     if (!req.payee?.trim()) ctx.fail('INVALID', 'must not be empty', { field: 'payee' });
+    // Rust links the payee found regardless of capitals and shows that payee's name: a known payee keeps its spelling.
+    const typed = req.payee.trim();
+    const known = l.txns.find((t) => !t.splitParent && t.payee.toLowerCase() === typed.toLowerCase())?.payee;
     const values: Record<Id, CellValue> = {
-      [l.primary.txn]: V.text(req.payee.trim()),
+      [l.primary.txn]: V.text(known ?? typed),
       [R['txn.date']]: V.date(date),
       [R['txn.amount']]: V.money(cents, acct.currency || set.baseCurrency),
       [R['txn.account']]: V.rel([acct.id]),

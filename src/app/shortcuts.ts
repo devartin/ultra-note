@@ -34,7 +34,7 @@ export const SHORTCUTS: ShortcutDef[] = [
   { id: 'nav.forward', keys: 'mod+]', description: 'Forward', scope: 'app' },
   { id: 'nav.parent', keys: 'mod+shift+u', description: 'Go to parent page', scope: 'app' },
   { id: 'sidebar.toggle', keys: 'mod+\\', description: 'Hide or show the sidebar', scope: 'app' },
-  { id: 'hub.tab', keys: 'mod+1', description: 'Switch tab in an app (⌘1–9)', scope: 'app' },
+  { id: 'hub.tab', keys: 'mod+1', description: 'Switch tab in an app (1 to 9)', scope: 'app' },
   { id: 'vault.lock', keys: 'mod+shift+l', description: 'Lock now', scope: 'app' },
   { id: 'privacy.toggle', keys: 'mod+shift+h', description: 'Hide numbers', scope: 'app' },
   { id: 'network.offline', keys: 'mod+shift+o', description: 'Offline mode', scope: 'app' },
@@ -73,7 +73,7 @@ export const SHORTCUTS: ShortcutDef[] = [
   { id: 'block.toggle', keys: 'mod+enter', description: 'Toggle to-do or toggle; open link', scope: 'blocks' },
   { id: 'block.toggleAll', keys: 'mod+alt+t', description: 'Expand or collapse all toggles', scope: 'blocks' },
   { id: 'block.menu', keys: 'mod+/', description: 'Block menu (block selected)', scope: 'blocks' },
-  { id: 'block.turnInto', keys: 'mod+alt+0', description: 'Turn into (⌘⌥0–9)', scope: 'blocks' },
+  { id: 'block.turnInto', keys: 'mod+alt+0', description: 'Turn into (0 to 9)', scope: 'blocks' },
   { id: 'editor.undo', keys: ['mod+z', 'mod+shift+z'], description: 'Undo / redo', scope: 'blocks' },
   // Database
   { id: 'db.navigate', keys: ['arrowup', 'arrowdown', 'enter', 'esc', 'tab'], description: 'Cell navigation', scope: 'database' },

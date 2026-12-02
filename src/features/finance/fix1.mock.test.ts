@@ -1,8 +1,10 @@
 /**
  * Fix round 1 (finance lane), browser mock: the same rules as Rust.
- *   - walk-enc#2: a transaction's payee, amount, date and account are edited in place, and the edit undone.
+ *   - walk-enc#2: a transaction's payee, amount, date and account are edited in place, and the edit undone; a new
+ *     spelling of a payee (capitals only) shows on all of its transactions (fix1 review).
  *   - walk-enc#7: Home's glance names nothing "over budget" while nothing is assigned.
- *   - K7: market search falls back to the securities already in Investments, offline too.
+ *   - K7: market search falls back to the securities already in Investments, offline too, in the portfolio's
+ *     currency, and validates its limit as Rust does (fix1 review).
  */
 import { describe, expect, it } from 'vitest';
 import { mockApi } from '@/test/helpers';
@@ -31,6 +33,18 @@ describe('fix1 finance (mock backend)', () => {
     const back = await row();
     expect([back.payee, Number(back.amount), back.date, back.accountId]).toEqual(['pingo doce', -42.8, '2026-11-20', checking.id]);
     expect(await bal(other.id)).toBeCloseTo(o0, 2);
+
+    // A new spelling of the same payee (capitals only) shows, on every transaction of that payee, as in Rust (fix1
+    // review: Rust kept showing the Payees row's old spelling).
+    const { id: second } = await api.finance.txnCreate({ instanceId: inst, date: '2026-11-18', payee: 'Pingo Doce', amount: '-5', accountId: checking.id });
+    const named0 = (await api.finance.txnsQuery({ instanceId: inst, search: 'pingo', offset: 0, limit: 10 })).rows.find((t) => t.id === second)!.payee;
+    expect(named0, 'a known payee keeps its spelling, as in Rust').toBe('pingo doce');
+    await api.finance.txnsUpdate({ instanceId: inst, updates: [{ id, payee: 'PINGO DOCE' }] });
+    const named = async (tid: string) => (await api.finance.txnsQuery({ instanceId: inst, search: 'pingo', offset: 0, limit: 10 })).rows.find((t) => t.id === tid)!.payee;
+    expect([await named(id), await named(second)]).toEqual(['PINGO DOCE', 'PINGO DOCE']);
+    await api.finance.txnsUpdate({ instanceId: inst, updates: [{ id, payee: 'pingo doce' }] });
+    expect(await named(id)).toBe('pingo doce');
+    await api.finance.txnsDelete({ instanceId: inst, ids: [second] });
 
     await expect(api.finance.txnsUpdate({ instanceId: inst, updates: [{ id, payee: '   ' }] })).rejects.toThrow();
     await expect(api.finance.txnsUpdate({ instanceId: inst, updates: [{ id, accountId: 'nope' }] })).rejects.toThrow(/account/);
@@ -67,6 +81,13 @@ describe('fix1 finance (mock backend)', () => {
     const offline = await api.market.search({ q: 'ZQX', limit: 10, reqId: 3 });
     expect(offline.results.map((r) => r.symbol.split(':')[0])).toEqual(['ZQXFUND']);
     await expect(api.market.search({ q: 'nothing-like-this', limit: 10, reqId: 4 })).rejects.toThrow();
+    // As Rust: each result in the portfolio's currency (the workspace's base currency), and a limit outside 1–50 is
+    // refused, not clamped (fix1 review).
+    await api.settings.setVault({ patch: { baseCurrency: 'EUR' } });
+    expect((await api.market.search({ q: 'ZQX', limit: 10, reqId: 5 })).results[0].currency).toBe('EUR');
     await api.network.setOffline({ offline: false });
+    await expect(api.market.search({ q: 'ZQX', limit: 0, reqId: 6 })).rejects.toThrow(/1–50/);
+    await expect(api.market.search({ q: 'ZQX', limit: 51, reqId: 7 })).rejects.toThrow(/1–50/);
+    await expect(api.market.search({ q: 'x'.repeat(513), limit: 5, reqId: 8 })).rejects.toThrow(/512/);
   });
 });

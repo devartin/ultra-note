@@ -454,6 +454,18 @@ impl Store {
         });
     }
 
+    /// A write outside the page commands moved this page's edited time (a spreadsheet edit): the tree (top bar,
+    /// project contents, Home's Recent) gets the page's new meta, as it does after a document save.
+    pub(crate) fn page_edited(&self, page_id: &str) {
+        let Ok(s) = self.session() else { return };
+        if let Ok(Some(meta)) = self.read(|c| load_meta(c, &s.codec, page_id))
+            && meta.deleted_at.is_none()
+        {
+            let ws = meta.workspace_id.clone();
+            self.tree_changed(&ws, vec![meta], Vec::new());
+        }
+    }
+
     /// Every live page of a workspace in depth-first tree order.
     pub fn page_tree(&self, workspace_id: &str) -> Result<Vec<PageMeta>> {
         let s = self.session()?;
@@ -835,16 +847,17 @@ impl Store {
                 }
                 tx.prepare_cached("UPDATE pages SET trash_root = 1 WHERE id = ?1")?
                     .execute([&id])?;
-                // Trashed pages leave the workspace's favourites and recents (as the browser backend does).
+                // Trashed pages leave the workspace's favourites (as the browser backend does). They keep their
+                // place in recents (`workspace_open` returns them too; the app lists only pages of its tree, so Home
+                // leaves them out while they are in Trash), so a restored page is back in Recent here and after a
+                // restart; purging removes them for good.
                 if let Some(mut ws) =
                     crate::repo::workspaces::load_ws(tx, &sess.codec, &row.workspace_id)?
                 {
                     let gone: HashSet<&String> = sub.iter().collect();
-                    let (nf, nr) = (ws.payload.favorites.len(), ws.payload.recents.len());
+                    let nf = ws.payload.favorites.len();
                     ws.payload.favorites.retain(|f| !gone.contains(f));
-                    ws.payload.recents.retain(|r| !gone.contains(r));
-                    ws.payload.recent_at.retain(|r, _| !gone.contains(r));
-                    if ws.payload.favorites.len() != nf || ws.payload.recents.len() != nr {
+                    if ws.payload.favorites.len() != nf {
                         ws.rev += 1;
                         crate::repo::workspaces::save_ws(tx, &sess.codec, &ws, now)?;
                     }
@@ -923,6 +936,8 @@ impl Store {
             return Err(StoreError::TooLarge("too many ids"));
         }
         let s = self.session()?;
+        let now = self.now();
+        let sess = Arc::clone(&s);
         let ids = ids.to_vec();
         let removed: Vec<(String, Vec<String>)> = self.write(move |tx| {
             let mut out = Vec::new();
@@ -933,6 +948,20 @@ impl Store {
                 let sub = subtree_ids(tx, &id, false)?;
                 tx.prepare_cached("DELETE FROM pages WHERE id = ?1")?
                     .execute([&id])?;
+                // Gone for good: out of the workspace's recents (Trash kept them) and favourites.
+                if let Some(mut ws) =
+                    crate::repo::workspaces::load_ws(tx, &sess.codec, &row.workspace_id)?
+                {
+                    let gone: HashSet<&String> = sub.iter().collect();
+                    let (nf, nr) = (ws.payload.favorites.len(), ws.payload.recents.len());
+                    ws.payload.favorites.retain(|f| !gone.contains(f));
+                    ws.payload.recents.retain(|r| !gone.contains(r));
+                    ws.payload.recent_at.retain(|r, _| !gone.contains(r));
+                    if ws.payload.favorites.len() != nf || ws.payload.recents.len() != nr {
+                        ws.rev += 1;
+                        crate::repo::workspaces::save_ws(tx, &sess.codec, &ws, now)?;
+                    }
+                }
                 out.push((row.workspace_id, sub));
             }
             Ok(out)
