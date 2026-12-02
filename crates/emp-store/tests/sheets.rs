@@ -207,3 +207,124 @@ fn sheets_structure_and_exports() {
     assert_eq!(info.sheets.len(), 1);
     assert_eq!(e.store.sheet_get_cell(&s1, 0, 0).unwrap().display, "#REF!");
 }
+
+/// Round 2A-2 x1: purging a workbook drops its cached engine, so the workbook reads as gone everywhere (before, the
+/// engine kept answering `sheet_workbook_get` while `sheet_get_range` found no sheet). Trash keeps it readable.
+#[test]
+fn purging_a_workbook_drops_its_cached_engine() {
+    let e = env(false);
+    let ws = e.workspace();
+    let wb = e
+        .store
+        .sheet_workbook_create(&ws, None, "Purged", None)
+        .unwrap();
+    let id = wb.page.id.clone();
+    let sheet = wb.sheets[0].id.clone();
+    e.store
+        .sheet_set_cells(&sheet, vec![edit(0, 0, "7")], rect(0, 0, 10, 10), None)
+        .unwrap();
+    // A second workbook stays cached and readable throughout.
+    let other = e
+        .store
+        .sheet_workbook_create(&ws, None, "Kept", None)
+        .unwrap();
+    assert!(e.store.sheet_workbook_get(&other.page.id).is_ok());
+    // In Trash: still readable (Trash previews it; restoring brings it back unchanged).
+    e.store.page_delete(std::slice::from_ref(&id)).unwrap();
+    assert_eq!(e.store.sheet_workbook_get(&id).unwrap().sheets.len(), 1);
+    assert_eq!(e.store.sheet_get_cell(&sheet, 0, 0).unwrap().display, "7");
+    // Purged: gone for every command, not served from memory.
+    e.store.page_purge(std::slice::from_ref(&id)).unwrap();
+    assert!(e.store.sheet_workbook_get(&id).is_err());
+    assert!(e.store.sheet_get_range(&sheet, rect(0, 0, 5, 5)).is_err());
+    assert!(
+        e.store
+            .sheet_set_cells(&sheet, vec![edit(1, 0, "8")], rect(0, 0, 10, 10), None)
+            .is_err()
+    );
+    assert!(e.store.sheet_undo(&id).is_err());
+    assert_eq!(
+        e.store
+            .sheet_workbook_get(&other.page.id)
+            .unwrap()
+            .sheets
+            .len(),
+        1
+    );
+}
+
+/// Round 2A-2 review r6 #1: a chart moved over rows the filter hides pushes the ones under it along; the webview writes
+/// all of them with `sheet_chart_move`, one undo step, kept across a lock.
+#[test]
+fn charts_move_together_in_one_undo_step() {
+    let e = env(true);
+    let ws = e.workspace();
+    let wb = e
+        .store
+        .sheet_workbook_create(&ws, None, "Stacked", None)
+        .unwrap();
+    let id = wb.page.id.clone();
+    let sheet = wb.sheets[0].id.clone();
+    e.store
+        .sheet_set_cells(
+            &sheet,
+            vec![
+                edit(0, 0, "Region"),
+                edit(0, 1, "Amount"),
+                edit(1, 0, "North"),
+                edit(1, 1, "5"),
+            ],
+            rect(0, 0, 10, 10),
+            None,
+        )
+        .unwrap();
+    for (cid, r0) in [("top", 1), ("under", 14)] {
+        e.store
+            .sheet_chart_set(
+                &sheet,
+                serde_json::json!({ "id": cid, "spec": { "type": "bar", "range": "A1:B2" }, "anchor": { "r0": r0, "c0": 3, "r1": r0 + 11, "c1": 7 } }),
+            )
+            .unwrap();
+    }
+    let anchors = |e: &common::Env| -> Vec<Rect> {
+        let info = e.store.sheet_workbook_get(&id).unwrap();
+        info.sheets[0].charts.iter().map(|c| c.anchor).collect()
+    };
+    let moves = || -> Vec<emp_store::repo::sheets::ChartMove> {
+        serde_json::from_value(serde_json::json!([
+            { "id": "top", "anchor": { "r0": 11, "c0": 3, "r1": 22, "c1": 7 } },
+            { "id": "under", "anchor": { "r0": 23, "c0": 3, "r1": 34, "c1": 7 } },
+        ]))
+        .unwrap()
+    };
+    let moved = vec![rect(11, 3, 22, 7), rect(23, 3, 34, 7)];
+    let placed = vec![rect(1, 3, 12, 7), rect(14, 3, 25, 7)];
+    e.store.sheet_chart_move(&sheet, moves()).unwrap();
+    assert_eq!(anchors(&e), moved);
+    e.store.sheet_undo(&id).unwrap();
+    assert_eq!(anchors(&e), placed, "one undo puts both back");
+    e.store.sheet_chart_move(&sheet, moves()).unwrap();
+    e.store.lock().unwrap();
+    e.store.unlock(&pw(PASSWORD)).unwrap();
+    assert_eq!(anchors(&e), moved, "kept across a lock");
+    e.store
+        .sheet_chart_move(
+            &sheet,
+            serde_json::from_value(serde_json::json!([
+                { "id": "top", "anchor": { "r0": 1, "c0": 3, "r1": 12, "c1": 7 } },
+                { "id": "under", "anchor": { "r0": 14, "c0": 3, "r1": 25, "c1": 7 } },
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(anchors(&e), placed);
+    // Refused as a whole: an unknown chart, or one named twice.
+    for bad in [
+        serde_json::json!([{ "id": "top", "anchor": { "r0": 40, "c0": 3, "r1": 51, "c1": 7 } }, { "id": "nope", "anchor": { "r0": 1, "c0": 1, "r1": 5, "c1": 3 } }]),
+        serde_json::json!([{ "id": "top", "anchor": { "r0": 40, "c0": 3, "r1": 51, "c1": 7 } }, { "id": "top", "anchor": { "r0": 1, "c0": 1, "r1": 5, "c1": 3 } }]),
+    ] {
+        let moves = serde_json::from_value(bad).unwrap();
+        assert!(e.store.sheet_chart_move(&sheet, moves).is_err());
+        assert_eq!(anchors(&e), placed);
+    }
+}

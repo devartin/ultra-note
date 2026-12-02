@@ -96,12 +96,17 @@ function logSize(dataHome) {
 
 /** `total_ms` of the first full ledger build logged after `offset` (the cold build of this launch), or NaN. */
 function coldBuildMs(dataHome, offset) {
+  return coldBuild(dataHome, offset).total_ms ?? NaN;
+}
+
+/** The numeric fields of the first full ledger build logged after `offset` (`total_ms`, `txn_rows_ms`, `cpu_ms`, …). */
+function coldBuild(dataHome, offset) {
   try {
     const text = readFileSync(logFile(dataHome)).subarray(offset).toString('utf8');
-    const m = text.match(/money ledger built[^\n]*?total_ms=(\d+)|total_ms=(\d+)[^\n]*money ledger built/);
-    return m ? Number(m[1] ?? m[2]) : NaN;
+    const line = text.split('\n').find((l) => l.includes('money ledger built'));
+    return line ? Object.fromEntries([...line.matchAll(/(\w+_ms|txns)=(\d+)/g)].map((m) => [m[1], Number(m[2])])) : {};
   } catch {
-    return NaN;
+    return {};
   }
 }
 
@@ -525,6 +530,9 @@ async function measureLaunches(dataHome, shots, log, { encrypted = false, seeded
         // The cold build itself, from the app log (Rust's own timing, a wait for another build included).
         await sleep(300);
         row.coldBuild = coldBuildMs(dataHome, logAt);
+        // Where it went (Rust's diagnostics): the gate, the transactions' rows, all rows, the ledger, and the building
+        // thread's time on a CPU and queued for one (a busy machine shows as queueing).
+        row.coldParts = coldBuild(dataHome, logAt);
       }
       if (i === 0) {
         await u.shot('home');
@@ -625,7 +633,7 @@ export default async function run({ shots }) {
       `${label} (${RELEASE ? 'release' : 'debug'} limits, median of ${rows.length}): window ${p('window')} ms, ` +
         (enc ? `unlock→Home ${p('unlockToHome')} ms` : `Home ${p('home')} ms`) +
         `, warm query ${first.queryWarm} ms, scroll window ${first.scrollWindow} ms (painted ${first.scrollPaint} ms), ` +
-        `Money Overview right after Home ${p('moneyPrompt')} ms (${list('moneyPrompt')}; opened ${list('promptAfter')} ms after Home settled; its first-frame reads took ${list('promptReads')} ms in Rust, the last answered at ${list('promptReadsAt')} ms from the route change, asked again by the visit ${later.map((r) => r.promptAskedAgain?.length ?? '—').join('/') || '—'} of ${later.map((r) => r.promptIpc ?? '—').join('/') || '—'} calls; cold ledger build ${p('coldBuild')} ms: ${list('coldBuild')}), ` +
+        `Money Overview right after Home ${p('moneyPrompt')} ms (${list('moneyPrompt')}; opened ${list('promptAfter')} ms after Home settled; its first-frame reads took ${list('promptReads')} ms in Rust, the last answered at ${list('promptReadsAt')} ms from the route change, asked again by the visit ${later.map((r) => r.promptAskedAgain?.length ?? '—').join('/') || '—'} of ${later.map((r) => r.promptIpc ?? '—').join('/') || '—'} calls; cold ledger build ${p('coldBuild')} ms: ${list('coldBuild')}; parts ${later.map((r) => JSON.stringify(r.coldParts ?? {})).join(' ')}), ` +
         `after Home's warm-up ${first.moneyOverview} ms, repeat ${first.moneyOverviewAgain} ms, after an edit elsewhere ${first.moneyAfterOtherEdit} ms ` +
         `(finance_overview ${first.overviewIpc} ms, finance_ledger ${first.ledgerIpc} ms), Tasks ${first.tasksRoute} ms, Habits ${first.habitsRoute} ms, ` +
         `idle ${JSON.stringify(first.idle)}` +

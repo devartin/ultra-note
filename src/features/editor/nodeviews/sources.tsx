@@ -12,7 +12,7 @@ import { useWorkspace } from '@/stores/workspace';
 import { Button } from '@/ui/Button';
 import { Segmented } from '@/ui/Segmented';
 import { PagePicker } from '../menus/PagePicker';
-import { usePageMeta } from '../lib/pageInfo';
+import { usePageMeta, usePageRemovals } from '../lib/pageInfo';
 import { identity } from '@/features/lifeapps/identity';
 import { parseRect, splitSheetRef } from '@/features/sheets/engine/addr';
 import { isBoxRange, pickRange, resolveRange, SheetPickFields, visibleSheets, type SheetPick } from './sheetSource';
@@ -161,16 +161,28 @@ export function sheetChartProblem(c: Pick<SheetChart, 'book' | 'trashed' | 'gone
 }
 
 /**
- * A spreadsheet source's book as the page tree sees it ("live:Budget", "trashed:Budget", "none"): a block keys its
- * reading on it, so renaming the spreadsheet, moving it to Trash or restoring it reads the block again. Null for
- * other sources.
+ * A spreadsheet source's book as the page tree sees it ("live:Budget", "trashed:Budget", "none", and how many times
+ * it left the tree while shown): a block keys its reading on it, so renaming the spreadsheet, moving it to Trash,
+ * restoring it or deleting it for good from Trash reads the block again (r4#3). Null for other sources.
  */
 export function useSourceBook(source: BlockSource | null): string | null {
-  return useTree((s) => {
-    if (source?.kind !== 'sheet') return null;
-    const m = s.byId.get(source.workbookId);
+  const id = source?.kind === 'sheet' ? source.workbookId : null;
+  const removed = usePageRemovals(id);
+  const state = useTree((s) => {
+    if (!id) return null;
+    const m = s.byId.get(id);
     return m ? `${m.deletedAt ? 'trashed' : 'live'}:${m.title}` : 'none';
   });
+  return state === null ? null : `${state}#${removed}`;
+}
+
+/**
+ * When a spreadsheet source's book was last edited (its `updatedAt` in the page tree; any change, a removed sheet
+ * included, moves it): a block reads its data again, keeping what it shows until the new reading arrives. Null for
+ * other sources and for a spreadsheet the tree does not hold.
+ */
+export function useSourceVersion(source: BlockSource | null): number | null {
+  return useTree((s) => (source?.kind === 'sheet' ? (s.byId.get(source.workbookId)?.updatedAt ?? null) : null));
 }
 
 /**

@@ -223,6 +223,59 @@ fn charts_are_undoable_and_validated() {
 }
 
 #[test]
+fn charts_move_together_in_one_undo_step() {
+    // A chart moved over rows the filter hides pushes the one under it along: the webview writes both (review r6 #1).
+    let (mut w, s) = wb();
+    table(&mut w, s);
+    let top = Rect::new(1, 3, 12, 7);
+    let under = Rect::new(14, 3, 25, 7);
+    w.upsert_chart(s, "a", spec(ChartKind::Bar, "A1:C4"), top)
+        .expect("add a");
+    w.upsert_chart(s, "b", spec(ChartKind::Line, "A1:B4"), under)
+        .expect("add b");
+    let moves = vec![
+        ("a".to_string(), Rect::new(11, 3, 22, 7)),
+        ("b".to_string(), Rect::new(23, 3, 34, 7)),
+    ];
+    w.move_charts(s, &moves).expect("move");
+    let anchors: Vec<Rect> = w.charts(s).iter().map(|c| c.anchor).collect();
+    assert_eq!(anchors, vec![moves[0].1, moves[1].1]);
+    assert_eq!(w.charts(s)[1].spec.kind, ChartKind::Line, "specs are kept");
+    w.undo();
+    let anchors: Vec<Rect> = w.charts(s).iter().map(|c| c.anchor).collect();
+    assert_eq!(anchors, vec![top, under], "one undo puts both back");
+    w.redo();
+    assert_eq!(w.charts(s)[1].anchor, moves[1].1);
+    // Refused as a whole: an unknown chart, a chart named twice, an anchor off the sheet, nothing to move.
+    let before: Vec<Rect> = w.charts(s).iter().map(|c| c.anchor).collect();
+    for bad in [
+        vec![
+            ("a".to_string(), Rect::new(40, 3, 51, 7)),
+            ("nope".to_string(), under),
+        ],
+        vec![
+            ("a".to_string(), Rect::new(40, 3, 51, 7)),
+            ("a".to_string(), under),
+        ],
+        vec![(
+            "b".to_string(),
+            Rect {
+                r0: 0,
+                c0: 0,
+                r1: 1,
+                c1: 20_000,
+            },
+        )],
+        vec![("b".to_string(), Rect::new(0, 0, 2_500, 3))],
+        Vec::new(),
+    ] {
+        assert!(w.move_charts(s, &bad).is_err(), "{bad:?} was accepted");
+        let now: Vec<Rect> = w.charts(s).iter().map(|c| c.anchor).collect();
+        assert_eq!(now, before, "{bad:?} changed the charts");
+    }
+}
+
+#[test]
 fn structural_edits_move_charts_and_filters() {
     let (mut w, s) = wb();
     table(&mut w, s);

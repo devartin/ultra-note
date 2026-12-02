@@ -731,6 +731,16 @@ fn evict(s: &Arc<Session>, wb: &str) {
         .retain(|e| !(e.wb == wb && Weak::ptr_eq(&e.session, &w)));
 }
 
+/// Drops the cached engines of pages that were purged, so a later read finds the workbook gone instead of serving
+/// the engine from memory. (Trashed workbooks keep theirs: their data is unchanged and Trash still previews them.)
+pub(crate) fn forget_engines(s: &Arc<Session>, page_ids: &[String]) {
+    let w = Arc::downgrade(s);
+    ENGINES
+        .lock()
+        .1
+        .retain(|e| !(Weak::ptr_eq(&e.session, &w) && page_ids.contains(&e.wb)));
+}
+
 impl Store {
     /// Sets the formula host (clock, market / FX cache) used by workbooks loaded from now on.
     pub fn sheets_set_host(&self, host: Arc<dyn Host>) {

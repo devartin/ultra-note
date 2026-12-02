@@ -3125,6 +3125,17 @@ the used cells, below the frozen rows and right of the frozen columns, 17 rows a
 the sheet. A chart whose top-left cell is in the frozen rows or columns stays in that frozen pane and is drawn whole
 (the pane reaches the grid's edge), as in Google Sheets; new charts are placed outside the frozen panes.
 
+**Sheet charts moved together (1.0, fix round 2A-2).** While the filter hides rows, charts that share a column are drawn
+stacked (each below the ones above it). A chart moved or resized there pushes the ones under it along, and the webview
+stores that too: a chart whose cells the move made reach into another's goes down to the row under the upper one's
+cells, so clearing the filter never leaves charts on each other. `sheet_chart_move` writes the new anchors of every
+chart that moved in one undo step; each id must be a chart of the sheet, once, and each anchor fits the sheet as in
+`sheet_chart_set` (`INVALID` / `NOT_FOUND` otherwise; nothing is written).
+
+```ts
+sheet_chart_move({ sheetId:Id; moves:{ id:Id; anchor:Rect }[] }) → void   // ≤ 64 moves, one undo step
+```
+
 **Normative list.** The commands named above are the complete `ALL_COMMANDS` list. `build.rs` and the isolation hook read it from `src-tauri/src/commands/mod.rs::ALL_COMMANDS`. A unit test checks that this list, the capability file and `contract.ts` all match.
 
 ### 11.4 Events (Rust → webview)

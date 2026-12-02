@@ -63,7 +63,8 @@ export function habitItems(answers: Record<string, unknown>): (PickItem & { icon
   const out: (PickItem & { icon: string })[] = [];
   for (const x of raw) {
     if (typeof x === 'string') {
-      const lib = LIB_DEFAULTS[x];
+      // A library pick by its name (habits.json's option values, "Read 20 min") or its short id.
+      const lib = LIB_DEFAULTS[x] ?? Object.values(LIB_DEFAULTS).find((l) => l.name?.toLowerCase() === x.trim().toLowerCase());
       out.push(lib ? { ...lib } : { name: x, type: 'yes_no', schedule: 'daily', timeOfDay: 'anytime', icon: iconFor(x) });
     } else if (x && typeof x === 'object') {
       const it = x as PickItem;

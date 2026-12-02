@@ -6,6 +6,7 @@
  * Template `spec`s carry what the plan preview shows ({ title, icon }) plus generator hints read by the mock installer.
  */
 import type { LifeAppManifest, Step, Template } from '@/backend/types';
+import { HABITS_STEPS, LIFE_OS_STEPS, PORTFOLIO_STEPS, TAX_ORGANIZER_STEPS } from './desktopSteps';
 import { MONEY_HQ_STEPS } from './moneyHqSteps';
 
 export const FINANCE_DISCLAIMER =
@@ -114,7 +115,6 @@ const moneyHq: LifeAppManifest = {
 
 // ───────────────────────────────────────────────────────────────────────────── Portfolio (§16.3)
 
-const ASSET_CLASSES = 'US equity, Intl developed, Emerging, Bonds, Inflation-linked, REIT, Cash, Crypto, Other';
 
 const portfolio: LifeAppManifest = {
   id: 'portfolio',
@@ -127,99 +127,7 @@ const portfolio: LifeAppManifest = {
   sensitivity: 'high',
   estMinutes: 7,
   disclaimer: FINANCE_DISCLAIMER,
-  steps: [
-    {
-      id: 'experience', kind: 'choice_cards', title: 'How familiar are you with investing?', quick: true, skippable: false, default: 'beginner',
-      help: 'This only changes which indicators and explanations you see.',
-      options: [
-        { value: 'beginner', label: 'Beginner', description: 'Plain-language labels and tooltips for jargon.', icon: 'sprout' },
-        { value: 'intermediate', label: 'Intermediate', description: 'Allocation, drift and performance views.', icon: 'trending-up' },
-        { value: 'advanced', label: 'Advanced', description: 'Adds moving averages and XIRR detail.', icon: 'candlestick-chart' },
-      ],
-    },
-    {
-      id: 'accounts', kind: 'list_builder', title: 'Which investment accounts do you have?', quick: true, skippable: false,
-      help: 'Account names stay on this device.',
-      default: [{ name: 'Brokerage', broker: '', currency: 'USD', type: 'taxable', taxTreatment: 'taxable' }],
-      itemSchema: { name: 'text', broker: 'text', currency: 'text', type: 'enum(401k,403b,ira,roth_ira,hsa,taxable,529,crypto)', taxTreatment: 'enum(taxable,deferred,free)' },
-      options: [
-        { value: '401(k)', label: '401(k)' }, { value: 'Roth IRA', label: 'Roth IRA' }, { value: 'Traditional IRA', label: 'Traditional IRA' },
-        { value: 'Brokerage', label: 'Brokerage' }, { value: 'HSA', label: 'HSA' }, { value: 'Crypto', label: 'Crypto' },
-      ],
-    },
-    {
-      id: 'depth', kind: 'choice_cards', title: 'How much detail do you want to track?', quick: true, skippable: true, default: 'positions',
-      options: [
-        { value: 'positions', label: 'Positions only', description: 'Ticker, quantity and cost per position.', icon: 'list' },
-        { value: 'history', label: 'Full history', description: 'Every buy, sell and dividend. Import a CSV or enter by hand.', icon: 'history' },
-      ],
-    },
-    {
-      id: 'basis', kind: 'choice_cards', title: 'How should cost basis be calculated?', quick: false, skippable: true, default: 'fifo',
-      why: 'FIFO is the common default for brokerage accounts; average cost is common for mutual funds.',
-      options: [
-        { value: 'fifo', label: 'FIFO', description: 'First in, first out.' },
-        { value: 'average', label: 'Average cost', description: 'One blended cost per share.' },
-      ],
-    },
-    {
-      id: 'risk', kind: 'choice_cards', title: 'When will you need this money?', quick: false, skippable: true,
-      help: 'Four quick questions give an educational stock/bond range, not a recommendation.',
-      default: { horizon: 'long', drop: 'hold' },
-      itemSchema: { horizon: 'text', drop: 'enum(sell,hold,buy)' },
-      options: [
-        { value: 'short', label: 'Within 3 years' },
-        { value: 'medium', label: 'In 3–10 years' },
-        { value: 'long', label: 'More than 10 years' },
-      ],
-    },
-    {
-      id: 'targets', kind: 'choice_cards', title: 'Pick a target allocation to start from', quick: true, skippable: true, default: 'three_fund',
-      help: `Example starting points, not recommendations. Classes: ${ASSET_CLASSES}.`,
-      recommend: 'recommend_allocation',
-      options: [
-        { value: 'three_fund', label: 'Three-fund style', description: '60% US · 30% Intl · 10% Bonds', icon: 'pie-chart' },
-        { value: 'sixty_forty', label: '60/40', description: '60% stocks · 40% bonds', icon: 'scale' },
-        { value: 'age_based', label: 'Age-based', description: '110 − age in stocks', icon: 'hourglass' },
-        { value: 'all_equity', label: 'All-equity', description: '100% stocks', icon: 'rocket' },
-        { value: 'custom', label: 'Custom', description: 'Set your own targets later', icon: 'sliders-horizontal' },
-      ],
-    },
-    {
-      id: 'rebalance', kind: 'choice_cards', title: 'When to flag a rebalance', quick: false, skippable: true, default: 'hybrid',
-      why: 'Check on a schedule; act only when drift leaves the band.',
-      options: [
-        { value: 'calendar', label: 'Calendar', description: 'Quarterly, semiannual or annual.' },
-        { value: 'threshold', label: 'Threshold', description: '5 percentage points or 25% relative drift.' },
-        { value: 'hybrid', label: 'Hybrid', description: 'Check quarterly, act on 5 pp drift.' },
-      ],
-    },
-    {
-      id: 'contrib', kind: 'money', title: 'How much do you add each month?', quick: false, skippable: true, default: 500,
-      help: 'Used for contribution reminders and the value-vs-contributions chart.',
-    },
-    {
-      id: 'market', kind: 'connect', title: 'Prices', quick: true, skippable: true, default: { provider: 'keyless' },
-      help: 'Only ticker symbols leave this device. Never quantities, cost basis, account names or balances.',
-      options: [
-        { value: 'keyless', label: 'Keyless (delayed data)', description: 'Stooq end-of-day and CoinGecko. No account needed.' },
-        { value: 'keys', label: 'Add provider keys', description: 'Finnhub or Tiingo for fresher quotes.' },
-      ],
-    },
-    {
-      id: 'watchlist', kind: 'list_builder', title: 'Anything to watch?', quick: false, skippable: true, default: [],
-      itemSchema: { ticker: 'text', alertAbove: 'number', alertBelow: 'number' },
-      options: [{ value: 'EMPX', label: 'EMPX' }, { value: 'NOVA', label: 'NOVA' }, { value: 'ORBT', label: 'ORBT' }, { value: 'KITE', label: 'KITE' }],
-    },
-    {
-      id: 'benchmark', kind: 'choice_cards', title: 'Compare performance against…', quick: false, skippable: true, default: 'blend',
-      options: [
-        { value: 'blend', label: 'Blend of my targets' },
-        { value: 'EMPX:XNAS', label: 'EMPX (market index)' },
-      ],
-    },
-    review(),
-  ],
+  steps: PORTFOLIO_STEPS,
   templates: [
     // As in portfolio.json (engine/manifests.test.ts holds them together).
     tpl('portfolio', 'dashboard', 'Investments', { icon: 'lucide:candlestick-chart', note: 'Value, allocation, drift, dividends' }),
@@ -264,68 +172,7 @@ const taxOrganizer: LifeAppManifest = {
   sensitivity: 'high',
   estMinutes: 6,
   disclaimer: TAX_DISCLAIMER,
-  steps: [
-    {
-      id: 'jurisdiction', kind: 'jurisdiction', title: 'Where and for which year?', quick: true, skippable: false,
-      help: 'The estimator covers US federal tax. Other countries get the Generic organizer, without an estimate.',
-      default: { country: 'US', year: 2026 },
-      // As in crates/emp-store/lifeapps/tax-organizer.json.
-      options: [
-        { value: 'US', label: 'United States', description: 'Federal estimate, quarterly payments and US deadlines.' },
-        ...([['CA', 'Canada'], ['GB', 'United Kingdom'], ['AU', 'Australia'], ['IE', 'Ireland'], ['DE', 'Germany'], ['FR', 'France'], ['NL', 'Netherlands'], ['ES', 'Spain'], ['IT', 'Italy'], ['IN', 'India'], ['OTHER', 'Another country']] as const).map(([value, label]) => ({ value, label, description: 'Generic organizer: documents, deductions and deadlines you add. No tax estimate.' })),
-      ],
-    },
-    {
-      id: 'household', kind: 'choice_cards', title: 'What is your filing status?', quick: true, skippable: false,
-      default: { status: 'single', dependents: 0, over65: 0 },
-      itemSchema: { status: 'text', dependents: 'number', over65: 'number' },
-      options: [
-        { value: 'single', label: 'Single' },
-        { value: 'mfj', label: 'Married filing jointly' },
-        { value: 'mfs', label: 'Married filing separately' },
-        { value: 'hoh', label: 'Head of household' },
-        { value: 'qss', label: 'Qualifying surviving spouse' },
-      ],
-    },
-    {
-      id: 'income', kind: 'multi_chips', title: 'Which kinds of income did you have?', quick: true, skippable: false, default: ['employment'],
-      options: ['employment', 'self_employment', 'interest', 'dividends', 'brokerage', 'crypto', 'rental', 'retirement', 'social_security', 'unemployment', 'k1', 'foreign', 'other'].map((v) => ({
-        value: v,
-        label: ({ employment: 'Employment (W-2)', self_employment: 'Self-employment', interest: 'Interest', dividends: 'Dividends', brokerage: 'Brokerage sales', crypto: 'Crypto', rental: 'Rental', retirement: 'Retirement', social_security: 'Social Security', unemployment: 'Unemployment', k1: 'K-1', foreign: 'Foreign', other: 'Other' } as Record<string, string>)[v],
-      })),
-    },
-    {
-      id: 'events', kind: 'multi_chips', title: 'Did anything big happen this year?', quick: false, skippable: true, default: [],
-      options: ['married', 'divorced', 'baby', 'moved', 'bought_home', 'sold_home', 'started_business', 'retired', 'education', 'inheritance', 'medical', 'landlord', 'job_loss', 'equity_comp'].map((v) => ({
-        value: v,
-        label: ({ married: 'Got married', divorced: 'Divorced', baby: 'Baby or adoption', moved: 'Moved', bought_home: 'Bought a home', sold_home: 'Sold a home', started_business: 'Started a business', retired: 'Retired', education: 'Education costs', inheritance: 'Inheritance', medical: 'Large medical bills', landlord: 'Became a landlord', job_loss: 'Lost a job', equity_comp: 'Equity compensation' } as Record<string, string>)[v],
-      })),
-    },
-    {
-      id: 'deductions', kind: 'choice_cards', title: 'Standard deduction or itemize?', quick: false, skippable: true, default: 'not_sure',
-      options: [
-        { value: 'not_sure', label: 'Not sure', description: 'Both are compared as you log deductions.' },
-        { value: 'standard', label: 'Standard' },
-        { value: 'itemized', label: 'Itemized' },
-      ],
-    },
-    {
-      id: 'payments', kind: 'money', title: 'What has been paid so far?', quick: false, skippable: true,
-      help: 'Year-to-date withholding, expected remaining withholding, estimated payments and last year’s total tax.',
-      default: { withheldYtd: 0, withholdingRemaining: 0, estimatesPaid: 0, priorYearTax: 0 },
-    },
-    {
-      id: 'preparer', kind: 'choice_cards', title: 'Who will prepare your return?', quick: false, skippable: true, default: 'software',
-      options: [
-        { value: 'software', label: 'Me, with software' },
-        { value: 'professional', label: 'A professional', description: 'A preparer packet is generated for you.' },
-        { value: 'not_sure', label: 'Not sure yet' },
-      ],
-    },
-    // As tax-organizer.json: two reminders before each deadline, the first and the final one (days before).
-    { id: 'reminders', kind: 'number', title: 'Deadline reminders', quick: false, skippable: true, help: 'Remind me this many days before each deadline.', default: { first: 14, second: 3 }, min: 1, max: 60, step: 1 },
-    review(),
-  ],
+  steps: TAX_ORGANIZER_STEPS,
   templates: [
     // As in tax-organizer.json (engine/manifests.test.ts holds them together); reminders count the pack's deadlines
     // still ahead (reminderPlan.ts).
@@ -431,49 +278,7 @@ const lifeOs: LifeAppManifest = {
   category: 'planning',
   sensitivity: 'normal',
   estMinutes: 4,
-  steps: [
-    {
-      id: 'style', kind: 'choice_cards', title: 'How do you like to plan?', quick: true, skippable: false, default: 'simple',
-      options: [
-        { value: 'simple', label: 'Simple', description: 'One inbox for everything, then a few lists: Next, Scheduled, Waiting and Someday.', icon: 'sun' },
-        // Plain words, as in crates/emp-store/lifeapps/life-os.json (EE-27): no GTD, PARA or time-blocking jargon.
-        { value: 'gtd', label: 'Inbox and next steps', description: 'Collect everything in one inbox, pick the next step for each list and look back once a week.', icon: 'inbox' },
-        { value: 'timeblock', label: 'Plan by the hour', description: 'Give each task a time on your calendar.', icon: 'calendar-clock' },
-        { value: 'para', label: 'Projects and areas', description: 'Sort everything into projects, areas of your life, reference notes and an archive.', icon: 'folders' },
-        { value: 'mix', label: 'A bit of everything', description: 'An inbox, times on the calendar and areas, together.', icon: 'shuffle' },
-      ],
-    },
-    {
-      id: 'areas', kind: 'multi_chips', title: 'Which areas of life should it cover?', quick: true, skippable: false, default: ['Work', 'Health', 'Home'],
-      help: 'Each one becomes an Area you can file projects and tasks under.',
-      options: LIFE_AREAS.map((a) => ({ value: a, label: a })),
-    },
-    {
-      id: 'priority', kind: 'choice_cards', title: 'How do you prioritise?', quick: false, skippable: true, default: 'p1p4',
-      options: [
-        { value: 'p1p4', label: 'Four priority levels', description: '1 is for today, 2 for this week, 3 for soon and 4 for whenever.' },
-        { value: 'eisenhower', label: 'Urgent and important', description: 'Sort tasks by how urgent and how important they are: do now, schedule, hand off or drop.' },
-        { value: 'top3', label: 'Top 3 per day', description: 'Pick the three things that would make today a success.' },
-      ],
-    },
-    {
-      id: 'hours', kind: 'recurrence', title: 'When do you work?', quick: false, skippable: true,
-      default: { days: 'weekdays', start: '09:00', end: '17:30', focusStart: '09:00', focusEnd: '11:30', maxFocusBlocks: 2 },
-      itemSchema: { days: 'enum(weekdays,everyday,custom)', start: 'time', end: 'time', focusStart: 'time', focusEnd: 'time', maxFocusBlocks: 'number' },
-    },
-    {
-      id: 'calendar', kind: 'connect', title: 'Show Google Calendar on Home?', quick: false, skippable: true, default: { provider: 'none' },
-      help: 'Read-only. Events are cached on this device; nothing is sent back.',
-      options: [{ value: 'google', label: 'Connect Google Calendar' }, { value: 'none', label: 'Not now' }],
-    },
-    {
-      id: 'rituals', kind: 'recurrence', title: 'Your planning rituals', quick: true, skippable: true,
-      default: { daily: { rrule: 'FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR', time: '08:30' }, shutdown: { rrule: 'FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR', time: '17:30' }, weekly: { rrule: 'FREQ=WEEKLY;BYDAY=FR', time: '16:00' }, monthly: { rrule: 'FREQ=MONTHLY;BYMONTHDAY=1', time: '09:00' } },
-      itemSchema: { daily: 'recurrence', shutdown: 'recurrence', weekly: 'recurrence', monthly: 'recurrence' },
-      why: 'A short daily plan and a weekly review keep the lists current.',
-    },
-    review(),
-  ],
+  steps: LIFE_OS_STEPS,
   templates: [
     // As in life-os.json (engine/manifests.test.ts holds them together). The "Urgent and important" board is a view
     // of Tasks, not an item of its own.
@@ -545,31 +350,7 @@ const habits: LifeAppManifest = {
   category: 'health',
   sensitivity: 'normal',
   estMinutes: 3,
-  steps: [
-    {
-      id: 'pick', kind: 'list_builder', title: 'Which habits do you want to build?', quick: true, skippable: false,
-      help: 'Start with two or three. Click a chip or add your own; open a habit to set its schedule, cue and two-minute version.',
-      why: 'Small habits attached to existing routines stick better.',
-      default: [
-        { name: 'Read 20 min', type: 'duration', schedule: 'daily', target: 20, unit: 'min', twoMinute: 'Read one page', cue: 'After dinner', timeOfDay: 'evening' },
-        { name: 'Walk 8k steps', type: 'count', schedule: 'daily', target: 8000, unit: 'steps', twoMinute: 'Walk around the block', cue: 'After lunch', timeOfDay: 'afternoon' },
-      ],
-      // As habits.json: a habit given a reminder time gets a daily reminder (no time, no reminder).
-      itemSchema: { name: 'text', type: 'enum(yes_no,count,duration,quantity,avoid)', schedule: 'enum(daily,x_per_week,weekdays,every_n_days)', perWeek: 'number', everyN: 'number', target: 'number', unit: 'text', twoMinute: 'text', cue: 'text', timeOfDay: 'enum(morning,afternoon,evening,anytime)', reminder: 'time' },
-      options: HABIT_LIBRARY.map(({ value, label, description }) => ({ value, label, description })),
-    },
-    { id: 'identity', kind: 'text', title: 'I’m becoming someone who…', quick: false, skippable: true, default: '' },
-    {
-      id: 'grace', kind: 'choice_cards', title: 'How strict should streaks be?', quick: true, skippable: false, default: 'never_miss_twice',
-      options: [
-        { value: 'strict', label: 'Strict', description: 'Any miss resets the streak.', icon: 'lock' },
-        { value: 'never_miss_twice', label: 'Never miss twice', description: 'One miss is fine; two in a row resets.', icon: 'shield-check' },
-        { value: 'skip_days', label: 'Skip days', description: 'Freeze days you plan to skip.', icon: 'snowflake' },
-      ],
-    },
-    { id: 'review', kind: 'toggle', title: 'Weekly reflection', quick: false, skippable: true, default: true, help: 'A five-minute look back every Sunday.' },
-    review(),
-  ],
+  steps: HABITS_STEPS,
   templates: [
     // As in habits.json (engine/manifests.test.ts holds them together): a reminder for each habit given a time.
     tpl('dashboard', 'dashboard', 'Habits', { icon: 'lucide:heart-pulse', note: 'Heatmaps, streaks, weekly score' }),

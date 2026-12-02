@@ -11,7 +11,6 @@ import { AnimatePresence, m } from "motion/react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { runCommand, showSidebar } from "@/app/commands";
 import { routePageId, useRoute } from "@/app/router";
-import { listen } from "@/backend";
 import { formatRelative } from "@/lib/dates";
 import { isMac, isTauri } from "@/lib/platform";
 import { selectCanGoBack, selectCanGoForward, useNav } from "@/stores/nav";
@@ -30,8 +29,6 @@ import { showsMoney } from "./moneyScreens";
 function EditedIndicator({ pageId }: { pageId: string }) {
   const updatedAt = useTree((s) => s.byId.get(pageId)?.updatedAt);
   const [visibleUntil, setVisibleUntil] = useState(0);
-  // A document save is an edit made now, whatever time the tree still has (it follows with `tree:changed`).
-  const [savedAt, setSavedAt] = useState(0);
   const [, force] = useState(0);
   const timer = useRef<number | undefined>(undefined);
   const reveal = useCallback(() => {
@@ -41,19 +38,12 @@ function EditedIndicator({ pageId }: { pageId: string }) {
   }, []);
   useEffect(() => {
     setVisibleUntil(0);
-    setSavedAt(0);
-    const off = listen("page:changed", (e) => {
-      if (e.id !== pageId || e.docRev === undefined) return;
-      setSavedAt(Date.now());
-      reveal();
-    });
-    return () => {
-      off();
-      window.clearTimeout(timer.current);
-    };
-  }, [pageId, reveal]);
-  // Any other edit that moves the page's edited time while it is open (a spreadsheet or database save, a rename)
-  // shows the same way: the tree hears of it from `tree:changed`.
+    return () => window.clearTimeout(timer.current);
+  }, [pageId]);
+  // Every edit that moves the page's edited time while it is open (a document, spreadsheet or database save, a
+  // rename) shows it: both backends send the page's new meta (`tree:changed`) before `page:changed`, so the tree
+  // already has the new time. A change the app makes on its own (Getting Started ticking an item) keeps the time and
+  // shows nothing (review fix1-shell r4 #2).
   const seen = useRef<{ id: string; at: number } | null>(null);
   useEffect(() => {
     if (updatedAt === undefined) return;
@@ -62,7 +52,7 @@ function EditedIndicator({ pageId }: { pageId: string }) {
     if (prev && prev.id === pageId && updatedAt > prev.at) reveal();
   }, [pageId, updatedAt, reveal]);
   const show = visibleUntil > Date.now();
-  const editedAt = Math.max(updatedAt ?? 0, savedAt);
+  const editedAt = updatedAt ?? 0;
   return (
     <AnimatePresence>
       {show && editedAt ? (

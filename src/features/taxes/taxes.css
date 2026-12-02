@@ -32,6 +32,12 @@
 
 /* Next payment: a plain block beside the inputs. */
 .tx-next { display: flex; flex-direction: column; gap: 2px; padding-left: 12px; border-left: 1px solid var(--border); }
+.tx-q-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+/* A narrow page: last year's figures and the next payment one under another. */
+@container fh-page (max-width: 480px) {
+  .tx-q-grid { grid-template-columns: minmax(0, 1fr); }
+  .tx-q-grid .tx-next { padding: 10px 0 0; border-left: 0; border-top: 1px solid var(--border); }
+}
 
 /* Overview "Next up": 36px ruled rows (label left, fact right). */
 .tx-rows { display: flex; flex-direction: column; }
@@ -57,6 +63,14 @@
 .tx-step.is-current span { width: 12px; height: 12px; }
 .tx-step:focus-visible { outline: 2px solid var(--ring); }
 .tx-step-label { width: 118px; margin-left: 6px; font-size: calc(12rem / 14); color: var(--text-secondary); }
+.tx-doc-main { flex: 1 1 0; min-width: 0; }
+/* A narrow page: the form on its own line, its status steps and "Not needed" under it. */
+@container fh-page (max-width: 480px) {
+  .tx-doc { flex-wrap: wrap; row-gap: 4px; }
+  .tx-doc-main { flex-basis: calc(100% - 30px); }
+  .tx-doc .tx-steps { margin-left: 26px; }
+  .tx-doc .tx-step-label { width: auto; }
+}
 
 /* Deductions vs standard: 4px bars on one shared scale; ink for what itemising has to beat, a lighter ink for itemised. */
 .tx-ded-meter > i { background: color-mix(in oklab, var(--text-primary) 35%, transparent); }

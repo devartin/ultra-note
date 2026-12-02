@@ -481,7 +481,8 @@ impl Store {
         if !check_todo(&mut doc, &block) {
             return Ok(false);
         }
-        match self.page_save_doc(&st.page_id, DocOwnerKind::Page, doc, page.doc_rev) {
+        // The app ticks it, not the person: the page keeps its edited time (and its place in Home's Recent).
+        match self.page_save_doc_by_app(&st.page_id, doc, page.doc_rev) {
             Ok(_) => Ok(true),
             // The user is editing the page right now; their save wins and the item stays done in the state.
             Err(StoreError::Conflict { .. }) => Ok(false),

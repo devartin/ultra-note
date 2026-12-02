@@ -970,6 +970,7 @@ impl Store {
             self.search_drop_snapshot(&s);
         }
         for (ws, sub) in removed {
+            crate::repo::workbooks::forget_engines(&s, &sub);
             {
                 let mut idx = s.search.write();
                 let mut links = s.links.write();

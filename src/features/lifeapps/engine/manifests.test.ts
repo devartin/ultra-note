@@ -9,6 +9,8 @@ import { readFileSync } from 'node:fs';
 import { afterAll, describe, expect, test } from 'vitest';
 import type { LifeAppManifest } from '@/backend/types';
 import { mockApi } from '@/test/helpers';
+import { choiceKey, nameKeyOf } from '../steps/types';
+import { ROW_SEEDS } from './desktopSteps';
 import { manifestById } from './manifests';
 import { buildPlan, describeCounts } from './plan';
 import { localAt, nextRuleFiring, plannedReminders } from './reminderPlan';
@@ -62,6 +64,77 @@ describe('mock manifests match the desktop manifests', () => {
   for (const id of ['life-os', 'money-hq', 'tax-organizer', 'portfolio', 'habits']) {
     test(`${id}: same items, kinds, opt-outs, conditions and titles, in order`, () => {
       expect(shape(mock(id))).toEqual(shape(desktop(id)));
+    });
+    test(`${id}: the same wizard steps, in the same answer shapes`, () => {
+      expect(mock(id).steps).toEqual(desktop(id).steps);
+    });
+    test(`${id}: the same database seed rows`, () => {
+      const want = Object.fromEntries(
+        desktop(id)
+          .templates.filter((t) => t.kind === 'database' && Array.isArray((t.spec as { rows?: unknown[] } | undefined)?.rows) && (t.spec as { rows: unknown[] }).rows.length)
+          .map((t) => [t.key, (t.spec as { rows: { key: string; forEach?: string; when?: string }[] }).rows.map((r) => ({ key: r.key, ...(r.forEach ? { forEach: r.forEach } : {}), ...(r.when ? { when: r.when } : {}) }))]),
+      );
+      expect(ROW_SEEDS[id]).toEqual(want);
+    });
+  }
+});
+
+/**
+ * The desktop app returns manifests with object keys in alphabetical order (serde_json maps), so a choice step's
+ * default reads `{ age, custom, preset }`: the wizard must still find the field the cards choose (fix1 r4).
+ */
+describe('steps read the desktop manifests whatever their key order', () => {
+  const sorted = (v: unknown): unknown => (Array.isArray(v) ? v.map(sorted) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)).map(([k, x]) => [k, sorted(x)])) : v);
+  const step = (app: string, id: string) => {
+    const s = desktop(app).steps.find((x) => x.id === id);
+    if (!s) throw new Error(`no step ${app}/${id}`);
+    return sorted(s) as typeof s;
+  };
+  test('choice cards bind the field their options choose', () => {
+    const want: [string, string, string | null][] = [
+      ['money-hq', 'currency', 'code'],
+      ['money-hq', 'household', 'mode'],
+      ['money-hq', 'debt', 'strategy'],
+      ['portfolio', 'targets', 'preset'],
+      ['portfolio', 'rebalance', 'mode'],
+      ['portfolio', 'benchmark', 'kind'],
+      ['portfolio', 'market', 'provider'],
+      ['portfolio', 'risk', null],
+      ['tax-organizer', 'household', 'filingStatus'],
+      ['life-os', 'hours', null],
+    ];
+    for (const [app, id, key] of want) expect(`${app}/${id}: ${choiceKey(step(app, id))}`).toBe(`${app}/${id}: ${key}`);
+  });
+  test('list items are named by their name field', () => {
+    expect(nameKeyOf(step('portfolio', 'watchlist').itemSchema ?? {})).toBe('ticker');
+    expect(nameKeyOf(step('money-hq', 'bills').itemSchema ?? {})).toBe('name');
+    expect(nameKeyOf(step('portfolio', 'targets').itemSchema ?? {})).toBe('class');
+  });
+});
+
+interface MatrixCase {
+  app: string;
+  answers: Record<string, unknown>;
+  counts: Record<string, number>;
+  items: Record<string, number>;
+  warnings: string[];
+  recommendations: Record<string, unknown>;
+}
+
+/**
+ * The same plans as on desktop for the cases in crates/emp-store/src/lifeapps/testdata/plan_matrix.json (Rust's
+ * `build::tests::plan_matrix` holds the desktop side to them): item counts such as "Document checklist ×2", totals,
+ * warnings and recommendations.
+ */
+describe('plans match the desktop app', () => {
+  const fixture = JSON.parse(readFileSync(new URL('../../../../crates/emp-store/src/lifeapps/testdata/plan_matrix.json', import.meta.url), 'utf8')) as { cases: MatrixCase[] };
+  for (const c of fixture.cases) {
+    test(`${c.app} ${JSON.stringify(c.answers).slice(0, 80)}`, () => {
+      const plan = buildPlan(mock(c.app), c.answers, 'guided', [], '2026-12-02', NOW);
+      expect(plan.counts).toEqual(c.counts);
+      expect(Object.fromEntries(plan.items.filter((i) => i.count !== undefined).map((i) => [i.key, i.count]))).toEqual(c.items);
+      expect(plan.warnings).toEqual(c.warnings);
+      expect(Object.fromEntries(plan.recommendations.map((r) => [r.stepId, r.value]))).toEqual(c.recommendations);
     });
   }
 });

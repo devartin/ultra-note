@@ -18,7 +18,7 @@ use crate::model::{TipTapDoc, TipTapNode};
 pub fn to_markdown(doc: &TipTapDoc, resolver: &dyn PageResolver) -> String {
     let mut out = String::new();
     for g in &doc.content {
-        render_group(g, resolver, "", &mut out);
+        render_group(g, resolver, "", false, &mut out);
     }
     while out.ends_with("\n\n") {
         out.pop();
@@ -30,10 +30,18 @@ fn is_list_item(kind: &str) -> bool {
     matches!(kind, "bulletItem" | "numberedItem" | "todoItem" | "toggle")
 }
 
-/// Renders the blocks of a group; returns whether the last line written belongs to a list item.
-fn render_group(group: &TipTapNode, r: &dyn PageResolver, indent: &str, out: &mut String) -> bool {
+/// Renders the blocks of a group; returns whether the last line written belongs to a list item. `under_item`: the
+/// group is nested under a list item, so it starts right after the item's line.
+fn render_group(
+    group: &TipTapNode,
+    r: &dyn PageResolver,
+    indent: &str,
+    under_item: bool,
+    out: &mut String,
+) -> bool {
     let mut n_index = 0u64;
-    let mut after_list = false;
+    // A paragraph straight under an item's line would be read as more of the item's text: it needs the blank line too.
+    let mut after_list = under_item;
     for c in group.children() {
         if c.kind != "blockContainer" {
             continue;
@@ -59,9 +67,16 @@ fn render_group(group: &TipTapNode, r: &dyn PageResolver, indent: &str, out: &mu
             // The fence carries the block's nested blocks too.
             continue;
         }
+        // Nested blocks start where the item's text does: two spaces under "- ", the marker's width under "1. " or
+        // "10. " (fewer would end the numbered item, and its blocks would come back after it).
+        let width = if content.kind == "numberedItem" {
+            format!("{}. ", n_index.max(1)).len()
+        } else {
+            2
+        };
+        let child_indent = format!("{indent}{}", " ".repeat(width));
         for g in parts.filter(|p| p.kind == "blockGroup") {
-            let child_indent = format!("{indent}  ");
-            after_list |= render_group(g, r, &child_indent, out);
+            after_list |= render_group(g, r, &child_indent, list, out);
         }
     }
     after_list
@@ -187,7 +202,7 @@ fn render_block(
         "columnList" => {
             for col in content.children() {
                 for g in col.children() {
-                    if render_group(g, r, indent, out) {
+                    if render_group(g, r, indent, false, out) {
                         out.push('\n');
                     }
                 }
@@ -527,6 +542,90 @@ mod tests {
         assert!(md.contains("  - nested\n\nNext\n"), "{md}");
         assert!(md.ends_with("- [ ] order seeds\n- same list\n"), "{md}");
         assert!(!md.contains("\n\n\n"), "{md}");
+    }
+
+    /// What is nested under a numbered item (a sub-list, a chart) comes back under it after export and re-import.
+    #[test]
+    fn blocks_under_a_numbered_item_stay_under_it() {
+        use crate::import::markdown::{MdOptions, NoResolve, convert};
+        let item = |kind: &str, text: &str, children: Option<Vec<TipTapNode>>| {
+            container(TipTapNode::new(kind).with_content(vec![t(text)]), children).unwrap()
+        };
+        let chart = container(TipTapNode::new("toc"), None).unwrap();
+        let blocks = vec![
+            item(
+                "numberedItem",
+                "first",
+                Some(vec![item("bulletItem", "inner", None), chart]),
+            ),
+            item("numberedItem", "second", None),
+        ];
+        let md = to_markdown(&TipTapDoc::from_blocks(blocks), &NoResolver);
+        let back = convert(&md, MdOptions::default(), &mut NoResolve).unwrap();
+        let top = back.doc.content[0].children();
+        let kinds: Vec<&str> = top
+            .iter()
+            .filter_map(|c| c.children().first().map(|n| n.kind.as_str()))
+            .collect();
+        assert_eq!(kinds, vec!["numberedItem", "numberedItem"], "{md}");
+        let under: Vec<&str> = top[0]
+            .children()
+            .get(1)
+            .map(TipTapNode::children)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|c| c.children().first().map(|n| n.kind.as_str()))
+            .collect();
+        assert_eq!(under, vec!["bulletItem", "toc"], "{md}");
+    }
+
+    /// A paragraph of its own under a list item comes back under the item, not merged into the item's text: it is
+    /// written after a blank line, as a block nested under an item that follows another block (a sub-list after a
+    /// chart) stays under the item.
+    #[test]
+    fn a_paragraph_under_an_item_stays_a_block_under_it() {
+        use crate::import::markdown::{MdOptions, NoResolve, convert};
+        let item = |kind: &str, text: &str, children: Option<Vec<TipTapNode>>| {
+            container(TipTapNode::new(kind).with_content(vec![t(text)]), children).unwrap()
+        };
+        let blocks = vec![
+            item(
+                "numberedItem",
+                "Step 9",
+                Some(vec![item("paragraph", "Note under nine", None)]),
+            ),
+            item(
+                "numberedItem",
+                "Step 10",
+                Some(vec![
+                    container(TipTapNode::new("toc"), None).unwrap(),
+                    item("bulletItem", "Sub after the block", None),
+                ]),
+            ),
+            item("paragraph", "After", None),
+        ];
+        let md = to_markdown(&TipTapDoc::from_blocks(blocks), &NoResolver);
+        assert!(md.contains("1. Step 9\n\n   Note under nine\n"), "{md}");
+        assert!(!md.contains("\n\n\n"), "{md}");
+        let back = convert(&md, MdOptions::default(), &mut NoResolve).unwrap();
+        let top = back.doc.content[0].children();
+        let kinds = |c: &TipTapNode| -> Vec<String> {
+            c.children()
+                .get(1)
+                .map(TipTapNode::children)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|k| k.children().first().map(|n| n.kind.clone()))
+                .collect()
+        };
+        assert_eq!(top.len(), 3, "{md}");
+        assert_eq!(
+            crate::doc::walk::inline_text(&top[0].children()[0]),
+            "Step 9",
+            "{md}"
+        );
+        assert_eq!(kinds(&top[0]), vec!["paragraph"], "{md}");
+        assert_eq!(kinds(&top[1]), vec!["toc", "bulletItem"], "{md}");
     }
 
     /// Chart, key number, watchlist and contents blocks come back as themselves after export and re-import, not as

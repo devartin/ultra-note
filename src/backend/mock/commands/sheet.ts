@@ -38,7 +38,7 @@ import {
   parseRect,
 } from '@/features/sheets/engine/addr';
 import { autoFormatFor, Calc, cleanStyle, type CellRec, type CellView, type Changed, type SheetData, type WorkbookData, evalScalar } from '@/features/sheets/engine/calc';
-import { functionDocs } from '@/features/sheets/engine/functions';
+import { arityError, functionDocs } from '@/features/sheets/engine/functions';
 import { formatScalar } from '@/features/sheets/engine/numfmt';
 import { applyStructural, fillEdits, mergeRects, parseDelimited, pasteClipEdits, pasteTextEdits, sortEdits, toTSV, type CellEdit, type ClipPayload } from '@/features/sheets/engine/ops';
 import { FormulaParseError, parseFormula } from '@/features/sheets/engine/parser';
@@ -399,7 +399,9 @@ function validateInput(input: string | null): string | null {
   if (input === null) return null;
   if (isFormula(input)) {
     if (input.length > MAX_FORMULA) throw new FormulaParseError('Formulas are limited to 8,192 characters', 0);
-    parseFormula(input);
+    // Like the desktop, a call with the wrong number of arguments is refused as it is typed.
+    const arity = arityError(parseFormula(input));
+    if (arity) throw new FormulaParseError(arity, 0);
     return input;
   }
   return input.length > MAX_TEXT ? input.slice(0, MAX_TEXT) : input;
@@ -1094,6 +1096,27 @@ export const handlers: MockHandlers = {
       const next = [...charts];
       if (at < 0) next.push(chart);
       else next[at] = chart;
+      sheet.charts = next;
+    });
+  },
+
+  sheet_chart_move: (req, ctx) => {
+    const { sheet } = requireSheet(ctx, req.sheetId);
+    const moves = req.moves ?? [];
+    if (!moves.length) throw new BackendError('INVALID', 'no chart to move', { field: 'moves' });
+    if (moves.length > MAX_CHARTS) throw new BackendError('INVALID', `at most ${MAX_CHARTS} items are allowed`, { field: 'moves' });
+    const next = [...(sheet.charts ?? [])];
+    const seen = new Set<string>();
+    for (const m of moves) {
+      if (seen.has(m.id)) throw new BackendError('INVALID', 'a chart is moved twice');
+      seen.add(m.id);
+      const a = m.anchor;
+      if (!rectInGrid(a) || a.r1 - a.r0 + 1 > 2_000 || a.c1 - a.c0 + 1 > 500) throw new BackendError('INVALID', 'the chart doesn’t fit on the sheet');
+      const at = next.findIndex((c) => c.id === m.id);
+      if (at < 0) throw new BackendError('NOT_FOUND', 'Chart not found');
+      next[at] = { ...next[at], anchor: { r0: a.r0, c0: a.c0, r1: a.r1, c1: a.c1 } };
+    }
+    metaChange(ctx, sheet, 'Move charts', ['charts'], () => {
       sheet.charts = next;
     });
   },

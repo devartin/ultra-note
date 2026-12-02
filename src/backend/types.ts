@@ -1086,6 +1086,8 @@ export interface FinanceOverview {
   toBeAssigned?: Money;
   leftToSpend?: Money;
   savingsRate3m: number;
+  /** Income over the `savingsRate3m` window (fix1 r3): zero means there was nothing to keep from, so the 0 rate shows "—". */
+  income3m?: Money;
   efMonths: number;
   debtFreeDate?: string;
   budget: BudgetLine[];

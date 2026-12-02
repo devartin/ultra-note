@@ -18,6 +18,7 @@ import { api, errorMessage } from "@/backend";
 import type { GenerationPlan, LifeAppManifest, PlanDiff, Step } from "@/backend/types";
 import { navigate } from "@/app/router";
 import { cn } from "@/lib/cn";
+import { isoDay } from "@/lib/dates";
 import { usePrivacy } from "@/stores/privacy";
 import { useSettings } from "@/stores/settings";
 import { notify } from "@/stores/toasts";
@@ -35,7 +36,7 @@ import { celebrate } from "@/ui/motion/Celebrate";
 import { spring } from "@/ui/motion/tokens";
 import { useReducedMotionPref } from "@/ui/motion/useReducedEffects";
 import { loadManifest } from "./data";
-import { resolveAnswers, visibleSteps } from "./engine/plan";
+import { resolveWith, visibleStepsWith, type RecommendFor } from "./engine/plan";
 import { identity, appVars } from "./identity";
 import { AppTile } from "./AppTile";
 import { BuildStage } from "./BuildStage";
@@ -178,16 +179,21 @@ export function WizardSheet() {
     };
   }, [open, appId, tuneup, seed, initialMode]);
 
-  const today = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  // Today in the Settings time zone, as the backend reads step conditions (never the UTC day).
+  const today = useMemo(() => isoDay(), []);
+  // Recommendations come from the backend's plan (Rust on desktop), so the steps shown, the values they start from
+  // and what gets created all read the same recommendation.
+  const planRecs = plan?.recommendations;
+  const recOf = useCallback<RecommendFor>((id) => planRecs?.find((r) => r.stepId === id), [planRecs]);
   const steps = useMemo(() => {
     if (!manifest) return [] as Step[];
-    let list = visibleSteps(manifest, answers, tuneup ? "guided" : mode, today);
+    let list = visibleStepsWith(manifest, answers, tuneup ? "guided" : mode, today, recOf);
     // Studio's first spreadsheet is picked once, at setup; afterwards the hub's template cards make more.
     if (tuneup && manifest.id === "spreadsheet-studio") list = list.filter((s) => s.id !== "intent");
     // No encryption step: the workspace's encryption was chosen at first run (1.0 brief §2.4) and lives in Settings,
     // Security. The review says so in plain words for apps that hold money, investment or tax details.
     return list;
-  }, [manifest, answers, mode, tuneup, today]);
+  }, [manifest, answers, mode, tuneup, today, recOf]);
   const step = steps[Math.min(index, steps.length - 1)];
   const isReview = step?.kind === "review";
 
@@ -219,7 +225,7 @@ export function WizardSheet() {
     [answers, recFor],
   );
 
-  const resolved = useMemo(() => (manifest ? resolveAnswers(manifest, answers, mode, today).answers : answers), [manifest, answers, mode, today]);
+  const resolved = useMemo(() => (manifest ? resolveWith(manifest, answers, today, recOf).answers : answers), [manifest, answers, today, recOf]);
 
   const go = (delta: number) => {
     setDir(delta);
@@ -254,6 +260,8 @@ export function WizardSheet() {
       if (tuneup) {
         const job = await api.lifeapp.tuneupApply({ instanceId: tuneup, answers, acceptConflicts: diff?.update.filter((u) => u.conflict).map((u) => u.key) ?? [], onEvent });
         await job.result;
+        // Taxes: the steps changed here reach the hub's profile; what was edited in the Estimator since stays.
+        if (manifest.id === "tax-organizer") await import("./taxProfile").then((t) => t.saveTaxProfile(tuneup, answers, t.changedSteps(stored, answers))).catch(() => undefined);
         void api.kv.set({ ns: "ui.lifeapps", key: `answers:${tuneup}`, value: { ...(stored ?? {}), ...answers } }).catch(() => undefined);
         setResult({ instanceId: tuneup, rootPageId: "" });
       } else {
@@ -263,6 +271,8 @@ export function WizardSheet() {
         const wantsSample = sample || (fileStep ? (valueFor(fileStep) as { source?: string } | undefined)?.source === "sample" : false);
         const job = await api.lifeapp.install({ appId: manifest.id, answers, mode, disabledKeys: disabled, workspaceId: workspace.id, sampleData: wantsSample, ...(parentId ? { parentId } : {}), onEvent });
         const res = await job.result;
+        // Taxes: the hub opens on the filing status, household, year and payments given here (before the hand-off).
+        if (manifest.id === "tax-organizer") await import("./taxProfile").then((t) => t.saveTaxProfile(res.instanceId, resolved)).catch(() => undefined);
         setResult(res);
         void api.kv.set({ ns: "ui.lifeapps", key: `answers:${res.instanceId}`, value: resolved }).catch(() => undefined);
         // Money → Privacy: "Hide amounts on launch" is the app-wide setting of the same name.

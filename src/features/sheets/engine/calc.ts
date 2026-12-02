@@ -408,7 +408,8 @@ export class Calc {
     return sh && rect ? { sheetId: sh.id, rect } : null;
   }
 
-  private dependents(sheetId: string, rect: Rect): Cell[] {
+  /** Cells whose dependencies meet `rect`, leaving out those in `skip` (already dirty: no need to test them). */
+  private dependents(sheetId: string, rect: Rect, skip?: Set<Cell>): Cell[] {
     const out = new Set<Cell>();
     const rows = Math.floor(rect.r1 / BR) - Math.floor(rect.r0 / BR) + 1;
     const cols = Math.floor(rect.c1 / BC) - Math.floor(rect.c0 / BC) + 1;
@@ -420,12 +421,12 @@ export class Calc {
       for (let br = Math.floor(rect.r0 / BR); br <= Math.floor(rect.r1 / BR); br++)
         for (let bc = Math.floor(rect.c0 / BC); bc <= Math.floor(rect.c1 / BC); bc++) {
           const set = this.index.get(`${sheetId}:${br}:${bc}`);
-          if (set) for (const c of set) if (!out.has(c) && test(c)) out.add(c);
+          if (set) for (const c of set) if (!skip?.has(c) && !out.has(c) && test(c)) out.add(c);
         }
     } else {
-      for (const set of this.index.values()) for (const c of set) if (!out.has(c) && test(c)) out.add(c);
+      for (const set of this.index.values()) for (const c of set) if (!skip?.has(c) && !out.has(c) && test(c)) out.add(c);
     }
-    for (const c of this.big) if (!out.has(c) && test(c)) out.add(c);
+    for (const c of this.big) if (!skip?.has(c) && !out.has(c) && test(c)) out.add(c);
     return [...out];
   }
 
@@ -433,7 +434,7 @@ export class Calc {
     const queue = [...seeds];
     while (queue.length) {
       const p = queue.pop()!;
-      for (const d of this.dependents(p.sheetId, p.rect)) {
+      for (const d of this.dependents(p.sheetId, p.rect, this.dirty)) {
         if (this.dirty.has(d)) continue;
         this.dirty.add(d);
         queue.push({ sheetId: d.sheet.id, rect: d.spill ?? d.want ?? { r0: d.r, c0: d.c, r1: d.r, c1: d.c } });

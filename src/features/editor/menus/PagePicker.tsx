@@ -71,6 +71,9 @@ export function PagePicker({ open, anchor, title, kinds = ['page'], excludeId, o
           value={q}
           onChange={(e) => setQ(e.target.value)}
           onKeyDown={(e) => {
+            // The picker owns these keys. It is portalled, but React events still bubble through the components
+            // that opened it (a popover whose Enter saves would otherwise save before the pick lands: r4#1).
+            if (['ArrowDown', 'ArrowUp', 'Enter', 'Escape'].includes(e.key)) e.stopPropagation();
             if (e.key === 'ArrowDown') {
               e.preventDefault();
               setActive((a) => Math.min(hits.length - 1, a + 1));

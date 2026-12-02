@@ -286,7 +286,7 @@
                   ],
                   [
                     "Periods with extra payment",
-                    "=MATCH(TRUE, G8:G2000<=0.005, 0)"
+                    "=MATCH(TRUE, G24:G2016<=0.005, 0)"
                   ],
                   [
                     "Payoff date with extra payment",
@@ -294,8 +294,13 @@
                   ],
                   [
                     "Total interest with extra payment",
-                    "=Rate/PPY*(Principal+SUM(G8:G2000))"
-                  ],
+                    "=Rate/PPY*(Principal+SUM(G24:G2016))"
+                  ]
+                ]
+              },
+              {
+                "at": "A23",
+                "rows": [
                   [
                     "Period",
                     "Interest",
@@ -304,12 +309,7 @@
                     "",
                     "",
                     "Balance with extra"
-                  ]
-                ]
-              },
-              {
-                "at": "A8",
-                "rows": [
+                  ],
                   [
                     "=SEQUENCE(Years*PPY)",
                     "=IPMT(Rate/PPY, SEQUENCE(Years*PPY), Years*PPY, -Principal)",
@@ -341,16 +341,16 @@
                 "numFmt": "yyyy-mm-dd"
               },
               {
-                "range": "A7:G7",
+                "range": "A23:G23",
                 "bold": true,
                 "fill": "#F3F4F6"
               },
               {
-                "range": "B8:D2000",
+                "range": "B24:D2016",
                 "numFmt": "#,##0.00"
               },
               {
-                "range": "G8:G2000",
+                "range": "G24:G2016",
                 "numFmt": "#,##0.00"
               },
               {
@@ -359,7 +359,7 @@
               }
             ],
             "freeze": [
-              7,
+              6,
               0
             ],
             "colWidths": {
@@ -373,13 +373,25 @@
               {
                 "type": "area",
                 "title": "Balance",
-                "range": "Calculations!D7:D2000"
+                "range": "Calculations!D23:D2016",
+                "anchor": {
+                  "r0": 7,
+                  "c0": 0,
+                  "r1": 20,
+                  "c1": 2
+                }
               },
               {
                 "type": "bar",
                 "title": "Interest vs principal",
-                "range": "Calculations!B7:C2000",
-                "stacked": true
+                "range": "Calculations!B23:C2016",
+                "stacked": true,
+                "anchor": {
+                  "r0": 7,
+                  "c0": 3,
+                  "r1": 20,
+                  "c1": 6
+                }
               }
             ]
           },
@@ -460,7 +472,7 @@
                   ],
                   [
                     "Schedule ends at zero",
-                    "=ABS(INDEX(Calculations!D8:D2000, Years*PPY))<0.01"
+                    "=ABS(INDEX(Calculations!D24:D2016, Years*PPY))<0.01"
                   ],
                   [
                     "All checks pass",

@@ -8,6 +8,12 @@
 
 .pf-ba { display: flex; flex-direction: column; gap: 10px; }
 .pf-ba-row { display: grid; grid-template-columns: 130px 1fr 120px 64px; align-items: center; gap: 12px; }
+/* A narrow page: the class and its figures on one line, the bar under them. */
+@container fh-page (max-width: 480px) {
+  .pf-ba-row { grid-template-columns: minmax(0, 1fr) auto auto; row-gap: 6px; }
+  .pf-ba-row > .pf-ba-label { grid-column: 1; grid-row: 1; overflow: hidden; text-overflow: ellipsis; }
+  .pf-ba-row > .pf-ba-track { grid-column: 1 / -1; grid-row: 2; }
+}
 .pf-ba-label { display: inline-flex; align-items: center; gap: 8px; font-size: calc(13rem / 14); color: var(--text-secondary); white-space: nowrap; }
 .pf-ba-track { position: relative; height: 20px; border-radius: 6px; background: var(--well-bg);  }
 /* before ghost: a deeper recess the width of today's weight */
@@ -39,6 +45,12 @@
 .pf-ips-target { display: flex; flex-direction: column; padding: 8px 0; border-top: 1px solid var(--border); }
 .pf-ips-target .tabular { font-size: calc(20rem / 14); line-height: 26px; font-weight: 500; letter-spacing: 0; }
 .pf-ips-target > span:last-child { font-size: calc(12rem / 14); color: var(--text-tertiary); }
+/* Review and signature: three fields in a row; one under another on a narrow page (a side panel open at 900 px). */
+.pf-ips-sign { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: end; }
+@container fh-page (max-width: 480px) {
+  .pf-ips-targets { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pf-ips-sign { grid-template-columns: minmax(0, 1fr); }
+}
 .pf-ips-rules { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .pf-ips-rules li { display: flex; align-items: center; gap: 10px; overflow: hidden; }
 .pf-ips-n { width: 20px; flex: none; font-size: calc(13rem / 14); font-weight: 500; color: var(--text-tertiary); font-variant-numeric: tabular-nums; }

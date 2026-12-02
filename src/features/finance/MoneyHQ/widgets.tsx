@@ -32,8 +32,9 @@ export function Envelope({ e, onClick }: { e: EnvelopeData; onClick?: () => void
     <button type="button" className="fh-envelope" onClick={onClick} data-over={over ? "" : undefined} aria-label={`${e.category.name}: ${Math.round(ratio * 100)}% used`}>
       <Glyph name={categoryGlyph(e.category.name, e.category.icon)} size={20} />
       <span className="min-w-0 flex-1 text-left">
-        <span className="flex items-baseline gap-2">
-          <span className="truncate text-body-sm text-primary flex-1">{e.category.name}</span>
+        {/* In a narrow column the "left · of" figure goes under the name rather than past the card. */}
+        <span className="flex flex-wrap items-baseline gap-x-2">
+          <span className="truncate text-body-sm text-primary flex-1 min-w-[6em]">{e.category.name}</span>
           <span className={cn("text-caption tabular flex-none", over ? "text-loss-text" : "text-secondary")}>
             <Sensitive>{over ? `${fmtWhole(-e.available)} over` : `${fmtWhole(e.available)} left`}</Sensitive>
             <span className="text-tertiary"> of <Sensitive>{fmtWhole(e.assigned)}</Sensitive></span>

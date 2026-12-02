@@ -248,7 +248,7 @@ export default function SheetObjects({ ctrl, scrollRef }: SheetObjectsProps) {
     if (e.type !== 'pointerup' || !d.moved || sameRect(d.next, d.anchor)) return;
     // Over hidden rows, other cells can land in the same place on screen (held below a chart above it): no change.
     if (ctrl.rows.hiddenCount && sameBox(chartBoxAt(ctrl.charts, d.id, d.next, ctrl), d.box)) return;
-    void ctrl.updateChart(d.id, { anchor: d.next });
+    void ctrl.moveChart(d.id, d.next);
   };
 
   const byPane = new Map<Pane, SheetChart[]>();
@@ -402,7 +402,7 @@ function ChartBox({ ctrl, chart, selected, editing, boxRef, onDragStart, onDragM
       const box = chartBoxAt(ctrl.charts, chart.id, chart.anchor, ctrl);
       const next = nudgedAnchor(chart.anchor, k, e.shiftKey, ctrl, box.y);
       if (sameRect(next, chart.anchor) || (ctrl.rows.hiddenCount && sameBox(chartBoxAt(ctrl.charts, chart.id, next, ctrl), box))) return;
-      void ctrl.updateChart(chart.id, { anchor: next });
+      void ctrl.moveChart(chart.id, next);
     } else if (k === 'Delete' || k === 'Backspace') {
       e.preventDefault();
       void ctrl.deleteChart(chart.id);

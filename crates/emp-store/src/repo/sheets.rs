@@ -28,6 +28,16 @@ struct ChartUpsert {
     anchor: Rect,
 }
 
+/// One chart's new cells in `sheet_chart_move`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChartMove {
+    /// The chart.
+    pub id: String,
+    /// The cells it covers now (inclusive).
+    pub anchor: Rect,
+}
+
 /// `sheet_filter_set` input.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -628,6 +638,21 @@ impl Store {
         self.sheet_edit(sheet_id, None, move |e, sid| {
             e.wb.upsert_chart(sid, &id, input.spec, input.anchor)
         })?;
+        Ok(())
+    }
+
+    /// `sheet_chart_move`: new cells for several charts at once, one undo step (a chart moved over rows the filter
+    /// hides and the ones it pushes along). Refused as a whole when a chart is unknown or named twice, or an anchor
+    /// doesn't fit the sheet.
+    pub fn sheet_chart_move(&self, sheet_id: &str, moves: Vec<ChartMove>) -> Result<()> {
+        if moves.len() > emp_sheets::workbook::objects::MAX_CHARTS {
+            return Err(StoreError::TooLarge("moves"));
+        }
+        for m in &moves {
+            check_rect(&m.anchor)?;
+        }
+        let moves: Vec<(String, Rect)> = moves.into_iter().map(|m| (m.id, m.anchor)).collect();
+        self.sheet_edit(sheet_id, None, move |e, sid| e.wb.move_charts(sid, &moves))?;
         Ok(())
     }
 

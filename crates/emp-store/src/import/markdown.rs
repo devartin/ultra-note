@@ -7,7 +7,8 @@
 //!   `pendingUrl` (never fetched automatically).
 //! * `- [ ]` → to-do, fenced code keeps its language, `> [!note]` → callout, `$$…$$` → math block, `#tags` are
 //!   collected, YAML front matter is returned as key/value pairs (and optionally rendered as a callout).
-//! * Fenced code with the `emp-block` info string carries a JSON block container and re-imports losslessly.
+//! * Fenced code with the `emp-block` info string carries a JSON block container and re-imports losslessly (a bare
+//!   block, as earlier builds exported it, is wrapped in a container of its own).
 //! * Raw HTML is never interpreted: it is kept as literal text.
 
 use pulldown_cmark::{
@@ -15,7 +16,7 @@ use pulldown_cmark::{
 };
 use serde_json::{Value, json};
 
-use crate::doc::schema::{container, normalize};
+use crate::doc::schema::{SCHEMA, container, normalize};
 use crate::model::{TipTapDoc, TipTapMark, TipTapNode};
 use crate::{Result, StoreError};
 
@@ -700,10 +701,17 @@ impl Builder<'_> {
                 }
                 if lang == "emp-block"
                     && let Ok(node) = serde_json::from_str::<TipTapNode>(&body)
-                    && node.kind == "blockContainer"
+                    && (node.kind == "blockContainer" || SCHEMA.is_block_content(&node.kind))
                 {
+                    // The whole block (its container, nested blocks inside), or a bare block as earlier builds
+                    // wrote it (`{"type":"chart","attrs":…}`), which gets a container of its own.
+                    let block = if node.kind == "blockContainer" {
+                        node
+                    } else {
+                        container(node, None)?
+                    };
                     self.first_block = false;
-                    self.push_container(node);
+                    self.push_container(block);
                     return Ok(());
                 }
                 let mut n = TipTapNode::new("codeBlock").with_attr(
@@ -1045,5 +1053,69 @@ mod tests {
         );
         let r = convert(&md, MdOptions::default(), &mut NoResolve).unwrap();
         assert_eq!(kinds(&r.doc), vec!["kpi"]);
+    }
+
+    /// Kinds of every block, nested ones indented (two spaces a level).
+    fn tree(doc: &TipTapDoc) -> Vec<String> {
+        fn walk(group: &TipTapNode, depth: usize, out: &mut Vec<String>) {
+            for c in group.children() {
+                let parts = c.children();
+                if let Some(content) = parts.first() {
+                    out.push(format!("{}{}", "  ".repeat(depth), content.kind));
+                }
+                for g in parts.iter().skip(1).filter(|p| p.kind == "blockGroup") {
+                    walk(g, depth + 1, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for g in &doc.content {
+            walk(g, 0, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn a_bare_emp_block_from_earlier_builds_imports_as_a_block() {
+        // Earlier exports wrote the block's content node only, also under a list item.
+        let md = "Before\n\n```emp-block\n{\"type\":\"chart\",\"attrs\":{\"source\":null,\"spec\":null}}\n```\n\n- Item\n  ```emp-block\n  {\"type\":\"kpi\",\"attrs\":{\"label\":\"Net\"}}\n  ```\n\n```emp-block\n{\"type\":\"toc\"}\n```\n\nAfter\n";
+        let r = convert(md, MdOptions::default(), &mut NoResolve).unwrap();
+        assert_eq!(
+            tree(&r.doc),
+            vec![
+                "paragraph",
+                "chart",
+                "bulletItem",
+                "  kpi",
+                "toc",
+                "paragraph"
+            ]
+        );
+        let json = serde_json::to_string(&r.doc).unwrap();
+        assert!(json.contains("\"label\":\"Net\""), "{json}");
+        // Every block got a well-formed id of its own.
+        let mut ids = Vec::new();
+        fn ids_of(n: &TipTapNode, out: &mut Vec<String>) {
+            if n.kind == "blockContainer"
+                && let Some(id) = n.attr("id").and_then(Value::as_str)
+            {
+                out.push(id.to_owned());
+            }
+            for c in n.children() {
+                ids_of(c, out);
+            }
+        }
+        for g in &r.doc.content {
+            ids_of(g, &mut ids);
+        }
+        assert_eq!(ids.len(), 6);
+        assert!(ids.iter().all(|i| crate::model::ids::is_block_id(i)));
+    }
+
+    #[test]
+    fn an_emp_block_that_is_not_a_block_stays_code() {
+        let md = "```emp-block\n{\"type\":\"text\",\"text\":\"x\"}\n```\n\n```emp-block\nnot json\n```\n";
+        let r = convert(md, MdOptions::default(), &mut NoResolve).unwrap();
+        assert_eq!(kinds(&r.doc), vec!["codeBlock", "codeBlock"]);
     }
 }

@@ -691,6 +691,12 @@ type RowsChange = Option<(i64, emp_store::repo::rows::RowsDelta, bool)>;
 
 /// Loads (or reuses, or patches) the rows of each database. Also returns, for every database whose rows are not
 /// the cached ones, what changed: `Some(delta)` when known, `None` when it was read in full.
+///
+/// The databases read in full (a cold build: all of them) are read side by side, one thread each. Reading one
+/// assembles every database related to it, each decoded once by whichever reader reaches it first (the store's
+/// per-database load gate), so the transactions' rows are decoded while the accounts, categories and payees (whose
+/// rows carry the ids of all their transactions) are decoded and turned into rows on other threads, rather than one
+/// after another on this one (fix1 r3: Money's cold ledger build).
 fn load_rows_tracked(
     store: &Store,
     dbs: Vec<(String, DbSchema, BTreeMap<String, String>)>,
@@ -698,6 +704,11 @@ fn load_rows_tracked(
 ) -> ApiResult<(BTreeMap<String, InstanceDb>, BTreeMap<String, RowsChange>)> {
     let mut out = BTreeMap::new();
     let mut changed = BTreeMap::new();
+    // Rows as cached, rows the cache patched, and databases to read in full.
+    let mut reused = Vec::new();
+    let mut patched = Vec::new();
+    let mut fresh: Vec<(String, DbSchema, BTreeMap<String, String>)> = Vec::new();
+    ROWS_READ_MS.with(|t| t.set((0, 0)));
     for (key, schema, prop_keys) in dbs {
         let id = schema.database.id.clone();
         let rev = (schema.database.data_rev, schema.database.schema_rev);
@@ -710,33 +721,36 @@ fn load_rows_tracked(
                 None => None,
             }
         };
-        let (rows, mark, delta) = match entry {
-            Some(Ok(rows)) => {
-                out.insert(
-                    key,
-                    InstanceDb {
-                        schema,
-                        rows,
-                        prop_keys,
-                    },
-                );
-                continue;
-            }
+        match entry {
+            Some(Ok(rows)) => reused.push((key, schema, prop_keys, rows)),
             Some(Err((was, mut rows, Some(mark)))) => match store.db_rows_delta(&id, &mark)? {
                 Some((delta, mark)) => {
                     let moved = apply_rows_delta(Arc::make_mut(&mut rows.0), &delta);
-                    (rows, mark, Some((was.0, delta, moved)))
+                    patched.push((key, schema, prop_keys, rows, mark, (was.0, delta, moved)));
                 }
-                None => {
-                    let (rows, mark) = store.db_rows_snapshot(&id)?;
-                    (SharedRows::from(rows), mark, None)
-                }
+                None => fresh.push((key, schema, prop_keys)),
             },
-            _ => {
-                let (rows, mark) = store.db_rows_snapshot(&id)?;
-                (SharedRows::from(rows), mark, None)
-            }
-        };
+            _ => fresh.push((key, schema, prop_keys)),
+        }
+    }
+    for (key, schema, prop_keys, rows) in reused {
+        out.insert(
+            key,
+            InstanceDb {
+                schema,
+                rows,
+                prop_keys,
+            },
+        );
+    }
+    // Caches what was read and hands the rows over.
+    let mut keep = |key: String,
+                    schema: DbSchema,
+                    prop_keys: BTreeMap<String, String>,
+                    rows: SharedRows,
+                    mark: emp_store::repo::rows::RowsMark,
+                    delta: RowsChange| {
+        let id = schema.database.id.clone();
         let at = (mark.data_rev(), mark.schema_rev());
         {
             let mut cache = ROWS.lock();
@@ -756,8 +770,68 @@ fn load_rows_tracked(
                 prop_keys,
             },
         );
+    };
+    for (key, schema, prop_keys, rows, mark, delta) in patched {
+        keep(key, schema, prop_keys, rows, mark, Some(delta));
+    }
+    let read = |id: &str| -> ApiResult<(Vec<RowDto>, emp_store::repo::rows::RowsMark, u64)> {
+        let t = Instant::now();
+        let (rows, mark) = store.db_rows_snapshot(id)?;
+        Ok((
+            rows,
+            mark,
+            u64::try_from(t.elapsed().as_millis()).unwrap_or(u64::MAX),
+        ))
+    };
+    let snaps: Vec<ApiResult<(Vec<RowDto>, emp_store::repo::rows::RowsMark, u64)>> =
+        if fresh.len() < 2 {
+            fresh.iter().map(|(_, s, _)| read(&s.database.id)).collect()
+        } else {
+            std::thread::scope(|sc| {
+                let readers: Vec<_> = fresh
+                    .iter()
+                    .map(|(_, s, _)| {
+                        let id = s.database.id.as_str();
+                        let read = &read;
+                        (id, sc.spawn(move || read(id)))
+                    })
+                    .collect();
+                // A reader that panicked loses nothing: its database is read again here.
+                readers
+                    .into_iter()
+                    .map(|(id, h)| h.join().unwrap_or_else(|_| read(id)))
+                    .collect()
+            })
+        };
+    for ((key, schema, prop_keys), snap) in fresh.into_iter().zip(snaps) {
+        let (rows, mark, ms) = snap?;
+        // Diagnostics of a cold build: the transactions' read, and the slowest of the others'.
+        ROWS_READ_MS.with(|t| {
+            let (txns, others) = t.get();
+            t.set(if key == "transactions" {
+                (ms, others)
+            } else {
+                (txns, others.max(ms))
+            });
+        });
+        keep(key, schema, prop_keys, SharedRows::from(rows), mark, None);
     }
     Ok((out, changed))
+}
+
+thread_local! {
+    /// How long the reads of this thread's last [`load_rows_tracked`] took, in ms: the transactions' and the slowest
+    /// other database's (diagnostics of a cold build).
+    static ROWS_READ_MS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// This thread's scheduler times in ms, `(on a CPU, waiting for one)`: Linux `/proc/thread-self/schedstat`, `None`
+/// elsewhere. Diagnostics only: they tell a build that was slow for its own work from one that waited for a busy
+/// machine.
+fn thread_sched_ms() -> Option<(u64, u64)> {
+    let s = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+    let mut f = s.split_whitespace().map(|x| x.parse::<u64>().ok());
+    Some((f.next()?? / 1_000_000, f.next()?? / 1_000_000))
 }
 
 fn load_rows(
@@ -1202,9 +1276,11 @@ impl Ledger {
         if let Some(l) = cached_ledger(instance_id, &key) {
             return Ok(l);
         }
+        let sched0 = thread_sched_ms();
         // Single flight: whoever holds the gate builds; the others wait, then find the fresh ledger in the cache.
         let gate = build_gate(&LEDGER_GATES, instance_id);
         let _building = gate.lock();
+        let gate_ms = started.elapsed();
         let lay_at = layout_at_epoch(store, instance_id, epoch)?;
         let (lay, currency, key) = ((*lay_at.lay).clone(), lay_at.currency, lay_at.key);
         if let Some(l) = cached_ledger(instance_id, &key) {
@@ -1260,13 +1336,27 @@ impl Ledger {
             },
             None => {
                 let l = Self::build(dbs, currency)?;
+                let ms = |d: Duration| u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
+                // This thread's time on a CPU and waiting for one while it built (Linux; 0 elsewhere).
+                let (cpu_ms, runq_ms) = match (sched0, thread_sched_ms()) {
+                    (Some((c0, w0)), Some((c1, w1))) => {
+                        (c1.saturating_sub(c0), w1.saturating_sub(w0))
+                    }
+                    _ => (0, 0),
+                };
                 // Diagnostics (no content): where a full build's time goes (`total_ms` from the call, a wait for
-                // another build included; the desktop perf spec reads it).
+                // another build included; the desktop perf spec reads it): the layout and the build gate, the
+                // transactions' rows (read, decoded on every core, turned into rows) and the other databases', the
+                // ledger itself; and how much of it this thread spent on a CPU or queued for one.
                 tracing::info!(
-                    rows_ms = u64::try_from(rows_ms.as_millis()).unwrap_or(u64::MAX),
-                    build_ms =
-                        u64::try_from((t0.elapsed() - rows_ms).as_millis()).unwrap_or(u64::MAX),
-                    total_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    gate_ms = ms(gate_ms),
+                    rows_ms = ms(rows_ms),
+                    txn_rows_ms = ROWS_READ_MS.with(std::cell::Cell::get).0,
+                    other_rows_ms = ROWS_READ_MS.with(std::cell::Cell::get).1,
+                    build_ms = ms(t0.elapsed() - rows_ms),
+                    total_ms = ms(started.elapsed()),
+                    cpu_ms,
+                    runq_ms,
                     txns = l.txns.len(),
                     // Which caller paid for it: `money-prebuild` (Home's glance), else a command's blocking thread.
                     thread = std::thread::current().name().unwrap_or("unnamed"),
@@ -1820,6 +1910,9 @@ pub struct Overview {
     #[serde(skip_serializing_if = "Option::is_none")]
     left_to_spend: Option<MoneyDto>,
     savings_rate3m: f64,
+    /// Income over the `savings_rate3m` window: none means there was nothing to keep from, and the rate (0) reads "—"
+    /// rather than 0.0% (fix1 r3).
+    income3m: MoneyDto,
     ef_months: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     debt_free_date: Option<String>,
@@ -2324,6 +2417,11 @@ fn overview_of(
         left_to_spend: bm.left_to_spend.map(|x| MoneyDto::of(x, &cur)),
         savings_rate3m: emp_finance::metrics::savings_rate_3m(&l.txns, &l.categories, today)
             .unwrap_or(0.0),
+        income3m: {
+            let (from, to) = emp_finance::metrics::savings_window(today);
+            let s = emp_finance::metrics::income_spending(&l.txns, &l.categories, from, to);
+            MoneyDto::of(s.income, &cur)
+        },
         ef_months: emp_finance::metrics::ef_months(ef_balance, essential).unwrap_or(0.0),
         debt_free_date: debt_free_date(l, today),
         budget: budget_rows,
@@ -6351,26 +6449,48 @@ pub fn txns_update(store: &Store, instance_id: &str, updates: &[TxnPatch]) -> Ap
             let name = name.trim();
             validate::non_empty("payee", name, 500)?;
             if name != t.payee {
-                // The Payees row it names (found, or added once per batch), when transactions link to one.
-                let pid = match new_payees.get(&name.to_lowercase()) {
-                    Some(id) => Some(id.clone()),
-                    None if payee_col.is_some() => {
+                let key = name.to_lowercase();
+                // The transaction's own Payees row, when the new name is that payee's name in other capitals (only
+                // then is the edit a new spelling of its payee; checked by name first, so a bulk edit scans no rows).
+                let own = match (&payee_col, l.dbs.get("payees")) {
+                    (Some(p), Some(pd)) if t.payee.trim().to_lowercase() == key => d
+                        .rows
+                        .iter()
+                        .find(|r| r.id == t.id)
+                        .and_then(|r| rel(r.values.get(p)))
+                        .filter(|pid| {
+                            pd.rows
+                                .iter()
+                                .any(|r| &r.id == pid && pd.title(r).trim().to_lowercase() == key)
+                        }),
+                    _ => None,
+                };
+                let respell = own.is_some();
+                // The Payees row it names (its own, or found, or added once per batch), when transactions link to one.
+                let pid = match (own, new_payees.get(&key)) {
+                    (Some(id), _) => Some(id),
+                    (None, Some(id)) => Some(id.clone()),
+                    (None, None) if payee_col.is_some() => {
                         let id = payee_row(store, &l, name)?;
                         if let Some(id) = &id {
-                            new_payees.insert(name.to_lowercase(), id.clone());
+                            new_payees.insert(key.clone(), id.clone());
                         }
                         id
                     }
-                    None => None,
+                    (None, None) => None,
                 };
                 let linked = match (&payee_col, pid) {
                     (Some(p), Some(pid)) => {
                         values.insert(p.clone(), Some(rel_cell(Some(&pid))));
                         // Payees are matched without regard to capitals, and a transaction shows its payee's own
-                        // name: a name that differs from that row's only in capitals is a new spelling of the payee,
-                        // so the row takes it (fixing the capitals fixes them on all of its transactions). Without
-                        // this a case-only edit was saved but never shown (fix1 review: 'Pingo Doce' → 'PINGO DOCE').
-                        if let Some(pd) = l.dbs.get("payees")
+                        // name: a name that differs from its own payee's only in capitals is a new spelling of that
+                        // payee, so the row takes it (fixing the capitals fixes them on all of its transactions).
+                        // Without this a case-only edit was saved but never shown (fix1 review: 'Pingo Doce' →
+                        // 'PINGO DOCE'). A transaction moved onto another payee joins it as that payee is spelled:
+                        // it never renames the payee's other transactions (fix1 r2 review: an Undo of that edit
+                        // could not put their name back), the same as adding a transaction with that name.
+                        if respell
+                            && let Some(pd) = l.dbs.get("payees")
                             && let Some(row) = pd.rows.iter().find(|r| r.id == pid)
                             && pd.title(row).trim() != name
                             && respelled.insert(pid.clone())
@@ -6525,7 +6645,8 @@ pub fn txns_update(store: &Store, instance_id: &str, updates: &[TxnPatch]) -> Ap
 
 /// `finance_txns_update({ instanceId, updates: [{ id, categoryId?, memo?, date?, amount?, cleared?, reviewed?, payee?,
 /// accountId? }] }) → { updated }`: edits transactions by meaning (`cleared` is a key), in one batch. A new payee is
-/// found (regardless of capitals: a new spelling renames it) or added in *Payees*; a move to another account takes the split parts along (transfers cannot move); a new
+/// found (regardless of capitals: a new spelling of the transaction's own payee renames it, another payee keeps its
+/// spelling) or added in *Payees*; a move to another account takes the split parts along (transfers cannot move); a new
 /// amount on one side of a mirrored transfer moves the other side with it.
 #[tauri::command]
 pub async fn finance_txns_update(app: AppHandle, req: TxnsUpdateReq) -> ApiResult<UpdatedDto> {
@@ -7990,6 +8111,47 @@ mod tests {
             today,
         );
         assert!(!sankey.nodes.is_empty());
+    }
+
+    /// "Kept from income · 3 months" (fix1 r3, OTHER): the overview reports the income behind the rate, so with no
+    /// income in those 3 months the tile reads "—" rather than 0.0%.
+    #[test]
+    fn the_overview_reports_the_income_behind_the_savings_rate() {
+        let (_dir, store) = test_support::temp_store();
+        let (_, inst) = test_support::install(&store, "money-hq");
+        let today = local_today(&store);
+        let month = YearMonth::of(today);
+        let (from, to) = emp_finance::metrics::savings_window(today);
+        let l = Ledger::load(&store, &inst).unwrap();
+        let income: HashSet<&str> = l
+            .categories
+            .iter()
+            .filter(|c| c.is_income)
+            .map(|c| c.id.as_str())
+            .collect();
+        let earned: Vec<String> = l
+            .txns
+            .iter()
+            .filter(|t| t.counts() && !t.is_transfer() && t.date >= from && t.date <= to)
+            .filter(|t| t.category_id.as_deref().is_some_and(|c| income.contains(c)))
+            .map(|t| t.id.clone())
+            .collect();
+        let sum: Decimal = l
+            .txns
+            .iter()
+            .filter(|t| earned.contains(&t.id))
+            .map(|t| t.amount)
+            .sum();
+        let v = serde_json::to_value(overview(&store, &inst, month, None).unwrap()).unwrap();
+        assert_eq!(money_of(&v["income3m"]), sum.round_dp(2));
+        assert!(
+            !earned.is_empty(),
+            "the sample has income in the last 3 months"
+        );
+        txns_delete(&store, &inst, &earned).unwrap();
+        let v = serde_json::to_value(overview(&store, &inst, month, None).unwrap()).unwrap();
+        assert_eq!(money_of(&v["income3m"]), Decimal::ZERO);
+        assert_eq!(v["savingsRate3m"].as_f64(), Some(0.0));
     }
 
     fn money_of(v: &serde_json::Value) -> Decimal {
@@ -9649,7 +9811,36 @@ mod tests {
         assert_eq!(payee_of(&other).0, "PINGO DOCE", "one payee, one spelling");
         update(json!([{ "id": id, "payee": "pingo doce" }])).unwrap();
         assert_eq!(payee_of(&id).0, "pingo doce", "and the Undo puts it back");
-        txns_delete(&store, &inst, std::slice::from_ref(&other)).unwrap();
+        assert_eq!(payee_of(&other).0, "pingo doce");
+        // Another transaction moved onto that payee in other capitals joins it as it is spelled: the payee's other
+        // transactions keep their name, so the Undo of the edit (its old payee back) leaves nothing renamed (fix1 r2
+        // review: 'Lidl Portugal' → 'PINGO doce' renamed every 'Pingo Doce' row, and the Undo did not rename them back).
+        let third = add_txn(
+            &store,
+            &inst,
+            &checking,
+            "Lidl Portugal",
+            "-7.00",
+            "2026-03-08",
+        );
+        update(json!([{ "id": third, "payee": "PINGO doce" }])).unwrap();
+        assert_eq!(
+            payee_of(&third).0,
+            "pingo doce",
+            "it joined the known payee"
+        );
+        assert_eq!(
+            (payee_of(&id).0, payee_of(&other).0),
+            ("pingo doce".to_owned(), "pingo doce".to_owned()),
+            "nothing else was renamed"
+        );
+        update(json!([{ "id": third, "payee": "Lidl Portugal" }])).unwrap();
+        assert_eq!(payee_of(&third).0, "Lidl Portugal", "the Undo");
+        assert_eq!(
+            (payee_of(&id).0, payee_of(&other).0),
+            ("pingo doce".to_owned(), "pingo doce".to_owned())
+        );
+        txns_delete(&store, &inst, &[other, third]).unwrap();
         // A split moves with its parts.
         let split: TxnSplitReq = serde_json::from_value(json!({ "instanceId": inst, "parentId": id,
             "parts": [{ "categoryId": cats[0], "amount": "-40" }, { "categoryId": cats[1], "amount": "-2.80" }] }))

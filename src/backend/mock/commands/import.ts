@@ -182,9 +182,24 @@ const CALLOUT_TONE: Record<string, BlockColor> = {
 };
 
 interface ListFrame {
+  /** Column of the item's marker. */
   indent: number;
+  /** Column where the item's text starts: a line indented this far after a blank line is still in the item. */
+  content: number;
   node: TipTapNode;
 }
+
+/** Leading width of a line, a tab counting four. */
+const indentOf = (line: string) => {
+  const lead = /^\s*/.exec(line)?.[0] ?? '';
+  return lead.replace(/\t/g, '    ').length;
+};
+
+/** blockContent types of the document schema (Rust `emp_store::doc::SCHEMA`): what an `emp-block` fence may hold bare. */
+const BLOCK_CONTENT = new Set([
+  'paragraph', 'heading', 'bulletItem', 'numberedItem', 'todoItem', 'toggle', 'quote', 'callout', 'codeBlock', 'divider', 'mathBlock', 'table',
+  'columnList', 'pageRef', 'pageLink', 'image', 'file', 'toc', 'databaseView', 'chart', 'kpi', 'sheetEmbed', 'watchlist',
+]);
 
 function withChildren(node: TipTapNode, child: TipTapNode): void {
   const content = node.content ?? (node.content = []);
@@ -233,7 +248,12 @@ export function parseMarkdown(md: string, cx: MdContext = {}, opts: { takeTitle?
 
   let list: ListFrame[] = [];
   let para: string[] = [];
+  /** The list item a paragraph being read belongs to (a paragraph of its own under the item, after a blank line). */
+  let paraParent: TipTapNode | null = null;
+  let prevBlank = false;
   const flushPara = () => {
+    const parent = paraParent;
+    paraParent = null;
     if (!para.length) return;
     const text = para.join('\n').trim();
     para = [];
@@ -243,10 +263,18 @@ export function parseMarkdown(md: string, cx: MdContext = {}, opts: { takeTitle?
       const parts = n.text.split('\n');
       return parts.flatMap((p, k) => [...(k ? [{ type: 'hardBreak' } as TipTapNode] : []), ...(p ? [{ ...n, text: p }] : [])]);
     });
-    blocks.push(b.p(content));
+    if (parent) withChildren(parent, b.p(content));
+    else blocks.push(b.p(content));
   };
-  const push = (node: TipTapNode) => {
+  /**
+   * A block starting `at` columns in: under the open list item it is indented beneath (as CommonMark, and so Rust,
+   * reads it: a chart, a code block or a quote written under a bullet stays under it, r4#4), else at the top, which
+   * ends the list.
+   */
+  const push = (node: TipTapNode, at = 0) => {
     flushPara();
+    while (at && list.length && list[list.length - 1].indent >= at) list.pop();
+    if (at && list.length) return withChildren(list[list.length - 1].node, node);
     list = [];
     blocks.push(node);
   };
@@ -254,6 +282,9 @@ export function parseMarkdown(md: string, cx: MdContext = {}, opts: { takeTitle?
   for (; i < lines.length; i++) {
     const line = lines[i];
     const trimmed = line.trim();
+    const ind = indentOf(line);
+    const blankBefore = prevBlank;
+    prevBlank = !trimmed;
 
     // fenced code (and lossless emp-block fences)
     const fence = /^(\s*)(```+|~~~+)\s*([\w+#.-]*)\s*$/.exec(line);
@@ -265,15 +296,18 @@ export function parseMarkdown(md: string, cx: MdContext = {}, opts: { takeTitle?
       if (lang === 'emp-block') {
         try {
           const node = JSON.parse(body.join('\n')) as TipTapNode;
-          if (node && node.type === 'blockContainer') {
-            push(opts.blockId ? regenerateBlockIds(node, opts.blockId) : node);
+          // The whole block (its container, nested blocks inside), or a bare block as earlier builds wrote it.
+          const block =
+            node?.type === 'blockContainer' ? (opts.blockId ? regenerateBlockIds(node, opts.blockId) : node) : node && BLOCK_CONTENT.has(node.type) ? { ...b.divider(opts.blockId ? { id: opts.blockId() } : undefined), content: [node] } : null;
+          if (block) {
+            push(block, ind);
             continue;
           }
         } catch {
           /* fall back to a code block */
         }
       }
-      push(b.code(body.join('\n'), lang.toLowerCase()));
+      push(b.code(body.join('\n'), lang.toLowerCase()), ind);
       continue;
     }
 
@@ -281,18 +315,24 @@ export function parseMarkdown(md: string, cx: MdContext = {}, opts: { takeTitle?
     if (trimmed.startsWith('$$')) {
       const one = /^\$\$(.+)\$\$$/.exec(trimmed);
       if (one) {
-        push(b.math(one[1].trim()));
+        push(b.math(one[1].trim()), ind);
         continue;
       }
       const body: string[] = [];
       for (i++; i < lines.length && !lines[i].trim().startsWith('$$'); i++) body.push(lines[i]);
-      push(b.math(body.join('\n').trim()));
+      push(b.math(body.join('\n').trim()), ind);
       continue;
     }
 
     if (!trimmed) {
       flushPara();
-      list = [];
+      // A blank line ends only the list items whose text the next line does not reach (CommonMark, as Rust reads it).
+      // Rust writes a blank line after every emp-block fence, nested ones too: a sub-bullet after a chart under an
+      // item stays under that item.
+      let j = i + 1;
+      while (j < lines.length && !lines[j].trim()) j++;
+      const next = j < lines.length ? indentOf(lines[j]) : 0;
+      while (list.length && list[list.length - 1].content > next) list.pop();
       continue;
     }
 
@@ -310,13 +350,13 @@ export function parseMarkdown(md: string, cx: MdContext = {}, opts: { takeTitle?
         if (out.title.trim().toLowerCase() === h[2].trim().toLowerCase()) continue;
       }
       const inl = parseInline(h[2], cx);
-      push(level === 1 ? b.h1(inl) : level === 2 ? b.h2(inl) : b.h3(inl));
+      push(level === 1 ? b.h1(inl) : level === 2 ? b.h2(inl) : b.h3(inl), ind);
       continue;
     }
 
     // divider
     if (/^(\*\s*){3,}$|^(-\s*){3,}$|^(_\s*){3,}$/.test(trimmed)) {
-      push(b.divider());
+      push(b.divider(), ind);
       continue;
     }
 
@@ -329,8 +369,8 @@ export function parseMarkdown(md: string, cx: MdContext = {}, opts: { takeTitle?
       if (call) {
         const kind = call[1].toLowerCase();
         const text = [call[2], ...quoted.slice(1)].filter(Boolean).join('\n');
-        push(b.callout(parseInline(text, cx), { icon: lucide(CALLOUT_ICON[kind] ?? 'lightbulb'), tone: CALLOUT_TONE[kind] ?? 'gray' }));
-      } else push(b.quote(parseInline(quoted.join('\n'), cx)));
+        push(b.callout(parseInline(text, cx), { icon: lucide(CALLOUT_ICON[kind] ?? 'lightbulb'), tone: CALLOUT_TONE[kind] ?? 'gray' }), ind);
+      } else push(b.quote(parseInline(quoted.join('\n'), cx)), ind);
       continue;
     }
 
@@ -341,7 +381,7 @@ export function parseMarkdown(md: string, cx: MdContext = {}, opts: { takeTitle?
       for (i += 2; i < lines.length && lines[i].trim().startsWith('|'); i++) rows.push(cells(lines[i]));
       i--;
       const width = Math.max(...rows.map((r) => r.length));
-      push(b.table(rows.map((r) => Array.from({ length: width }, (_, c) => parseInline(r[c] ?? '', cx)))));
+      push(b.table(rows.map((r) => Array.from({ length: width }, (_, c) => parseInline(r[c] ?? '', cx)))), ind);
       continue;
     }
 
@@ -350,45 +390,64 @@ export function parseMarkdown(md: string, cx: MdContext = {}, opts: { takeTitle?
     if (img) {
       const path = decodeURI(img[2] ?? img[1]);
       const assetId = cx.resolveAsset?.(path);
-      if (assetId) push(b.image(assetId, { caption: img[2] ? img[1] : '' }));
+      if (assetId) push(b.image(assetId, { caption: img[2] ? img[1] : '' }), ind);
       else {
         const href = safeHref(path);
-        push(b.p(href ? [{ type: 'text', text: img[1] || path, marks: [{ type: 'link', attrs: { href } }] }] : [{ type: 'text', text: `Image: ${img[1] || path}` }]));
+        push(b.p(href ? [{ type: 'text', text: img[1] || path, marks: [{ type: 'link', attrs: { href } }] }] : [{ type: 'text', text: `Image: ${img[1] || path}` }]), ind);
       }
       continue;
     }
 
     // lists
-    const li = /^(\s*)([-*+]|\d+[.)])\s+(\[[ xX]\]\s+)?(.*)$/.exec(line);
+    const li = /^(\s*)([-*+]|\d+[.)])(\s+)(\[[ xX]\]\s+)?(.*)$/.exec(line);
     if (li) {
       flushPara();
-      const indent = li[1].replace(/\t/g, '    ').length;
-      const inl = parseInline(li[4], cx);
-      const node = li[3] ? b.todo(inl, /x/i.test(li[3])) : /\d/.test(li[2]) ? b.numbered(inl) : b.bullet(inl);
+      const indent = ind;
+      // The text starts after the marker and its spaces (one when there are more than four, as CommonMark has it).
+      const gap = li[3].replace(/\t/g, '    ').length;
+      const content = indent + li[2].length + (gap > 4 ? 1 : gap);
+      // Trailing spaces (a line break before the next line) are not text: the next line adds the break.
+      const inl = parseInline(li[5].trimEnd(), cx);
+      const node = li[4] ? b.todo(inl, /x/i.test(li[4])) : /\d/.test(li[2]) ? b.numbered(inl) : b.bullet(inl);
       while (list.length && list[list.length - 1].indent >= indent) list.pop();
       if (list.length) withChildren(list[list.length - 1].node, node);
       else blocks.push(node);
-      list.push({ indent, node });
+      list.push({ indent, content, node });
       continue;
     }
-    // continuation of a list item
-    if (list.length && /^\s{2,}\S/.test(line) && !para.length) {
-      const last = list[list.length - 1].node.content?.[0];
-      if (last) last.content = [...(last.content ?? []), { type: 'hardBreak' }, ...parseInline(trimmed, cx)];
-      continue;
+    if (list.length && /^\s{2,}\S/.test(line)) {
+      // The next line of a paragraph under an item.
+      if (para.length) {
+        para.push(line.trimStart());
+        continue;
+      }
+      // After a blank line, an indented paragraph is a block of its own under the item (as Rust reads it).
+      if (blankBefore) {
+        while (list.length && list[list.length - 1].indent >= ind) list.pop();
+        if (list.length) {
+          paraParent = list[list.length - 1].node;
+          para.push(line.trimStart());
+          continue;
+        }
+      } else {
+        // continuation of a list item
+        const last = list[list.length - 1].node.content?.[0];
+        if (last) last.content = [...(last.content ?? []), { type: 'hardBreak' }, ...parseInline(trimmed, cx)];
+        continue;
+      }
     }
 
-    list = [];
+    // A paragraph at the top ends the list (one under an item keeps it: its next lines may be lazy).
+    if (!paraParent) list = [];
     para.push(line);
   }
   flushPara();
   if (cx.tags?.size) blocks.push(b.p([{ type: 'text', text: 'Tags: ', marks: [{ type: 'bold' }] }, { type: 'text', text: Array.from(cx.tags).map((t) => `#${t}`).join(' ') }]));
   if (out.frontMatter && Object.keys(out.frontMatter).length) {
-    const text = Object.entries(out.frontMatter)
-      .filter(([k]) => k !== 'title')
-      .map(([k, v]) => `${k}: ${v}`)
-      .join('\n');
-    if (text) blocks.unshift(b.callout([{ type: 'text', text }], { icon: lucide('clipboard-list'), tone: 'gray' }));
+    // The page's own metadata (an Ultranote / Obsidian export's title, id and dates) is not shown again, as in Rust.
+    const shown = Object.entries(out.frontMatter).filter(([k]) => !['title', 'id', 'emp_id', 'created', 'updated', 'aliases'].includes(k.toLowerCase()));
+    const inl = shown.flatMap(([k, v], n): TipTapNode[] => [...(n ? [{ type: 'hardBreak' }] : []), { type: 'text', text: `${k}: ${v}` }]);
+    if (inl.length) blocks.unshift(b.callout(inl, { icon: lucide('clipboard-list'), tone: 'gray' }));
   }
   return out;
 }

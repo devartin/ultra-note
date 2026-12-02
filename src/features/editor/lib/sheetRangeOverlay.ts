@@ -5,8 +5,12 @@
 import type { Editor } from '@tiptap/core';
 import { openOverlay } from '../menus/overlay';
 
-/** The spreadsheet embed's settings (spreadsheet, sheet, range) for the embed at `pos` (block menu "Change range…"). */
-export function openSheetRange(editor: Editor, pos: number): void {
+/**
+ * The spreadsheet embed's settings (spreadsheet, sheet, range) for the embed at `pos` (block menu "Change range…").
+ * `focus`: where the focus goes when they open (the button that opened them is gone): the spreadsheet picker
+ * ('book', "Change source"), the Sheet field ('sheet', "Choose a sheet"), else the range.
+ */
+export function openSheetRange(editor: Editor, pos: number, focus?: 'book' | 'sheet'): void {
   if (editor.isDestroyed || editor.state.doc.nodeAt(pos)?.type.name !== 'sheetEmbed') return;
   const dom = editor.view.nodeDOM(pos);
   const r = dom instanceof HTMLElement ? dom.getBoundingClientRect() : null;
@@ -19,5 +23,5 @@ export function openSheetRange(editor: Editor, pos: number): void {
       return;
     }
   }
-  openOverlay({ kind: 'sheetRange', editorId: editor.instanceId, pos, rect });
+  openOverlay({ kind: 'sheetRange', editorId: editor.instanceId, pos, rect, ...(focus ? { data: { focus } } : {}) });
 }

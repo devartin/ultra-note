@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { calcSync, prettyExpr } from './calc';
-import { fuzzy, looseTitleMatch } from './fuzzy';
+import { fuzzy, looseTitleMatch, pageMatch } from './fuzzy';
 
 describe('fuzzy', () => {
   test('prefix beats word start beats scattered', () => {
@@ -40,6 +40,25 @@ describe('looseTitleMatch (search rows by title)', () => {
     // still loose: scattered letters that are no title word, typo or not
     expect(looseTitleMatch('lisbon', ira)).toBe(true);
     expect(looseTitleMatch('lisbn', ira)).toBe(true);
+  });
+});
+
+describe('pageMatch (palette pages, apps lane fix1 r4)', () => {
+  test('a short typo of an app or page name finds it', () => {
+    expect(pageMatch('taxs', 'Taxes')).not.toBeNull();
+    expect(pageMatch('mony', 'Money')).not.toBeNull();
+    expect(pageMatch('txaes', 'Taxes')).not.toBeNull();
+    expect(pageMatch('invesments', 'Investments')).not.toBeNull();
+    expect(pageMatch('estimted payment', 'Estimated payments')).not.toBeNull();
+  });
+  test('clean matches keep their ranges and outrank a typo', () => {
+    expect(pageMatch('tax', 'Taxes')!.ranges).toEqual([[0, 3]]);
+    expect(pageMatch('taxes', 'Taxes')!.match).toBeGreaterThan(pageMatch('taxs', 'Taxes')!.match);
+  });
+  test('scattered short noise stays out', () => {
+    expect(pageMatch('lis', 'Life OS')).toBeNull();
+    expect(pageMatch('mony', 'Life OS')).toBeNull();
+    expect(pageMatch('taxs', 'Travel checklist')).toBeNull();
   });
 });
 

@@ -338,7 +338,7 @@ function NetWorthHero({ chart }: { chart: boolean }) {
   const c = useCharts(chart);
   return (
     <section className="fh-card fh-hero" ref={scrub.hostRef}>
-      <div className="flex items-start justify-between gap-4">
+      <div className="fh-hero-head">
         <NetWorthReadout scrub={scrub} data={data} periodLabel={sinceLabel(data)} overview={overview} onAccounts={() => go("accounts")} />
         <Segmented
           size="sm"
@@ -377,7 +377,7 @@ function NetWorthHero({ chart }: { chart: boolean }) {
         )}
       </div>
       <div className="fh-groove mt-1" />
-      <div className="flex items-center gap-5 pt-2.5">
+      <div className="fh-hero-foot">
         <NetWorthMinis scrub={scrub} data={data} />
         <span className="ml-auto text-caption text-tertiary">
           {overview ? (
@@ -518,6 +518,8 @@ function SideMetrics() {
   }
   const tba = ov.toBeAssigned ? num(ov.toBeAssigned.amount) : null;
   const rate = ov.savingsRate3m;
+  // No income in the window: there is nothing to keep from, so no rate (not 0.0%).
+  const noIncome = ov.income3m !== undefined && num(ov.income3m.amount) <= 0;
   const cur = ov.netWorth.currency;
   // While the scenario is still loading the label names no scenario (it would otherwise guess "at minimum payments").
   const dfLabel = debtFree.month === undefined ? "Debt-free" : figureLabel(debtFree.kind === "plan" ? "debtFree.plan" : "debtFree.minimum");
@@ -564,8 +566,8 @@ function SideMetrics() {
         label="Kept from income · 3 months"
         value={
           // Income counts once it is categorised: until then a 0% would only reflect the missing categories. With no
-          // transactions at all there is nothing to measure either.
-          rate === 0 && (l.counts.txns === 0 || l.counts.uncategorized > 0) ? (
+          // transactions, or no income in these 3 months, there is nothing to measure either.
+          rate === 0 && (l.counts.txns === 0 || l.counts.uncategorized > 0 || noIncome) ? (
             "—"
           ) : (
             <Figure id="savingsRate3m" action={{ label: "See cash flow by month", onSelect: () => document.getElementById("fh-cashflow")?.scrollIntoView({ block: "start" }) }}>
@@ -573,7 +575,7 @@ function SideMetrics() {
             </Figure>
           )
         }
-        sub={rate === 0 && l.counts.txns === 0 ? "Add income and spending to see this" : rate === 0 && l.counts.uncategorized > 0 ? "Categorise your income to see this" : "Income minus spending"}
+        sub={rate === 0 && l.counts.txns === 0 ? "Add income and spending to see this" : rate === 0 && l.counts.uncategorized > 0 ? "Categorise your income to see this" : noIncome ? "No income in the last 3 months" : "Income minus spending"}
       />
       <MetricCard
         label="Emergency fund"
@@ -667,7 +669,7 @@ function Envelopes() {
       ) : list.length === 0 ? (
         <Quiet icon={PiggyBank} title="Nothing assigned to categories this month" body="Give each category an amount on the Budget tab, and its progress shows here." />
       ) : (
-        <div className="grid grid-cols-2 gap-x-6 gap-y-0.5 -mx-2">
+        <div className="fh-env-grid -mx-2">
           {list.map((e, i) => (
             <Envelope key={e.category.id} e={e} index={i} onClick={() => go("budget")} />
           ))}
@@ -1025,7 +1027,7 @@ function Upcoming() {
                   </span>
                 </span>
                 {u.autopay ? (
-                  <Badge tone="neutral" icon={Repeat}>
+                  <Badge tone="neutral" icon={Repeat} className="fh-bill-autopay">
                     Autopay
                   </Badge>
                 ) : null}

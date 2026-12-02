@@ -45,7 +45,7 @@ export default function Performance({ instanceId, summary: s }: { instanceId: Id
         title={`Time-weighted return vs ${benchLabel}`}
         actions={<Segmented size="sm" value={range} onValueChange={setRange} aria-label="Range" options={PERF_RANGES} />}
       >
-        <div className="flex gap-8 mb-4">
+        <div className="flex flex-wrap gap-x-8 gap-y-4 mb-4">
           <Stat
             label={figureLabel("pf.twr", rangeLabel)}
             value={twr ? <Signed value={twr.cumulative}><Figure id="pf.twr" range={rangeLabel} inputs={twr.annual !== null ? [{ label: "A year", value: fmtPct(twr.annual, 1, true), sensitive: false }] : undefined}>{fmtPct(twr.cumulative, 1, true)}</Figure></Signed> : "—"}
@@ -91,34 +91,36 @@ export default function Performance({ instanceId, summary: s }: { instanceId: Id
         </Section>
         <Section className="fh-span-8" title="Sales this year" pad={false}>
           {realized.data?.lots.length ? (
-            <table className="fh-table">
-              <thead>
-                <tr>
-                  <th>Symbol</th>
-                  <th>Acquired</th>
-                  <th>Sold</th>
-                  <th className="num">Qty</th>
-                  <th className="num">Proceeds</th>
-                  <th className="num">Basis</th>
-                  <th className="num">Gain</th>
-                  <th>Term</th>
-                </tr>
-              </thead>
-              <tbody>
-                {realized.data.lots.map((l, i) => (
-                  <tr key={i}>
-                    <td className="font-medium">{ticker(l.symbol)}</td>
-                    <td className="text-secondary">{dayLabel(l.acquired, true)}</td>
-                    <td className="text-secondary">{dayLabel(l.sold, true)}</td>
-                    <td className="num"><Sensitive align="end">{fmtQty(l.qty)}</Sensitive></td>
-                    <td className="num"><Sensitive align="end">{fmtWhole(l.proceeds)}</Sensitive></td>
-                    <td className="num text-secondary"><Sensitive align="end">{fmtWhole(l.basis)}</Sensitive></td>
-                    <td className="num"><Signed value={num(l.gain)}><Sensitive align="end">{fmtWhole(l.gain, { signed: true })}</Sensitive></Signed></td>
-                    <td><Badge tone={l.term === "long" ? "neutral" : "warning"}>{l.term === "long" ? "Long" : "Short"}</Badge></td>
+            <div className="fh-table-scroll">
+              <table className="fh-table">
+                <thead>
+                  <tr>
+                    <th>Symbol</th>
+                    <th>Acquired</th>
+                    <th>Sold</th>
+                    <th className="num">Qty</th>
+                    <th className="num">Proceeds</th>
+                    <th className="num">Basis</th>
+                    <th className="num">Gain</th>
+                    <th>Term</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {realized.data.lots.map((l, i) => (
+                    <tr key={i}>
+                      <td className="font-medium">{ticker(l.symbol)}</td>
+                      <td className="text-secondary">{dayLabel(l.acquired, true)}</td>
+                      <td className="text-secondary">{dayLabel(l.sold, true)}</td>
+                      <td className="num"><Sensitive align="end">{fmtQty(l.qty)}</Sensitive></td>
+                      <td className="num"><Sensitive align="end">{fmtWhole(l.proceeds)}</Sensitive></td>
+                      <td className="num text-secondary"><Sensitive align="end">{fmtWhole(l.basis)}</Sensitive></td>
+                      <td className="num"><Signed value={num(l.gain)}><Sensitive align="end">{fmtWhole(l.gain, { signed: true })}</Sensitive></Signed></td>
+                      <td><Badge tone={l.term === "long" ? "neutral" : "warning"}>{l.term === "long" ? "Long" : "Short"}</Badge></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           ) : (
             <Quiet title="No sales this year" body="Realised gains and losses appear here when you sell." />
           )}

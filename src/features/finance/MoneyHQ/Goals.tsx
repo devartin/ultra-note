@@ -47,10 +47,11 @@ export default function Goals() {
   return (
     <div className="flex flex-col gap-4">
       {/* No ring (DESIGN §6.3: zero rings in Money): a labelled figure over one 4px bar. */}
-      <section className="fh-card flex items-start gap-6">
-        <div className="flex-1 min-w-0">
+      {/* In a narrow page "New goal" goes under the figure rather than squeeze it (fix1 r3 narrow layouts). */}
+      <section className="fh-card flex flex-wrap items-start gap-x-6 gap-y-3">
+        <div className="flex-[1_1_240px] min-w-0">
           <div className="text-caption text-secondary font-medium">Saved toward {l.goals.length} {l.goals.length === 1 ? "goal" : "goals"}</div>
-          <div className="flex items-baseline gap-2 mt-1">
+          <div className="flex flex-wrap items-baseline gap-x-2 mt-1">
             <span data-sensitive="" className="emp-amount" data-role="hero">
               <RollingNumber value={totalSaved} format={(n) => fmtWhole(Math.round(n))} sensitive countUp={false} />
             </span>
@@ -203,7 +204,7 @@ function GoalCard({ g, saved: s, plan }: { g: GoalRow; saved: number; plan: Plan
               </Button>
             </m.form>
           ) : (
-            <m.div key="info" className="flex items-center gap-2 w-full" initial={{ opacity: 0, x: -12 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -12, transition: { duration: 0.1 } }} transition={spring.settle}>
+            <m.div key="info" className="flex flex-wrap items-center gap-x-2 gap-y-1.5 w-full" initial={{ opacity: 0, x: -12 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -12, transition: { duration: 0.1 } }} transition={spring.settle}>
               <span className="inline-flex items-center gap-1.5">
                 <CalendarDays size={13} />
                 {g.date ? `${dayLabel(g.date, true)}${left !== null && left > 0 ? ` · ${left < 60 ? `${left} days` : `${Math.round(left / 30.44)} months`}` : ""}` : "No date"}

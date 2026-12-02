@@ -181,46 +181,48 @@ function Activity({ instanceId, book }: { instanceId: Id; book: ReturnType<typeo
       ) : !rows.length ? (
         <div className="px-4 py-5 text-body-sm text-tertiary">No investment transactions yet.</div>
       ) : (
-        <table className="fh-table" aria-label="Recent investment transactions">
-          <thead>
-            <tr>
-              <th>Date</th>
-              <th>Type</th>
-              <th>Holding</th>
-              <th>Account</th>
-              <th className="num">Shares</th>
-              <th className="num">Amount</th>
-              <th className="w-10"><span className="sr-only">Actions</span></th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((t) => (
-              <tr key={t.id}>
-                <td className="text-secondary">{dayLabel(t.date, true)}</td>
-                <td>{txnLabel(t)}</td>
-                <td className="font-medium">{t.symbol ? ticker(t.symbol) : "Cash"}</td>
-                <td className="text-secondary">{book.accounts.get(t.accountId)?.name ?? ""}</td>
-                <td className="num"><Sensitive align="end">{t.qty !== null ? fmtQty(t.qty) : ""}</Sensitive></td>
-                <td className="num"><Sensitive align="end">{t.amount !== null ? fmtWhole(t.amount) : ""}</Sensitive></td>
-                <td className="num">
-                  <Menu>
-                    <MenuTrigger asChild>
-                      <IconButton icon={MoreHorizontal} size="xs" label={`Actions for ${txnLabel(t)} ${t.symbol ? ticker(t.symbol) : "cash"}`} />
-                    </MenuTrigger>
-                    <MenuContent align="end" width={180}>
-                      <MenuItem icon={Pencil} onSelect={() => setEditing(t)} disabled={!editable(t)}>
-                        Edit…
-                      </MenuItem>
-                      <MenuItem icon={Trash2} destructive onSelect={() => setDeleting(t)}>
-                        Delete
-                      </MenuItem>
-                    </MenuContent>
-                  </Menu>
-                </td>
+        <div className="fh-table-scroll">
+          <table className="fh-table" aria-label="Recent investment transactions">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Type</th>
+                <th>Holding</th>
+                <th>Account</th>
+                <th className="num">Shares</th>
+                <th className="num">Amount</th>
+                <th className="w-10"><span className="sr-only">Actions</span></th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {rows.map((t) => (
+                <tr key={t.id}>
+                  <td className="text-secondary">{dayLabel(t.date, true)}</td>
+                  <td>{txnLabel(t)}</td>
+                  <td className="font-medium">{t.symbol ? ticker(t.symbol) : "Cash"}</td>
+                  <td className="text-secondary">{book.accounts.get(t.accountId)?.name ?? ""}</td>
+                  <td className="num"><Sensitive align="end">{t.qty !== null ? fmtQty(t.qty) : ""}</Sensitive></td>
+                  <td className="num"><Sensitive align="end">{t.amount !== null ? fmtWhole(t.amount) : ""}</Sensitive></td>
+                  <td className="num">
+                    <Menu>
+                      <MenuTrigger asChild>
+                        <IconButton icon={MoreHorizontal} size="xs" label={`Actions for ${txnLabel(t)} ${t.symbol ? ticker(t.symbol) : "cash"}`} />
+                      </MenuTrigger>
+                      <MenuContent align="end" width={180}>
+                        <MenuItem icon={Pencil} onSelect={() => setEditing(t)} disabled={!editable(t)}>
+                          Edit…
+                        </MenuItem>
+                        <MenuItem icon={Trash2} destructive onSelect={() => setDeleting(t)}>
+                          Delete
+                        </MenuItem>
+                      </MenuContent>
+                    </Menu>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
       <Suspense fallback={null}>{editing ? <TradeDialog instanceId={instanceId} book={book} edit={editing} onClose={() => setEditing(null)} onDone={book.reload} /> : null}</Suspense>
       <AlertDialog

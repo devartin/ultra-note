@@ -170,6 +170,32 @@ function nearWord(token: string, words: string[]): boolean {
 }
 
 /**
+ * A title the query names with a slip of the keys: every typed word has four letters or more and is a letter or two
+ * away from a word of the title or its start ("taxs" → Taxes, "mony" → Money, "txaes" → Taxes, "estimted payment" →
+ * Estimated payments). The palette keeps these pages although the letters alone read as a scattered short match, or
+ * as no match at all; they rank below a clean match.
+ */
+export function typoMatch(query: string, title: string): FuzzyResult | null {
+  const tokens = fold(query).split(/\s+/).filter(Boolean);
+  if (!tokens.length || tokens.some((t) => t.length < 4)) return null;
+  const words = fold(title).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  if (!words.length || !tokens.every((t) => nearWord(t, words))) return null;
+  return { match: 0.5, ranges: [] };
+}
+
+/**
+ * How the palette matches a page title: the fuzzy match, except that a very scattered match on a short query is noise
+ * ("lis" → "Life OS") unless the query is a typo of a title word ("taxs" → Taxes, "mony" → Money). A typo also finds a
+ * title the letters alone miss ("txaes" → Taxes). Null when the page should not be listed.
+ */
+export function pageMatch(query: string, title: string): FuzzyResult | null {
+  const r = fuzzy(query, title);
+  if (r && !(r.ranges.length > 1 && query.trim().length <= 4 && r.match < 0.45)) return r;
+  const typo = typoMatch(query, title);
+  return typo ? { match: Math.max(typo.match, r?.match ?? 0), ranges: r?.ranges ?? [] } : null;
+}
+
+/**
  * A title that matches the query only as a loose subsequence: a weak score, more matched pieces than words typed, and
  * some piece starting mid-word ("lisbon" → "Last day for 2026 IRA and HSA contributions" picks l·i·s·b·o·n out of
  * five words). Search results the backend found by title alone (no content snippet) drop these. Initials stay

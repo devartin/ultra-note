@@ -681,6 +681,8 @@ pub fn run() {
             commands::sheet::sheet_chart_suggest,
             commands::sheet::sheet_filter_set,
             commands::sheet::sheet_filter_values,
+            // ── Sheet charts moved together (fix2b): a chart and the ones it pushes along, one undo step
+            commands::sheet::sheet_chart_move,
             // ── END DOMAIN COMMANDS ───────────────────────────────────────────────────────────────────────────
         ]);
 

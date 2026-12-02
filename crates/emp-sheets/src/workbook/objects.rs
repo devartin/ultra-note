@@ -399,6 +399,41 @@ impl Workbook {
         self.transact("Chart", None, vec![Op::Charts { sheet, charts }])
     }
 
+    /// New cells for several charts at once, one undo step: a chart moved over rows the filter hides and the ones it
+    /// pushes along (the webview lays them out). Each id must be a chart of the sheet, named once; each anchor must fit
+    /// the sheet as in [`Workbook::upsert_chart`]. Nothing is written when one is refused.
+    pub fn move_charts(
+        &mut self,
+        sheet: SheetId,
+        moves: &[(String, Rect)],
+    ) -> Result<EditOutcome, SheetError> {
+        let s = self
+            .sheet(sheet)
+            .ok_or_else(|| SheetError::NotFound(format!("sheet {sheet}")))?;
+        if moves.is_empty() {
+            return Err(invalid("no chart to move"));
+        }
+        if moves.len() > MAX_CHARTS {
+            return Err(SheetError::TooLarge("charts".into()));
+        }
+        let mut charts = s.charts.clone();
+        let mut seen = HashSet::new();
+        for (id, anchor) in moves {
+            if !seen.insert(id.as_str()) {
+                return Err(invalid("a chart is moved twice"));
+            }
+            if !rect_in_grid(anchor) || anchor.rows() > 2_000 || anchor.cols() > 500 {
+                return Err(invalid("the chart doesn’t fit on the sheet"));
+            }
+            let slot = charts
+                .iter_mut()
+                .find(|c| &c.id == id)
+                .ok_or_else(|| SheetError::NotFound("chart".into()))?;
+            slot.anchor = *anchor;
+        }
+        self.transact("Move charts", None, vec![Op::Charts { sheet, charts }])
+    }
+
     /// Removes a chart.
     pub fn delete_chart(&mut self, sheet: SheetId, id: &str) -> Result<EditOutcome, SheetError> {
         let s = self

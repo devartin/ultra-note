@@ -1,13 +1,16 @@
 /**
  * Fix round 1 (finance lane), browser mock: the same rules as Rust.
  *   - walk-enc#2: a transaction's payee, amount, date and account are edited in place, and the edit undone; a new
- *     spelling of a payee (capitals only) shows on all of its transactions (fix1 review).
+ *     spelling of a payee (capitals only) shows on all of its transactions (fix1 review); a transaction moved onto
+ *     another payee in other capitals renames nothing else (fix1 r2 review).
  *   - walk-enc#7: Home's glance names nothing "over budget" while nothing is assigned.
+ *   - OTHER (fix1 r3): the overview reports the income behind "Kept from income · 3 months", none without income.
  *   - K7: market search falls back to the securities already in Investments, offline too, in the portfolio's
  *     currency, and validates its limit as Rust does (fix1 review).
  */
 import { describe, expect, it } from 'vitest';
 import { mockApi } from '@/test/helpers';
+import { savingsWindow } from '@/backend/mock/commands/finance';
 
 describe('fix1 finance (mock backend)', () => {
   it('edits a transaction in place and puts it back', async () => {
@@ -44,7 +47,16 @@ describe('fix1 finance (mock backend)', () => {
     expect([await named(id), await named(second)]).toEqual(['PINGO DOCE', 'PINGO DOCE']);
     await api.finance.txnsUpdate({ instanceId: inst, updates: [{ id, payee: 'pingo doce' }] });
     expect(await named(id)).toBe('pingo doce');
-    await api.finance.txnsDelete({ instanceId: inst, ids: [second] });
+    expect(await named(second)).toBe('pingo doce');
+    // Another transaction moved onto that payee in other capitals takes its spelling and renames nothing else, so
+    // its Undo leaves every name as it was (fix1 r2 review).
+    const { id: third } = await api.finance.txnCreate({ instanceId: inst, date: '2026-11-17', payee: 'Lidl Portugal', amount: '-7', accountId: checking.id });
+    await api.finance.txnsUpdate({ instanceId: inst, updates: [{ id: third, payee: 'PINGO doce' }] });
+    expect([await named(third), await named(id), await named(second)]).toEqual(['pingo doce', 'pingo doce', 'pingo doce']);
+    await api.finance.txnsUpdate({ instanceId: inst, updates: [{ id: third, payee: 'Lidl Portugal' }] });
+    const lidl = (await api.finance.txnsQuery({ instanceId: inst, search: 'Lidl', offset: 0, limit: 10 })).rows.find((t) => t.id === third)!.payee;
+    expect([lidl, await named(id), await named(second)]).toEqual(['Lidl Portugal', 'pingo doce', 'pingo doce']);
+    await api.finance.txnsDelete({ instanceId: inst, ids: [second, third] });
 
     await expect(api.finance.txnsUpdate({ instanceId: inst, updates: [{ id, payee: '   ' }] })).rejects.toThrow();
     await expect(api.finance.txnsUpdate({ instanceId: inst, updates: [{ id, accountId: 'nope' }] })).rejects.toThrow(/account/);
@@ -65,6 +77,24 @@ describe('fix1 finance (mock backend)', () => {
     const g = await api.finance.glance({ instanceId: inst });
     expect(g.left).toBeUndefined();
     expect(g.alert?.kind).not.toBe('over');
+  });
+
+  it('reports the income behind Kept from income, and none once the 3 months have no income', async () => {
+    const { api, backend } = await mockApi();
+    const inst = backend.ctx.seedRefs.get('finance.instance.moneyHq')!;
+    const month = (await api.finance.glance({ instanceId: inst })).month;
+    const before = await api.finance.overview({ instanceId: inst, month });
+    expect(Number(before.income3m?.amount)).toBeGreaterThan(0);
+    // Remove every income-category transaction in the window: the rate has nothing to keep from (the tile reads "—").
+    const [from] = savingsWindow(backend.ctx.clock.today());
+    const l = await api.finance.ledger({ instanceId: inst });
+    const income = new Set(l.categories.filter((c) => c.group === 'Income').map((c) => c.id));
+    const page = await api.finance.txnsQuery({ instanceId: inst, filter: 'income', offset: 0, limit: 1000 });
+    const ids = page.rows.filter((t) => t.date >= from && t.categoryId && income.has(t.categoryId)).map((t) => t.id);
+    expect(ids.length).toBeGreaterThan(0);
+    await api.finance.txnsDelete({ instanceId: inst, ids });
+    const after = await api.finance.overview({ instanceId: inst, month });
+    expect([Number(after.income3m?.amount), after.savingsRate3m]).toEqual([0, 0]);
   });
 
   it('finds the securities already in Investments when the market list has no match, and offline', async () => {

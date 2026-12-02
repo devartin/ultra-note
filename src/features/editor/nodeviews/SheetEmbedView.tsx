@@ -16,16 +16,19 @@ export default function SheetEmbedView({ node, updateAttributes, editor, getPos 
   const { workbookId, sheetId, range } = node.attrs as { workbookId: string | null; sheetId: string | null; range: string };
   const [picking, setPicking] = useState(false);
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
-  // Also a spreadsheet in Trash (the page tree leaves those out); null when it was deleted for good.
+  // Also a spreadsheet in Trash (the page tree leaves those out); null when it was deleted for good. Read again when
+  // it leaves the tree while shown (moved to Trash, deleted for good).
   const meta = usePageMeta(workbookId);
-  // Its sheets are read only when it shows a chosen sheet (which may have been removed since).
+  // Its sheets are read only when it shows a chosen sheet (which may have been removed since), and again whenever
+  // the spreadsheet changes (its edited time moves), so a sheet removed while the page is open is said at once (r4#3).
   const pinned = !!meta && embedProblem(meta, null, range || '', sheetId) === undefined;
-  const { sheets, error } = useWorkbookSheets(workbookId && pinned ? workbookId : null);
+  const { sheets, error } = useWorkbookSheets(workbookId && pinned ? workbookId : null, meta?.updatedAt);
   // A spreadsheet that cannot be read is said by the embed itself (its own message and Open button).
   const problem = error ? null : embedProblem(meta, sheets, range || '', sheetId);
-  const openSettings = () => {
+  /** The settings, focused where the action points: the spreadsheet picker ("Change source"), the Sheet field. */
+  const openSettings = (focus?: 'book' | 'sheet') => {
     const pos = typeof getPos === 'function' ? getPos() : undefined;
-    if (typeof pos === 'number') openSheetRange(editor, pos);
+    if (typeof pos === 'number') openSheetRange(editor, pos, focus);
   };
   if (!workbookId) {
     return (
@@ -50,7 +53,7 @@ export default function SheetEmbedView({ node, updateAttributes, editor, getPos 
             setPicking(false);
             updateAttributes({ workbookId: id, sheetId: null, range: '' });
             // Then which sheet and range, as "/sheet" does for a spreadsheet you already have (SH-31).
-            requestAnimationFrame(openSettings);
+            requestAnimationFrame(() => openSettings());
           }}
         />
       </div>
@@ -67,7 +70,7 @@ export default function SheetEmbedView({ node, updateAttributes, editor, getPos 
         <div className="emp-embed-error" role="status">
           <span>{problem.text}</span>
           {editor.isEditable ? (
-            <button type="button" className="emp-embed-retry shrink-0" onClick={openSettings}>
+            <button type="button" className="emp-embed-retry shrink-0" onClick={() => openSettings(problem.action === 'Choose a sheet' ? 'sheet' : 'book')}>
               {problem.action}
             </button>
           ) : null}
@@ -77,7 +80,9 @@ export default function SheetEmbedView({ node, updateAttributes, editor, getPos 
   }
   return (
     <Suspense fallback={<Skeleton height={200} radius={10} />}>
-      <SheetEmbed pageId={workbookId} sheetId={sheetId ?? undefined} range={range || undefined} />
+      {/* Read again whenever the spreadsheet changes (its edited time moves), as charts and key numbers are: a cell edited
+          or a first sheet removed while the page is open shows at once (r2A-2 #2). */}
+      <SheetEmbed pageId={workbookId} sheetId={sheetId ?? undefined} range={range || undefined} version={meta?.updatedAt ?? null} />
     </Suspense>
   );
 }

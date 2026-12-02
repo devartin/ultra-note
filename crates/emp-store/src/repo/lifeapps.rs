@@ -394,7 +394,7 @@ pub(crate) fn manifest_of(app_id: &str) -> Result<&'static LifeAppManifest> {
 
 /// Derived pack fields for Tax Organizer: `selectedDocuments` (the pack's document list filtered by the income,
 /// event and deduction answers, with `expectedBy` dates in the filing year) and `estimatedPeriods`.
-fn derive_pack(pack: &Value, answers: &Map<String, Value>) -> Value {
+pub(crate) fn derive_pack(pack: &Value, answers: &Map<String, Value>) -> Value {
     let mut p = pack.clone();
     let chips = |k: &str| -> BTreeSet<String> {
         answers

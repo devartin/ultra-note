@@ -183,7 +183,7 @@ export default function Estimator({ instanceId }: { instanceId?: Id }) {
             </div>
             <div className="mt-2">
               <div className="text-caption text-secondary mb-1.5" style={{ fontWeight: 500 }}>Deductions</div>
-              <Segmented block size="sm" value={p.deductions} onValueChange={(v) => tx.setProfile({ deductions: v })} options={[{ value: "auto", label: "Not sure, compare" }, { value: "standard", label: "Standard" }, { value: "itemized", label: "Itemise" }]} aria-label="Deductions" />
+              <Segmented block size="sm" className="fh-seg-wrap" value={p.deductions} onValueChange={(v) => tx.setProfile({ deductions: v })} options={[{ value: "auto", label: "Not sure, compare" }, { value: "standard", label: "Standard" }, { value: "itemized", label: "Itemise" }]} aria-label="Deductions" />
             </div>
             <Switch className="mt-2" size="sm" checked={p.unsure} onCheckedChange={(v) => tx.setProfile({ unsure: v })} label="Some of these numbers are guesses (show a range)" />
           </div>
@@ -284,9 +284,10 @@ export function Result({ est, loading, unsure, compact, scrubbing, live }: { est
   if (loading || !est) return <Skeleton height={compact ? 178 : 260} radius={10} />;
   return (
     <section className="fh-card tx-result" data-refund={refund ? "" : undefined}>
-      <div className="flex items-start gap-4">
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2">
+      {/* The four figures go under the headline figure when the page is too narrow for both side by side. */}
+      <div className="flex flex-wrap items-start gap-x-4 gap-y-3">
+        <div className="flex-[1_1_220px] min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="tx-status" data-refund={refund ? "" : undefined}>
               {refund ? "Estimated refund" : "Estimated balance due"}
             </span>

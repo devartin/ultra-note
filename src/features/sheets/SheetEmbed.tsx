@@ -21,6 +21,11 @@ export interface SheetEmbedProps {
   pageId: Id;
   sheetId?: Id;
   range?: string;
+  /**
+   * The spreadsheet's edited time: the range is read again when it moves. The desktop app sends `sheet:changed` only
+   * for outside refreshes, so edits and removed sheets reach a page left open this way.
+   */
+  version?: number | null;
 }
 
 interface Loaded {
@@ -35,7 +40,7 @@ interface Loaded {
 const MAX_ROWS_EMBED = 200;
 const MAX_COLS_EMBED = 26;
 
-export default function SheetEmbed({ pageId, sheetId, range }: SheetEmbedProps) {
+export default function SheetEmbed({ pageId, sheetId, range, version }: SheetEmbedProps) {
   const title = useTree((s) => s.byId.get(pageId)?.title);
   const theme = useRootAttr('data-theme');
   const dark = theme === 'dark' || theme === 'midnight';
@@ -92,7 +97,7 @@ export default function SheetEmbed({ pageId, sheetId, range }: SheetEmbedProps) 
     return () => {
       live = false;
     };
-  }, [pageId, sheetId, range, tick]);
+  }, [pageId, sheetId, range, tick, version]);
 
   const covered = useMemo(() => {
     const set = new Set<number>();

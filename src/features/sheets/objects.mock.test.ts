@@ -80,6 +80,30 @@ describe('sheet charts (mock)', () => {
     expect((await meta()).charts).toHaveLength(1);
   });
 
+  it('moves charts together in one undo step and refuses a bad move as a whole (Rust `move_charts`, review r6 #1)', async () => {
+    const { api, workbookId, sheetId, meta } = await table();
+    const spec: SheetChartSpec = { type: 'bar', range: 'A1:C4' };
+    await api.sheet.chartSet({ sheetId, chart: { id: 'top', spec, anchor: { r0: 1, c0: 3, r1: 12, c1: 7 } } });
+    await api.sheet.chartSet({ sheetId, chart: { id: 'under', spec: { ...spec, type: 'line' }, anchor: { r0: 14, c0: 3, r1: 25, c1: 7 } } });
+    const anchors = async () => (await meta()).charts!.map((c) => c.anchor);
+    const placed = await anchors();
+    const moved = [
+      { r0: 11, c0: 3, r1: 22, c1: 7 },
+      { r0: 23, c0: 3, r1: 34, c1: 7 },
+    ];
+    await api.sheet.chartMove({ sheetId, moves: [{ id: 'top', anchor: moved[0] }, { id: 'under', anchor: moved[1] }] });
+    expect(await anchors()).toEqual(moved);
+    expect((await meta()).charts![1].spec.type).toBe('line');
+    await api.sheet.undo({ workbookId });
+    expect(await anchors()).toEqual(placed);
+    const far = { r0: 40, c0: 3, r1: 51, c1: 7 };
+    await expect(api.sheet.chartMove({ sheetId, moves: [{ id: 'top', anchor: far }, { id: 'nope', anchor: far }] })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(api.sheet.chartMove({ sheetId, moves: [{ id: 'top', anchor: far }, { id: 'top', anchor: far }] })).rejects.toMatchObject({ code: 'INVALID' });
+    await expect(api.sheet.chartMove({ sheetId, moves: [{ id: 'top', anchor: { r0: 0, c0: 0, r1: 3000, c1: 4 } }] })).rejects.toMatchObject({ code: 'INVALID' });
+    await expect(api.sheet.chartMove({ sheetId, moves: [] })).rejects.toMatchObject({ code: 'INVALID' });
+    expect(await anchors()).toEqual(placed);
+  });
+
   it('refuses ranges on other sheets, bad ranges and anchors off the grid', async () => {
     const { api, sheetId } = await table();
     const anchor = { r0: 0, c0: 5, r1: 10, c1: 10 };
@@ -200,8 +224,39 @@ describe('Spreadsheet Studio Loan charts (mock = desktop, review r2 #3)', () => 
       expect({ title: ch.spec.title, points: data.categories.length }).toEqual({ title: ch.spec.title, points: 360 });
       for (const s of data.series) expect(s.values.every((v) => typeof v === 'number')).toBe(true);
     }
-    const r = await api.sheet.getRange({ sheetId: calc.id, rect: { r0: 360, c0: 0, r1: 366, c1: 3 } });
+    const r = await api.sheet.getRange({ sheetId: calc.id, rect: { r0: 376, c0: 0, r1: 386, c1: 3 } });
     expect(r.cells.d.filter((d) => /^#/.test(String(d)))).toEqual([]);
+  });
+
+  it('sit in view above the schedule, not off to the right of it (review r4 #2)', async () => {
+    const { api, backend } = await mockApi();
+    const inst = (await api.lifeapp.instances({ workspaceId: backend.ctx.workspaceId() })).find((i) => i.appId === 'spreadsheet-studio');
+    const page = await api.lifeapp.addWorkbook({ instanceId: inst!.id, intent: 'loan' });
+    const wb = await api.sheet.workbookGet({ id: page.id });
+    const calc = wb.sheets.find((s) => s.name === 'Calculations')!;
+    // The summary stays frozen; the charts take rows 8-21, side by side; the schedule's header is row 23.
+    expect(calc.frozen).toEqual({ rows: 6, cols: 0 });
+    expect(calc.charts?.map((c) => [c.spec.title, c.anchor])).toEqual([
+      ['Balance', { r0: 7, c0: 0, r1: 20, c1: 2 }],
+      ['Interest vs principal', { r0: 7, c0: 3, r1: 20, c1: 6 }],
+    ]);
+    const range = await api.sheet.getRange({ sheetId: calc.id, rect: { r0: 0, c0: 0, r1: 24, c1: 6 } });
+    const at = (r: number, c: number) => {
+      const i = range.cells.r.findIndex((rr, k) => rr === r && range.cells.c[k] === c);
+      return i < 0 ? '' : range.cells.d[i];
+    };
+    // Nothing under the charts.
+    for (let r = 6; r <= 21; r++) for (let c = 0; c <= 6; c++) expect(at(r, c)).toBe('');
+    expect([at(22, 0), at(22, 3), at(22, 6), at(23, 0), at(23, 3)]).toEqual(['Period', 'Balance', 'Balance with extra', '1', '249,774.00']);
+    expect(at(3, 1)).toBe('360');
+    // Both charts fit in about 1,000 px of columns (A-G), so they show at 1440 px.
+    const widths = new Map(range.colWidths);
+    const right = [0, 1, 2, 3, 4, 5, 6].reduce((sum, c) => sum + (widths.get(c) ?? 100), 0);
+    expect(right).toBeLessThanOrEqual(1000);
+    // The checks still read the moved schedule.
+    const checks = wb.sheets.find((s) => s.name === 'Checks')!;
+    const cr = await api.sheet.getRange({ sheetId: checks.id, rect: { r0: 1, c0: 1, r1: 3, c1: 1 } });
+    expect(cr.cells.d).toEqual(['TRUE', 'TRUE', 'TRUE']);
   });
 });
 

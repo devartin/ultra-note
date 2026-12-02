@@ -44,7 +44,11 @@ export function OverlayHost({ editor }: { editor: Editor }) {
   if (!req) return null;
   const done = () => {
     close();
-    requestAnimationFrame(() => editor.view.focus());
+    // Back to the page, unless another overlay opened in the meantime: a click on another block's button closes this
+    // one and opens that one within the frame, and its own focus (its spreadsheet picker, say) must stay (r4#2).
+    requestAnimationFrame(() => {
+      if (!useOverlay.getState().req) editor.view.focus();
+    });
   };
   switch (req.kind) {
     case 'calloutIcon':
@@ -632,16 +636,23 @@ function PastePrompt({ editor, req, onDone }: { editor: Editor; req: OverlayRequ
 
 /**
  * A spreadsheet embed's spreadsheet, sheet and range (SH-31): opened when "/sheet" embeds a spreadsheet you already
- * have, and by the block menu's "Change range…". An empty range shows the whole sheet as it grows.
+ * have, and by the block menu's "Change range…". An empty range shows the whole sheet as it grows. Opened from the
+ * embed's own note, focus goes where its action points (`data.focus`): the spreadsheet picker for "Change source",
+ * the Sheet field for "Choose a sheet"; otherwise the range.
  */
 function SheetRangeOverlay({ editor, req, onDone }: { editor: Editor; req: OverlayRequest; onDone: () => void }) {
   const node = editor.state.doc.nodeAt(req.pos);
   const attrs = node?.type.name === 'sheetEmbed' ? (node.attrs as { workbookId: string | null; sheetId: string | null; range: string | null }) : null;
   const [pick, setPick] = useState<SheetPick>(() => ({ workbookId: attrs?.workbookId ?? null, sheetId: attrs?.sheetId ?? null, range: attrs?.range ?? '', touched: !!attrs?.range }));
   const picking = useRef(false);
+  // A spreadsheet in Trash or deleted is named in the form, but the embed is not pointed at it again (as a chart's
+  // source form: r4#2).
+  const book = usePageMeta(pick.workbookId);
   const ref = pick.range.trim();
   const badRange = !!ref && !isBoxRange(ref);
-  const valid = !!pick.workbookId && !badRange;
+  const valid = !!pick.workbookId && !!book && !book.deletedAt && !badRange;
+  const want = req.data?.focus;
+  const focus: true | 'book' | 'sheet' = want === 'book' || want === 'sheet' ? want : true;
   const save = () => {
     if (!valid) return;
     const n = editor.state.doc.nodeAt(req.pos);
@@ -654,13 +665,14 @@ function SheetRangeOverlay({ editor, req, onDone }: { editor: Editor; req: Overl
       <div
         className="emp-source-body"
         onKeyDown={(e) => {
-          if (e.key === 'Enter' && e.target instanceof HTMLInputElement) {
-            e.preventDefault();
-            save();
-          }
+          // Enter in the range field saves. Only this form's own fields: the spreadsheet picker is portalled, and its
+          // keys would otherwise bubble here through React and save the choice from before the pick (r4#1).
+          if (e.key !== 'Enter' || e.defaultPrevented || !(e.target instanceof HTMLInputElement) || !e.currentTarget.contains(e.target)) return;
+          e.preventDefault();
+          save();
         }}
       >
-        <SheetPickFields value={pick} onChange={setPick} fill="whole" autoFocus onPicking={(open) => (picking.current = open)} />
+        <SheetPickFields value={pick} onChange={setPick} fill="whole" autoFocus={focus} onPicking={(open) => (picking.current = open)} />
       </div>
       <div className="emp-link-actions">
         <span className="flex-1" />

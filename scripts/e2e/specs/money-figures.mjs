@@ -8,10 +8,12 @@
 //               while nothing is assigned (walk-enc#7).
 //   Edit        a transaction's payee and amount are edited in place from the payee and from the row menu, the
 //               balance follows, and the toast's Undo puts them back (walk-enc#2).
-//               A new spelling of the payee (capitals only) is shown, and its Undo puts the old one back (fix1 review).
+//               A new spelling of the payee (capitals only) is shown, and its Undo puts the old one back (fix1 review);
+//               moving another transaction onto it with other capitals renames nothing, and Undo restores it (r3).
 //   900 px      the payee column keeps its width and its header does not run into Category; Budget category names
 //               are not truncated (walk-plain#1, walk-enc#3, walk-enc#13). With the side panel open at 1100 px
-//               nothing hangs past the Transactions or Budget card and no name is cut (fix1 review).
+//               nothing hangs past the Transactions or Budget card and no name is cut (fix1 review); at 900 and
+//               1000 px with the panel every Money tab and Investments fit their column (fix1 r3 review).
 //   Investments with nothing held: "No holdings yet" (no "Prices as of"), no "Rebuild lots" in the header (the app menu
 //               has "Recalculate cost basis"), no "Example starting points" footer (e2e-b#8, walk-plain#14); the first
 //               trade shows at once (walk-plain#11) and, unpriced, claims no change today (fix1 review); tile ink
@@ -51,6 +53,29 @@ const TILE_CONTRAST = `
       out.push({text:t.textContent,ratio:Math.round(ratio(mix(ink,tile,op),tile)*100)/100})}
   }
   return out;`;
+
+/**
+ * The page column with the side panel open: its width, sideways scroll of the page, the header's title over its
+ * actions, tabs out of view, the furthest anything visible hangs past the column (a row's hover bleed into its list's
+ * negative margin and content clipped by its own scroller are fine), and the Budget hero label's line count.
+ */
+const NARROW_LAYOUT = `
+  const r=e=>e.getBoundingClientRect();const page=document.querySelector('main .fh-page');if(!page)return null;
+  const cs=getComputedStyle(page);const right=r(page).right-parseFloat(cs.paddingRight);let past=0,what='';
+  for(const el of page.querySelectorAll('*')){const b=r(el);if(!b.width||!b.height)continue;
+    let bleed=0;for(let p=el;p&&p!==page;p=p.parentElement)bleed+=Math.max(0,-parseFloat(getComputedStyle(p).marginRight));
+    if(el.matches('.fh-strat-check'))continue;
+    if(b.right<=right+bleed+1||b.right-right<=past)continue;
+    let clipped=false;for(let p=el.parentElement;p&&p!==page;p=p.parentElement){const o=getComputedStyle(p);if(/(auto|scroll|hidden|clip)/.test(o.overflowX)&&r(p).right<=right+1){clipped=true;break}}
+    if(!clipped){past=Math.round(b.right-right);what=(typeof el.className==='string'?el.className:el.tagName).slice(0,40)+' '+(el.textContent||'').slice(0,24)}}
+  let sc=page.parentElement;while(sc&&!/(auto|scroll)/.test(getComputedStyle(sc).overflowY+getComputedStyle(sc).overflowX))sc=sc.parentElement;sc=sc||document.scrollingElement;
+  const title=page.querySelector('.fh-title'),actions=page.querySelector('.fh-head-actions');
+  const overlap=!!(title&&actions)&&(()=>{const a=r(title),b=r(actions);return Math.min(a.right,b.right)>Math.max(a.left,b.left)&&Math.min(a.bottom,b.bottom)>Math.max(a.top,b.top)})();
+  const list=page.querySelector('.fh-tabs [role="tablist"]');
+  const hiddenTabs=list?[...list.querySelectorAll('[role="tab"]')].filter(t=>{const a=r(t),b=r(list);return a.right>b.right+1||a.left<b.left-1}).map(t=>t.textContent):[];
+  const label=page.querySelector('.fh-budget-hero > :first-child > :first-child');
+  const heroLabel=label?Math.round(r(label).height/parseFloat(getComputedStyle(label).lineHeight||'16')):null;
+  return{col:Math.round(right-r(page).left-parseFloat(cs.paddingLeft)),sideways:sc.scrollWidth-sc.clientWidth,overlap,titleCut:title?title.scrollWidth>title.clientWidth+1:false,hiddenTabs,past,what,heroLabel}`;
 
 export default async function run({ shots }) {
   const port = Number(process.env.E2E_PORT || 4630);
@@ -157,6 +182,18 @@ export default async function run({ shots }) {
       await press(s, 'More', { selector: 'button' });
       await press(s, 'Edit…', { selector: '[role=menuitem]', ms: 4000 });
       await u.waitText('Edit transaction', 4000);
+      // Opened right after Undo, the dialog holds the values Undo put back: a list read that started before the Undo
+      // landed no longer puts the edited values back under it (fix1 r3: this dialog opened on "Pingo Doce" 24.80 and
+      // its own Undo then wrote that spelling back).
+      const field = (label) =>
+        s.exec(
+          `const norm=s=>(s||'').replace(/\\s+/g,' ').trim();const d=document.querySelector('[role=dialog]');if(!d)return null;` +
+            `const lab=e=>{const l=e.id&&document.querySelector('label[for="'+CSS.escape(e.id)+'"]');return norm((l&&l.textContent)||(e.closest('label')&&e.closest('label').textContent)||'')};` +
+            `const el=[...d.querySelectorAll('input')].find(e=>norm(e.getAttribute('aria-label'))===arguments[0]||lab(e)===arguments[0]);return el?el.value:null`,
+          [label],
+        );
+      const prefilled = { payee: await field('Payee'), amount: await field('Amount') };
+      expect(prefilled.payee === 'pingo doce' && /42\.80/.test(prefilled.amount ?? ''), `the Edit dialog opened after Undo shows ${JSON.stringify(prefilled)}`);
       // A new spelling of the same payee (capitals only) is saved and shown, not dropped (fix1 review: the row kept the
       // Payees row's old spelling while the toast said "Transaction updated").
       await setInput(s, 'Payee', 'PINGO DOCE', '[role=dialog]');
@@ -168,6 +205,31 @@ export default async function run({ shots }) {
       await press(s, 'Undo', { selector: 'button', ms: 5000 });
       const unCaps = await until((t) => t.includes('pingo doce') && !t.includes('PINGO DOCE'), 5000);
       expect(Number.isFinite(unCaps), 'Undo did not put the payee\'s spelling back');
+      // Moving another transaction onto this payee with other capitals joins it as it is spelled and renames nothing;
+      // Undo puts that transaction back and leaves this one alone (fix1 r3 review: Undo restored only the edited row
+      // while the others kept the new spelling).
+      const lidl = (await inv('finance_txn_create', { instanceId: money, date: today, payee: 'Lidl Portugal', amount: '-9.10', accountId: checking.id, categoryId: groceries.id })).id;
+      const payees = async () => Object.fromEntries((await inv('finance_ledger', { instanceId: money })).recent.filter((t) => t.id === txn || t.id === lidl).map((t) => [t.id === txn ? 'pingo' : 'lidl', t.payee]));
+      await until((t) => t.includes('Lidl Portugal'), 8000);
+      await sleep(400);
+      await press(s, 'Edit Lidl Portugal', { selector: 'button' });
+      await u.waitText('Edit transaction', 5000);
+      await sleep(300);
+      await setInput(s, 'Payee', 'PINGO doce', '[role=dialog]');
+      await sleep(300);
+      await press(s, 'Save', { within: '[role=dialog]', selector: 'button' });
+      await u.waitGone('Edit transaction', 8000);
+      const joined = await until((t) => !t.includes('Lidl Portugal') && !t.includes('PINGO doce'), 5000);
+      expect(Number.isFinite(joined), `the edit onto a known payee shows a new spelling or kept the old payee: ${(await main()).slice(0, 300)}`);
+      let both = await payees();
+      expect(both.pingo === 'pingo doce' && both.lidl === 'pingo doce', `after moving a transaction onto the known payee: ${JSON.stringify(both)}`);
+      await press(s, 'Undo', { selector: 'button', ms: 5000 });
+      const undone = await until((t) => t.includes('Lidl Portugal') && t.includes('pingo doce') && !t.includes('PINGO doce'), 5000);
+      expect(Number.isFinite(undone), `Undo of the move onto a known payee: ${(await main()).slice(0, 300)}`);
+      both = await payees();
+      expect(both.pingo === 'pingo doce' && both.lidl === 'Lidl Portugal', `after Undo the payees should be as before: ${JSON.stringify(both)}`);
+      await inv('finance_txns_delete', { instanceId: money, ids: [lidl] });
+      await until((t) => !t.includes('Lidl Portugal'), 5000);
     });
 
     await step('900 px layouts', async () => {
@@ -215,6 +277,33 @@ export default async function run({ shots }) {
       expect(cut.length === 0, `Budget names truncated with the panel open at 1100 px: ${cut.join(', ')}`);
       await u.shot('budget-1100-panel');
       await press(s, 'Hide panel', { selector: 'button' });
+      await setWindowSize(s, port, 1280, 820);
+      await sleep(500);
+    });
+
+    await step('900 and 1000 px with the side panel', async () => {
+      // A 900 px window with the side panel open leaves the page a ~224 px column (324 px at 1000): the header wraps
+      // under the title, every tab stays in view, nothing scrolls the page sideways or hangs past the column, and the
+      // Budget hero keeps its label on a line of its own (fix1 r3 review).
+      const routes = ['overview', 'transactions', 'budget', 'accounts', 'recurring', 'debt', 'forecast', 'goals'];
+      for (const w of [900, 1000]) {
+        await setWindowSize(s, port, w, 860);
+        await u.route(`#/app/${money}/overview`);
+        await u.waitText('Overview', 10000);
+        await sleep(600);
+        if (await s.exec(`return !!document.querySelector('button[aria-label="Show panel"]')`)) await press(s, 'Show panel', { selector: 'button' });
+        await sleep(900);
+        for (const r of [...routes.map((t) => [t, `#/app/${money}/${t}`]), ['investments', `#/app/${pf}`], ['investment policy', `#/app/${pf}/ips`]]) {
+          await u.route(r[1]);
+          await sleep(1500);
+          const m = await s.exec(NARROW_LAYOUT);
+          const bad = !m || m.sideways > 0 || m.overlap || m.titleCut || m.hiddenTabs.length || m.past > 1 || (m.heroLabel !== null && m.heroLabel > 2);
+          expect(!bad, `${r[0]} at ${w} px with the side panel: ${JSON.stringify(m)}`);
+          if (r[0] === 'overview' || r[0] === 'budget' || r[0] === 'accounts') await u.shot(`${r[0]}-${w}-panel`);
+        }
+        await press(s, 'Hide panel', { selector: 'button' });
+        await sleep(400);
+      }
       await setWindowSize(s, port, 1280, 820);
       await sleep(500);
     });

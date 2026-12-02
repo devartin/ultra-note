@@ -3,7 +3,8 @@
  * review fix1-shell #2 and #5, r2 #1 and #2): Trash keeps a page's place in the workspace's recents (`workspace_open`
  * returns it while the tree leaves it out, so a page restored after a relaunch is back in Recent), Restore brings it
  * back where it was, Purge drops it; a spreadsheet edit and a database row or column change send `tree:changed` with
- * the page's new edited time, and a view change does not.
+ * the page's new edited time, and a view change does not; a Getting Started tick (the app's, not the person's) keeps
+ * the page's edited time.
  */
 import { describe, expect, it } from 'vitest';
 import { mockApi } from '@/test/helpers';
@@ -37,6 +38,36 @@ describe('mock recents and edited times (parity with Rust)', () => {
     expect(gone.recents).not.toContain(a);
     expect(gone.recentAt?.[a]).toBeUndefined();
     expect(gone.recents[0]).toBe(b);
+  });
+
+  it('a Getting Started tick keeps the page edited time (review fix1-shell r4 #2, as getting_started_tick in Rust)', async () => {
+    const { api, backend } = await mockApi();
+    const tour = (await api.kv.get({ ns: 'ui.gettingStarted', key: 'tour' })) as { pageId: string; items: Record<string, string> };
+    const before = await api.page.get({ id: tour.pageId });
+    // The checklist's to-dos in order ("Add a heading, list or table" is the second).
+    const checked = (doc: unknown): boolean[] => {
+      const out: boolean[] = [];
+      const walk = (n: { type?: string; attrs?: Record<string, unknown>; content?: unknown[] }) => {
+        if (n.type === 'todoItem') out.push(n.attrs?.checked === true);
+        for (const c of n.content ?? []) walk(c as typeof n);
+      };
+      walk(doc as { content?: unknown[] });
+      return out;
+    };
+    expect(tour.items.try_slash).toBeTruthy();
+    expect(checked(before.doc)[1]).toBe(false);
+    const seen: EventMap['tree:changed'][] = [];
+    const off = backend.listen('tree:changed', (e) => seen.push(e));
+    backend.ctx.clock.advance(120_000);
+    // The slash menu records a block it inserted in another page: "Add a heading, list or table" ticks itself.
+    await api.kv.set({ ns: 'ui.editor', key: 'slashRecent', value: ['heading'] });
+    await tick();
+    off();
+    const after = await api.page.get({ id: tour.pageId });
+    expect(checked(after.doc)[1]).toBe(true);
+    expect(after.docRev).toBeGreaterThan(before.docRev);
+    expect(after.meta.updatedAt).toBe(before.meta.updatedAt);
+    expect(seen.flatMap((e) => e.upserted ?? []).some((p) => p.id === tour.pageId)).toBe(false);
   });
 
   it('a spreadsheet edit sends tree:changed with the new edited time', async () => {

@@ -3,7 +3,7 @@
  * literal text, `[Red]` / `[Color n]`, conditions like `[>=1000]`, date/time tokens and `[h]` elapsed hours.
  * Display strings for the grid are produced here (the Rust engine owns this on desktop).
  */
-import { round15, serialToDate, type Scalar, Err } from './values';
+import { numToText, serialToDate, type Scalar, Err } from './values';
 
 export interface Formatted {
   text: string;
@@ -125,20 +125,9 @@ function testCond(c: NonNullable<Section['cond']>, n: number): boolean {
   }
 }
 
+/** General: up to 15 significant digits, scientific when very large or small (Rust `numfmt::general`). */
 export function formatGeneral(n: number): string {
-  if (!Number.isFinite(n)) return '#NUM!';
-  const r = round15(n);
-  if (Object.is(r, -0) || r === 0) return '0';
-  const abs = Math.abs(r);
-  if (Number.isInteger(r) && abs < 1e11) return String(r);
-  if (abs >= 1e11 || abs < 1e-9) {
-    const [m, e] = r.toExponential(5).split('e');
-    const exp = Number(e);
-    return `${m.replace(/\.?0+$/, '')}E${exp < 0 ? '-' : '+'}${String(Math.abs(exp)).padStart(2, '0')}`;
-  }
-  const intDigits = Math.max(1, Math.floor(Math.log10(abs)) + 1);
-  const decimals = Math.max(0, 10 - intDigits);
-  return String(Number.parseFloat(roundDec(r, decimals).toFixed(decimals)));
+  return numToText(n);
 }
 
 function roundDec(n: number, d: number): number {
