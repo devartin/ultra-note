@@ -1,6 +1,10 @@
 /**
  * Shared wizard field renderer: one control per `itemSchema` type string — text, number, money, percent, bool, date,
- * time, enum(a,b,…) and recurrence — plus the labels/humanising the steps use.
+ * time, enum(a,b,…), multi (week days) and recurrence — plus the labels/humanising the steps use.
+ *
+ * A `percent` field holds a whole percentage (24 for a 24% APR, 50 for an even split, 48 for a 48% target), the unit
+ * the manifests, the Money app and the desktop recommenders use. A `recurrence` field of a list item holds the bare
+ * rule string the manifests read (`"rrule": "${item.schedule}"`).
  */
 import type { ReactNode } from "react";
 import { cn } from "@/lib/cn";
@@ -10,7 +14,7 @@ import { MoneyField } from "@/ui/MoneyField";
 import { NumberField } from "@/ui/NumberField";
 import { Select } from "@/ui/Select";
 import { Switch } from "@/ui/Switch";
-import { RecurrencePicker, type RecurrenceAnswer } from "./RecurrencePicker";
+import { RecurrencePicker } from "./RecurrencePicker";
 
 const LABELS: Record<string, string> = {
   apr: "APR",
@@ -31,8 +35,26 @@ const LABELS: Record<string, string> = {
   // Taxes' deadline reminders ({ first: 14, second: 3 }).
   first: "First reminder",
   second: "Final reminder",
-  splitPct: "Your share %",
+  splitPct: "Your share",
   withheldYtd: "Withheld so far",
+  withholdingYtd: "Withheld so far",
+  priorTax: "Last year’s total tax",
+  priorAgi: "Last year’s adjusted gross income",
+  expectEstimated: "I expect to make estimated payments",
+  seniorOrBlind: "Age 65+ or blind",
+  filingStatus: "Filing status",
+  horizon: "When you need the money",
+  drop: "If it fell 30% in a year",
+  income: "Your income",
+  goal: "Main goal",
+  alertPct: "Alert on a move of",
+  bandAbs: "Band (percentage points)",
+  bandRel: "Band (% of target)",
+  minTrade: "Smallest trade",
+  cashFlowFirst: "New money to underweight classes first",
+  avoidTaxableSells: "Avoid selling in taxable accounts",
+  days: "Working days",
+  focus: "Focus hours",
   withholdingRemaining: "Withholding still to come",
   estimatesPaid: "Estimated payments made",
   priorYearTax: "Last year’s total tax",
@@ -62,7 +84,29 @@ const VALUE_LABELS: Record<string, string> = {
   biweekly: "Every 2 weeks",
   deferred: "Tax-deferred",
   free: "Tax-free",
+  lt3: "Within 3 years",
+  "3to10": "In 3 to 10 years",
+  gt10: "In more than 10 years",
+  sell: "I would sell",
+  hold: "I would hold",
+  buy: "I would buy more",
+  unstable: "Not steady",
+  stable: "Steady",
+  quarterly: "Every quarter",
+  semiannual: "Twice a year",
+  annual: "Once a year",
+  us_equity: "US stocks",
+  intl_developed: "International stocks",
+  emerging: "Emerging markets",
+  bonds: "Bonds",
+  inflation_linked: "Inflation-protected bonds",
+  reit: "Real estate (REITs)",
+  cash: "Cash",
+  crypto: "Crypto",
+  other: "Other",
 };
+
+const WEEK: [string, string, string][] = [["mon", "M", "Monday"], ["tue", "T", "Tuesday"], ["wed", "W", "Wednesday"], ["thu", "T", "Thursday"], ["fri", "F", "Friday"], ["sat", "S", "Saturday"], ["sun", "S", "Sunday"]];
 
 export function humanize(key: string): string {
   if (LABELS[key]) return LABELS[key];
@@ -122,19 +166,7 @@ export function FieldInput({ name, type, value, onChange, currency = "USD", labe
         />
       );
     case "percent":
-      return (
-        <NumberField
-          className={className}
-          size={size}
-          label={lbl}
-          value={typeof value === "number" ? Math.round(value * 10000) / 100 : null}
-          onChange={(v) => onChange(v === null ? null : v / 100)}
-          suffix="%"
-          min={0}
-          max={100}
-          step={0.25}
-        />
-      );
+      return <NumberField className={className} size={size} label={lbl} value={typeof value === "number" ? value : null} onChange={onChange} suffix="%" min={0} max={100} step={0.25} />;
     case "number":
       return <NumberField className={className} size={size} label={lbl} value={typeof value === "number" ? value : null} onChange={onChange} min={min} max={max} />;
     case "bool":
@@ -157,7 +189,27 @@ export function FieldInput({ name, type, value, onChange, currency = "USD", labe
         />
       );
     case "recurrence":
-      return <RecurrencePicker label={lbl} value={(value ?? null) as RecurrenceAnswer | null} onChange={onChange} />;
+      return (
+        <div className={className}>
+          <RecurrencePicker bare label={lbl} value={value} onChange={onChange} />
+        </div>
+      );
+    case "multi": {
+      // Week days ({ days: ["mon", …] }): one chip per day.
+      const on = new Set(Array.isArray(value) ? value.map(String) : []);
+      return (
+        <div className={cn("flex flex-col gap-1.5", className)}>
+          {lbl ? <span className="text-body-sm font-medium text-secondary">{lbl}</span> : null}
+          <div className="flex gap-1" role="group" aria-label={typeof lbl === "string" ? lbl : name}>
+            {WEEK.map(([code, short, full]) => (
+              <button key={code} type="button" className="la-daychip slab" aria-pressed={on.has(code)} aria-label={full} onClick={() => onChange(WEEK.map(([c]) => c).filter((c) => (c === code ? !on.has(c) : on.has(c))))}>
+                {short}
+              </button>
+            ))}
+          </div>
+        </div>
+      );
+    }
     default:
       return (
         <Input

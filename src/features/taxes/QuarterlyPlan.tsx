@@ -60,8 +60,8 @@ export default function QuarterlyPlan() {
   const noPayment = noPaymentNeeded(dueAtFiling?.amount ?? 0, dueAtFiling?.text ?? "", safeHarbourKnown(p));
   return (
     <div className="flex flex-col gap-4">
-      <Section title="How to size payments" subtitle={method.help} actions={<Segmented size="sm" value={p.method} onValueChange={(v) => tx.setProfile({ method: v })} options={METHODS.map(({ value, label }) => ({ value, label }))} aria-label="Method" />}>
-        <div className="grid grid-cols-3 gap-3">
+      <Section title="How to size payments" subtitle={method.help} actions={<Segmented size="sm" className="fh-seg-wrap" value={p.method} onValueChange={(v) => tx.setProfile({ method: v })} options={METHODS.map(({ value, label }) => ({ value, label }))} aria-label="Method" />}>
+        <div className="tx-q-grid">
           <MoneyField label="Last year's total tax" currency={tx.currency} value={p.priorYearTax} onChange={(v) => tx.setProfile({ priorYearTax: v ?? "0" })} helper="From your prior-year return" />
           <MoneyField label="Last year's AGI" currency={tx.currency} value={p.priorYearAgi} onChange={(v) => tx.setProfile({ priorYearAgi: v ?? "0" })} />
           <div className="tx-next">
@@ -82,53 +82,55 @@ export default function QuarterlyPlan() {
         {!plan.data ? (
           <Skeleton height={150} />
         ) : (
-          <table className="fh-table">
-            <thead>
-              <tr>
-                <th>Period</th>
-                <th>Due</th>
-                <th>Status</th>
-                <th className="num">Amount</th>
-                <th className="num"><span className="sr-only">Action</span></th>
-              </tr>
-            </thead>
-            <tbody>
-              {plan.data.due.map((d) => {
-                // Every payment recorded for the period (a second payment is a row of its own); the latest date shows.
-                const paidRows = tx.payments.filter((x) => x.period === d.period && x.paidOn);
-                const lastPaid = paidRows.map((x) => x.paidOn!).sort().at(-1);
-                const isPaid = d.status === "paid";
-                return (
-                  <tr key={d.period} data-status={d.status}>
-                    <td className="font-medium">{d.period}</td>
-                    <td className="text-secondary">{dayLabel(d.date, true)}</td>
-                    <td>
-                      {isPaid ? (
-                        <Badge tone="neutral" icon={Check}>Paid {lastPaid ? dayLabel(lastPaid) : ""}{paidRows.length > 1 ? ` · ${paidRows.length} payments` : ""}</Badge>
-                      ) : d.status === "late" ? (
-                        <Badge tone="danger">Past due</Badge>
-                      ) : d.status === "due_soon" ? (
-                        <Badge tone="warning" icon={Clock}>Due soon</Badge>
-                      ) : num(d.suggested) === 0 ? (
-                        <span className={noPayment.needsInput ? "text-warning-text" : "text-tertiary"}>{noPayment.needsInput ? noPayment.short : noPayment.label}</span>
-                      ) : (
-                        <span className="text-tertiary">Suggested</span>
-                      )}
-                    </td>
-                    <td className="num font-medium">
-                      <Sensitive align="end">{isPaid ? fmtWhole(d.paid) : fmtWhole(d.suggested)}</Sensitive>
-                    </td>
-                    <td className="num">
-                      {/* A payment can always be recorded: one the plan did not suggest, or a second one for a period. */}
-                      <Button size="xs" variant={isPaid ? "ghost" : "secondary"} icon={CalendarCheck} onClick={() => setRecording({ period: d.period, suggested: isPaid ? "0" : d.suggested, due: d.date })}>
-                        {isPaid ? "Add payment" : "Record payment"}
-                      </Button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+          <div className="fh-table-scroll">
+            <table className="fh-table">
+              <thead>
+                <tr>
+                  <th>Period</th>
+                  <th>Due</th>
+                  <th>Status</th>
+                  <th className="num">Amount</th>
+                  <th className="num"><span className="sr-only">Action</span></th>
+                </tr>
+              </thead>
+              <tbody>
+                {plan.data.due.map((d) => {
+                  // Every payment recorded for the period (a second payment is a row of its own); the latest date shows.
+                  const paidRows = tx.payments.filter((x) => x.period === d.period && x.paidOn);
+                  const lastPaid = paidRows.map((x) => x.paidOn!).sort().at(-1);
+                  const isPaid = d.status === "paid";
+                  return (
+                    <tr key={d.period} data-status={d.status}>
+                      <td className="font-medium">{d.period}</td>
+                      <td className="text-secondary">{dayLabel(d.date, true)}</td>
+                      <td>
+                        {isPaid ? (
+                          <Badge tone="neutral" icon={Check}>Paid {lastPaid ? dayLabel(lastPaid) : ""}{paidRows.length > 1 ? ` · ${paidRows.length} payments` : ""}</Badge>
+                        ) : d.status === "late" ? (
+                          <Badge tone="danger">Past due</Badge>
+                        ) : d.status === "due_soon" ? (
+                          <Badge tone="warning" icon={Clock}>Due soon</Badge>
+                        ) : num(d.suggested) === 0 ? (
+                          <span className={noPayment.needsInput ? "text-warning-text" : "text-tertiary"}>{noPayment.needsInput ? noPayment.short : noPayment.label}</span>
+                        ) : (
+                          <span className="text-tertiary">Suggested</span>
+                        )}
+                      </td>
+                      <td className="num font-medium">
+                        <Sensitive align="end">{isPaid ? fmtWhole(d.paid) : fmtWhole(d.suggested)}</Sensitive>
+                      </td>
+                      <td className="num">
+                        {/* A payment can always be recorded: one the plan did not suggest, or a second one for a period. */}
+                        <Button size="xs" variant={isPaid ? "ghost" : "secondary"} icon={CalendarCheck} onClick={() => setRecording({ period: d.period, suggested: isPaid ? "0" : d.suggested, due: d.date })}>
+                          {isPaid ? "Add payment" : "Record payment"}
+                        </Button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         )}
       </Section>
       <div className="fh-alert" data-tone="info">

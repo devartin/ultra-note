@@ -100,15 +100,37 @@ impl Drop for UpgradingGuard {
     }
 }
 
-/// The last reconciled "done" state of task rows (row id → done) in this session, so the Tasks upkeep can tell
+/// The last reconciled "done" state of task rows (row id → done) per open session, so the Tasks upkeep can tell
 /// which side of a disagreement between the status and the `Done` checkbox the user changed. A row it has not seen
-/// yet follows its status.
-static TASK_DONE: LazyLock<Mutex<TaskDone>> =
-    LazyLock::new(|| Mutex::new((Weak::new(), BTreeMap::new())));
-/// The session [`TASK_DONE`] belongs to, and its rows.
-type TaskDone = (Weak<Session>, BTreeMap<String, bool>);
-/// Bound of [`TASK_DONE`] (it starts over when full).
+/// yet follows its status. Each session keeps its own rows: a second open store (another vault in the same process,
+/// as in the tests that run side by side) must not wipe what this one remembered, or unticking `Done` would read as
+/// "never seen" and the status would win.
+static TASK_DONE: LazyLock<Mutex<TaskDone>> = LazyLock::new(|| Mutex::new(Vec::new()));
+/// The sessions [`TASK_DONE`] remembers rows for, each with its rows (closed sessions are dropped on the next use).
+type TaskDone = Vec<(Weak<Session>, BTreeMap<String, bool>)>;
+/// Bound of one session's rows in [`TASK_DONE`] (they start over when full).
 const TASK_DONE_MAX: usize = 200_000;
+
+/// The rows [`TASK_DONE`] remembers for `session`, after dropping the sessions that have closed.
+fn task_done_of<'a, S>(
+    t: &'a mut Vec<(Weak<S>, BTreeMap<String, bool>)>,
+    session: &Weak<S>,
+) -> &'a mut BTreeMap<String, bool> {
+    t.retain(|(w, _)| w.strong_count() > 0 || Weak::ptr_eq(w, session));
+    let i = match t.iter().position(|(w, _)| Weak::ptr_eq(w, session)) {
+        Some(i) => i,
+        None => {
+            t.push((session.clone(), BTreeMap::new()));
+            t.len() - 1
+        }
+    };
+    let rows = &mut t[i].1;
+    if rows.len() > TASK_DONE_MAX {
+        rows.clear();
+    }
+    rows
+}
+
 /// Completed recurring tasks remembered for "reopen takes the next one back".
 const RESPAWNS_MAX: usize = 500;
 
@@ -517,12 +539,7 @@ impl Store {
             };
         }
         let guard = UpgradingGuard::new();
-        {
-            let mut t = TASK_DONE.lock();
-            if !Weak::ptr_eq(&t.0, &weak) {
-                *t = (weak.clone(), BTreeMap::new());
-            }
-        }
+        task_done_of(&mut TASK_DONE.lock(), &weak);
         let instances = self.read(|c| list_instances(c, &s.codec, None))?;
         let mut n = 0;
         let mut first_err = None;
@@ -874,11 +891,8 @@ impl Store {
         let mut settled: Vec<String> = Vec::new();
         let mut has_next_action = false;
         {
-            let mut synced = TASK_DONE.lock();
-            if !Weak::ptr_eq(&synced.0, &weak) || synced.1.len() > TASK_DONE_MAX {
-                *synced = (weak.clone(), BTreeMap::new());
-            }
-            let synced = &mut synced.1;
+            let mut all = TASK_DONE.lock();
+            let synced = task_done_of(&mut all, &weak);
             for r in &rows {
                 let v = &r.payload.values;
                 let st = option_of(v.get(&status.id));
@@ -1406,6 +1420,23 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two stores open side by side keep their own task rows: using the second one does not wipe what the first
+    /// remembered (an untick in the first would otherwise read as "never seen" and the status would win), and a
+    /// closed store's rows go.
+    #[test]
+    fn task_done_is_kept_per_session() {
+        let (a, b) = (Arc::new(1u8), Arc::new(2u8));
+        let (wa, wb) = (Arc::downgrade(&a), Arc::downgrade(&b));
+        let mut t = Vec::new();
+        task_done_of(&mut t, &wa).insert("row".into(), true);
+        task_done_of(&mut t, &wb).insert("other".into(), false);
+        assert_eq!(task_done_of(&mut t, &wa).get("row"), Some(&true));
+        assert_eq!(task_done_of(&mut t, &wb).get("row"), None);
+        drop(b);
+        task_done_of(&mut t, &wa);
+        assert_eq!(t.len(), 1, "the closed session's rows are dropped");
+    }
 
     #[test]
     fn remaps_json_and_cells() {

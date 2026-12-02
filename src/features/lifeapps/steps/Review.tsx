@@ -8,7 +8,7 @@ import { SAMPLE_APPS } from "../identity";
 import { humanize, humanValue } from "./fields";
 import { ritualNames } from "./Recurrence";
 import { formatTime } from "./RecurrencePicker";
-import { choiceKey, isObj } from "./types";
+import { choiceKey, isObj, orderFields } from "./types";
 
 const WEEKDAYS = ["mon", "tue", "wed", "thu", "fri"];
 
@@ -52,16 +52,33 @@ export function summarize(step: Step, value: unknown, currency: string, names?: 
       if (step.kind === "connect" && isObj(value) && typeof value.connect === "boolean") return value.connect ? "Yes" : "Not now";
       const key = choiceKey(step);
       const v = key && isObj(value) ? value[key] : value;
-      return typeof v === "string" ? label(v) : "—";
+      if (typeof v === "string") return label(v);
+      // A choice step with no single choice (Investments' risk questions): each answer in words, in the step's order.
+      if (isObj(v))
+        return (
+          orderFields(Object.keys(v))
+            .map((k) => v[k])
+            .filter((x): x is string => typeof x === "string" && x.trim() !== "")
+            .map((x) => humanValue(x))
+            .join(" · ") || "—"
+        );
+      return "—";
     }
     case "multi_chips":
       return Array.isArray(value) && value.length ? value.map((v) => label(String(v))).join(", ") : "None";
-    case "money":
+    case "money": {
       if (typeof value === "number") return formatCurrency(value, currency, { maximumFractionDigits: 0 });
       if (isObj(value) && typeof value.months === "number") return `${value.months} months${typeof value.current === "number" && value.current ? ` · ${formatCurrency(value.current, currency, { maximumFractionDigits: 0 })} saved` : ""}`;
-      return isObj(value) ? Object.values(value).filter((x) => typeof x === "number" && x > 0).length + " amounts" : "—";
+      // A contribution ({ amount, rrule }): "$500 · Monthly on the 1st".
+      if (isObj(value) && typeof value.amount === "number" && typeof value.rrule === "string")
+        return `${formatCurrency(value.amount, currency, { maximumFractionDigits: 0 })} · ${describeRRule(value.rrule)}`;
+      if (!isObj(value)) return "—";
+      const n = Object.values(value).filter((x) => typeof x === "number" && x > 0).length;
+      return n ? `${n} ${n === 1 ? "amount" : "amounts"}` : "None yet";
+    }
     case "percent":
-      return typeof value === "number" ? `${Math.round(value * 1000) / 10}%` : "—";
+      // Whole percents (50 is 50%), the same as the field that asks for them.
+      return typeof value === "number" ? `${value}%` : "—";
     case "list_builder": {
       const items = Array.isArray(value) ? value : isObj(value) && Array.isArray(value.items) ? value.items : [];
       const names = items.map((x) => (typeof x === "string" ? label(x) : isObj(x) ? String(x.name ?? x.ticker ?? "") : "")).filter(Boolean);

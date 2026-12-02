@@ -251,7 +251,6 @@ export const MONEY_HQ_STEPS: Step[] = [
    "name": "text",
    "amount": "money",
    "schedule": "recurrence",
-   "dueDay": "number",
    "autopay": "bool",
    "account": "text"
   }

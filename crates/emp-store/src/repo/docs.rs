@@ -55,7 +55,7 @@ pub(crate) fn load_doc(
     .transpose()
 }
 
-/// Writes a document at `rev`.
+/// Writes a document at `rev`; a page's edited time moves to `now`.
 pub(crate) fn insert_or_replace_doc(
     tx: &Connection,
     codec: &Codec,
@@ -64,6 +64,23 @@ pub(crate) fn insert_or_replace_doc(
     doc: &TipTapDoc,
     rev: i64,
     now: i64,
+) -> Result<()> {
+    write_doc(tx, codec, owner, owner_kind, doc, rev, now, true)
+}
+
+/// Writes a document at `rev`. `edited`: the page's edited time moves to `now` (a change the person made); false
+/// for a change the app makes on its own (Getting Started ticking an item), which leaves the page where it was in
+/// Home's Recent, the palette and the "Edited" labels.
+#[allow(clippy::too_many_arguments)]
+fn write_doc(
+    tx: &Connection,
+    codec: &Codec,
+    owner: &str,
+    owner_kind: &str,
+    doc: &TipTapDoc,
+    rev: i64,
+    now: i64,
+    edited: bool,
 ) -> Result<()> {
     let payload = DocPayload {
         v: 1,
@@ -77,7 +94,7 @@ pub(crate) fn insert_or_replace_doc(
          updated_at = excluded.updated_at, enc = excluded.enc, payload = excluded.payload",
     )?
     .execute(params![owner, owner_kind, rev, now, e.enc, e.payload])?;
-    if owner_kind == "page" {
+    if owner_kind == "page" && edited {
         tx.prepare_cached("UPDATE pages SET updated_at = ?2 WHERE id = ?1")?
             .execute(params![owner, now])?;
     }
@@ -90,8 +107,31 @@ impl Store {
         &self,
         owner_id: &str,
         owner_kind: DocOwnerKind,
+        doc: TipTapDoc,
+        base_rev: i64,
+    ) -> Result<i64> {
+        self.save_doc(owner_id, owner_kind, doc, base_rev, true)
+    }
+
+    /// A page document the app changes on the person's behalf (Getting Started ticking an item they did elsewhere):
+    /// saved like [`Store::page_save_doc`], but the page keeps its edited time, so it does not jump to the top of
+    /// Home's Recent as if the person had used it (review fix1-shell r4 #2).
+    pub(crate) fn page_save_doc_by_app(
+        &self,
+        page_id: &str,
+        doc: TipTapDoc,
+        base_rev: i64,
+    ) -> Result<i64> {
+        self.save_doc(page_id, DocOwnerKind::Page, doc, base_rev, false)
+    }
+
+    fn save_doc(
+        &self,
+        owner_id: &str,
+        owner_kind: DocOwnerKind,
         mut doc: TipTapDoc,
         base_rev: i64,
+        edited: bool,
     ) -> Result<i64> {
         let size = serde_json::to_vec(&doc)?.len();
         if size > MAX_DOC_BYTES {
@@ -130,7 +170,7 @@ impl Store {
                 return Err(StoreError::Conflict { current_rev });
             }
             let new_rev = current_rev + 1;
-            insert_or_replace_doc(
+            write_doc(
                 tx,
                 codec,
                 &owner,
@@ -138,6 +178,7 @@ impl Store {
                 &doc_for_tx,
                 new_rev,
                 now,
+                edited,
             )?;
             // A row body edit is a row edit (§8.1 `updated_time`): touch the row, its database's data rev and edited time.
             let row_db = if owner_kind == DocOwnerKind::Row {
@@ -196,9 +237,11 @@ impl Store {
         {
             self.index_page(&s, &meta, Some(&doc));
             // The save moved the page's edited time: the tree (top bar, project contents, Home's Recent) gets it
-            // before `page:changed`, so nothing shows the time of the edit before.
-            let ws = meta.workspace_id.clone();
-            self.tree_changed(&ws, vec![meta], Vec::new());
+            // before `page:changed`, so nothing shows the time of the edit before. A save by the app moved nothing.
+            if edited {
+                let ws = meta.workspace_id.clone();
+                self.tree_changed(&ws, vec![meta], Vec::new());
+            }
         }
         self.emit(StoreEvent::PageChanged {
             id: owner_id.to_owned(),

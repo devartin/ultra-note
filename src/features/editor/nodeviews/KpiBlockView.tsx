@@ -1,13 +1,13 @@
 /** KPI block (§7.1, §5.10): one live number (database aggregate, sheet total or life-app metric) as a KPI tile. */
 import type { NodeViewProps } from '@tiptap/react';
 import { Gauge, Settings2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '@/backend';
 import type { AggFn, ChartSpec } from '@/backend/types';
 import { formatNumber } from '@/lib/format';
 import { IconButton } from '@/ui/IconButton';
 import { KpiTile } from '@/ui/KpiTile';
-import { blockNote, BlockProblem, focusFor, isSource, loadMetric, loadSheetData, SourceSetup, humanMetric, useSourceBook, type BlockNote, type BlockSource, type SetupFocus } from './sources';
+import { blockNote, BlockProblem, focusFor, isSource, loadMetric, loadSheetData, SourceSetup, humanMetric, useSourceBook, useSourceVersion, type BlockNote, type BlockSource, type SetupFocus } from './sources';
 
 interface Reading {
   value: number | null;
@@ -39,12 +39,18 @@ export default function KpiBlockView({ node, updateAttributes, editor }: NodeVie
   const [editing, setEditing] = useState<SetupFocus | false>(false);
   // A spreadsheet source follows its spreadsheet: moving it to Trash or restoring it reads the number again.
   const book = useSourceBook(source);
+  // Any change to the spreadsheet (a removed sheet, new numbers) reads it again, keeping the number until then.
+  const version = useSourceVersion(source);
   const key = JSON.stringify([source, agg, node.attrs.format, book]);
+  const shownKey = useRef<string | null>(null);
 
   useEffect(() => {
     if (!isSource(source)) return;
     let live = true;
-    setError(null);
+    if (shownKey.current !== key) {
+      shownKey.current = key;
+      setError(null);
+    }
     const run = async (): Promise<Reading> => {
       if (source.kind === 'metric') {
         const m = await loadMetric(source);
@@ -66,13 +72,17 @@ export default function KpiBlockView({ node, updateAttributes, editor }: NodeVie
       return { value: combine(agg, vals), spark: vals, currency: d.currency, delta: prev ? (last - prev) / Math.abs(prev) : undefined };
     };
     run()
-      .then((r) => live && setReading(r))
+      .then((r) => {
+        if (!live) return;
+        setError(null);
+        setReading(r);
+      })
       .catch((e) => live && setError(blockNote(e, source.kind, 'number')));
     return () => {
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key]);
+  }, [key, version]);
 
   if (!isSource(source) || editing) {
     return (

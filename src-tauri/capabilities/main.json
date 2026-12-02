@@ -294,7 +294,8 @@
     "allow-sheet-chart-data",
     "allow-sheet-chart-suggest",
     "allow-sheet-filter-set",
-    "allow-sheet-filter-values"
+    "allow-sheet-filter-values",
+    "allow-sheet-chart-move"
   ],
   "windows": [
     "main"

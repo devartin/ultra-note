@@ -1,0 +1,378 @@
+{
+ "about": "Wizard plans both backends must produce on 2026-12-02 (guided mode, nothing switched off): what gets created and how many, the warnings and the recommendations. Read by build.rs `plan_matrix` (Rust) and src/features/lifeapps/engine/manifests.test.ts (browser preview).",
+ "today": "2026-12-02",
+ "cases": [
+  {
+   "app": "money-hq",
+   "answers": {},
+   "counts": {
+    "dashboard": 1,
+    "database": 10,
+    "page": 5,
+    "recurring": 2
+   },
+   "items": {
+    "accounts": 1,
+    "categories": 24,
+    "goals": 1,
+    "weekly_ritual": 1,
+    "monthly_ritual": 1
+   },
+   "warnings": [],
+   "recommendations": {
+    "method": "fifty_thirty_twenty",
+    "emergency": {
+     "months": 6,
+     "starter": 1000
+    }
+   }
+  },
+  {
+   "app": "money-hq",
+   "answers": {
+    "household": {
+     "mode": "partner_joint",
+     "dependents": 2,
+     "splitPct": 50
+    },
+    "income": {
+     "items": [
+      {
+       "name": "Salary",
+       "amount": 2600,
+       "frequency": "biweekly"
+      },
+      {
+       "name": "Side",
+       "amount": 0,
+       "frequency": "monthly"
+      }
+     ],
+     "stability": "stable"
+    },
+    "bills": [
+     {
+      "name": "Rent",
+      "amount": 1500,
+      "schedule": "FREQ=MONTHLY;BYMONTHDAY=1"
+     },
+     {
+      "name": "Phone",
+      "amount": 60,
+      "schedule": {
+       "rrule": "FREQ=MONTHLY;BYMONTHDAY=12",
+       "time": "09:00"
+      }
+     },
+     {
+      "name": "Gym",
+      "amount": 40,
+      "schedule": "nope"
+     }
+    ],
+    "accounts": [
+     {
+      "name": "Checking",
+      "type": "checking",
+      "balance": 2500
+     },
+     {
+      "name": "Visa",
+      "type": "credit_card",
+      "balance": 1800,
+      "apr": 24.99
+     }
+    ],
+    "goals": [
+     {
+      "name": "Trip",
+      "target": 3000
+     }
+    ]
+   },
+   "counts": {
+    "dashboard": 1,
+    "database": 10,
+    "page": 6,
+    "recurring": 2,
+    "reminder": 2
+   },
+   "items": {
+    "accounts": 2,
+    "categories": 26,
+    "recurring": 4,
+    "goals": 2,
+    "bill_reminders": 2,
+    "weekly_ritual": 1,
+    "monthly_ritual": 1
+   },
+   "warnings": [
+    "Bill reminders: 1 schedule could not be read, so no reminder was set for it."
+   ],
+   "recommendations": {
+    "method": "zero_based",
+    "debt": {
+     "strategy": "avalanche",
+     "extra": 100
+    },
+    "emergency": {
+     "months": 6,
+     "starter": 1600
+    }
+   }
+  },
+  {
+   "app": "portfolio",
+   "answers": {},
+   "counts": {
+    "dashboard": 1,
+    "database": 8,
+    "page": 3,
+    "recurring": 1
+   },
+   "items": {
+    "inv_accounts": 1,
+    "targets": 3,
+    "review_ritual": 1
+   },
+   "warnings": [],
+   "recommendations": {
+    "risk": {
+     "stocksMin": 50,
+     "stocksMax": 70
+    },
+    "targets": {
+     "preset": "three_fund"
+    },
+    "rebalance": {
+     "mode": "hybrid",
+     "calendar": "annual",
+     "bandAbs": 5,
+     "bandRel": 25,
+     "cashFlowFirst": true,
+     "avoidTaxableSells": true,
+     "minTrade": 50
+    }
+   }
+  },
+  {
+   "app": "portfolio",
+   "answers": {
+    "accounts": [
+     {
+      "name": "Brokerage",
+      "type": "taxable"
+     }
+    ],
+    "risk": {
+     "horizon": "gt10",
+     "drop": "buy",
+     "income": "stable",
+     "goal": "growth"
+    },
+    "targets": {
+     "preset": "custom",
+     "age": 40,
+     "custom": [
+      {
+       "class": "us_equity",
+       "target": 70
+      },
+      {
+       "class": "bonds",
+       "target": 30
+      }
+     ]
+    },
+    "watchlist": [
+     {
+      "ticker": "AAPL"
+     },
+     {
+      "ticker": "MSFT"
+     }
+    ]
+   },
+   "counts": {
+    "dashboard": 1,
+    "database": 8,
+    "page": 3,
+    "recurring": 1
+   },
+   "items": {
+    "inv_accounts": 1,
+    "targets": 2,
+    "watchlist": 2,
+    "review_ritual": 1
+   },
+   "warnings": [],
+   "recommendations": {
+    "risk": {
+     "stocksMin": 80,
+     "stocksMax": 100
+    },
+    "targets": {
+     "preset": "all_equity"
+    },
+    "rebalance": {
+     "mode": "hybrid",
+     "calendar": "annual",
+     "bandAbs": 5,
+     "bandRel": 25,
+     "cashFlowFirst": true,
+     "avoidTaxableSells": true,
+     "minTrade": 50
+    }
+   }
+  },
+  {
+   "app": "tax-organizer",
+   "answers": {},
+   "counts": {
+    "dashboard": 1,
+    "database": 4,
+    "page": 5,
+    "reminder": 10
+   },
+   "items": {
+    "documents": 2,
+    "deadlines": 5,
+    "deadline_first": 5,
+    "deadline_second": 5
+   },
+   "warnings": [],
+   "recommendations": {
+    "jurisdiction": {
+     "year": 2026
+    }
+   }
+  },
+  {
+   "app": "tax-organizer",
+   "answers": {
+    "income": [
+     "employment",
+     "self_employment",
+     "brokerage",
+     "crypto"
+    ],
+    "events": [
+     "bought_home"
+    ],
+    "reminders": {
+     "first": 60,
+     "second": 3
+    }
+   },
+   "counts": {
+    "dashboard": 1,
+    "database": 5,
+    "page": 5,
+    "reminder": 9
+   },
+   "items": {
+    "documents": 7,
+    "estimates": 4,
+    "deadlines": 5,
+    "deadline_first": 4,
+    "deadline_second": 5
+   },
+   "warnings": [
+    "Deadline reminders: 1 date is less than 60 days away, so no reminder was set for it.",
+    "Estimated payment reminders: 3 dates have already passed, so no reminders were set for them.",
+    "Estimated payment reminders: 1 date is less than 60 days away, so no reminder was set for it."
+   ],
+   "recommendations": {
+    "jurisdiction": {
+     "year": 2026
+    }
+   }
+  },
+  {
+   "app": "tax-organizer",
+   "answers": {
+    "jurisdiction": {
+     "country": "CA",
+     "year": 2026
+    }
+   },
+   "counts": {
+    "dashboard": 1,
+    "database": 4,
+    "page": 5
+   },
+   "items": {
+    "documents": 1
+   },
+   "warnings": [],
+   "recommendations": {
+    "jurisdiction": {
+     "year": 2026
+    }
+   }
+  },
+  {
+   "app": "life-os",
+   "answers": {
+    "areas": [
+     "work",
+     "health",
+     "money",
+     "home",
+     "fun",
+     "side_project"
+    ]
+   },
+   "counts": {
+    "dashboard": 1,
+    "database": 4,
+    "page": 2,
+    "recurring": 4
+   },
+   "items": {
+    "areas": 6,
+    "daily_plan": 1,
+    "shutdown": 1,
+    "weekly_ritual": 1,
+    "monthly_reset": 1
+   },
+   "warnings": [],
+   "recommendations": {
+    "style": "gtd"
+   }
+  },
+  {
+   "app": "habits",
+   "answers": {
+    "pick": [
+     {
+      "name": "Walk",
+      "reminder": "07:30"
+     },
+     {
+      "name": "Read"
+     },
+     {
+      "name": "Walk"
+     }
+    ]
+   },
+   "counts": {
+    "dashboard": 1,
+    "database": 2,
+    "page": 2,
+    "recurring": 1,
+    "reminder": 1
+   },
+   "items": {
+    "habits": 2,
+    "habit_reminders": 1,
+    "weekly_ritual": 1
+   },
+   "warnings": [],
+   "recommendations": {
+    "grace": "never_miss_twice"
+   }
+  }
+ ]
+}

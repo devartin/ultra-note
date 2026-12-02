@@ -257,14 +257,14 @@
     "toasts.js": 3008,
     "Tooltip.js": 111257,
     "TradeDialog.js": 2565,
-    "Transactions.js": 7380,
+    "Transactions.js": 8059,
     "TrashPage.js": 2901,
     "tree.js": 3880,
     "type.js": 212,
     "typeAhead.css": 8918,
     "typeAhead.js": 31038,
     "typescript.js": 3066,
-    "ui.css": 6013,
+    "ui.css": 6882,
     "ui.js": 7139,
     "underline.js": 961,
     "undo-2.js": 209,
@@ -378,6 +378,17 @@
       "css": "unchanged",
       "grew": [
         "sources.js 4.3 KB → 5.1 KB"
+      ]
+    },
+    {
+      "date": "2026-12-02",
+      "reason": "fix1 finance review rounds (hand edit of two entries, nothing else re-snapshotted). Transactions.js is Money's Transactions screen: transactions can now be edited in place (Edit dialog from the row and its menu, with Undo that puts back what was there, a capitals-only respelling of a payee shown at once and undone on all its transactions, a move onto another payee that renames nothing else), and the list keeps an edit's values while a read that started before the edit landed comes back (an Undo followed at once by Edit opened the old values). ui.css is the finance hubs' shared stylesheet (features/finance/shared/finance.css, Money, Investments, Taxes and Markets): container-query rules that keep every Money, Investments and Taxes screen inside a 224-336 px page column when a 900-1000 px window has the side panel open (header actions and section actions wrap, grids and key-figure rows go to one or two columns, segmented controls wrap, wide tables scroll inside their card, optional columns hide). Finance screens only: neither is on Home's path.",
+      "homeBoot": "unchanged",
+      "js": "+0.7 KB",
+      "css": "+0.8 KB",
+      "grew": [
+        "Transactions.js 7.2 KB → 7.9 KB",
+        "ui.css 5.9 KB → 6.7 KB"
       ]
     }
   ]

@@ -76,11 +76,67 @@ export const US_ESTIMATED_PERIODS: { id: string; due: string }[] = [
   { id: 'Q4', due: '2027-01-15' },
 ];
 
+/**
+ * The US pack's document groups (us-federal-2026.json `documents`): a group's forms are expected when its condition
+ * matches an income (`income:`), event (`event:`) or deduction (`deduction:`) answer.
+ */
+const US_TAX_DOCUMENTS: { when: string; docs: string[] }[] = [
+  { when: 'income:employment', docs: ['W-2'] },
+  { when: 'income:interest', docs: ['1099-INT'] },
+  { when: 'income:dividends', docs: ['1099-DIV'] },
+  { when: 'income:brokerage|income:crypto', docs: ['1099-B', 'Consolidated 1099'] },
+  { when: 'income:self_employment', docs: ['1099-NEC', '1099-K'] },
+  { when: 'event:bought_home|deduction:mortgage', docs: ['1098'] },
+  { when: 'event:education', docs: ['1098-T'] },
+  { when: 'income:retirement', docs: ['1099-R'] },
+  { when: 'income:social_security', docs: ['SSA-1099'] },
+  { when: 'income:unemployment|event:job_loss', docs: ['1099-G'] },
+  { when: 'income:k1', docs: ['Schedule K-1'] },
+  { when: 'hsa', docs: ['1099-SA', '5498-SA'] },
+  { when: 'marketplace_insurance', docs: ['1095-A'] },
+  { when: 'event:sold_home', docs: ['1099-S'] },
+];
+
+/** A form's row key as Rust's `metrics::norm` writes it ("Schedule K-1" is `schedule_k_1`). */
+function normKey(s: string): string {
+  return s.trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '_').replace(/^_+|_+$/g, '');
+}
+
+/** The pack the Taxes app is built with (Rust `repo::lifeapps::{pack_for, derive_pack}`). */
+export interface TaxPack {
+  /** `us-federal-2026`, or `generic` outside the US (no forms, deadlines or periods). */
+  id: string;
+  deadlines: { name: string; date: string }[];
+  periods: { id: string; due: string }[];
+  /** The forms the income, event and deduction answers call for, each once, in the pack's order (`key`: Rust `norm`). */
+  selectedDocuments: { name: string; key: string }[];
+}
+
 /** The pack's lists for a jurisdiction answer: the US pack, or the generic pack (no deadlines, no periods). */
-export function taxPack(answers: Record<string, unknown>): { deadlines: { name: string; date: string }[]; periods: { id: string; due: string }[] } {
+export function taxPack(answers: Record<string, unknown>): TaxPack {
   const j = isObj(answers.jurisdiction) ? answers.jurisdiction : {};
   const country = String(j.country ?? 'US').toUpperCase();
-  return country === 'US' ? { deadlines: US_TAX_DEADLINES, periods: US_ESTIMATED_PERIODS } : { deadlines: [], periods: [] };
+  if (country !== 'US') return { id: 'generic', deadlines: [], periods: [], selectedDocuments: [] };
+  const chips = (k: string) => new Set(Array.isArray(answers[k]) ? (answers[k] as unknown[]).filter((x): x is string => typeof x === 'string') : []);
+  const income = chips('income');
+  const events = chips('events');
+  const deduction = typeof answers.deductions === 'string' ? answers.deductions : '';
+  const matches = (cond: string) =>
+    cond.split('|').some((c) => {
+      const [kind, v] = c.split(':');
+      if (v === undefined) return false;
+      if (kind === 'income') return income.has(v);
+      if (kind === 'event') return events.has(v);
+      if (kind === 'deduction') return deduction === v;
+      return false;
+    });
+  const seen = new Set<string>();
+  const selectedDocuments: { name: string; key: string }[] = [];
+  for (const g of US_TAX_DOCUMENTS) {
+    if (!matches(g.when)) continue;
+    for (const name of g.docs) if (!seen.has(name)) (seen.add(name), selectedDocuments.push({ name, key: normKey(name) }));
+  }
+  return { id: 'us-federal-2026', deadlines: US_TAX_DEADLINES, periods: US_ESTIMATED_PERIODS, selectedDocuments };
 }
 
 /** "Remind me N days before" (`answers.reminders`: { first: 14, second: 3 }). */
@@ -102,6 +158,73 @@ function datedReminders(list: { item: Record<string, unknown>; date: string; tex
   return out;
 }
 
+// ───────────────────────────────────────────────────────────────────────────── skipped items
+
+/** The items of one reminder template that got no reminder (Rust `build::Skipped`). */
+export interface Skipped {
+  /** Dated items whose date has passed. */
+  passed: number;
+  /** Dated items still ahead but nearer than `daysBefore` days. */
+  close: number;
+  daysBefore: number;
+  /** Items whose schedule is not a rule the app can read. */
+  unreadable: number;
+}
+
+/**
+ * One plain line per reason, naming the template, word for word as Rust's `Skipped::warnings` ("Deadline reminders:
+ * 2 dates have already passed, so no reminders were set for them."). A date still ahead but inside "N days before" is
+ * "less than N days away", never "passed".
+ */
+export function skippedWarnings(title: string, s: Skipped): string[] {
+  const out: string[] = [];
+  const tail = (n: number) => (n === 1 ? 'so no reminder was set for it' : 'so no reminders were set for them');
+  if (s.passed > 0) out.push(`${title}: ${s.passed === 1 ? '1 date has already passed' : `${s.passed} dates have already passed`}, ${tail(s.passed)}.`);
+  if (s.close > 0) {
+    const days = `${s.daysBefore} ${s.daysBefore === 1 ? 'day' : 'days'}`;
+    out.push(`${title}: ${s.close === 1 ? `1 date is less than ${days} away` : `${s.close} dates are less than ${days} away`}, ${tail(s.close)}.`);
+  }
+  if (s.unreadable > 0) out.push(`${title}: ${s.unreadable === 1 ? '1 schedule could not be read' : `${s.unreadable} schedules could not be read`}, ${tail(s.unreadable)}.`);
+  return out;
+}
+
+/** Whether `rrule` is a rule the reminder engine reads (a FREQ the RFC 5545 parser accepts). */
+function readableRule(rrule: string): boolean {
+  return /(^|;)FREQ=(SECONDLY|MINUTELY|HOURLY|DAILY|WEEKLY|MONTHLY|YEARLY)(;|$)/i.test(rrule.replace(/^RRULE:/i, ''));
+}
+
+/** What a reminder template skipped for these answers (none for templates that are not the apps' reminders). */
+export function skippedReminders(appId: string, key: string, answers: Record<string, unknown>, now: number): Skipped {
+  const s: Skipped = { passed: 0, close: 0, daysBefore: 0, unreadable: 0 };
+  const dated = (dates: string[], daysBefore: number) => {
+    for (const date of dates) {
+      const occ = localAt(date, '09:00');
+      if (!Number.isFinite(occ)) continue;
+      if (localAt(date, '09:00', daysBefore) > now) continue;
+      if (occ <= now) s.passed += 1;
+      else {
+        s.close += 1;
+        s.daysBefore = daysBefore;
+      }
+    }
+  };
+  if (appId === 'tax-organizer' && (key === 'deadline_first' || key === 'deadline_second' || key === 'estimate_reminders')) {
+    const pack = taxPack(answers);
+    const days = taxReminderDays(answers);
+    if (key === 'estimate_reminders') {
+      const flat = flattenAnswers(answers);
+      if (flat.income_self_employment || flat.payments_expectestimated) dated(pack.periods.map((p) => p.due), days.first);
+    } else dated(pack.deadlines.map((d) => d.date), key === 'deadline_first' ? days.first : days.second);
+  }
+  if (appId === 'money-hq' && key === 'bill_reminders') {
+    for (const b of listOf(answers.bills)) {
+      const rule = typeof b.schedule === 'string' ? b.schedule.trim() : isObj(b.schedule) && typeof b.schedule.rrule === 'string' ? b.schedule.rrule.trim() : '';
+      if (rule && !readableRule(rule)) s.unreadable += 1;
+    }
+  }
+  return s;
+}
+
 // ───────────────────────────────────────────────────────────────────────────── per app
 
 /**
@@ -115,7 +238,7 @@ export function plannedReminders(appId: string, key: string, answers: Record<str
     if (key === 'estimate_reminders') {
       // `when`: self-employment income, or estimated payments expected.
       const flat = flattenAnswers(answers);
-      if (!flat.income_self_employment && !flat.payments_expectEstimated && !flat.payments_expectestimated) return [];
+      if (!flat.income_self_employment && !flat.payments_expectestimated) return [];
       return datedReminders(pack.periods.map((p) => ({ item: p, date: p.due, text: `Estimated tax payment ${p.id} is due in ${days.first} days` })), days.first, now);
     }
     const n = key === 'deadline_first' ? days.first : days.second;
@@ -128,7 +251,7 @@ export function plannedReminders(appId: string, key: string, answers: Record<str
     listOf(answers.bills).forEach((b, index) => {
       // A bill without a schedule has nothing to fire on (Rust skips it the same way).
       const rrule = typeof b.schedule === 'string' ? b.schedule.trim() : isObj(b.schedule) && typeof b.schedule.rrule === 'string' ? b.schedule.rrule.trim() : '';
-      if (!rrule) return;
+      if (!rrule || !readableRule(rrule)) return;
       const fireAt = nextRuleFiring(rrule, '09:00', now, billDays);
       if (fireAt !== null) out.push({ index, item: b, text: `${String(b.name ?? 'Bill')} is due in ${billDays} days`, fireAt, rrule });
     });

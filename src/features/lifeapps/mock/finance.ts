@@ -5,6 +5,7 @@
  */
 import type { Id } from '@/backend/types';
 import { FINANCE_DISCLAIMER, MONEY_METHODS } from '../engine/manifests';
+import { nextOccurrence } from '../engine/recurrence';
 import { localDay, taxPack } from '../engine/reminderPlan';
 import { md } from './content';
 import { ritualReminders, templateReminders } from './rituals';
@@ -293,7 +294,8 @@ ${disclaimer}`),
         { name: 'Student loan', type: 'student_loan', balance: -11840, institution: 'Federal Loan Servicing', apr: 0.0455, min: 162, onBudget: false },
       ]
     : [];
-  const acctSource = sampleAccounts.length ? sampleAccounts : userAccounts.map((a) => ({ name: String(a.name ?? 'Account'), type: String(a.type ?? 'checking'), balance: Number(a.balance ?? 0), apr: a.apr === undefined ? undefined : Number(a.apr), limit: a.limit === undefined ? undefined : Number(a.limit), min: a.minPayment === undefined ? undefined : Number(a.minPayment), onBudget: a.onBudget !== false, institution: '', low: undefined as number | undefined }));
+  // The wizard asks for APR in whole percents (24.99, as money-hq.json stores it); this Accounts column holds fractions.
+  const acctSource = sampleAccounts.length ? sampleAccounts : userAccounts.map((a) => ({ name: String(a.name ?? 'Account'), type: String(a.type ?? 'checking'), balance: Number(a.balance ?? 0), apr: typeof a.apr === 'number' ? a.apr / 100 : undefined, limit: a.limit === undefined ? undefined : Number(a.limit), min: a.minPayment === undefined ? undefined : Number(a.minPayment), onBudget: a.onBudget !== false, institution: '', low: undefined as number | undefined }));
   for (const a of acctSource) {
     const liability = ['credit_card', 'student_loan', 'auto_loan', 'mortgage', 'personal_loan', 'other_liability'].includes(a.type);
     const bal = liability ? -Math.abs(a.balance) : a.balance;
@@ -325,10 +327,12 @@ ${disclaimer}`),
         { name: 'Home & auto insurance', amount: 185, day: 5, cat: 'Insurance', autopay: true },
         { name: 'Student loan payment', amount: 162, day: 28, cat: 'Debt payments', autopay: true },
       ]
-    : bills.map((b, i) => ({ name: String(b.name ?? 'Bill'), amount: Number(b.amount ?? 0), day: Number(b.dueDay ?? ((i * 7) % 28) + 1), cat: '', autopay: !!b.autopay, rrule: billRule(b) }));
+    : bills.map((b, i) => ({ name: String(b.name ?? 'Bill'), amount: Number(b.amount ?? 0), day: ruleDay(billRule(b)) ?? ((i * 7) % 28) + 1, cat: '', autopay: !!b.autopay, rrule: billRule(b) }));
   const billDays = isObj(answers.rituals) ? Number(answers.rituals.billDays ?? 3) : 3;
   for (const b of billSource) {
-    const next = nextMonthDay(env.now, b.day);
+    // The next date the bill's own schedule gives (Rust's computed "Next date"); a sample bill's day of the month.
+    const rule = 'rrule' in b && b.rrule ? b.rrule : '';
+    const next = (rule && nextOccurrence(rule, localDay(env.now - DAY))) || nextMonthDay(env.now, b.day);
     env.row(recurring, {
       Name: c.text(b.name),
       Amount: c.money(b.amount, currency),
@@ -379,6 +383,12 @@ function money0(n: number, currency: string): string {
 }
 
 /** A bill's rule from the wizard (`schedule`: a rule string or `{ rrule }`), or '' when it has none. */
+/** The day of the month a monthly rule falls on (`BYMONTHDAY=12` is 12), or null. */
+function ruleDay(rule: string): number | null {
+  const m = /BYMONTHDAY=(\d{1,2})/i.exec(rule);
+  return m ? Number(m[1]) : null;
+}
+
 function billRule(b: Record<string, unknown>): string {
   if (typeof b.schedule === 'string') return b.schedule.trim();
   return isObj(b.schedule) && typeof b.schedule.rrule === 'string' ? b.schedule.rrule.trim() : '';
@@ -508,12 +518,21 @@ const TARGETS: Record<string, [string, number][]> = {
   custom: [],
 };
 
+/** portfolio.json's asset-class keys (`targets.custom[].class`) and the names the Investments pages use. */
+const CLASS_LABEL: Record<string, string> = { us_equity: 'US equity', intl_developed: 'Intl developed', emerging: 'Emerging', bonds: 'Bonds', inflation_linked: 'Inflation-linked', reit: 'REIT', cash: 'Cash', crypto: 'Crypto', other: 'Other' };
+
 export async function installPortfolio(env: Env): Promise<void> {
   const { ctx, answers } = env;
   await env.step('Writing your Investment Policy Statement');
-  const target = String(answers.targets ?? 'three_fund');
-  const tg = TARGETS[target] ?? TARGETS.three_fund;
-  const rebalance = String(answers.rebalance ?? 'hybrid');
+  // portfolio.json answers: targets { preset, age, custom: [{ class, target }] } (whole percents), rebalance { mode, … }.
+  const targetAnswer = isObj(answers.targets) ? answers.targets : { preset: answers.targets };
+  const target = typeof targetAnswer.preset === 'string' ? targetAnswer.preset : 'three_fund';
+  const custom = (Array.isArray(targetAnswer.custom) ? targetAnswer.custom : [])
+    .filter(isObj)
+    .map((r): [string, number] => [CLASS_LABEL[String(r.class)] ?? 'Other', (Number(r.target) || 0) / 100])
+    .filter(([, v]) => v > 0);
+  const tg = target === 'custom' ? custom : (TARGETS[target] ?? TARGETS.three_fund);
+  const rebalance = String(isObj(answers.rebalance) ? (answers.rebalance.mode ?? 'hybrid') : (answers.rebalance ?? 'hybrid'));
   env.page('ips', {
     title: 'Investment Policy Statement',
     icon: lucide('scroll-text'),

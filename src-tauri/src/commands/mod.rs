@@ -343,6 +343,8 @@ pub const ALL_COMMANDS: &[&str] = &[
     "sheet_chart_suggest",
     "sheet_filter_set",
     "sheet_filter_values",
+    // ── Sheet charts moved together (fix2b)
+    "sheet_chart_move",
 ];
 
 /// The request of commands that take `{}`.
@@ -371,7 +373,7 @@ mod tests {
                 "{c}"
             );
         }
-        assert_eq!(ALL_COMMANDS.len(), 279);
+        assert_eq!(ALL_COMMANDS.len(), 280);
     }
 
     /// The command names in SPEC §11.3 code blocks (`name(` at the start of a line).

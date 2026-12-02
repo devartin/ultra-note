@@ -1593,15 +1593,21 @@ export const handlers: MockHandlers = {
         if (name.length > 500) ctx.fail('INVALID', 'is too long', { field: 'payee' });
         // The preview keeps the payee in the title (no Payees database); split parts carry it too.
         if (name !== t.payee) {
-          values[l.primary.txn] = V.text(name);
-          for (const part of parts) out.push({ id: part.id, values: { [l.primary.txn]: V.text(name) } });
-          // Rust finds payees regardless of capitals and shows the payee's own name, so a new spelling of a payee
-          // renames it on all of its transactions (fix1 review: a case-only rename).
+          // Rust finds payees regardless of capitals and shows the payee's own name. A new spelling of the
+          // transaction's own payee renames that payee on all of its transactions (fix1 review: a case-only rename);
+          // a transaction moved onto another known payee takes that payee's spelling and renames nothing else
+          // (fix1 r2 review: the Undo of that edit could not rename the others back).
           const same = name.toLowerCase();
-          for (const o of l.txns) {
-            if (o.id === t.id || o.splitParent === t.id || o.payee === name || o.payee.toLowerCase() !== same) continue;
-            out.push({ id: o.id, values: { [l.primary.txn]: V.text(name) } });
-          }
+          const own = t.payee.toLowerCase() === same;
+          const known = own ? undefined : l.txns.find((o) => o.id !== t.id && !o.splitParent && o.payee.toLowerCase() === same)?.payee;
+          const shown = known ?? name;
+          values[l.primary.txn] = V.text(shown);
+          for (const part of parts) out.push({ id: part.id, values: { [l.primary.txn]: V.text(shown) } });
+          if (own)
+            for (const o of l.txns) {
+              if (o.id === t.id || o.splitParent === t.id || o.payee === name || o.payee.toLowerCase() !== same) continue;
+              out.push({ id: o.id, values: { [l.primary.txn]: V.text(name) } });
+            }
         }
       }
       if ('categoryId' in u && u.categoryId !== undefined) {
@@ -1874,6 +1880,7 @@ export const handlers: MockHandlers = {
       // Like Rust `budget::compute`: zero-based and envelope budgets report To be assigned instead.
       leftToSpend: left ? money(left.left, cur) : undefined,
       savingsRate3m: savingsRate3m(l, today),
+      income3m: money(flows(l, ...savingsWindow(today)).income, cur),
       efMonths: ess > 0 ? ef / ess : 0,
       debtFreeDate: plan && plan.months < 600 ? addMonths(debtStart, plan.months - 1) : undefined,
       budget: lines,

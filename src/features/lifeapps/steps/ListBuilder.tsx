@@ -11,11 +11,13 @@ import { IconButton } from "@/ui/IconButton";
 import { Segmented } from "@/ui/Segmented";
 import { spring } from "@/ui/motion/tokens";
 import { FieldInput, humanize } from "./fields";
-import { isObj, type StepProps } from "./types";
+import { DEFAULT_SCHEDULE } from "./RecurrencePicker";
+import { isObj, nameKeyOf, orderFields, type StepProps } from "./types";
 
 type Item = Record<string, unknown>;
 
-const PRIMARY_PREF = ["amount", "balance", "target", "type", "frequency", "schedule", "broker", "alertAbove"];
+/** The one field shown beside an item's name, by preference (the rest sit behind "More details"). */
+const PRIMARY_PREF = ["amount", "balance", "type", "target", "frequency", "schedule", "broker", "alertAbove"];
 
 /** "duration · daily", "yes/no · 3× week" → item hints. */
 function hints(desc: string | undefined): Item {
@@ -57,9 +59,11 @@ export function ListBuilder({ step, value, onChange, currency }: StepProps) {
     if (wrapped) onChange({ ...(isObj(step.default) ? step.default : {}), ...(isObj(value) ? value : {}), items: next, ...(extraKey && extra !== undefined ? { [extraKey]: extra } : {}) });
     else onChange(next);
   };
-  const nameKey = "name" in schema ? "name" : Object.keys(schema)[0];
-  const keys = Object.keys(schema);
-  const primary = keys.filter((k) => k !== nameKey && PRIMARY_PREF.includes(k)).slice(0, 1);
+  // By field name, never by key order: the desktop app serves item schemas with their keys sorted (a watchlist row
+  // would otherwise be named by its "alert above" amount).
+  const nameKey = nameKeyOf(schema);
+  const keys = orderFields(Object.keys(schema));
+  const primary = PRIMARY_PREF.filter((k) => k !== nameKey && k in schema).slice(0, 1);
   const rest = keys.filter((k) => k !== nameKey && !primary.includes(k));
   const has = (label: string) => items.findIndex((i) => String(i[nameKey] ?? "").toLowerCase() === label.toLowerCase());
   const blank = (): Item => {
@@ -67,7 +71,8 @@ export function ListBuilder({ step, value, onChange, currency }: StepProps) {
     for (const k of keys) {
       const t = schema[k];
       const en = /^enum\((.*)\)$/.exec(t)?.[1]?.split(",")[0];
-      o[k] = en ?? (t === "bool" ? false : t === "money" || t === "number" ? null : "");
+      // A schedule starts as monthly on the 1st, so a bill added in one tap still gets its reminder.
+      o[k] = en ?? (t === "bool" ? false : t === "money" || t === "number" || t === "percent" ? null : t === "recurrence" ? DEFAULT_SCHEDULE : t === "multi" ? [] : "");
     }
     return o;
   };
@@ -139,7 +144,7 @@ export function ListBuilder({ step, value, onChange, currency }: StepProps) {
                   <m.div key="more" initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0, transition: spring.gentle }} exit={{ opacity: 0, y: -4, transition: { duration: 0.1, ease: [0.4, 0, 1, 1] } }}>
                     <div className="grid grid-cols-2 gap-3 pt-3">
                       {rest.map((k) => (
-                        <FieldInput key={k} name={k} type={schema[k]} value={it[k]} onChange={(v) => commit(items.map((x, j) => (j === i ? { ...x, [k]: v } : x)))} currency={currency} />
+                        <FieldInput key={k} name={k} type={schema[k]} value={it[k]} onChange={(v) => commit(items.map((x, j) => (j === i ? { ...x, [k]: v } : x)))} currency={currency} className={schema[k] === "recurrence" ? "col-span-2" : undefined} />
                       ))}
                     </div>
                   </m.div>

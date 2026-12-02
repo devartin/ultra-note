@@ -79,15 +79,23 @@ export function round15(n: number): number {
 
 /** Number → text the way Excel's General format concatenates it. */
 export function numToText(n: number): string {
-  const r = round15(n);
-  if (Object.is(r, -0)) return '0';
-  const abs = Math.abs(r);
-  if (abs !== 0 && (abs >= 1e21 || abs < 1e-9)) {
-    const [m, e] = r.toExponential().split('e');
-    const exp = Number(e);
-    return `${m.replace(/\.?0+$/, '')}E${exp < 0 ? '-' : '+'}${String(Math.abs(exp)).padStart(2, '0')}`;
+  // Rust `number_to_text`: 15 significant digits, scientific from 1E+15 and below 1E-09.
+  if (!Number.isFinite(n)) return '#NUM!';
+  if (n === 0) return '0';
+  const [mant, e] = n.toExponential(14).split('e');
+  const exp = Number(e);
+  const digits = mant.replace(/\D/g, '').replace(/0+$/, '') || '0';
+  const nd = digits.length;
+  const sign = mant.startsWith('-') ? '-' : '';
+  if (exp < -9 || exp >= 15 || (exp < 0 && -exp - 1 + nd > 19)) {
+    const m = nd > 1 ? `${digits[0]}.${digits.slice(1)}` : digits;
+    return `${sign}${m}E${exp < 0 ? '-' : '+'}${String(Math.abs(exp)).padStart(2, '0')}`;
   }
-  return String(r);
+  if (exp >= 0) {
+    const intLen = exp + 1;
+    return nd <= intLen ? `${sign}${digits}${'0'.repeat(intLen - nd)}` : `${sign}${digits.slice(0, intLen)}.${digits.slice(intLen)}`;
+  }
+  return `${sign}0.${'0'.repeat(-exp - 1)}${digits}`;
 }
 
 const NUM_TEXT_RE = /^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)?(?:\.\d+)?(?:[eE][+-]?\d+)?$/;

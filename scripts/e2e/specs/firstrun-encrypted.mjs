@@ -3,7 +3,9 @@
 //     dialog (driven with xdotool) and the file holds the 24 words; "I've saved my recovery key" → Home;
 //   - text typed right before Ctrl+Shift+L survives the lock; the lock screen says it was locked by you; unlocking
 //     returns to the same page; a wrong password and wrong recovery words get plain messages;
-//   - after a restart the lock screen shows (without claiming an automatic lock) and unlocks into Home.
+//   - after a restart the lock screen shows (without claiming an automatic lock) and unlocks into Home;
+//   - locking ticks "Lock Ultranote" on Getting Started, but the page keeps its edited time and stays below the
+//     document the person wrote in Home's Recent (review fix1-shell r4 #2).
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,6 +32,12 @@ async function visibleAt(s, ms = 15000) {
   }
   return null;
 }
+
+/** A backend command through the app's own IPC (null when it fails). */
+const ipc = (s, cmd, req) =>
+  s
+    .execAsync(`const done=arguments[arguments.length-1];window.__TAURI_INTERNALS__.invoke(arguments[0],{req:arguments[1]}).then(v=>done(v===undefined?null:v)).catch(()=>done(null))`, [cmd, req])
+    .catch(() => null);
 
 /**
  * After the app reloads itself (lock): wait for the lock screen of the NEW document and re-arm the harness hooks.
@@ -108,6 +116,11 @@ export default async function run({ shots }) {
     await s.keys(ENTER);
     await sleep(300);
     await s.keys('IMMEDIATE-LOCK-A1');
+    // Getting Started's edited time before the lock ticks "Lock Ultranote" on it.
+    const gsId = (await ipc(s, 'kv_get', { ns: 'ui.gettingStarted', key: 'tour' }))?.pageId ?? null;
+    const gsAt = gsId ? (await ipc(s, 'page_get', { id: gsId }))?.meta?.updatedAt : null;
+    check(!!gsId && typeof gsAt === 'number', `Getting Started page and time before the lock: ${gsId} ${gsAt}`);
+    check(!(await ipc(s, 'kv_get', { ns: 'ui.gettingStarted', key: 'lock' })), '"Lock Ultranote" was ticked before the first lock (the check proves nothing)');
     const origin = await s.exec('return performance.timeOrigin');
     await s.chord([CTRL, SHIFT], 'l');
     await waitLockScreen(s, u, origin);
@@ -123,6 +136,12 @@ export default async function run({ shots }) {
     const afterHash = await u.hash();
     check(afterHash === pageHash, `unlock returned to ${afterHash}, not ${pageHash}`);
     await u.shot('05-unlocked-same-page');
+    // Review fix1-shell r4 #2: the lock ticked "Lock Ultranote", and Getting Started kept its edited time.
+    check(!!(await ipc(s, 'kv_get', { ns: 'ui.gettingStarted', key: 'lock' })), 'locking did not tick "Lock Ultranote" (the check proves nothing)');
+    if (gsId) {
+      const gsAfter = (await ipc(s, 'page_get', { id: gsId }))?.meta?.updatedAt;
+      check(gsAfter === gsAt, `the lock's tick moved Getting Started's edited time (${gsAt} -> ${gsAfter})`);
+    }
 
     // ── wrong recovery words get a plain message
     const origin2 = await s.exec('return performance.timeOrigin');
@@ -171,6 +190,9 @@ export default async function run({ shots }) {
     );
     await u.waitText('Getting started', 10000).catch(() => failures.push('unlock after a restart did not show Getting started on Home'));
     await u.shot('08-relaunch-home');
+    // Recent: the document written before the locks, then Getting Started (ticked by the app, not used).
+    const recent = await s.exec(`const sec=document.querySelector('.hm-page section[aria-label="Recent"]');return sec?[...sec.querySelectorAll('.hm-row')].map(r=>r.querySelector('.hm-row-title')?.textContent.trim()+' | '+r.querySelector('.hm-row-meta')?.textContent.trim()):[]`);
+    check(/^Lock test \|/.test(recent[0] ?? '') && recent.some((r) => r.startsWith('Getting Started |')), `Recent after the locks and a relaunch: ${JSON.stringify(recent)} (want the document first, Getting Started below it)`);
   } finally {
     await endSession(s);
     rmSync(keyDir, { recursive: true, force: true });

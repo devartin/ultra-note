@@ -8,7 +8,13 @@ import { useTree } from './tree';
 interface WorkspaceState {
   workspace: Workspace | null;
   workspaces: Workspace[];
+  /**
+   * Recent pages of the loaded tree, most recent first: what Home, the palette, the `@` menu and the page pickers
+   * list. Pages in Trash are not in it, so a list that takes the first few takes live pages only.
+   */
   recents: Id[];
+  /** The workspace's stored recents, pages in Trash included: a restored page is back in `recents` in its place. */
+  storedRecents: Id[];
   /** When each recent page was last opened (ms), where known. */
   recentAt: Record<Id, Ts>;
   lifeapps: LifeAppInstance[];
@@ -39,6 +45,11 @@ function livePages(workspaceId: Id, ids: Id[]): Id[] {
   return Array.from(new Set(ids)).filter((id) => !loaded || tree.byId.has(id));
 }
 
+/** `prev` when it holds the same ids in the same order (subscribers re-render only when the list changes). */
+function sameOr(prev: Id[], next: Id[]): Id[] {
+  return prev.length === next.length && prev.every((id, i) => id === next[i]) ? prev : next;
+}
+
 export const useWorkspace = create<WorkspaceState>()((set, get) => {
   const patch = async (p: Parameters<typeof api.workspace.update>[0]['patch'], optimistic: Partial<Workspace>) => {
     const ws = get().workspace;
@@ -57,6 +68,7 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => {
     workspace: null,
     workspaces: [],
     recents: [],
+    storedRecents: [],
     recentAt: {},
     lifeapps: [],
     lastRoute: null,
@@ -78,7 +90,8 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => {
         useTree.getState().load(res.workspace.id, res.pages);
         set({
           workspace: res.workspace,
-          recents: res.recents,
+          recents: livePages(res.workspace.id, res.recents),
+          storedRecents: res.recents,
           recentAt: res.recentAt ?? {},
           lifeapps: res.lifeapps,
           lastRoute: res.lastRoute ?? null,
@@ -89,7 +102,7 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => {
       }
     },
 
-    reset: () => set({ workspace: null, workspaces: [], recents: [], recentAt: {}, lifeapps: [], lastRoute: null }),
+    reset: () => set({ workspace: null, workspaces: [], recents: [], storedRecents: [], recentAt: {}, lifeapps: [], lastRoute: null }),
 
     isFavorite: (pageId) => !!get().workspace?.favorites.includes(pageId),
 
@@ -109,10 +122,12 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => {
 
     touchRecent(pageId) {
       set((s) => {
-        const recents = [pageId, ...s.recents.filter((r) => r !== pageId)].slice(0, RECENTS_MAX);
+        const storedRecents = [pageId, ...s.storedRecents.filter((r) => r !== pageId)].slice(0, RECENTS_MAX);
         const recentAt: Record<Id, Ts> = { [pageId]: Date.now() };
-        for (const id of recents) if (id !== pageId && s.recentAt[id] !== undefined) recentAt[id] = s.recentAt[id];
-        return { recents, recentAt };
+        for (const id of storedRecents) if (id !== pageId && s.recentAt[id] !== undefined) recentAt[id] = s.recentAt[id];
+        const wsId = s.workspace?.id;
+        const recents = sameOr(s.recents, wsId ? livePages(wsId, storedRecents) : storedRecents);
+        return { recents, storedRecents, recentAt };
       });
       // Stored so Recent is the same after a restart (sheets and databases included). Best effort: a locked or
       // closing workspace simply doesn't record it.
@@ -158,4 +173,19 @@ useTree.subscribe((next, prev) => {
   if (!ws || ws.id !== next.workspaceId || !ws.favorites.length) return;
   const favorites = ws.favorites.filter((id) => !(prev.byId.has(id) && !next.byId.has(id)));
   if (favorites.length !== ws.favorites.length) useWorkspace.setState({ workspace: { ...ws, favorites } });
+});
+
+/**
+ * Recents follow the page tree too (review fix1-shell r4 #1): a page moved to Trash leaves `recents` and a restored one
+ * is back in its old place, from `storedRecents`. Lists that take the first few recents (the `@` menu takes six) then
+ * never spend a slot on a page in Trash, in this session or after a relaunch (`workspace_open` returns pages in Trash
+ * in the stored recents so that Restore can put them back).
+ */
+useTree.subscribe((next, prev) => {
+  if (next.byId === prev.byId) return;
+  const s = useWorkspace.getState();
+  const ws = s.workspace;
+  if (!ws || ws.id !== next.workspaceId) return;
+  const recents = sameOr(s.recents, livePages(ws.id, s.storedRecents));
+  if (recents !== s.recents) useWorkspace.setState({ recents });
 });

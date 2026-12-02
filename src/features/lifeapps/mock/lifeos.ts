@@ -45,8 +45,10 @@ const AREA_STANDARD: Record<string, string> = {
 
 export async function installLifeOs(env: Env): Promise<void> {
   const { ctx, answers } = env;
-  const priority = String(answers.priority ?? 'p1p4');
-  const areas = (Array.isArray(answers.areas) ? (answers.areas as string[]) : ['Work', 'Health', 'Home']).filter((a) => typeof a === 'string').slice(0, 20);
+  const priority = String(answers.priority ?? 'p1_p4');
+  // life-os.json's Areas rows: one per picked area key ("side_project"), named and ordered as the app lists them.
+  const picked = new Set((Array.isArray(answers.areas) ? (answers.areas as unknown[]) : ['work', 'health', 'home']).filter((a): a is string => typeof a === 'string').map(areaKey));
+  const areas = LIFE_AREAS.filter((a) => picked.has(areaKey(a)));
 
   await env.step('Setting up Areas');
   const areasDb = env.database('areas', {
@@ -323,5 +325,9 @@ export function sampleLifeOs(
     env.row(h.resources, { Name: c.text('Shape Up — Basecamp'), Type: sel('Book'), Link: c.url('https://basecamp.com/shapeup'), Area: c.rel([area('Work')]) });
     env.row(h.resources, { Name: c.text('Half marathon 12-week plan'), Type: sel('Reference'), Area: c.rel([area('Health')]) });
   }
-  void LIFE_AREAS;
+}
+
+/** An area's answer key ("Side project" and "side_project" are both `side_project`). */
+function areaKey(a: string): string {
+  return a.trim().toLowerCase().replace(/\s+/g, '_');
 }

@@ -66,7 +66,9 @@ export function Sankey({ nodes, links, height = 300, format = "money", currency 
       title={summaryLabel}
       table={() => ({ columns: ["From", "To", "Amount"], rows: links.map((l) => [nodes[l.source]?.name ?? "", nodes[l.target]?.name ?? "", fmt(l.value)]), sensitiveCols: [2] })}
     >
-      {(size) => (
+      {(size) => size.width < NARROW ? (
+        <FlowList nodes={nodes} links={links} fmt={fmt} privacy={t.privacy} colorOf={colorOf} />
+      ) : (
         <div className="contents" onPointerOver={armed ? undefined : arm} onFocus={armed ? undefined : arm}>
         <RSankey
           width={size.width}
@@ -138,6 +140,34 @@ export function Sankey({ nodes, links, height = 300, format = "money", currency 
         </div>
       )}
     </ChartFrame>
+  );
+}
+
+/** Narrower than this, the diagram's two 96 px label margins leave its columns no room: the flows show as a list. */
+const NARROW = 440;
+
+/**
+ * The same flows as a ranked list for a narrow card (a small window with the side panel open): "From → To", the
+ * amount, and a 3 px bar on one scale in the flow's colour. Scrolls inside the chart's height when it has many flows.
+ */
+function FlowList({ nodes, links, fmt, privacy, colorOf }: { nodes: SankeyNode[]; links: SankeyLink[]; fmt: (v: number) => string; privacy: boolean; colorOf: (i: number) => string }) {
+  const max = Math.max(1, ...links.map((l) => l.value));
+  return (
+    <ul className="m-0 p-0 list-none h-full flex flex-col gap-2.5 overflow-y-auto">
+      {links.map((l, i) => (
+        <li key={i} className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-2 gap-y-1 text-caption">
+          <span className="truncate text-secondary">
+            {nodes[l.source]?.name ?? ""} <span className="text-tertiary">→</span> <span className="text-primary">{nodes[l.target]?.name ?? ""}</span>
+          </span>
+          <span className="tabular text-primary" data-sensitive="">
+            {privacy ? "•••" : fmt(l.value)}
+          </span>
+          <svg className="col-span-2 block w-full" height={3} aria-hidden>
+            <rect width={`${(l.value / max) * 100}%`} height={3} rx={1.5} fill={colorOf(l.source)} />
+          </svg>
+        </li>
+      ))}
+    </ul>
   );
 }
 

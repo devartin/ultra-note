@@ -4,7 +4,9 @@
  * ("[x]" = optional, "…" = repeatable).
  */
 import type { Rect } from '@/backend/types';
+import { colName, MAX_COLS, MAX_ROWS, quoteSheet } from './addr';
 import { formatValue } from './numfmt';
+import { walk, type Node } from './parser';
 import {
   Arr,
   compare,
@@ -448,12 +450,24 @@ def('Math', 'ROUNDDOWN(number, digits)', 'Rounds a number toward zero.', '=ROUND
   nums2<[number, number]>([num(a[0]), num(a[1])], (x, d) => roundTo(x, Math.trunc(d), 'down')));
 def('Math', 'MROUND(number, multiple)', 'Rounds to the nearest multiple.', '=MROUND(17, 5)', (a) =>
   nums2<[number, number]>([num(a[0]), num(a[1])], (x, m) => (m === 0 ? 0 : x * m < 0 ? ERR.num : round15(Math.round(x / m) * m))));
-def('Math', 'CEILING(number, [significance])', 'Rounds up to the nearest multiple of significance.', '=CEILING(4.2, 0.5)', (a) =>
-  nums2<[number, number]>([num(a[0]), num(a[1], 1)], (x, s) => (s === 0 ? 0 : round15(Math.ceil(x / s) * s))));
-alias('CEILING.MATH', 'CEILING');
-def('Math', 'FLOOR(number, [significance])', 'Rounds down to the nearest multiple of significance.', '=FLOOR(4.7, 0.5)', (a) =>
-  nums2<[number, number]>([num(a[0]), num(a[1], 1)], (x, s) => (s === 0 ? ERR.div0 : round15(Math.floor(x / s) * s))));
-alias('FLOOR.MATH', 'FLOOR');
+def('Math', 'CEILING(number, significance)', 'Rounds up to the nearest multiple of significance.', '=CEILING(4.2, 0.5)', (a) =>
+  nums2<[number, number]>([num(a[0]), num(a[1])], (x, s) => (s === 0 ? 0 : x > 0 && s < 0 ? ERR.num : fin(Math.ceil(round15(x / s)) * s))));
+def('Math', 'CEILING.MATH(number, [significance], [mode])', 'Rounds up to the nearest multiple of significance (mode 1 rounds negatives away from zero).', '=CEILING.MATH(-4.2, 1, 1)', (a) =>
+  nums2<[number, number, number]>([num(a[0]), num(a[1], 1), num(a[2], 0)], (x, sig, mode) => {
+    const s = Math.abs(sig);
+    if (s === 0) return 0;
+    const q = round15(x / s);
+    return fin((x < 0 && mode !== 0 ? Math.floor(q) : Math.ceil(q)) * s);
+  }));
+def('Math', 'FLOOR(number, significance)', 'Rounds down to the nearest multiple of significance.', '=FLOOR(4.7, 0.5)', (a) =>
+  nums2<[number, number]>([num(a[0]), num(a[1])], (x, s) => (s === 0 ? (x === 0 ? 0 : ERR.div0) : x > 0 && s < 0 ? ERR.num : fin(Math.floor(round15(x / s)) * s))));
+def('Math', 'FLOOR.MATH(number, [significance], [mode])', 'Rounds down to the nearest multiple of significance (mode 1 rounds negatives toward zero).', '=FLOOR.MATH(-4.7, 1, 1)', (a) =>
+  nums2<[number, number, number]>([num(a[0]), num(a[1], 1), num(a[2], 0)], (x, sig, mode) => {
+    const s = Math.abs(sig);
+    if (s === 0) return 0;
+    const q = round15(x / s);
+    return fin((x < 0 && mode !== 0 ? Math.ceil(q) : Math.floor(q)) * s);
+  }));
 def('Math', 'EVEN(number)', 'Rounds away from zero to the nearest even integer.', '=EVEN(3)', (a) =>
   nums2<[number]>([num(a[0])], (x) => Math.sign(x) * Math.ceil(Math.abs(x) / 2) * 2));
 def('Math', 'ODD(number)', 'Rounds away from zero to the nearest odd integer.', '=ODD(2)', (a) =>
@@ -582,7 +596,7 @@ def('Statistical', 'COUNTIF(range, criteria)', 'Counts the cells that meet a con
 def('Statistical', 'COUNTIFS(criteria_range1, criteria1, …)', 'Counts the cells that meet every condition.', '=COUNTIFS(C:C, "Rent", D:D, ">1000")', (a) => {
   const mask = ifsMask(a);
   return isErr(mask) ? mask : mask.filter(Boolean).length;
-}, { min: 2 });
+}, { min: 2, max: 254 });
 def('Statistical', 'MAX(number1, [number2], …)', 'The largest number.', '=MAX(B2:B13)', (a) => {
   const n = collectNums(a);
   return isErr(n) ? n : n.length ? Math.max(...n) : 0;
@@ -774,7 +788,7 @@ def('Statistical', 'GEOMEAN(number1, [number2], …)', 'The geometric mean.', '=
 
 // ───────────────────────────────────────────────────────────────────────────── logical
 
-defLazy('Logical', 'IF(logical_test, value_if_true, [value_if_false])', 'Returns one value when a condition is TRUE and another when it is FALSE.', '=IF(D2>Budget, "Over", "OK")', (a) => {
+defLazy('Logical', 'IF(logical_test, [value_if_true], [value_if_false])', 'Returns one value when a condition is TRUE and another when it is FALSE.', '=IF(D2>Budget, "Over", "OK")', (a) => {
   const t = a[0]();
   if (isArr(t)) {
     // Array IF: evaluate both branches and pick element-wise.
@@ -797,14 +811,14 @@ defLazy('Logical', 'IF(logical_test, value_if_true, [value_if_false])', 'Returns
 function nullToZero(v: V): V {
   return v === null ? 0 : v;
 }
-defLazy('Logical', 'IFS(test1, value1, …)', 'Returns the value for the first condition that is TRUE.', '=IFS(B2>=90, "A", B2>=80, "B", TRUE, "C")', (a) => {
+defLazy('Logical', 'IFS(logical_test1, value_if_true1, …)', 'Returns the value for the first condition that is TRUE.', '=IFS(B2>=90, "A", B2>=80, "B", TRUE, "C")', (a) => {
   for (let i = 0; i + 1 < a.length; i += 2) {
     const b = toBool(scalar(a[i]()));
     if (isErr(b)) return b;
     if (b) return nullToZero(a[i + 1]());
   }
   return ERR.na;
-}, { min: 2 });
+}, { min: 2, max: 254 });
 defLazy('Logical', 'IFERROR(value, value_if_error)', 'Returns a fallback when a formula produces an error.', '=IFERROR(B2/C2, 0)', (a) => {
   const v = a[0]();
   if (isErr(v)) return a[1] ? nullToZero(a[1]()) : 0;
@@ -849,7 +863,7 @@ defLazy('Logical', 'SWITCH(expression, value1, result1, …, [default])', 'Compa
     if (compare(x, scalar(a[i]())) === 0) return a[i + 1]();
   }
   return i < a.length ? a[i]() : ERR.na;
-}, { min: 3 });
+}, { min: 3, max: 254 });
 defLazy('Lookup', 'CHOOSE(index_num, value1, [value2], …)', 'Picks a value from a list by position.', '=CHOOSE(2, "Low", "Mid", "High")', (a) => {
   const i = toNum(scalar(a[0]()));
   if (isErr(i)) return i;
@@ -948,19 +962,21 @@ def('Lookup', 'XMATCH(lookup_value, lookup_array, [match_mode], [search_mode])',
   const idx = mode === 0 || mode === 2 ? vectorMatch(arr.v, x, 0, mode === 2) : vectorMatch(arr.v, x, mode > 0 ? -1 : 1);
   return idx < 0 ? ERR.na : idx + 1;
 });
-def('Lookup', 'INDEX(array, row_num, [column_num])', 'The value at a given row and column of a range.', '=INDEX(B2:D20, 5, 2)', (a) => {
+def('Lookup', 'INDEX(array, row_num, [column_num], [area_num])', 'The value at a given row and column of a range.', '=INDEX(B2:D20, 5, 2)', (a) => {
   const arr = toArr(a[0]);
   const r0 = num(a[1], 0);
   const c0 = num(a[2], 0);
-  const e = firstErr(r0, c0);
+  const n0 = num(a[3], 1);
+  const e = firstErr(r0, c0, n0);
   if (e) return e;
-  let r = Math.floor(r0 as number);
-  let c = Math.floor(c0 as number);
-  if (arr.rows === 1 && a[2] === undefined) {
+  let r = Math.trunc(r0 as number);
+  let c = Math.trunc(c0 as number);
+  if (r < 0 || c < 0 || Math.trunc(n0 as number) < 1) return ERR.value;
+  if (arr.rows === 1 && arr.cols > 1 && a[2] === undefined) {
     c = r;
     r = 1;
   }
-  if (r < 0 || c < 0 || r > arr.rows || c > arr.cols) return ERR.ref;
+  if (r > arr.rows || c > arr.cols) return ERR.ref;
   if (r === 0 && c === 0) return arr;
   if (r === 0) return sliceCol(arr, c - 1);
   if (c === 0) return arr.cols === 1 ? arr.get(r - 1, 0) : sliceRow(arr, r - 1);
@@ -998,21 +1014,22 @@ def('Lookup', 'INDIRECT(ref_text)', 'The reference named by a text string.', '=S
   const t = str(a[0]);
   return isErr(t) ? t : cx.resolveText(t);
 }, { volatile: true, max: 2 });
-def('Lookup', 'ADDRESS(row_num, column_num, [abs_num])', 'A cell address as text.', '=ADDRESS(2, 3)', (a) => {
-  const r = num(a[0]);
-  const c = num(a[1]);
-  const k = num(a[2], 1);
-  const e = firstErr(r, c, k);
+def('Lookup', 'ADDRESS(row_num, column_num, [abs_num], [a1], [sheet_text])', 'A cell address as text.', '=ADDRESS(2, 3)', (a) => {
+  const r0 = num(a[0]);
+  const c0 = num(a[1]);
+  const k0 = num(a[2], 1);
+  const a1 = bool(a[3], true);
+  const sheet = a[4] === undefined ? '' : str(a[4]);
+  const e = firstErr(r0, c0, k0, a1, sheet);
   if (e) return e;
-  let n = Math.floor(c as number);
-  let col = '';
-  while (n > 0) {
-    const m = (n - 1) % 26;
-    col = String.fromCharCode(65 + m) + col;
-    n = Math.floor((n - 1) / 26);
-  }
-  const kk = k as number;
-  return `${kk === 1 || kk === 3 ? '$' : ''}${col}${kk === 1 || kk === 2 ? '$' : ''}${Math.floor(r as number)}`;
+  const r = Math.trunc(r0 as number);
+  const c = Math.trunc(c0 as number);
+  const k = Math.trunc(k0 as number);
+  if (r < 1 || c < 1 || r > MAX_ROWS || c > MAX_COLS || k < 1 || k > 4) return ERR.value;
+  const rowAbs = k === 1 || k === 2;
+  const colAbs = k === 1 || k === 3;
+  const body = a1 ? `${colAbs ? '$' : ''}${colName(c - 1)}${rowAbs ? '$' : ''}${r}` : `${rowAbs ? `R${r}` : `R[${r}]`}${colAbs ? `C${c}` : `C[${c}]`}`;
+  return sheet ? `${quoteSheet(sheet as string)}!${body}` : body;
 });
 def('Lookup', 'TRANSPOSE(array)', 'Swaps rows and columns.', '=TRANSPOSE(A1:C3)', (a) => {
   const arr = toArr(a[0]);
@@ -1339,32 +1356,92 @@ def('Text', 'T(value)', 'Text if the value is text, otherwise empty text.', '=T(
   return typeof v === 'string' ? v : isErr(v) ? v : '';
 });
 for (const [nm, after] of [['TEXTBEFORE', false], ['TEXTAFTER', true]] as const) {
-  def('Text', `${nm}(text, delimiter, [instance_num])`, `The text ${after ? 'after' : 'before'} a delimiter.`, `=${nm}("jane@example.com", "@")`, (a) => {
+  def('Text', `${nm}(text, delimiter, [instance_num], [match_mode], [match_end], [if_not_found])`, `The text ${after ? 'after' : 'before'} a delimiter.`, `=${nm}("jane@example.com", "@")`, (a) => {
     const t = str(a[0]);
     const d = str(a[1]);
     const k = num(a[2], 1);
-    const e = firstErr(t, d, k);
+    const mode = num(a[3], 0);
+    const end = num(a[4], 0);
+    const e = firstErr(t, d, k, mode, end);
     if (e) return e;
-    const tt = t as string;
+    const s = t as string;
     const dd = d as string;
-    const kk = Math.floor(k as number);
-    if (!kk) return ERR.value;
-    const parts = tt.split(dd);
-    if (parts.length - 1 < Math.abs(kk)) return ERR.na;
-    const i = kk > 0 ? kk : parts.length - 1 + kk + 1;
-    return after ? parts.slice(i).join(dd) : parts.slice(0, i).join(dd);
+    const n = Math.trunc(k as number);
+    if (n === 0 || Math.abs(n) > s.length + 1) return ERR.value;
+    if (!dd) return after ? (n > 0 ? s : '') : n > 0 ? '' : s;
+    const ci = mode === 1;
+    const hay = ci ? s.toLowerCase() : s;
+    const nd = ci ? dd.toLowerCase() : dd;
+    const at: number[] = [];
+    for (let i = hay.indexOf(nd); i >= 0; i = hay.indexOf(nd, i + nd.length)) at.push(i);
+    if (end === 1) {
+      at.push(hay.length);
+      if (n < 0) {
+        at.unshift(0);
+        at.pop();
+        at.push(hay.length);
+      }
+    }
+    const p = n > 0 ? at[n - 1] : -n <= at.length ? at[at.length + n] : undefined;
+    if (p === undefined) return a[5] === undefined ? ERR.na : scalar(a[5]);
+    return after ? s.slice(Math.min(p + nd.length, s.length)) : s.slice(0, p);
   });
 }
-def('Text', 'TEXTSPLIT(text, col_delimiter, [row_delimiter])', 'Splits text into a spilled array.', '=TEXTSPLIT("a,b,c", ",")', (a) => {
+/** Delimiters: one text or every value of a range or array (Rust `delims`). */
+function delims(v: V | undefined): string[] | Err {
+  if (v === undefined) return [];
+  const out: string[] = [];
+  for (const x of toArr(v).v) {
+    const t = toStr(x);
+    if (isErr(t)) return t;
+    out.push(t);
+  }
+  return out;
+}
+
+/** Splits at any of the delimiters, the first listed winning where several start at one place (Rust `split_multi`). */
+function splitMulti(s: string, ds: string[], ci: boolean): string[] {
+  const needles = ds.filter(Boolean).map((d) => (ci ? d.toLowerCase() : d));
+  if (!needles.length) return [s];
+  const hay = ci ? s.toLowerCase() : s;
+  const out: string[] = [];
+  let start = 0;
+  let i = 0;
+  while (i < hay.length) {
+    const hit = needles.find((n) => hay.startsWith(n, i));
+    if (hit) {
+      out.push(s.slice(start, i));
+      i += hit.length;
+      start = i;
+    } else i++;
+  }
+  out.push(s.slice(start));
+  return out;
+}
+
+def('Text', 'TEXTSPLIT(text, col_delimiter, [row_delimiter], [ignore_empty], [match_mode], [pad_with])', 'Splits text into a spilled array.', '=TEXTSPLIT("a,b,c", ",")', (a) => {
   const t = str(a[0]);
-  const cd = str(a[1]);
-  const rd = a[2] !== undefined ? str(a[2]) : '';
-  const e = firstErr(t, cd, rd);
+  const cd = delims(a[1]);
+  const rd = delims(a[2]);
+  const ignore = bool(a[3], false);
+  const mode = num(a[4], 0);
+  const e = firstErr(t, isErr(cd) ? cd : 0, isErr(rd) ? rd : 0, ignore, mode);
   if (e) return e;
-  const rows = (rd ? (t as string).split(rd as string) : [t as string]).map((r) => (cd ? r.split(cd as string) : [r]));
-  const w = Math.max(...rows.map((r) => r.length));
-  return Arr.of(rows.map((r) => [...r, ...new Array<Scalar>(w - r.length).fill(ERR.na)]));
-});
+  const cds = cd as string[];
+  const rds = rd as string[];
+  if (cds.every((d) => !d) && rds.every((d) => !d)) return ERR.value;
+  const pad: Scalar = a[5] === undefined ? ERR.na : scalar(a[5]);
+  const rows: string[][] = [];
+  for (const line of splitMulti(t as string, rds, mode === 1)) {
+    if (ignore && !line) continue;
+    const cells = splitMulti(line, cds, mode === 1);
+    rows.push(ignore ? cells.filter(Boolean) : cells);
+  }
+  if (!rows.length) return ERR.calc;
+  const w = Math.max(1, ...rows.map((r) => r.length));
+  if (rows.length * w > MAX_LIFT_CELLS) return ERR.num;
+  return Arr.of(rows.map((r) => [...r, ...new Array<Scalar>(w - r.length).fill(pad)]));
+}, { max: 6 });
 
 // ───────────────────────────────────────────────────────────────────────────── date & time
 
@@ -1436,12 +1513,22 @@ def('Date', 'EOMONTH(start_date, months)', 'The last day of the month, a number 
     return dateToSerial(r.y, r.m, dim);
   }));
 def('Date', 'DAYS(end_date, start_date)', 'The number of days between two dates.', '=DAYS(B2, A2)', (a) => nums2<[number, number]>([num(a[0]), num(a[1])], (e, s) => Math.floor(e) - Math.floor(s)));
-def('Date', 'DAYS360(start_date, end_date)', 'Days between two dates on a 360-day year.', '=DAYS360(A2, B2)', (a) =>
+def('Date', 'DAYS360(start_date, end_date, [method])', 'Days between two dates on a 360-day year.', '=DAYS360(A2, B2)', (a) =>
   nums2<[number, number]>([num(a[0]), num(a[1])], (s, e) => {
+    const european = bool(a[2], false);
+    if (isErr(european)) return european;
     const x = serialToDate(s);
     const y = serialToDate(e);
-    const d1 = Math.min(x.d, 30);
-    const d2 = y.d === 31 && d1 === 30 ? 30 : y.d;
+    let d1 = x.d;
+    let d2 = y.d;
+    if (european) {
+      d1 = Math.min(d1, 30);
+      d2 = Math.min(d2, 30);
+    } else {
+      if (x.m === 2 && d1 === new Date(Date.UTC(x.y, 2, 0)).getUTCDate()) d1 = 30;
+      if (d1 === 31) d1 = 30;
+      if (d2 === 31 && d1 >= 30) d2 = 30;
+    }
     return (y.y - x.y) * 360 + (y.m - x.m) * 30 + (d2 - d1);
   }));
 def('Date', 'DATEDIF(start_date, end_date, unit)', 'Whole years ("Y"), months ("M") or days ("D") between dates; also "YM", "MD", "YD".', '=DATEDIF(A2, TODAY(), "Y")', (a) => {
@@ -1759,12 +1846,32 @@ const ARG_KINDS: Record<string, string> = {
   'XNPV': 'VRR', 'XOR': 'R'
 };
 
-function argKind(kinds: string, i: number): string {
+/** Argument `i`'s kind (`V` a value, `R` passed as is) in a kinds string from `ARG_KINDS` (`''` means all values). */
+export function argKindOf(kinds: string, i: number): string {
+  if (!kinds) return 'V';
   const at = kinds.indexOf('@');
   const ks = at < 0 ? kinds : kinds.slice(0, at);
   if (i < ks.length) return ks[i];
   const from = Math.min(at < 0 ? ks.length - 1 : Number(kinds.slice(at + 1)), ks.length - 1);
   return ks[from + ((i - from) % (ks.length - from))];
+}
+
+/** A function's argument kinds as `ARG_KINDS` writes them (Rust's `arg_kinds`, `@n` where the repeating tail starts). */
+export const argKindsOf = (name: string): string => ARG_KINDS[name] ?? '';
+
+/**
+ * The desktop's entry check (Rust `Workbook::compile`): the first call, outermost first, given too few or too many
+ * arguments, worded as Rust words it ("ROUND takes 2 arguments"), or null when every call fits.
+ */
+export function arityError(ast: Node): string | null {
+  let msg: string | null = null;
+  walk(ast, (n) => {
+    if (msg !== null || n.k !== 'call') return;
+    const f = FUNCTIONS.get(n.name);
+    if (!f || (n.args.length >= f.min && n.args.length <= f.max)) return;
+    msg = f.min === f.max ? `${f.name} takes ${f.min} argument${f.min === 1 ? '' : 's'}` : `${f.name} takes ${f.min} to ${f.max} arguments`;
+  });
+  return msg;
 }
 
 /**
@@ -1779,7 +1886,7 @@ function liftScalars(fn: FnSpec['fn'], kinds: string): FnSpec['fn'] {
     let lifted: number[] | null = null;
     for (let i = 0; i < args.length; i++) {
       const a = args[i];
-      if (!isArr(a) || (a.rows <= 1 && a.cols <= 1) || (kinds && argKind(kinds, i) !== 'V')) continue;
+      if (!isArr(a) || (a.rows <= 1 && a.cols <= 1) || (kinds && argKindOf(kinds, i) !== 'V')) continue;
       (lifted ??= []).push(i);
       rows = rows === 1 ? a.rows : a.rows === 1 ? rows : Math.max(rows, a.rows);
       cols = cols === 1 ? a.cols : a.cols === 1 ? cols : Math.max(cols, a.cols);

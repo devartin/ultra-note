@@ -2,7 +2,7 @@
 import type { LifeAppManifest } from "@/backend/types";
 import { FieldInput, humanize } from "./fields";
 import { RecurrencePicker, type RecurrenceAnswer } from "./RecurrencePicker";
-import { isObj, type StepProps } from "./types";
+import { isObj, orderFields, type StepProps } from "./types";
 
 /**
  * The names the app gives its rituals, in the order it lists them: each recurring item (or reminder) whose rule reads
@@ -24,7 +24,7 @@ export function ritualNames(manifest: LifeAppManifest | undefined, stepId: strin
 export function Recurrence({ step, value, onChange, currency, manifest }: StepProps) {
   const obj = { ...(isObj(step.default) ? step.default : {}), ...(isObj(value) ? value : {}) };
   const schema = step.itemSchema ?? {};
-  const keys = Object.keys(obj);
+  const keys = orderFields(Object.keys(obj));
   const names = ritualNames(manifest, step.id);
   const order = [...names.keys()];
   const rank = (k: string) => (order.includes(k) ? order.indexOf(k) : order.length + keys.indexOf(k));

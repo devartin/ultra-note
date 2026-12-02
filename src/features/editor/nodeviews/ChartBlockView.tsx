@@ -1,7 +1,7 @@
 /** Chart block (§7.1, §13.5): a live chart over a database, sheet range or life-app metric, built on charts/*. */
 import type { NodeViewProps } from '@tiptap/react';
 import { Settings2, TrendingUp } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '@/backend';
 import type { ChartData, ChartSpec } from '@/backend/types';
 import { AreaChart } from '@/charts/Area';
@@ -11,7 +11,7 @@ import { LineChart } from '@/charts/Line';
 import { categoricalVar } from '@/lib/hash';
 import { Skeleton } from '@/ui/Skeleton';
 import { IconButton } from '@/ui/IconButton';
-import { blockNote, BlockProblem, focusFor, isSource, loadMetric, loadSchema, loadSheetChart, sheetChartProblem, SourceSetup, humanMetric, useSourceBook, type BlockNote, type BlockSource, type SetupFocus } from './sources';
+import { blockNote, BlockProblem, focusFor, isSource, loadMetric, loadSchema, loadSheetChart, sheetChartProblem, SourceSetup, humanMetric, useSourceBook, useSourceVersion, type BlockNote, type BlockSource, type SetupFocus } from './sources';
 import { captionSeries } from '../lib/sheetRange';
 
 function metricToData(value: unknown, label: string): ChartData | null {
@@ -47,14 +47,21 @@ export default function ChartBlockView({ node, updateAttributes, editor }: NodeV
   // A spreadsheet source follows its spreadsheet: a new title renames the caption, and moving it to Trash or
   // restoring it reads the chart again.
   const book = useSourceBook(source);
+  // Any change to the spreadsheet (a removed sheet, new numbers) reads it again, keeping the chart until then.
+  const version = useSourceVersion(source);
   const key = JSON.stringify([source, spec, book]);
+  const shownKey = useRef<string | null>(null);
 
   useEffect(() => {
     if (!isSource(source)) return;
     let live = true;
-    setError(null);
-    setNote(null);
-    setData(null);
+    if (shownKey.current !== key) {
+      // Another source or spreadsheet state: nothing of the old reading stays on screen.
+      shownKey.current = key;
+      setError(null);
+      setNote(null);
+      setData(null);
+    }
     const run = async (): Promise<{ d: ChartData; t: string; note?: BlockNote; xName?: string }> => {
       if (source.kind === 'db') {
         const [schema, d] = await Promise.all([loadSchema(source.databaseId), api.db.chartData({ databaseId: source.databaseId, viewId: source.viewId, spec: spec ?? { type: 'bar', x: { prop: '$created', bucket: 'month' }, y: [{ agg: 'count' }] }, maxPoints: 120 })]);
@@ -79,19 +86,18 @@ export default function ChartBlockView({ node, updateAttributes, editor }: NodeV
     run()
       .then(({ d, t, note: n, xName: xn }) => {
         if (!live) return;
+        setError(null);
         setData(d);
         setTitle(t);
         setNote(n ?? null);
         setXName(xn ?? '');
       })
       .catch((e) => live && setError(blockNote(e, source.kind, 'chart')));
-    const off = source.kind === 'db' ? null : null;
     return () => {
       live = false;
-      void off;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key]);
+  }, [key, version]);
 
   // The category key names the first column of "View as table" ("Month", not "x").
   const xKey = xName && !data?.series.some((s) => s.key === xName) ? xName : 'Category';

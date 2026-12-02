@@ -170,18 +170,20 @@ function Overview({ go, instanceId }: { go: (t: TTab) => void; instanceId: Id })
           {!plan.data ? (
             <Skeleton height={74} />
           ) : (
-            <table className="fh-table">
-              <tbody>
-                {plan.data.due.map((d) => (
-                  <tr key={d.period} data-status={d.status}>
-                    <td className="font-medium">{d.period}</td>
-                    <td className="text-secondary">{dayLabel(d.date)}</td>
-                    <td className="text-secondary">{d.status === "paid" ? <span className="inline-flex items-center gap-1 text-secondary"><Check size={13} /> Paid</span> : d.status === "late" ? <span className="text-loss-text">Past due</span> : d.status === "due_soon" ? <span className="text-warning-text">Due soon</span> : num(d.suggested) === 0 ? <span className={noPayment.needsInput ? "text-warning-text" : "text-tertiary"}>{noPayment.short}</span> : "Suggested"}</td>
-                    <td className="num font-medium">{d.status !== "paid" && num(d.suggested) === 0 ? null : <Sensitive align="end">{fmtWhole(d.status === "paid" ? d.paid : d.suggested)}</Sensitive>}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <div className="fh-table-scroll">
+              <table className="fh-table">
+                <tbody>
+                  {plan.data.due.map((d) => (
+                    <tr key={d.period} data-status={d.status}>
+                      <td className="font-medium">{d.period}</td>
+                      <td className="text-secondary">{dayLabel(d.date)}</td>
+                      <td className="text-secondary">{d.status === "paid" ? <span className="inline-flex items-center gap-1 text-secondary"><Check size={13} /> Paid</span> : d.status === "late" ? <span className="text-loss-text">Past due</span> : d.status === "due_soon" ? <span className="text-warning-text">Due soon</span> : num(d.suggested) === 0 ? <span className={noPayment.needsInput ? "text-warning-text" : "text-tertiary"}>{noPayment.short}</span> : "Suggested"}</td>
+                      <td className="num font-medium">{d.status !== "paid" && num(d.suggested) === 0 ? null : <Sensitive align="end">{fmtWhole(d.status === "paid" ? d.paid : d.suggested)}</Sensitive>}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
         </Section>
       </div>
@@ -273,7 +275,7 @@ function Documents() {
               return (
                 <m.div key={d.id} layout className="tx-doc" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
                   <span className="tx-doc-icon" data-status={d.status} aria-hidden>{d.status === "expected" ? <FileText size={16} /> : <FileCheck2 size={16} />}</span>
-                  <div className="min-w-0 flex-1">
+                  <div className="tx-doc-main">
                     <div className="flex items-center gap-2">
                       <span className="text-body font-semibold">{d.name}</span>
                       <span className="text-body-sm text-secondary truncate">{d.issuer}</span>
@@ -354,31 +356,33 @@ function Deductions() {
       </Section>
       <Section className="fh-span-8" title="Deductions & credits" actions={<Button size="xs" variant="primary" icon={Plus} onClick={() => setAdding(true)}>Log deduction</Button>} pad={false}>
         {tx.deductions.length ? (
-          <table className="fh-table">
-            <thead>
-              <tr>
-                <th>Description</th>
-                <th>Category</th>
-                <th>Date</th>
-                <th>Receipt</th>
-                <th className="num">Amount</th>
-              </tr>
-            </thead>
-            <tbody>
-              {tx.deductions.map((d) => (
-                <tr key={d.id}>
-                  <td>
-                    <div className="font-medium">{d.desc}</div>
-                    <div className="text-caption text-tertiary" style={{ fontWeight: 400 }}>{d.payee}</div>
-                  </td>
-                  <td><Badge tone="outline">{d.categoryName}</Badge></td>
-                  <td className="text-secondary">{d.date ? dayLabel(d.date, true) : "—"}</td>
-                  <td>{d.receipt ? <span className="inline-flex items-center gap-1 text-caption text-secondary"><Check size={14} absoluteStrokeWidth strokeWidth={1.25} /> Kept</span> : d.amount > 250 ? <Badge tone="warning">Missing</Badge> : <span className="text-caption text-tertiary">—</span>}</td>
-                  <td className="num font-medium"><Sensitive align="end">{fmtMoney(d.deductible)}</Sensitive></td>
+          <div className="fh-table-scroll">
+            <table className="fh-table">
+              <thead>
+                <tr>
+                  <th>Description</th>
+                  <th>Category</th>
+                  <th>Date</th>
+                  <th>Receipt</th>
+                  <th className="num">Amount</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {tx.deductions.map((d) => (
+                  <tr key={d.id}>
+                    <td>
+                      <div className="font-medium">{d.desc}</div>
+                      <div className="text-caption text-tertiary" style={{ fontWeight: 400 }}>{d.payee}</div>
+                    </td>
+                    <td><Badge tone="outline">{d.categoryName}</Badge></td>
+                    <td className="text-secondary">{d.date ? dayLabel(d.date, true) : "—"}</td>
+                    <td>{d.receipt ? <span className="inline-flex items-center gap-1 text-caption text-secondary"><Check size={14} absoluteStrokeWidth strokeWidth={1.25} /> Kept</span> : d.amount > 250 ? <Badge tone="warning">Missing</Badge> : <span className="text-caption text-tertiary">—</span>}</td>
+                    <td className="num font-medium"><Sensitive align="end">{fmtMoney(d.deductible)}</Sensitive></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         ) : (
           <Quiet icon={ReceiptText} title="No deductions yet" body="Log gifts, medical bills and business costs as they happen." action={<Button variant="secondary" icon={Plus} onClick={() => setAdding(true)}>Log deduction</Button>} />
         )}

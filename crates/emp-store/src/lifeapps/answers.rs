@@ -16,7 +16,7 @@ use emp_sheets::dialect::metric::{self, MetricContext};
 use emp_sheets::dialect::{DateVal, RowValue};
 use serde_json::{Map, Value};
 
-use crate::lifeapps::manifest::LifeAppManifest;
+use crate::lifeapps::manifest::{LifeAppManifest, Step, StepKind};
 use crate::lifeapps::recommend::{self, Recommendation};
 use crate::{Result, StoreError};
 
@@ -108,7 +108,8 @@ pub fn resolve(
                 .map(|r| merge_recommendation(step.default.clone(), r.value))
                 .or_else(|| step.default.clone()),
         };
-        if let Some(v) = value {
+        if let Some(mut v) = value {
+            normalize_schedules(step, &mut v);
             out.insert(step.id.clone(), v);
         }
     }
@@ -120,6 +121,52 @@ pub fn resolve(
         answers: out,
         recommendations: recs,
     })
+}
+
+/// A list item's schedule (a bill's "How often", item schema type `recurrence`) is a bare rule string: the manifests
+/// read it as `"rrule": "${item.schedule}"`. An item that carries the ritual shape `{ "rrule", "time" }` instead (an
+/// answer saved by an older wizard, or pasted in) reads as its rule, so it still makes its reminders rather than a
+/// rule that cannot be parsed.
+fn normalize_schedules(step: &Step, v: &mut Value) {
+    if step.kind != StepKind::ListBuilder {
+        return;
+    }
+    let Some(schema) = &step.item_schema else {
+        return;
+    };
+    let fields: Vec<&str> = schema
+        .iter()
+        .filter(|(_, t)| t.as_str() == "recurrence")
+        .map(|(k, _)| k.as_str())
+        .collect();
+    if fields.is_empty() {
+        return;
+    }
+    let items = match v {
+        Value::Array(a) => a,
+        Value::Object(o) => match o.get_mut("items") {
+            Some(Value::Array(a)) => a,
+            _ => return,
+        },
+        _ => return,
+    };
+    for item in items.iter_mut() {
+        let Value::Object(obj) = item else {
+            continue;
+        };
+        for f in &fields {
+            let rule = match obj.get(*f) {
+                Some(Value::Object(r)) => r
+                    .get("rrule")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned(),
+                _ => continue,
+            };
+            obj.insert((*f).to_owned(), Value::String(rule));
+        }
+    }
 }
 
 /// A recommendation for an object-valued step only fills the recommended field.

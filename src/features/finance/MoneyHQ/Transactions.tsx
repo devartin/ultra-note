@@ -62,14 +62,20 @@ function useTxnPage(instanceId: Id, dbIds: Id[], filter: Filter, accountId: stri
   const [loading, setLoading] = useState(true);
   const want = useRef(PAGE);
   const seq = useRef(0);
+  // Edits in flight (`pending`) and a count of edits started or finished (`gen`): a read that started before an edit
+  // landed may hold the rows as they were and is dropped, or it would put the old values back over the optimistic
+  // patch until the next read (fix1 r3: an Undo followed at once by Edit opened the dialog on the values before the
+  // Undo, and that edit's Undo then wrote them back). The read after the last edit lands brings the list up to date.
+  const writes = useRef({ pending: 0, gen: 0 });
   const key = JSON.stringify([filter, accountId, search]);
   const load = useCallback(
     async (limit: number) => {
       const id = ++seq.current;
+      const gen = writes.current.gen;
       setLoading(true);
       try {
         const res = await api.finance.txnsQuery({ instanceId, filter, ...(accountId !== "all" ? { accountId } : {}), ...(search ? { search } : {}), offset: 0, limit: Math.min(limit, 1000) });
-        if (id !== seq.current) return;
+        if (id !== seq.current || writes.current.pending > 0 || writes.current.gen !== gen) return;
         setPage({ rows: res.rows.map(toTxn), total: res.total, inflow: res.inflow, outflow: res.outflow, counts: res.counts });
         setError(null);
       } catch (e) {
@@ -80,6 +86,11 @@ function useTxnPage(instanceId: Id, dbIds: Id[], filter: Filter, accountId: stri
     },
     [instanceId, filter, accountId, search],
   );
+  // The read once an edit lands uses the filter shown then, not the one the edit started under.
+  const latestLoad = useRef(load);
+  useEffect(() => {
+    latestLoad.current = load;
+  }, [load]);
   useEffect(() => {
     want.current = PAGE;
     void load(PAGE);
@@ -105,11 +116,23 @@ function useTxnPage(instanceId: Id, dbIds: Id[], filter: Filter, accountId: stri
     }
     void load(want.current);
   }, [page, loading, load, instanceId, filter, accountId, search]);
-  /** Optimistic edit of loaded rows (the change event reconciles). */
-  const patch = useCallback((updates: ({ id: Id } & TxnPatch)[]) => {
-    const byId = new Map(updates.map((u) => [u.id, u]));
-    setPage((p) => (p ? { ...p, rows: p.rows.map((t) => (byId.has(t.id) ? { ...t, ...byId.get(t.id) } : t)) } : p));
-  }, []);
+  /** Optimistic edit of loaded rows while `write` saves it; the list is read again once the last write lands. */
+  const patch = useCallback(
+    (updates: ({ id: Id } & TxnPatch)[], write: Promise<unknown>) => {
+      const byId = new Map(updates.map((u) => [u.id, u]));
+      setPage((p) => (p ? { ...p, rows: p.rows.map((t) => (byId.has(t.id) ? { ...t, ...byId.get(t.id) } : t)) } : p));
+      const w = writes.current;
+      w.pending += 1;
+      w.gen += 1;
+      const landed = () => {
+        w.pending -= 1;
+        w.gen += 1;
+        if (w.pending === 0) void latestLoad.current(want.current);
+      };
+      void write.then(landed, landed);
+    },
+    [],
+  );
   return { page, error, loading, loadMore, patch, reload: () => void load(want.current) };
 }
 
@@ -168,12 +191,20 @@ export default function Transactions() {
   const total = txq.page?.total ?? 0;
   const totals = { inflow: num(txq.page?.inflow ?? "0"), outflow: num(txq.page?.outflow ?? "0") };
   const edit = (updates: ({ id: Id } & TxnPatch)[]) => {
-    txq.patch(updates);
-    return l.updateTxns(updates);
+    const write = l.updateTxns(updates);
+    txq.patch(updates, write);
+    return write;
   };
   /** Saves the edit dialog's changes, with an undo that puts back what was there. */
   const saveEdit = async (t: Txn, p: TxnPatch) => {
-    const ok = await edit([{ id: t.id, ...p }]);
+    // Payees are matched without regard to capitals (Rust `txns_update`). A new spelling of this transaction's own
+    // payee renames that payee on all of its transactions (the Undo renames them back); a name that is another
+    // payee's in other capitals joins that payee as it is spelled and renames nothing else, so the row shows that
+    // spelling at once rather than after the reload.
+    const typed = p.payee?.toLowerCase();
+    const respell = typed !== undefined && typed === t.payee.toLowerCase();
+    const known = typed !== undefined && !respell ? rows.find((r) => r.id !== t.id && !r.splitParent && r.payee.toLowerCase() === typed)?.payee : undefined;
+    const ok = await edit([{ id: t.id, ...p, ...(known ? { payee: known } : {}) }]);
     if (!ok) return false;
     reloadOverview();
     const back: TxnPatch = {};
@@ -183,9 +214,13 @@ export default function Transactions() {
     if (p.accountId !== undefined && t.accountId) back.accountId = t.accountId;
     if ("categoryId" in p) back.categoryId = t.categoryId;
     if (p.memo !== undefined) back.memo = t.memo;
-    notify.undo("Transaction updated", async () => {
-      if (await edit([{ id: t.id, ...back }])) reloadOverview();
-    });
+    notify.undo(
+      "Transaction updated",
+      async () => {
+        if (await edit([{ id: t.id, ...back }])) reloadOverview();
+      },
+      respell ? { description: `“${t.payee}” is now spelled “${p.payee}” on all its transactions.` } : undefined,
+    );
     return true;
   };
 
@@ -270,9 +305,10 @@ export default function Transactions() {
   return (
     <div className="flex flex-col gap-3">
       <div className="flex items-center gap-2 flex-wrap">
-        <Input size="sm" icon={Search} placeholder="Search payee, memo, category or amount" value={q} onChange={(e) => setQ(e.target.value)} clearable onClear={() => setQ("")} wrapperClassName="w-[264px]" aria-label="Search transactions" />
+        <Input size="sm" icon={Search} placeholder="Search payee, memo, category or amount" value={q} onChange={(e) => setQ(e.target.value)} clearable onClear={() => setQ("")} wrapperClassName="w-[264px] max-w-full" aria-label="Search transactions" />
         <Segmented
           size="sm"
+          className="fh-txn-filter"
           value={filter}
           onValueChange={setFilter}
           aria-label="Filter"

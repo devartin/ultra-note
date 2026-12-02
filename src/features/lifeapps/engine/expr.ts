@@ -214,35 +214,43 @@ function lookup(path: string, scope: Scope): Scalar {
   return cur as Scalar;
 }
 
-/** Flatten answers the same way the Rust side does (answers.rs): objects → `<id>_<field>`, lists → `<id>_count` … */
+/** A name part as Rust's `answers::key_part` writes it: ASCII letters and digits lowercased, anything else `_`. */
+const keyPart = (s: string): string => s.replace(/[^A-Za-z0-9]/g, '_').toLowerCase();
+
+/**
+ * Flatten answers exactly as Rust's `answers::flatten` (crates/emp-store/src/lifeapps/answers.rs): objects give
+ * `<id>_<field>` (three levels deep at most); lists give `<id>_count`, the list itself when it holds only scalars,
+ * `<id>_<value> = true` for each string, and for lists of objects `<id>_<field>_<value> = true` per string field,
+ * `<id>_<field>_sum` per numeric field and `<id>_<field>_true` per true flag. Field names and values are written with
+ * `keyPart` (`payments.expectEstimated` is `payments_expectestimated`).
+ */
 export function flattenAnswers(answers: Record<string, unknown>): Record<string, Scalar> {
   const out: Record<string, Scalar> = {};
-  const put = (k: string, v: unknown) => {
-    if (v === null || v === undefined) {
-      out[k] = null;
-      return;
-    }
+  const put = (k: string, v: unknown, depth: number) => {
     if (Array.isArray(v)) {
-      out[k] = v as unknown[];
       out[`${k}_count`] = v.length;
+      if (v.every((x) => !(x && typeof x === 'object'))) out[k] = v as unknown[];
+      const sums: Record<string, number> = {};
       for (const el of v) {
-        if (typeof el === 'string') out[`${k}_${el}`] = true;
-        else if (el && typeof el === 'object') {
+        if (typeof el === 'string') out[`${k}_${keyPart(el)}`] = true;
+        else if (el && typeof el === 'object' && !Array.isArray(el)) {
           for (const [f, fv] of Object.entries(el as Record<string, unknown>)) {
-            if (typeof fv === 'string') out[`${k}_${f}_${fv}`] = true;
-            else if (typeof fv === 'number') out[`${k}_${f}_sum`] = ((out[`${k}_${f}_sum`] as number) ?? 0) + fv;
+            if (typeof fv === 'string') out[`${k}_${keyPart(f)}_${keyPart(fv)}`] = true;
+            else if (typeof fv === 'number' && Number.isFinite(fv)) sums[keyPart(f)] = (sums[keyPart(f)] ?? 0) + fv;
+            else if (fv === true) out[`${k}_${keyPart(f)}_true`] = true;
           }
         }
       }
+      for (const [f, n] of Object.entries(sums)) out[`${k}_${f}_sum`] = n;
       return;
     }
-    if (typeof v === 'object') {
-      for (const [f, fv] of Object.entries(v as Record<string, unknown>)) put(`${k}_${f}`, fv);
+    if (v && typeof v === 'object' && depth < 3) {
+      for (const [f, fv] of Object.entries(v as Record<string, unknown>)) put(`${k}_${keyPart(f)}`, fv, depth + 1);
       return;
     }
-    out[k] = v as Scalar;
+    out[k] = v === undefined || (v !== null && typeof v === 'object') ? null : (v as Scalar);
   };
-  for (const [k, v] of Object.entries(answers)) put(k, v);
+  for (const [k, v] of Object.entries(answers)) put(k, v, 0);
   return out;
 }
 

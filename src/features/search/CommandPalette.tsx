@@ -51,7 +51,7 @@ import { motionMs, REGISTER } from "@/ui/motion/register";
 import { steadyFade } from "@/ui/motion/steadyFade";
 import { isReducedMotion } from "@/ui/motion/useReducedEffects";
 import { calc, calcSync, isCurrencyQuery, type CalcResult } from "./calc";
-import { fuzzy, fuzzyAny, looseTitleMatch } from "./fuzzy";
+import { fuzzy, fuzzyAny, looseTitleMatch, pageMatch } from "./fuzzy";
 import { commandIcon } from "./icons";
 import type { MoneyTarget, TaskTags } from "./capture";
 import { takeHeldKeys } from "./keyBuffer";
@@ -706,9 +706,10 @@ function Palette({ initialScope, initialQuery, onClose, escRef, warm = false }: 
       const scored: { p: PageMeta; ranges: [number, number][]; s: number }[] = [];
       for (const p of livePages) {
         if (!filter(p)) continue;
-        const r = fuzzy(query, p.title || "Untitled");
-        // Very scattered matches on short queries are noise ("lis" → "Life OS").
-        if (r && !(r.ranges.length > 1 && query.length <= 4 && r.match < 0.45)) scored.push({ p, ranges: r.ranges, s: rankPage(p, r.match) });
+        // Very scattered matches on short queries are noise ("lis" → "Life OS"), unless the query is a typo of a title
+        // word ("taxs" → Taxes, "mony" → Money).
+        const r = pageMatch(query, p.title || "Untitled");
+        if (r) scored.push({ p, ranges: r.ranges, s: rankPage(p, r.match) });
       }
       scored.sort((a, b) => b.s - a.s);
       return scored.slice(0, limit);

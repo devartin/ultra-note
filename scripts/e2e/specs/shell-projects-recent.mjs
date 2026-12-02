@@ -13,7 +13,12 @@
 //   - a new database row moves the database's edited time: the project's Contents row and the top bar say "Edited
 //     just now" (review fix1-shell r2 #2);
 //   - a page moved to Trash and restored keeps its place in Recent, in the session and after a restart (review
-//     fix1-shell #5), and when it is restored from the Trash page after a relaunch (review fix1-shell r2 #1).
+//     fix1-shell #5), and when it is restored from the Trash page after a relaunch (review fix1-shell r2 #1);
+//   - Getting Started ticking itself ("/" in another document ticks "Add a heading, list or table") does not move it
+//     up Recent: the person did not open or edit it; with Getting Started open, Ctrl+K ticks "Find anything" and the
+//     top bar does not say "Edited" (review fix1-shell r4 #2);
+//   - the `@` menu's recent pages are live pages: with three recent pages in Trash it still lists five (six less
+//     the page it is typed in), in the session and after a relaunch (review fix1-shell r4 #1).
 //
 // Port: E2E_PORT (default 4740; the native port is E2E_PORT + 1).
 import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
@@ -86,6 +91,40 @@ async function goHome(s) {
   await sleep(600);
 }
 
+/** Opens a document and waits for its editor. */
+async function openPage(s, id) {
+  await s.exec(`location.hash='#/page/'+arguments[0]`, [id]);
+  await until(() => s.exec(`return location.hash.includes(arguments[0])&&!!document.querySelector('.ProseMirror')`, [id]), 10000);
+  await sleep(600);
+}
+
+/** Puts the caret at the end of the open document's body. */
+const bodyEnd = (s) => s.exec(`const p=document.querySelector('.ProseMirror');p.focus();const sel=getSelection();sel.selectAllChildren(p);sel.collapseToEnd()`);
+
+/** The `@` menu's "Recent pages" rows, in order (null while the menu is closed). */
+const mentionRecents = (s) =>
+  s.exec(
+    `const l=document.querySelector('.emp-mention-menu .emp-slash-list');if(!l)return null;let g='';const out=[];` +
+      `for(const el of l.children){if(el.classList.contains('emp-slash-header'))g=el.textContent.trim();else if(el.classList.contains('emp-mention-item')&&g==='Recent pages')out.push(el.querySelector('.emp-mention-item-title')?.textContent.trim())}return out`,
+  );
+
+/** Types `@` on a new line of the document `id` and reads the menu's recent pages; closes the menu again. */
+async function mentionIn(s, u, id, shot) {
+  await openPage(s, id);
+  await bodyEnd(s);
+  await s.keys(KEY.enter);
+  await sleep(200);
+  await s.keys('@');
+  const rows = await until(async () => {
+    const r = await mentionRecents(s);
+    return r && r.length ? r : null;
+  }, 5000);
+  await u.shot(shot);
+  await s.keys(KEY.escape);
+  await sleep(300);
+  return rows ?? [];
+}
+
 export default async function run({ shots }) {
   const port = Number(process.env.E2E_PORT || 4740);
   const problems = [];
@@ -99,6 +138,7 @@ export default async function run({ shots }) {
   let { s, u } = await launch(undefined, '1');
   const home = s.dataHome;
   let before = [];
+  const notes = {};
   try {
     await firstRun(s, u, { apps: [] });
     await waitHome(s);
@@ -276,6 +316,93 @@ export default async function run({ shots }) {
     const back = (await recent(s)).map((r) => r.title);
     await u.shot('recent-after-restart-restore');
     if (JSON.stringify(back) !== JSON.stringify(before)) problems.push(`Recent after restoring from Trash after a relaunch: ${JSON.stringify(back)} (want ${JSON.stringify(before)})`);
+
+    // Review fix1-shell r4 #2: a block added with "/" in a new document ticks "Add a heading, list or table" on
+    // Getting Started. The document goes first in Recent; Getting Started stays where it was (it was not used).
+    const ws = (await call(s, 'workspace_list', {}))[0].id;
+    const note = async (title) => (await call(s, 'page_create', { workspaceId: ws, parentId: null, kind: 'doc', title })).meta.id;
+    if (await call(s, 'kv_get', { ns: 'ui.gettingStarted', key: 'try_slash' })) problems.push('"Add a heading, list or table" was ticked before "/" was used (the check proves nothing)');
+    if (!back.includes('Getting Started')) problems.push(`Getting Started is not in Recent before the tick (the check proves nothing): ${JSON.stringify(back)}`);
+    notes[1] = await note('Note 1');
+    await openPage(s, notes[1]);
+    await bodyEnd(s);
+    await s.keys('Shopping');
+    await s.keys(KEY.enter);
+    await sleep(300);
+    await s.keys('/');
+    await until(() => s.exec(`return !!document.querySelector('.emp-slash [role=option]')`), 4000);
+    await sleep(300);
+    await s.keys(KEY.enter);
+    const ticked = await until(() => call(s, 'kv_get', { ns: 'ui.gettingStarted', key: 'try_slash' }), 8000);
+    if (!ticked) problems.push('a block added with "/" did not tick "Add a heading, list or table" (the check proves nothing)');
+    await sleep(1500);
+    await goHome(s);
+    const afterSlash = await recent(s);
+    await u.shot('recent-after-slash-tick');
+    const wantSlash = ['Note 1', ...back].slice(0, afterSlash.length);
+    if (JSON.stringify(afterSlash.map((r) => r.title)) !== JSON.stringify(wantSlash)) {
+      problems.push(`Recent after "/" in Note 1 ticked Getting Started: ${JSON.stringify(afterSlash.map((r) => `${r.title} ${r.time}`))} (want ${JSON.stringify(wantSlash)}: Getting Started stays where it was)`);
+    }
+    const gsRow = afterSlash.find((r) => r.title === 'Getting Started');
+    if (gsRow && gsRow.time === 'just now') problems.push(`Getting Started reads "just now" in Recent after the app ticked it: ${JSON.stringify(gsRow)}`);
+
+    // Review fix1-shell r4 #1: open Notes 2 to 7, then Note 1 again; Notes 5, 6 and 7 go to Trash. Typing `@` in
+    // Note 1 lists five recent pages (six, less Note 1 itself), none of them in Trash.
+    for (let i = 2; i <= 7; i++) {
+      notes[i] = await note(`Note ${i}`);
+      await openPage(s, notes[i]);
+    }
+    await openPage(s, notes[1]);
+    await call(s, 'page_delete', { ids: [notes[5], notes[6], notes[7]] });
+    await sleep(600);
+    const inSession = await mentionIn(s, u, notes[1], 'mention-in-session');
+    const trashed = ['Note 5', 'Note 6', 'Note 7'];
+    if (inSession.length !== 5 || JSON.stringify(inSession.slice(0, 3)) !== JSON.stringify(['Note 4', 'Note 3', 'Note 2']) || inSession.some((t) => trashed.includes(t))) {
+      problems.push(`"@" in Note 1 with Notes 5-7 in Trash lists ${JSON.stringify(inSession)} (want five live pages, starting Note 4, Note 3, Note 2)`);
+    }
+    problems.push(...(await u.errors()).map((e) => `console: ${e}`));
+  } finally {
+    await endSession(s);
+  }
+
+  // Review fix1-shell r4 #1 after a relaunch (the stored recents keep pages in Trash, for Restore): `@` in Note 2
+  // lists Note 1, Note 4, Note 3 and two more live pages.
+  ({ s, u } = await launch(home, '3'));
+  try {
+    await waitHome(s, 60000);
+    await sleep(1000);
+    if (notes[2]) {
+      const relaunched = await mentionIn(s, u, notes[2], 'mention-after-relaunch');
+      if (relaunched.length !== 5 || JSON.stringify(relaunched.slice(0, 3)) !== JSON.stringify(['Note 1', 'Note 4', 'Note 3']) || relaunched.some((t) => ['Note 5', 'Note 6', 'Note 7'].includes(t))) {
+        problems.push(`after a relaunch "@" in Note 2 lists ${JSON.stringify(relaunched)} (want five live pages, starting Note 1, Note 4, Note 3)`);
+      }
+    }
+
+    // Review fix1-shell r4 #2, with Getting Started open: Ctrl+K ticks "Find anything" on the page in front of the
+    // person. The to-do ticks; the top bar does not say "Edited" (the app ticked it), and the page keeps its time.
+    const gs = (await call(s, 'kv_get', { ns: 'ui.gettingStarted', key: 'tour' }))?.pageId;
+    if (!gs) problems.push('no Getting Started page in the tour map');
+    else if (await call(s, 'kv_get', { ns: 'ui.gettingStarted', key: 'open_palette' })) problems.push('"Find anything" was ticked before Ctrl+K (the check proves nothing)');
+    else {
+      const gsBefore = (await call(s, 'page_get', { id: gs })).meta.updatedAt;
+      await openPage(s, gs);
+      await sleep(3500); // past any "Edited" label from opening it
+      await s.exec(`window.__r4Edited=null;window.__r4Obs?.disconnect();window.__r4Obs=new MutationObserver(()=>{const e=document.querySelector('.emp-edited');if(e&&!window.__r4Edited)window.__r4Edited=e.textContent.trim()});window.__r4Obs.observe(document.body,{subtree:true,childList:true,characterData:true})`);
+      await s.chord([KEY.ctrl], 'k');
+      await until(() => s.exec(`return !!document.querySelector('[role=dialog] input')`), 4000);
+      await sleep(400);
+      await s.keys(KEY.escape);
+      const ticked = await until(() => call(s, 'kv_get', { ns: 'ui.gettingStarted', key: 'open_palette' }), 6000);
+      if (!ticked) problems.push('Ctrl+K did not tick "Find anything" (the check proves nothing)');
+      await sleep(2500);
+      const flashed = await s.exec(`window.__r4Obs?.disconnect();return window.__r4Edited`);
+      await u.shot('gs-open-after-tick');
+      if (flashed) problems.push(`the top bar said ${JSON.stringify(flashed)} on Getting Started after the app ticked "Find anything" (the person did not edit it)`);
+      const gsAfter = await call(s, 'page_get', { id: gs });
+      if (gsAfter.meta.updatedAt !== gsBefore) problems.push(`the app's tick moved Getting Started's edited time (${gsBefore} -> ${gsAfter.meta.updatedAt})`);
+      const doneOnPage = await s.exec(`return [...document.querySelectorAll('.ProseMirror li[data-type=taskItem], .ProseMirror [data-checked]')].map(e=>e.getAttribute('data-checked'))`);
+      console.log(`  Getting Started to-dos on the open page after Ctrl+K: ${JSON.stringify(doneOnPage)}`);
+    }
     problems.push(...(await u.errors()).map((e) => `console: ${e}`));
   } finally {
     await endSession(s);

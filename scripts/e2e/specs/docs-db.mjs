@@ -39,10 +39,18 @@
 //      look like years ("Rent 1950 2000") are charted, not taken for a header; a key number whose spreadsheet is in
 //      Trash says so with "Change source"; that form names the spreadsheet "In Trash"; a deleted spreadsheet is said in
 //      words; "Choose a sheet" with one sheet left names it and takes the focus; an embed whose sheet was removed says
-//      so. This step runs in a fresh WebDriver session.
+//      so. Review 2A-2: the embed's spreadsheet is picked by keyboard (Enter picks, then Enter in Range saves); on a
+//      spreadsheet in Trash or deleted its settings keep Save off, Enter does not save and the focus is on the picker;
+//      a chart, a key number and an embed follow an edit, a removed sheet, Trash and a deletion for good while the page
+//      stays open; a Markdown export then import (Export menu and Import dialog, native dialogs) keeps charts, key
+//      numbers, watchlists and contents as blocks, nested ones too, and a bare emp-block from earlier builds imports
+//      as a block. This step runs in a fresh WebDriver session. Review 2A-2 r2: an embed follows an edit to its
+//      spreadsheet while shown with no loading flash, and one that names no sheet shows the new first sheet when the
+//      first is removed; in the Markdown export a sub-list after a block under an item, and a paragraph under an item,
+//      stay under the item.
 // Port: E2E_PORT (default 5100; the native port is E2E_PORT + 1).
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
@@ -132,6 +140,48 @@ function windowOf(pid) {
   } catch {
     return null;
   }
+}
+
+/** The pid of the app launched for `dataHome` (its XDG_DATA_HOME). */
+function appPidOf(dataHome) {
+  try {
+    return execFileSync('bash', ['-c', `for p in $(pgrep -f emp-app); do if tr '\\0' '\\n' < /proc/$p/environ 2>/dev/null | grep -qx "XDG_DATA_HOME=${dataHome}"; then echo $p; fi; done`], { encoding: 'utf8' }).trim().split('\n')[0];
+  } catch {
+    return '';
+  }
+}
+
+const xdo = (...args) => {
+  try {
+    return execFileSync('xdotool', args, { encoding: 'utf8' }).trim();
+  } catch {
+    return '';
+  }
+};
+
+/** Answers the app's native file dialog whose title matches `re` with `path` (location bar, then Enter). */
+async function answerDialog(pid, re, path) {
+  const find = () => xdo('search', '--all', '--onlyvisible', '--pid', String(pid), '--name', '.').split('\n').find((w) => /^\d+$/.test(w) && re.test(xdo('getwindowname', w))) ?? null;
+  let win = null;
+  for (const t0 = Date.now(); !win && Date.now() - t0 < 15000; ) {
+    win = find();
+    if (!win) await sleep(250);
+  }
+  if (!win) throw new Error(`no native dialog titled ${re}`);
+  for (let attempt = 0; attempt < 4; attempt++) {
+    await sleep(attempt ? 1500 : 1000);
+    xdo('windowactivate', '--sync', win);
+    await sleep(400);
+    xdo('key', '--clearmodifiers', 'ctrl+l');
+    await sleep(400);
+    xdo('key', '--clearmodifiers', 'ctrl+a');
+    xdo('type', '--delay', '12', path);
+    await sleep(400);
+    xdo('key', '--clearmodifiers', 'Return');
+    await sleep(1500);
+    if (!xdo('search', '--all', '--onlyvisible', '--pid', String(pid), '--name', '.').split('\n').includes(win)) return;
+  }
+  throw new Error(`the native dialog did not take ${path}`);
 }
 
 const portOpen = async (port) => {
@@ -853,7 +903,7 @@ export default async function run({ shots }) {
       // A chart follows its sheet when it is renamed, and says so when the sheet is removed, rather than reading the
       // first sheet; a spreadsheet in Trash is named and noted, and the chart comes back when it is restored (review 2A r3)
       const captionOf = async (id) => {
-        // From another page, so the chart is read afresh (a chart does not follow edits to its sheet while it is shown).
+        // From another page, so the chart is drawn afresh (following its sheet while shown is checked below).
         await openDoc(tables.id);
         await openDoc(id);
         await waitFor(() => s.exec(`return !!document.querySelector('.emp-page .emp-chart-title') && !document.querySelector('.emp-page .emp-chart-block .emp-skeleton, .emp-page .emp-chart-block [class*=skeleton]')`), 8000, 'the chart').catch((e) => problems.push(e.message));
@@ -1019,6 +1069,165 @@ export default async function run({ shots }) {
       await s.keys(KEY.escape);
       await sleep(500);
 
+      // The embed's spreadsheet is picked by keyboard: Enter in the picker picks (it does not save the choice from
+      // before the pick), the focus moves to Range, and Enter there saves the new one (review 2A-2 r4#1)
+      const rangeForm = () =>
+        s.exec(`const b=document.querySelector('.emp-sheet-range');if(!b)return null;const a=document.activeElement;return {pick:b.querySelector('.emp-source-pick')?.innerText.replace(/\\s+/g,' ').trim()??'',save:[...b.querySelectorAll('button')].find(x=>/Save/.test(x.innerText))?.disabled??null,focus:a?(a.tagName+' '+(a.className||'').toString()):''}`);
+      const embedOf = async (id) => (await docJson(id)).match(/"type":"sheetEmbed","attrs":\{[^}]*\}/)?.[0] ?? '';
+      const settingsOpen = () => waitFor(() => s.exec(`return !!document.querySelector('.emp-sheet-range .emp-source-pick')`), 6000, 'the embed settings').catch((e) => problems.push(e.message));
+      const closeSettings = async () => {
+        for (let i = 0; i < 3 && (await rangeForm()); i++) {
+          await s.keys(KEY.escape);
+          await sleep(400);
+        }
+      };
+      const quince = await invoke(s, 'sheet_workbook_create', { workspaceId: ws, parentId: null, title: 'Quince book' });
+      await fillSome(quince.sheets[0].id, [['Name', 'Score'], ['Ann', 3]]);
+      const kdoc = (
+        await invoke(s, 'page_create', { workspaceId: ws, parentId: null, kind: 'doc', title: 'Keyboard embed', doc: docOf({ type: 'sheetEmbed', attrs: { workbookId: ebook.page.id, sheetId: ebook.sheets[0].id, range: '' } }) })
+      ).meta;
+      await openDoc(kdoc.id);
+      await waitFor(() => s.exec(`return /\\bFirst\\b/.test(document.querySelector('.emp-page .ProseMirror')?.innerText ?? '')`), 8000, 'the keyboard embed').catch((e) => problems.push(e.message));
+      const kEmb = await s.exec(`const e=document.querySelector('.emp-page .ProseMirror [data-content-type=sheetEmbed]')||document.querySelector('.emp-page .ProseMirror .emp-sheet-embed');e.scrollIntoView({block:'center'});const r=e.getBoundingClientRect();return {x:Math.round(r.left+30),y:Math.round(r.top+12)}`);
+      await pointer(s, [{ type: 'pointerMove', origin: 'viewport', x: kEmb.x, y: kEmb.y, duration: 60 }]);
+      await sleep(400);
+      await mouse('.emp-handle-grip');
+      await sleep(600);
+      await mouse('[role=menuitem]', 'Change range');
+      await settingsOpen();
+      await s.exec(`document.querySelector('.emp-sheet-range .emp-source-pick')?.focus()`);
+      await s.keys(KEY.enter);
+      await waitFor(async () => /emp-picker-input/.test(await active(s)), 5000, 'Enter on the spreadsheet button opens the picker').catch((e) => problems.push(e.message));
+      await typeText(s, 'Quince');
+      await sleep(800);
+      await s.keys(KEY.enter);
+      await sleep(900);
+      const kPicked = await rangeForm();
+      const kAttrs = await embedOf(kdoc.id);
+      check(kPicked?.pick === 'Quince book' && /emp-source-input/.test(kPicked.focus) && kAttrs.includes(ebook.page.id), `Enter on a spreadsheet in the embed's picker leaves ${JSON.stringify(kPicked)} with ${kAttrs} (want the form open on Quince book, the focus in Range, nothing saved yet)`);
+      await u.shot('10-embed-keyboard-pick');
+      await s.keys(KEY.enter);
+      await waitFor(async () => (await embedOf(kdoc.id)).includes(quince.page.id), 5000, 'Enter in Range saves the picked spreadsheet').catch(async (e) => problems.push(`${e.message}: ${await embedOf(kdoc.id)}`));
+      await waitFor(async () => !(await rangeForm()), 3000, 'the embed settings close after Enter in Range').catch((e) => problems.push(e.message));
+
+      // An embed on a spreadsheet in Trash, then deleted for good: the note follows while the page stays open, and
+      // its settings cannot save that spreadsheet (Save off, Enter does not save, the focus on the spreadsheet
+      // picker), as in a chart's "Change source" (review 2A-2 r4#2, r4#3)
+      const tbook = await invoke(s, 'sheet_workbook_create', { workspaceId: ws, parentId: null, title: 'Binned book' });
+      await fillSome(tbook.sheets[0].id, [['Kept', 'Score'], ['x', 1]]);
+      const tdoc = (
+        await invoke(s, 'page_create', { workspaceId: ws, parentId: null, kind: 'doc', title: 'Binned embed', doc: docOf({ type: 'sheetEmbed', attrs: { workbookId: tbook.page.id, sheetId: tbook.sheets[0].id, range: 'A1:B2' } }) })
+      ).meta;
+      const embedNote = () => s.exec(`return document.querySelector('.emp-page [data-embed-note]')?.innerText.replace(/\\s+/g,' ').trim() ?? ''`);
+      await openDoc(tdoc.id);
+      await waitFor(() => s.exec(`return /\\bKept\\b/.test(document.querySelector('.emp-page .ProseMirror')?.innerText ?? '')`), 8000, 'the embed of Binned book').catch((e) => problems.push(e.message));
+      await invoke(s, 'page_delete', { ids: [tbook.page.id] });
+      await waitFor(async () => /“Binned book” is in Trash/.test(await embedNote()), 6000, 'the embed says its spreadsheet is in Trash while shown').catch((e) => problems.push(e.message));
+      await mouse('.emp-page [data-embed-note] button', 'Change source');
+      await settingsOpen();
+      await sleep(400);
+      const tForm = await rangeForm();
+      check(/^Binned book\s*In Trash$/.test(tForm?.pick ?? '') && tForm.save === true && /emp-source-pick/.test(tForm.focus), `“Change source” on an embed whose spreadsheet is in Trash shows ${JSON.stringify(tForm)} (want Save off and the focus on the spreadsheet)`);
+      await u.shot('10-embed-trashed-change-source');
+      await s.keys(KEY.enter);
+      await sleep(900);
+      const tAfter = await rangeForm();
+      check(!!tAfter && /emp-picker-input/.test(await active(s)) && (await embedOf(tdoc.id)).includes(tbook.page.id), `Enter in the settings of an embed whose spreadsheet is in Trash left ${JSON.stringify(tAfter)} (want the picker open and nothing saved)`);
+      await closeSettings();
+      await invoke(s, 'page_purge', { ids: [tbook.page.id] });
+      await waitFor(async () => /The spreadsheet shown here was deleted/.test(await embedNote()), 6000, 'the embed says its spreadsheet was deleted while shown').catch(async (e) => problems.push(`${e.message}: ${await embedNote()}`));
+      check(!/in Trash/.test(await embedNote()), `after a deletion for good while shown the embed reads “${await embedNote()}”`);
+      await mouse('.emp-page [data-embed-note] button', 'Change source');
+      await settingsOpen();
+      await sleep(400);
+      const pForm = await rangeForm();
+      check(pForm?.pick === 'Choose a spreadsheet…' && pForm.save === true && /emp-source-pick/.test(pForm.focus), `“Change source” on an embed whose spreadsheet was deleted shows ${JSON.stringify(pForm)} (want Save off and the focus on the spreadsheet)`);
+      await u.shot('10-embed-purged-change-source');
+      await s.keys(KEY.enter);
+      await waitFor(async () => /emp-picker-input/.test(await active(s)), 5000, 'Enter on the spreadsheet button opens the picker').catch((e) => problems.push(e.message));
+      await typeText(s, 'Quince');
+      await sleep(800);
+      await s.keys(KEY.enter);
+      await waitFor(async () => /emp-source-input/.test(await active(s)), 5000, 'the focus moves to Range after a pick').catch((e) => problems.push(e.message));
+      await s.keys(KEY.enter);
+      await waitFor(async () => (await embedOf(tdoc.id)).includes(quince.page.id), 5000, 'the embed takes the spreadsheet picked by keyboard').catch(async (e) => problems.push(`${e.message}: ${await embedOf(tdoc.id)}`));
+      await closeSettings();
+
+      // A chart, a key number and an embed follow their spreadsheet while the page stays open: an edit, a removed
+      // sheet, Trash and a deletion for good (review 2A-2 r4#3)
+      const live = await invoke(s, 'sheet_workbook_create', { workspaceId: ws, parentId: null, title: 'Live book' });
+      await fillSome(live.sheets[0].id, [['Region', '2024', '2025'], ['North', 3, 4], ['South', 5, 5]]);
+      const liveTwo = await invoke(s, 'sheet_add', { workbookId: live.page.id, name: 'Second' });
+      await fillSome(liveTwo.id, [['Second sheet text'], [null, 42]]);
+      // An embed that names no sheet (earlier builds, or settings closed unsaved) shows its spreadsheet's first sheet.
+      const loose = await invoke(s, 'sheet_workbook_create', { workspaceId: ws, parentId: null, title: 'Loose book' });
+      await fillSome(loose.sheets[0].id, [['First sheet text'], [null, 1]]);
+      const looseNext = await invoke(s, 'sheet_add', { workbookId: loose.page.id, name: 'Next' });
+      await fillSome(looseNext.id, [['Next sheet text'], [null, 2]]);
+      const lsrc = { kind: 'sheet', workbookId: live.page.id, range: 'A1:C3', sheetId: live.sheets[0].id };
+      const ldoc = (
+        await invoke(s, 'page_create', {
+          workspaceId: ws,
+          parentId: null,
+          kind: 'doc',
+          title: 'Live page',
+          doc: docOf(
+            { type: 'chart', attrs: { source: lsrc, spec: { type: 'bar', x: { prop: '$created' }, y: [{ agg: 'sum' }] } } },
+            { type: 'kpi', attrs: { source: lsrc, agg: 'sum', label: 'Total', format: 'number' } },
+            { type: 'sheetEmbed', attrs: { workbookId: live.page.id, sheetId: liveTwo.id, range: 'A1:B2' } },
+            { type: 'sheetEmbed', attrs: { workbookId: live.page.id, sheetId: live.sheets[0].id, range: 'A1:C3' } },
+            { type: 'sheetEmbed', attrs: { workbookId: loose.page.id, sheetId: null, range: '' } },
+          ),
+        })
+      ).meta;
+      const liveState = () =>
+        s.exec(`const p=document.querySelector('.emp-page');const t=(c)=>p?.querySelector(c)?.innerText.replace(/\\s+/g,' ').trim()??'';return {chart:t('.emp-chart-block [data-chart-note]'),kpi:t('.emp-kpi-block'),embed:t('[data-embed-note]'),second:/Second sheet text/.test(p?.querySelector('.ProseMirror')?.innerText??''),embeds:[...(p?.querySelectorAll('.ProseMirror [data-content-type=sheetEmbed]')??[])].map((e)=>e.innerText.replace(/\\s+/g,' ').trim().slice(0,90))}`);
+      /** Counts, frame by frame, embeds showing a loading skeleton until embed `at` reads `want` (or 6 s pass). */
+      const watchEmbed = (at, want) =>
+        s.exec(
+          `const [at,want]=arguments;const w=window.__embedWatch={skel:0,ms:null};const t0=performance.now();const tick=()=>{const els=[...document.querySelectorAll('.emp-page .ProseMirror [data-content-type=sheetEmbed]')];if(els.some((e)=>e.querySelector('[aria-label="Loading spreadsheet"]')))w.skel++;if((els[at]?.innerText??'').replace(/\\s+/g,' ').includes(want)){w.ms=Math.round(performance.now()-t0);return}if(performance.now()-t0<6000)requestAnimationFrame(tick)};tick();`,
+          [at, want],
+        );
+      const watched = async (what) => {
+        await waitFor(async () => (await s.exec('return window.__embedWatch?.ms!=null')) === true, 6000, what).catch(async (e) => problems.push(`${e.message}: ${JSON.stringify((await liveState()).embeds)}`));
+        return s.exec('return window.__embedWatch');
+      };
+      await openDoc(ldoc.id);
+      await waitFor(async () => {
+        const st = await liveState();
+        return /Total 8\b/.test(st.kpi) && st.second;
+      }, 8000, 'the live page').catch(async (e) => problems.push(`${e.message}: ${JSON.stringify(await liveState())}`));
+      // Blocks below the fold mount as they come near the view.
+      await s.exec(`document.querySelectorAll('.emp-page .ProseMirror [data-content-type=sheetEmbed]')[2]?.scrollIntoView({block:'center'})`);
+      await waitFor(async () => /Loose book · Sheet1 .*First sheet text/.test((await liveState()).embeds[2] ?? ''), 6000, 'an embed that names no sheet shows the first sheet').catch(async (e) => problems.push(`${e.message}: ${JSON.stringify((await liveState()).embeds)}`));
+      await watchEmbed(1, 'North 30 4');
+      await invoke(s, 'sheet_set_cells', { sheetId: live.sheets[0].id, edits: [{ row: 1, col: 1, input: '30' }], visible: VIS });
+      await waitFor(async () => /Total 35\b/.test((await liveState()).kpi), 6000, 'the key number follows an edit to its spreadsheet while shown').catch(async (e) => problems.push(`${e.message}: ${JSON.stringify(await liveState())}`));
+      // The embed of the same range follows it too, without a loading flash: the desktop app sends no sheet:changed for
+      // an edit, so the embed reads again when the spreadsheet's edited time moves (review 2A-2 r2 #2).
+      const edited = await watched('the embed follows an edit to its spreadsheet while shown');
+      check(edited?.ms != null && edited.skel === 0, `an edit while shown: the embed ${JSON.stringify(edited)}`);
+      await watchEmbed(2, 'Loose book · Next');
+      await invoke(s, 'sheet_remove', { id: loose.sheets[0].id });
+      const moved = await watched('an embed that names no sheet shows the new first sheet when its first sheet is removed while shown');
+      check(moved?.ms != null && moved.skel === 0 && /Next sheet text/.test((await liveState()).embeds[2] ?? ''), `first sheet removed while shown: the embed ${JSON.stringify(moved)} ${JSON.stringify((await liveState()).embeds[2])}`);
+      await invoke(s, 'sheet_remove', { id: liveTwo.id });
+      await waitFor(async () => /The sheet shown here isn’t in the spreadsheet any more/.test((await liveState()).embed), 6000, 'the embed says its sheet was removed while shown').catch(async (e) => problems.push(`${e.message}: ${JSON.stringify(await liveState())}`));
+      check(!(await liveState()).second, 'an embed whose sheet was removed while shown still shows that sheet');
+      await invoke(s, 'page_delete', { ids: [live.page.id] });
+      await waitFor(async () => {
+        const st = await liveState();
+        return /“Live book” is in Trash/.test(st.chart) && /“Live book” is in Trash/.test(st.kpi) && /“Live book” is in Trash/.test(st.embed);
+      }, 6000, 'the blocks say their spreadsheet is in Trash while shown').catch(async (e) => problems.push(`${e.message}: ${JSON.stringify(await liveState())}`));
+      await invoke(s, 'page_purge', { ids: [live.page.id] });
+      await waitFor(async () => {
+        const st = await liveState();
+        return st.chart.startsWith('The spreadsheet behind this chart was deleted.') && /The spreadsheet behind this number was deleted\./.test(st.kpi) && /The spreadsheet shown here was deleted\./.test(st.embed);
+      }, 6000, 'the blocks say their spreadsheet was deleted while shown').catch(async (e) => problems.push(`${e.message}: ${JSON.stringify(await liveState())}`));
+      const livePurged = await liveState();
+      check(!/in Trash/.test(livePurged.chart + livePurged.kpi + livePurged.embed), `after a deletion for good while shown the page reads ${JSON.stringify(livePurged)}`);
+      await u.shot('10-live-purged');
+
       // Databases: ID prefix (Enter, Escape), grouped totals, template row typing, Formula name (ed-db#2, #5–#7)
       const books = await invoke(s, 'db_create', {
         workspaceId: ws,
@@ -1119,6 +1328,134 @@ export default async function run({ shots }) {
         await waitFor(async () => JSON.stringify(await order()) === JSON.stringify(want), 5000, 'the dragged row lands below the third').catch(async (e) => problems.push(`${e.message}: ${JSON.stringify(await order())} (was ${JSON.stringify(before)})`));
       }
       await u.shot('10-database');
+
+      // Markdown export then import through the page's Export menu and the Import dialog (the native save and open
+      // dialogs, answered with xdotool): a chart, a key number, a watchlist and contents come back as blocks, nested
+      // ones under their list item (numbered ones too), and a bare `emp-block` written by earlier builds imports as a
+      // block (review 2A-2 x2, x1, r4#4)
+      const pid = appPidOf(dataHome);
+      const mdDir = mkdtempSync(join(tmpdir(), 'ultranote-e2e-docsdb-md-'));
+      try {
+        const dialogText = () => s.exec(`return [...document.querySelectorAll('[role=dialog]')].map(d=>d.innerText.replace(/\\s+/g,' ')).join(' | ')`);
+        const exactAt = (css, label) =>
+          s.exec(
+            `const e=[...document.querySelectorAll(arguments[0])].find(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&!e.disabled&&(e.innerText||'').replace(/\\s+/g,' ').trim()===arguments[1]});if(!e)return null;e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}`,
+            [css, label],
+          );
+        const clickExact = async (css, label) => {
+          let p = null;
+          for (let i = 0; i < 40 && !p; i++) {
+            p = await exactAt(css, label);
+            if (!p) await sleep(200);
+          }
+          if (!p) throw new Error(`no ${css} reading “${label}”`);
+          await clickAt(p);
+        };
+        const kindsOf = (d) => {
+          const out = [];
+          const walk = (g, depth) => {
+            for (const c of g?.content ?? []) {
+              if (c.type !== 'blockContainer') continue;
+              out.push('  '.repeat(depth) + c.content[0].type);
+              if (c.content[1]) walk(c.content[1], depth + 1);
+            }
+          };
+          walk(d.content[0], 0);
+          return out;
+        };
+        const importMd = async (path, title) => {
+          const before = new Set((await pages()).map((p) => p.id));
+          await u.route('#/settings/data');
+          await sleep(800);
+          await clickExact('.st-dialog button', 'Import…');
+          await waitFor(async () => /Drop a file here or click to choose/.test(await dialogText()), 8000, 'the Import dialog');
+          await clickExact('[role=dialog] *', 'Drop a file here or click to choose');
+          await answerDialog(pid, /^(open|select|choose)/i, path);
+          await waitFor(async () => /Markdown file/.test(await dialogText()), 15000, `“${title}.md” recognised as a Markdown file`);
+          await clickExact('[role=dialog] button', 'Import');
+          await waitFor(async () => /Imported /.test(await dialogText()), 20000, `the summary of importing “${title}.md”`);
+          await s.keys(KEY.escape);
+          await sleep(600);
+          return (await pages()).find((p) => !before.has(p.id) && !p.deletedAt && p.title === title) ?? null;
+        };
+        const mdBook = await invoke(s, 'sheet_workbook_create', { workspaceId: ws, parentId: null, title: 'Markdown book' });
+        await fillSome(mdBook.sheets[0].id, [['Item', 'Amount'], ['Rent', 900], ['Food', 300]]);
+        const msrc = { kind: 'sheet', workbookId: mdBook.page.id, range: 'A1:B3', sheetId: mdBook.sheets[0].id };
+        const mchart = { type: 'chart', attrs: { source: msrc, spec: { type: 'bar', x: { prop: '$created' }, y: [{ agg: 'sum' }] } } };
+        let bn = 0;
+        const B = (content, kids) => ({ type: 'blockContainer', attrs: { id: `md${String(bn++).padStart(10, '0')}` }, content: kids ? [content, { type: 'blockGroup', content: kids }] : [content] });
+        const words = (t) => [{ type: 'text', text: t }];
+        const mdPage = (
+          await invoke(s, 'page_create', {
+            workspaceId: ws,
+            parentId: null,
+            kind: 'doc',
+            title: 'Markdown round trip',
+            doc: {
+              type: 'doc',
+              attrs: { schemaVersion: 1 },
+              content: [
+                {
+                  type: 'blockGroup',
+                  content: [
+                    B({ type: 'paragraph', content: words('Before') }),
+                    B(mchart, [B({ type: 'paragraph', content: words('Under the chart') })]),
+                    B({ type: 'kpi', attrs: { source: msrc, agg: 'sum', label: 'Total', format: 'number' } }),
+                    B({ type: 'watchlist', attrs: { watchlistId: null } }),
+                    B({ type: 'toc', attrs: {} }),
+                    B({ type: 'heading', attrs: { level: 2 }, content: words('Section') }),
+                    B({ type: 'bulletItem', content: words('Item with a chart') }, [B(mchart), B({ type: 'bulletItem', content: words('Sub after chart') })]),
+                    B({ type: 'numberedItem', content: words('Step one') }, [B({ type: 'toc', attrs: {} })]),
+                    B({ type: 'numberedItem', content: words('Step two') }, [B({ type: 'paragraph', content: words('Note under step two') })]),
+                    B({ type: 'paragraph', content: words('After') }),
+                  ],
+                },
+              ],
+            },
+          })
+        ).meta;
+        const mdKinds = kindsOf((await invoke(s, 'page_get', { id: mdPage.id })).doc);
+        await openDoc(mdPage.id);
+        await sleep(800);
+        await mouse('button[aria-label="Export"]');
+        await sleep(600);
+        await mouse('[role=menuitem]', 'Markdown');
+        const mdFile = join(mdDir, 'Markdown round trip.md');
+        await answerDialog(pid, /save|export/i, mdFile);
+        await waitFor(() => existsSync(mdFile), 15000, 'the exported Markdown file');
+        await sleep(500);
+        const mdText = readFileSync(mdFile, 'utf8');
+        check((mdText.match(/```emp-block/g) ?? []).length === 6 && /\n {3}```emp-block\n/.test(mdText), `the exported Markdown keeps ${(mdText.match(/```emp-block/g) ?? []).length} emp-blocks (want 6, one indented under “1. Step one”)`);
+        // A blank line follows a block under an item and comes before a paragraph under one (else it would merge into
+        // the item's text); what follows stays in the item on import, in Rust and in the browser preview (review 2A-2 r2 #1).
+        check(/ {2}```\n\n {2}- Sub after chart\n/.test(mdText) && /\n2\. Step two\n\n {3}Note under step two\n/.test(mdText), `the exported Markdown nests “Sub after chart” and “Note under step two”: ${JSON.stringify(mdText.slice(mdText.indexOf('- Item with')).slice(0, 900))}`);
+        const mdBack = await importMd(mdFile, 'Markdown round trip');
+        const backKinds = mdBack ? kindsOf((await invoke(s, 'page_get', { id: mdBack.id })).doc) : [];
+        check(JSON.stringify(backKinds) === JSON.stringify(mdKinds), `Markdown export then import gives ${JSON.stringify(backKinds)} (want ${JSON.stringify(mdKinds)})`);
+        if (mdBack) {
+          await openDoc(mdBack.id);
+          await waitFor(() => s.exec(`const p=document.querySelector('.emp-page .ProseMirror');return !!p.querySelector('.emp-chart-title') && /Total\\s*1,200/.test(p.querySelector('.emp-kpi-block')?.innerText ?? '') && !!p.querySelector('[data-content-type=watchlist]') && /Section/.test(p.querySelector('[data-content-type=toc]')?.innerText ?? '')`), 10000, 'the imported chart, key number, watchlist and contents').catch((e) => problems.push(e.message));
+          await u.shot('10-markdown-reimported');
+        }
+        // A bare emp-block (`{"type":"chart",…}`), as earlier builds wrote, imports as a block; one that is not a block stays code
+        const oldFile = join(mdDir, 'Earlier build.md');
+        writeFileSync(
+          oldFile,
+          ['# Earlier build', '', 'Before', '', '```emp-block', JSON.stringify(mchart), '```', '', '- Item', '  ```emp-block', `  ${JSON.stringify({ type: 'kpi', attrs: { source: msrc, agg: 'sum', label: 'Net', format: 'number' } })}`, '  ```', '', '```emp-block', '{"type":"toc"}', '```', '', '```emp-block', '{"type":"text","text":"not a block"}', '```', '', 'After', ''].join('\n'),
+        );
+        const oldBack = await importMd(oldFile, 'Earlier build');
+        const oldKinds = oldBack ? kindsOf((await invoke(s, 'page_get', { id: oldBack.id })).doc) : [];
+        check(JSON.stringify(oldKinds) === JSON.stringify(['paragraph', 'chart', 'bulletItem', '  kpi', 'toc', 'codeBlock', 'paragraph']), `a Markdown file from an earlier build imports as ${JSON.stringify(oldKinds)}`);
+        if (oldBack) {
+          await openDoc(oldBack.id);
+          await waitFor(() => s.exec(`const p=document.querySelector('.emp-page .ProseMirror');return !!p.querySelector('.emp-chart-title') && /Net\\s*1,200/.test(p.querySelector('.emp-kpi-block')?.innerText ?? '')`), 10000, 'the chart and key number from an earlier build').catch((e) => problems.push(e.message));
+        }
+      } catch (e) {
+        problems.push(`Markdown export and import: ${e.message}`);
+        await u.shot('10-markdown-error').catch(() => undefined);
+      } finally {
+        rmSync(mdDir, { recursive: true, force: true });
+      }
     }
 
     const errs10 = (await u.errors()).filter((e) => !/ResizeObserver loop/.test(e));

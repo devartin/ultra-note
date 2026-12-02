@@ -9,7 +9,7 @@ import { notify } from '@/stores/toasts';
 import type { Axis } from '../axis';
 import { MAX_COLS, MAX_ROWS, parseRect, rectsIntersect } from '../engine/addr';
 import type { GridController } from '../GridController';
-import { chartBoxAt } from './geometry';
+import { chartBoxAt, settledAnchors } from './geometry';
 
 /** ⌘⇧F / the toolbar: turns the filter on for the table around the selection, or off. One cell goes to the backend as
  *  it is: it grows it to the whole table (every row, not just the tiles on screen). */
@@ -125,6 +125,34 @@ export async function updateChart(ctrl: GridController, id: string, patch: { spe
   const next = { id, spec: patch.spec ?? cur.spec, anchor: patch.anchor ?? cur.anchor };
   if (JSON.stringify(next) === JSON.stringify(cur)) return;
   await writeChart(ctrl, next, patch.spec ? 'change the chart' : 'move the chart', !!patch.spec);
+}
+
+/** Moves or resizes a chart (drag, handles, arrows). While the filter hides rows the charts beside it are laid out
+ *  together, the ones under it pushed along on screen, so their cells go there too (`settledAnchors`): every chart that
+ *  moves is written at once, one undo step, and clearing the filter leaves them apart, as they were drawn. */
+export async function moveChart(ctrl: GridController, id: string, anchor: Rect): Promise<void> {
+  const moves = settledAnchors(ctrl.charts, id, anchor, ctrl);
+  if (moves.length === 1) {
+    await updateChart(ctrl, id, { anchor: moves[0].anchor });
+    return;
+  }
+  const sheetId = ctrl.sheetId;
+  const meta = ctrl.sheet;
+  if (meta?.charts) {
+    const to = new Map(moves.map((m) => [m.id, m.anchor]));
+    ctrl.putMeta({ ...meta, charts: meta.charts.map((c) => (to.has(c.id) ? { ...c, anchor: to.get(c.id)! } : c)) });
+  }
+  ctrl.lastMutation = performance.now();
+  ctrl.chartWrites++;
+  try {
+    await api.sheet.chartMove({ sheetId, moves });
+    ctrl.lastMutation = performance.now();
+  } catch (e) {
+    notify.fromError(e, 'Couldn’t move the charts');
+  } finally {
+    ctrl.chartWrites--;
+    void ctrl.refreshMetaQuiet();
+  }
 }
 
 /** Deletes a chart (⌘Z, or Undo on the toast, brings it back). */

@@ -5,9 +5,10 @@
  * A chart keeps its size when the filter hides rows under it (as in Google Sheets, and Excel's "move but don't size
  * with cells"): its top follows its first row on screen and its height is its rows' own heights, hidden or not. So a
  * filter never squashes a chart (or hides it), and one inserted beside a filtered table doesn't balloon when the filter
- * is cleared. Kept at full height, a chart reaches past its last row on screen, so the charts are laid out together
- * (`chartBoxes`): one below another stays below it, by the rows that show between them, and a filter never makes one
- * chart cover another.
+ * is cleared. Kept at full height, a chart reaches past its last row on screen, so with rows hidden the charts are laid
+ * out together (`chartBoxes`): charts that share a column stack like blocks, each below the ones that start above it,
+ * so a filter never makes one chart cover another, and moving or resizing one pushes the ones under it along — their
+ * cells too (`settledAnchors`), so clearing the filter leaves them where they were drawn, not on each other.
  */
 import type { Rect } from '@/backend/types';
 import type { Axis } from '../axis';
@@ -59,12 +60,16 @@ export function anchorBox(a: Rect, ax: Axes): Box {
 export const sameBox = (a: Box, b: Box) => a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
 
 /**
- * Where each chart is drawn, by id. A chart sits at its own box (`anchorBox`) unless a chart above it — sharing a
- * column, its cells ending before this one's start — reaches too low on screen: then it goes below that chart, as far
- * below as their cells are apart (at most a row). With no row hidden every box is the chart's own (cells don't
- * overlap, so neither do boxes); with rows hidden, stacked charts stay stacked instead of covering each other, and a
- * chart well clear of the ones above keeps its own place. Charts whose cells overlap were put on each other on
- * purpose and are left as they are.
+ * Where each chart is drawn, by id. With no row hidden every chart is at its own box (`anchorBox`): charts are where
+ * their cells are, and may be put on each other there. With rows hidden, charts that share a column stack like blocks,
+ * in the order of their first rows (then columns): each is drawn at its own box or below every such chart before it,
+ * whichever is lower, as far below as their cells are apart (at most a row; none when their cells overlap). So:
+ *  - a filter never makes one chart cover another, even ones put on each other (they stack while rows are hidden);
+ *  - moving or resizing a chart over hidden rows pushes the ones under it along, never under it: an arrow press
+ *    steps by rows that show (several stored rows), and a chart's cells reaching into the next chart's still leave
+ *    that chart below it (and the move pushes its cells down too: `settledAnchors`);
+ *  - a chart well clear of the ones above keeps its own place, and the order only changes when a chart's first row
+ *    passes another's (they swap places).
  */
 export function chartBoxes(charts: readonly { id: string; anchor: Rect }[], ax: Axes): Map<string, Box> {
   const out = new Map<string, Box>();
@@ -78,8 +83,10 @@ export function chartBoxes(charts: readonly { id: string; anchor: Rect }[], ax: 
     const a = c.anchor;
     const b = anchorBox(a, ax);
     for (const p of laid) {
-      if (p.a.r1 >= a.r0 || p.a.c1 < a.c0 || p.a.c0 > a.c1) continue;
-      b.y = Math.max(b.y, p.b.y + p.b.h + Math.min(ax.rows.storedSpan(p.a.r1 + 1, a.r0 - 1), ax.rows.def));
+      if (p.a.c1 < a.c0 || p.a.c0 > a.c1) continue;
+      // The rows between them (none when their cells overlap), at most one default row.
+      const gap = Math.min(ax.rows.storedSpan(p.a.r1 + 1, a.r0 - 1), ax.rows.def);
+      b.y = Math.max(b.y, p.b.y + p.b.h + gap);
     }
     laid.push({ a, b });
     out.set(c.id, b);
@@ -92,6 +99,55 @@ export function chartBoxAt(charts: readonly { id: string; anchor: Rect }[], id: 
   if (!ax.rows.hiddenCount) return anchorBox(anchor, ax);
   const list = charts.some((c) => c.id === id) ? charts.map((c) => (c.id === id ? { id, anchor } : c)) : [...charts, { id, anchor }];
   return chartBoxes(list, ax).get(id) ?? anchorBox(anchor, ax);
+}
+
+/** Whether two anchors share a cell. */
+const meets = (p: Rect, q: Rect) => p.r0 <= q.r1 && q.r0 <= p.r1 && p.c0 <= q.c1 && q.c0 <= p.c1;
+
+/**
+ * Where the charts' cells go when chart `id` moves (or is resized) to `anchor` while rows are hidden: what
+ * `chartBoxes` draws, stored. Laid out together, a chart is drawn below the charts above it that share a column, even
+ * where its cells reach into theirs; stored that way, clearing the filter would put them on each other. So a chart
+ * whose cells the move made reach into another's (they didn't before) goes down to the row under that one's cells —
+ * the lower of the two, by first row as `chartBoxes` orders them: the charts under the moved one are pushed along,
+ * and one dropped into the rows of a chart above it lands under that chart, as drawn. Pushes carry on down the stack.
+ * Charts put on each other on purpose stay so, and with no row hidden nothing is pushed (charts are drawn where their
+ * cells are, on each other or not). Every chart whose cells change, the moved one first.
+ */
+export function settledAnchors(charts: readonly { id: string; anchor: Rect }[], id: string, anchor: Rect, ax: Axes): { id: string; anchor: Rect }[] {
+  if (!ax.rows.hiddenCount) return [{ id, anchor }];
+  const before = new Map(charts.map((c) => [c.id, c.anchor]));
+  const now = new Map(before);
+  now.set(id, anchor);
+  const index = new Map([...now.keys()].map((k, i) => [k, i]));
+  const ids = [...now.keys()];
+  // Each round pushes one chart strictly down, so this ends; the guard only bounds a sheet of 64 charts.
+  for (let guard = 0; guard < 4096; guard++) {
+    const order = ids.slice().sort((p, q) => now.get(p)!.r0 - now.get(q)!.r0 || now.get(p)!.c0 - now.get(q)!.c0 || index.get(p)! - index.get(q)!);
+    let hit: [string, string] | null = null;
+    for (let j = 1; j < order.length && !hit; j++) {
+      const q = now.get(order[j])!;
+      for (let i = 0; i < j; i++) {
+        const p = now.get(order[i])!;
+        if (!meets(p, q)) continue;
+        const pb = before.get(order[i]);
+        const qb = before.get(order[j]);
+        if (pb && qb && meets(pb, qb)) continue;
+        hit = [order[i], order[j]];
+        break;
+      }
+    }
+    if (!hit) break;
+    const p = now.get(hit[0])!;
+    const q = now.get(hit[1])!;
+    const rows = q.r1 - q.r0;
+    const r0 = Math.min(p.r1 + 1, MAX_ROW - rows);
+    if (r0 <= q.r0) break; // at the sheet's last rows: nowhere lower to go
+    now.set(hit[1], { ...q, r0, r1: r0 + rows });
+  }
+  const out = [{ id, anchor: now.get(id)! }];
+  for (const c of charts) if (c.id !== id && !sameRect(now.get(c.id)!, c.anchor)) out.push({ id: c.id, anchor: now.get(c.id)! });
+  return out;
 }
 
 /** The edge `px` below the top of index `from` nearest to it, every index at its stored size (hidden ones too), as

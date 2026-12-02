@@ -16,6 +16,14 @@
 //     task list comes back from the hub's "Bring it back" (tune-up). Studio: "Import a file" opens the import dialog
 //     and makes no spreadsheet; the spreadsheet picked at setup lists under Spreadsheets.
 //   - Everything is still there after a restart.
+//   - fix1 r4, the wizard on the desktop manifests (served with their keys sorted): Money's "Who shares this budget?"
+//     starts on "Just me" with no "Your share" field and shows 50 (not 5,000) for "split %"; a bill added from a
+//     chip opens "More details" (no crash) on "Monthly on the 1st", and the preview counts its reminder; Investments
+//     starts its cards on the defaults (Three-fund style, Hybrid, Free prices, Blend) and names a watchlist row by
+//     ticker; Tasks' working hours show their fields; the Review names every answer (no "—"). Taxes set up for
+//     "Married filing jointly" opens a hub that says so; its preview's "Documents 0 of N" matches "Document
+//     checklist ×N" and no warning says a date is both due and passed. The palette finds "taxs" → Taxes and
+//     "mony" → Money.
 //   - An encrypted first run quit on the recovery-key screen resumes on Home after unlocking, and Home holds still once
 //     it has settled: To do and the habits line are there from the first settled frame and Recent does not move
 //     (fix1 e2e-a#6).
@@ -147,12 +155,12 @@ async function installViaWizard(s, u, app, failures, choose, screens = []) {
     const screen = await wizardScreen(s).catch(() => null);
     if (screen) screens.push(screen);
     if (!chose) {
+      // The card may be on a later step (Taxes' filing status): keep going until it shows.
       chose = await s.exec(
         `const b=[...document.querySelectorAll('.la-wiz [role=radio]')].find(e=>e.textContent.includes(arguments[0]));if(!b)return false;b.click();return true`,
         [choose],
       );
-      if (!chose) continue;
-      await sleep(300);
+      if (chose) await sleep(300);
     }
     if (await clickExact(s, `Create ${app.name}`, '.la-wiz')) {
       created = true;
@@ -214,6 +222,62 @@ async function settle(fn, ms, what, failures) {
 const day = (d) => d.toISOString().slice(0, 10);
 const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
+/** The question of the wizard step on screen, or null. */
+const stepTitle = (s) => s.exec(`return document.querySelector('.la-wiz .la-q-title')?.textContent.trim()||null`);
+
+/** The picked cards (aria-checked) of the step on screen, each as its text on one line. */
+const pickedCards = (s) => s.exec(`return [...document.querySelectorAll('.la-wiz .la-choice[aria-checked=true], .la-wiz .la-optrow[aria-checked=true]')].map(e=>e.innerText.replace(/\\s+/g,' ').trim())`);
+
+/** Clicks a card or chip of the step on screen by its text; false when there is none. */
+const clickCard = (s, text) => s.exec(`const b=[...document.querySelectorAll('.la-wiz [role=radio], .la-wiz [aria-label="Quick add"] button')].find(e=>e.textContent.includes(arguments[0]));if(!b)return false;b.click();return true`, [text]);
+
+/**
+ * Walks an app's setup wizard in Guided mode without creating it: `onStep(title)` runs on every question, and the
+ * Review's text is returned (the sheet is closed afterwards).
+ */
+async function walkGuided(s, u, app, onStep) {
+  await u.route(`#/lifeapps/${app.id}`);
+  await u.waitText(`Set up ${app.name}`, 20000);
+  await sleep(600);
+  await s.exec(`const b=[...document.querySelectorAll('.la-wiz [role=radio]')].find(e=>e.textContent.trim().startsWith('Guided'));b&&b.click()`);
+  await sleep(500);
+  let review = null;
+  for (let i = 0; i < 20; i++) {
+    const t = await stepTitle(s);
+    if (t && /^Review/.test(t)) {
+      await sleep(600);
+      review = await s.exec(`return document.querySelector('.la-wiz').innerText`);
+      break;
+    }
+    if (t) await onStep(t);
+    if (!(await clickExact(s, 'Continue', '.la-wiz'))) break;
+    await sleep(650);
+  }
+  await u.shot(`r4-${app.id}-review`);
+  await s.keys('\uE00C');
+  await waitFor(async () => ((await s.exec(`return !document.querySelector('.la-wiz')`)) ? true : null), 5000, `the ${app.name} wizard to close`).catch(() => undefined);
+  // Leave the wizard's route, so setting the app up later opens its wizard afresh.
+  await u.route('#/lifeapps');
+  await sleep(400);
+  return review ?? '';
+}
+
+/** Opens the palette (Ctrl+K), types `q` and returns the visible items' titles; the palette is closed afterwards. */
+async function paletteTitles(s, q) {
+  await s.exec(`document.activeElement?.blur?.()`);
+  await s.chord(['\uE009'], 'k');
+  await waitFor(async () => ((await s.exec(`return !!document.querySelector('.cmdk-input')`)) ? true : null), 5000, 'the palette');
+  await s.type(await s.find('.cmdk-input'), q);
+  await sleep(1200);
+  await waitFor(async () => ((await s.exec(`return document.querySelectorAll('.cmdk-item,.cmdk-empty').length`)) > 0 ? true : null), 4000, `results for "${q}"`).catch(() => undefined);
+  const titles = await s.exec(`return [...document.querySelectorAll('.cmdk-item')].map(i=>(i.querySelector('.cmdk-title')?.innerText||i.innerText).trim())`);
+  for (let i = 0; i < 2 && (await s.exec(`return !!document.querySelector('.cmdk-input')`)); i++) {
+    await s.keys('\uE00C');
+    await sleep(300);
+  }
+  return titles;
+}
+
 export default async function run({ shots }) {
   const failures = [];
   const check = (cond, msg) => {
@@ -245,6 +309,58 @@ export default async function run({ shots }) {
     check(!glyphs.sidebar?.length || same(glyphs.Markets, glyphs.sidebar), `the gallery's Markets icon ${JSON.stringify(glyphs.Markets)} is not the sidebar's ${JSON.stringify(glyphs.sidebar)}`);
     await u.shot('00-gallery');
 
+    // ── fix1 r4: the wizard reads the desktop manifests (keys sorted) the way the browser preview does.
+    {
+      let share = null;
+      let bill = null;
+      const money = await walkGuided(s, u, { id: 'money-hq', name: 'Money' }, async (t) => {
+        if (t === 'Who shares this budget?') {
+          const picked = await pickedCards(s);
+          const field = () => s.exec(`const e=[...document.querySelectorAll('.la-wiz input')].find(i=>/^Your share/.test((i.getAttribute('aria-label')||i.labels?.[0]?.textContent||'').trim()));return e?e.value:null`);
+          const alone = await field();
+          await clickCard(s, 'split %');
+          await sleep(400);
+          const split = await field();
+          await clickCard(s, 'Just me');
+          await sleep(400);
+          share = { picked, alone, split, back: await field() };
+        }
+        if (t === 'Which bills do you pay?') {
+          await clickCard(s, 'Rent / Mortgage');
+          await sleep(500);
+          await s.exec(`const b=document.querySelector('.la-wiz button[aria-label="More details"]');b&&b.click()`);
+          await sleep(800);
+          bill = { crashed: await u.crashed(), schedule: await s.exec(`return document.querySelector('.la-wiz .la-rec')?.innerText.replace(/\\s+/g,' ').trim()||null`) };
+          await u.shot('r4-money-bill-details');
+        }
+      });
+      check(!!share && share.picked.some((x) => x.startsWith('Just me')), `Money: "Who shares this budget?" does not start on "Just me": ${JSON.stringify(share)}`);
+      check(!!share && share.alone === null && share.back === null, `Money: "Your share" shows for "Just me": ${JSON.stringify(share)}`);
+      check(!!share && share.split === '50', `Money: "Your share" for "split %" reads ${JSON.stringify(share?.split)} (want 50)`);
+      check(!!bill && !bill.crashed && /Monthly on the 1st/.test(bill.schedule ?? ''), `Money: a bill's "More details": ${JSON.stringify(bill)}`);
+      check(/Who shares this budget\?\nJust me\n/.test(money) && /Which bills do you pay\?\nRent \/ Mortgage\n/.test(money), `Money: the Review does not name the answers: ${money.slice(0, 400)}`);
+      check(/What gets created\n[^\n]*\b1 reminder\b/.test(money), `Money: the bill's reminder is not counted (Rust did not read its schedule): ${(/What gets created\n[^\n]*/.exec(money) ?? [''])[0]}`);
+      check(!/could not be read|RRule|rrule/i.test(money), `Money: the preview warns about a schedule: ${money.slice(0, 400)}`);
+
+      const cards = {};
+      let ticker = null;
+      const inv = await walkGuided(s, u, { id: 'portfolio', name: 'Investments' }, async (t) => {
+        if (['Pick a target allocation', 'How do you want to rebalance?', 'Market data', 'Benchmark'].includes(t)) cards[t] = await pickedCards(s);
+        if (t === 'Watchlist') ticker = await s.exec(`return [...document.querySelectorAll('.la-wiz button')].some(b=>b.textContent.trim()==='Add a ticker')`);
+      });
+      const want = { 'Pick a target allocation': 'Three-fund style', 'How do you want to rebalance?': 'Hybrid', 'Market data': 'Free prices', Benchmark: 'Blend of my targets' };
+      for (const [t, w] of Object.entries(want)) check((cards[t] ?? []).some((x) => x.includes(w)), `Investments: "${t}" does not start on "${w}": ${JSON.stringify(cards[t])}`);
+      check(ticker === true, 'Investments: the watchlist is not named by ticker (no "Add a ticker")');
+      check(/Pick a target allocation\nThree-fund style\n/.test(inv) && /Regular contributions\n\$0 · Monthly on the 1st\n/.test(inv) && /How do you want to rebalance\?\nHybrid/.test(inv), `Investments: the Review does not name the answers: ${inv.slice(0, 600)}`);
+
+      let hours = null;
+      const tasks = await walkGuided(s, u, { id: 'life-os', name: 'Tasks' }, async (t) => {
+        if (t === 'Your working hours') hours = await s.exec(`return [...document.querySelectorAll('.la-wiz input')].map(e=>(e.getAttribute('aria-label')||e.labels?.[0]?.textContent||'').trim()+'='+e.value)`);
+      });
+      check(!!hours && hours.some((x) => /^Start=09:00/.test(x)) && hours.some((x) => /^End=17:30/.test(x)), `Tasks: the working hours step does not show its times: ${JSON.stringify(hours)}`);
+      check(/Your working hours\n[^\n—]+\n/.test(tasks), `Tasks: the Review does not name the working hours: ${(/Your working hours\n[^\n]*/.exec(tasks) ?? [''])[0]}`);
+    }
+
     const inst = {};
     const ws0 = (await call(s, 'workspace_list', {}))[0].id;
     const sheetsBefore = (await call(s, 'workspace_open', { id: ws0 })).pages.filter((p) => p.kind === 'sheet').length;
@@ -252,7 +368,9 @@ export default async function run({ shots }) {
       const screens = [];
       try {
         // Studio is set up with "Import a file": the import dialog opens on its hub and no spreadsheet is made.
-        inst[app.id] = await installViaWizard(s, u, app, failures, app.id === 'spreadsheet-studio' ? 'Import a file' : undefined, screens);
+        // Taxes is set up for "Married filing jointly" (fix1 r4: the hub said Single).
+        const choose = { 'spreadsheet-studio': 'Import a file', 'tax-organizer': 'Married filing jointly' }[app.id];
+        inst[app.id] = await installViaWizard(s, u, app, failures, choose, screens);
       } catch (e) {
         failures.push(`${app.name}: install failed: ${e.message}`);
         await u.shot(`install-${app.id}-failed`);
@@ -296,7 +414,26 @@ export default async function run({ shots }) {
         const sheetsAfter = (await call(s, 'workspace_open', { id: ws0 })).pages.filter((p) => p.kind === 'sheet').length;
         check(sheetsAfter === sheetsBefore, `Studio: "Import a file" made ${sheetsAfter - sheetsBefore} spreadsheet(s)`);
       }
+      if (app.id === 'tax-organizer' && inst[app.id]) {
+        // fix1 r4: the preview's Documents figure is the checklist it counts, and no warning is both due and passed.
+        const review = screens.filter((x) => /Document checklist/.test(x.text)).pop()?.text ?? '';
+        const docs = /Documents\n0 of (\d+)/.exec(review)?.[1];
+        const badge = /Document checklist\n×(\d+)/.exec(review)?.[1] ?? (/Document checklist\n/.test(review) ? '1' : null);
+        check(!!docs && docs === badge, `Taxes: the preview says "Documents 0 of ${docs}" beside "Document checklist ×${badge}"`);
+        check(!/is due in [^\n]*(has passed|passed)/.test(all), `Taxes: a warning says a date is due and passed: ${(/[^\n]*is due in[^\n]*/.exec(all) ?? [''])[0]}`);
+        const hub = await waitFor(async () => {
+          const t = await mainText(s);
+          return /2026 · /.test(t) ? t : null;
+        }, 15000, 'the Taxes hub subtitle').catch(() => '');
+        check(/· Married filing jointly ·/.test(hub), `Taxes: the hub does not say "Married filing jointly": ${(/\d{4} · [^\n]*/.exec(hub) ?? [hub.slice(0, 120)])[0]}`);
+      }
       await u.shot(`01-${app.id}`);
+    }
+
+    // fix1 r4: a typo of an app's name finds it in the palette, as for any page.
+    for (const [q, want] of [['taxs', 'Taxes'], ['mony', 'Money'], ['txaes', 'Taxes']]) {
+      const titles = await paletteTitles(s, q).catch((e) => [`(${e.message})`]);
+      check(titles.includes(want), `Palette: "${q}" does not find ${want}: ${JSON.stringify(titles.slice(0, 8))}`);
     }
 
     // ── Tasks

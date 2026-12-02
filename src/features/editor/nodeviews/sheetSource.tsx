@@ -26,7 +26,11 @@ export function loadSheets(workbookId: Id, fresh = false): Promise<SheetMeta[]> 
   return p;
 }
 
-export function useWorkbookSheets(workbookId: Id | null): { sheets: SheetMeta[] | null; error: boolean } {
+/**
+ * A spreadsheet's sheets, read fresh when it is chosen and again when `version` changes (its edited time: a sheet was
+ * added, renamed or removed). What was read stays until the new list arrives.
+ */
+export function useWorkbookSheets(workbookId: Id | null, version?: number | null): { sheets: SheetMeta[] | null; error: boolean } {
   const [state, setState] = useState<{ id: Id | null; sheets: SheetMeta[] | null; error: boolean }>({ id: null, sheets: null, error: false });
   useEffect(() => {
     if (!workbookId) return;
@@ -38,7 +42,7 @@ export function useWorkbookSheets(workbookId: Id | null): { sheets: SheetMeta[] 
     return () => {
       live = false;
     };
-  }, [workbookId]);
+  }, [workbookId, version]);
   if (!workbookId || state.id !== workbookId) return { sheets: null, error: false };
   return { sheets: state.sheets, error: state.error };
 }
@@ -76,6 +80,8 @@ export function SheetPickFields({
   const sheetRef = useRef<HTMLSelectElement>(null);
   const rangeRef = useRef<HTMLInputElement>(null);
   const focused = useRef(false);
+  /** The spreadsheet picker just closed: focus goes on to the range (a spreadsheet was chosen) or back to the picker. */
+  const refocus = useRef<'range' | 'book' | null>(null);
   const [picker, setPickerState] = useState<DOMRect | null>(null);
   const setPicker = (r: DOMRect | null) => {
     setPickerState(r);
@@ -113,6 +119,16 @@ export function SheetPickFields({
     focused.current = true;
     target.focus({ preventScroll: true });
   }, [autoFocus, sheets, error]);
+
+  // After the picker (its search field is gone with it): on to the range once the chosen spreadsheet is read, so a
+  // keyboard user goes on with Enter; back to the picker button when it was closed without a choice.
+  useEffect(() => {
+    const want = refocus.current;
+    const el = want === 'range' ? rangeRef.current : want === 'book' ? bookRef.current : null;
+    if (!el) return;
+    refocus.current = null;
+    el.focus({ preventScroll: true });
+  });
 
   return (
     <>
@@ -177,8 +193,12 @@ export function SheetPickFields({
         title="Spreadsheets"
         kinds={['sheet']}
         placeholder="Search spreadsheets…"
-        onClose={() => setPicker(null)}
+        onClose={() => {
+          refocus.current = 'book';
+          setPicker(null);
+        }}
         onPick={(id) => {
+          refocus.current = 'range';
           setPicker(null);
           if (id !== value.workbookId) onChange({ workbookId: id, sheetId: null, sheetName: null, range: '', touched: false });
         }}

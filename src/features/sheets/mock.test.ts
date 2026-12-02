@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { mockApi } from '@/test/helpers';
+import { friendlyFormulaError } from './formula';
 
 const visible = { r0: 0, c0: 0, r1: 99, c1: 25 };
 
@@ -47,7 +48,7 @@ describe('sheets mock backend', () => {
     const fns = await api.sheet.functions({});
     expect(fns.length).toBeGreaterThan(150);
     const ev = await api.sheet.eval({ formula: '=PMT(5%/12, 60, -20000)' });
-    expect(ev.display).toBe('377.4246729');
+    expect(ev.display).toBe('377.42467288022');
   });
 
   it('seeds demo workbooks', async () => {
@@ -57,5 +58,33 @@ describe('sheets mock backend', () => {
     expect(wb.sheets.map((s) => s.name)).toEqual(['Inputs', 'Schedule', 'Rate scenarios']);
     const lint = await api.sheet.lint({ workbookId: id });
     expect(lint.filter((l) => l.rule === 'ref_error')).toEqual([]);
+  });
+
+  it('refuses a call with the wrong number of arguments as it is typed, worded as the desktop words it (review r4 #3)', async () => {
+    const { api, backend } = await mockApi();
+    const ws = backend.ctx.workspaceId();
+    const { sheets } = await api.sheet.workbookCreate({ workspaceId: ws, parentId: null, title: 'Arity' });
+    const sheetId = sheets[0].id;
+    const msg = async (input: string) => (await api.sheet.setCells({ sheetId, edits: [{ row: 0, col: 25, input }], visible })).errors?.[0]?.message ?? null;
+    expect(await msg('=ROUND(Z2)')).toBe('ROUND takes 2 arguments');
+    expect(await msg('=IF()')).toBe('IF takes 1 to 3 arguments');
+    expect(await msg('=NOW(1)')).toBe('NOW takes 0 arguments');
+    expect(await msg('=ABS(1,2)')).toBe('ABS takes 1 argument');
+    // The outermost call is reported first, as Rust walks the formula.
+    expect(await msg('=ROUND(SUM(ABS()))')).toBe('ROUND takes 2 arguments');
+    expect(await msg('=SUM(ABS())')).toBe('ABS takes 1 argument');
+    expect(await msg('=ROUND(Z2,)')).toBeNull();
+    expect(await msg('=ROUND(Z2, 1)')).toBeNull();
+    expect(await msg('=NOTAFUNCTION(1)')).toBeNull();
+    expect((await api.sheet.getCell({ sheetId, row: 0, col: 25 })).input).toBe('=NOTAFUNCTION(1)');
+    expect(friendlyFormulaError('ROUND takes 2 arguments (1..10)')).toBe('ROUND needs 2 values, separated by commas.');
+    expect(friendlyFormulaError('ABS takes 1 argument')).toBe('ABS needs 1 value.');
+    expect(friendlyFormulaError('NOW takes 0 arguments')).toBe('NOW doesn’t take any values. Leave its brackets empty.');
+    expect(friendlyFormulaError('IF takes 1 to 3 arguments')).toBe('IF needs 1 to 3 values, separated by commas.');
+    // Open-ended functions: the 254 / 255 limit is not shown (review r6 #2).
+    expect(friendlyFormulaError('SUM takes 1 to 255 arguments')).toBe('SUM needs at least 1 value.');
+    expect(friendlyFormulaError('CHOOSE takes 2 to 255 arguments')).toBe('CHOOSE needs at least 2 values, separated by commas.');
+    expect(friendlyFormulaError('IFS takes 2 to 254 arguments')).toBe('IFS needs at least 2 values, separated by commas.');
+    expect(friendlyFormulaError('RANDARRAY takes 0 to 5 arguments')).toBe('RANDARRAY takes up to 5 values, separated by commas.');
   });
 });

@@ -140,7 +140,7 @@ export function HubPage<T extends string>({ title, subtitle, actions, tabs, tab,
   return (
     <div className={cn("fh-page", wide && "fh-page-wide")}>
       <header className="fh-head">
-        <div className="min-w-0 flex-1">
+        <div className="fh-head-main">
           <h1 className="fh-title">{title}</h1>
           {subtitle ? <div className="fh-subtitle">{subtitle}</div> : null}
         </div>
@@ -179,7 +179,7 @@ export function Section({ title, subtitle, actions, children, className, pad = t
             {title ? <h2 className="fh-card-title">{title}</h2> : null}
             {subtitle ? <div className="fh-card-sub">{subtitle}</div> : null}
           </div>
-          {actions ? <div className="flex items-center gap-1.5 flex-none">{actions}</div> : null}
+          {actions ? <div className="flex flex-wrap items-center gap-1.5 flex-none max-w-full">{actions}</div> : null}
         </div>
       ) : null}
       {children}

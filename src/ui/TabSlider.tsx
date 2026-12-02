@@ -73,8 +73,9 @@ export function TabSlider({ active, selector = '.emp-tab[data-state="active"]' }
     place(changed);
     const ro = new ResizeObserver(() => place(false));
     ro.observe(root);
-    const tab = root.querySelector<HTMLElement>(selector);
-    if (tab) ro.observe(tab);
+    // Every tab in the row, not only the active one: a sibling that grows (a count arriving) moves the active tab, or
+    // wraps it onto another row of a wrapping tab row, without resizing the row or the active tab itself.
+    for (const child of Array.from(root.children)) if (child !== bar.current) ro.observe(child);
     return () => ro.disconnect();
   }, [active, selector]);
 

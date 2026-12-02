@@ -207,7 +207,7 @@ export default function DebtPlanner() {
                     <I size={15} />
                   </span>
                   <span className="flex-1 min-w-0 text-left">
-                    <span className="flex items-center gap-1.5 text-body-sm font-semibold">
+                    <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-body-sm font-semibold">
                       {s.title}
                       {best === s.id ? <Badge tone="neutral">Least interest</Badge> : null}
                     </span>

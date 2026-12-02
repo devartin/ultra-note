@@ -421,72 +421,74 @@ function TopHoldings({ instanceId, summary: s }: { instanceId: Id; summary?: Por
           <Skeleton height={352} radius={10} />
         </div>
       ) : (
-        <table className="fh-table">
-          <thead>
-            <tr>
-              <th>Holding</th>
-              <th className="num">Price</th>
-              <th className="num">Today</th>
-              <th className="num">Value</th>
-              <th className="num">Gain</th>
-              <th className="num">Weight</th>
-            </tr>
-          </thead>
-          <tbody>
-            {list.map((h, i) => {
-              const q = quotes[i];
-              // No quote (offline, never fetched): the price and the gain are unknown, not zero (as on the Holdings tab).
-              const price: number | null = q?.price ?? h.price ?? null;
-              return (
-                <tr key={h.symbol} data-clickable onClick={() => navigate({ t: "app", instanceId, tab: `holding:${h.symbol}` })}>
-                  <td>
-                    <div className="flex items-center gap-3">
-                      <span className="min-w-0">
-                        <span className="block font-medium">{ticker(h.symbol)}</span>
-                        <span className="block text-caption text-tertiary truncate max-w-[220px]">
-                          {h.name} · <Sensitive>{fmtQty(h.qty)}</Sensitive> sh
+        <div className="fh-table-scroll">
+          <table className="fh-table">
+            <thead>
+              <tr>
+                <th>Holding</th>
+                <th className="num fh-col-opt">Price</th>
+                <th className="num">Today</th>
+                <th className="num">Value</th>
+                <th className="num fh-col-opt">Gain</th>
+                <th className="num fh-col-opt">Weight</th>
+              </tr>
+            </thead>
+            <tbody>
+              {list.map((h, i) => {
+                const q = quotes[i];
+                // No quote (offline, never fetched): the price and the gain are unknown, not zero (as on the Holdings tab).
+                const price: number | null = q?.price ?? h.price ?? null;
+                return (
+                  <tr key={h.symbol} data-clickable onClick={() => navigate({ t: "app", instanceId, tab: `holding:${h.symbol}` })}>
+                    <td>
+                      <div className="flex items-center gap-3">
+                        <span className="min-w-0">
+                          <span className="block font-medium">{ticker(h.symbol)}</span>
+                          <span className="block text-caption text-tertiary truncate max-w-[220px]">
+                            {h.name} · <Sensitive>{fmtQty(h.qty)}</Sensitive> sh
+                          </span>
                         </span>
-                      </span>
-                    </div>
-                  </td>
-                  <td className="num">
-                    {price === null ? (
-                      <span className="text-tertiary" title="No price yet">—</span>
-                    ) : (
-                      <PriceFlash value={price} symbol={h.symbol}>
-                        {fmtPrice(price)}
-                      </PriceFlash>
-                    )}
-                  </td>
-                  <td className="num">{q ? <Signed value={q.changePct}>{fmtPct(q.changePct, 2, true)}</Signed> : "—"}</td>
-                  <td className="num font-medium">
-                    <Amount value={toMoney(Math.round((q ? q.price * num(h.qty) : num(h.value.amount)) * 100) / 100)} align="end" noCents />
-                  </td>
-                  <td className="num">
-                    {price === null ? (
-                      <span className="text-tertiary" title="No price yet">—</span>
-                    ) : (
-                      <>
-                        <Signed value={num(h.gain.amount)}>
-                          <Sensitive align="end">{fmtWhole(h.gain.amount, { signed: true, currency: h.gain.currency })}</Sensitive>
-                        </Signed>
-                        <span className="text-tertiary text-caption ml-1.5">{fmtPct(h.gainPct, 0, true)}</span>
-                      </>
-                    )}
-                  </td>
-                  <td className="num">
-                    <div className="flex items-center justify-end gap-2">
-                      <span className="pf-weight">
-                        <i style={{ transform: `scaleX(${Math.min(1, h.weight / 0.5)})` }} />
-                      </span>
-                      <span className="w-[44px] text-secondary">{(h.weight * 100).toFixed(1)}%</span>
-                    </div>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+                      </div>
+                    </td>
+                    <td className="num fh-col-opt">
+                      {price === null ? (
+                        <span className="text-tertiary" title="No price yet">—</span>
+                      ) : (
+                        <PriceFlash value={price} symbol={h.symbol}>
+                          {fmtPrice(price)}
+                        </PriceFlash>
+                      )}
+                    </td>
+                    <td className="num">{q ? <Signed value={q.changePct}>{fmtPct(q.changePct, 2, true)}</Signed> : "—"}</td>
+                    <td className="num font-medium">
+                      <Amount value={toMoney(Math.round((q ? q.price * num(h.qty) : num(h.value.amount)) * 100) / 100)} align="end" noCents />
+                    </td>
+                    <td className="num fh-col-opt">
+                      {price === null ? (
+                        <span className="text-tertiary" title="No price yet">—</span>
+                      ) : (
+                        <>
+                          <Signed value={num(h.gain.amount)}>
+                            <Sensitive align="end">{fmtWhole(h.gain.amount, { signed: true, currency: h.gain.currency })}</Sensitive>
+                          </Signed>
+                          <span className="text-tertiary text-caption ml-1.5">{fmtPct(h.gainPct, 0, true)}</span>
+                        </>
+                      )}
+                    </td>
+                    <td className="num fh-col-opt">
+                      <div className="flex items-center justify-end gap-2">
+                        <span className="pf-weight">
+                          <i style={{ transform: `scaleX(${Math.min(1, h.weight / 0.5)})` }} />
+                        </span>
+                        <span className="w-[44px] text-secondary">{(h.weight * 100).toFixed(1)}%</span>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       )}
     </Section>
   );

@@ -288,8 +288,11 @@ export const handlers: MockHandlers = {
     }
     ctx.docs.save(child.id, 'page', makeDoc(removed));
     const saved = ctx.docs.save(src.id, 'page', doc);
+    // As Rust (`page_turn_into_page`): the source's edited time moves and the tree hears of both pages before
+    // `page:changed` (the top bar's "Edited" follows the tree).
+    ctx.pages.touch(src.id);
+    ctx.pages.emitTree(src.workspaceId, [child.id]);
     ctx.emit('page:changed', { id: src.id, docRev: saved.rev });
-    ctx.pages.emitTree(src.workspaceId, [child.id, src.id]);
     return { meta: ctx.pages.toMeta(child), newSourceRev: saved.rev };
   },
 

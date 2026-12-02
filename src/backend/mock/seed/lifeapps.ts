@@ -25,7 +25,7 @@ const DEMO: { appId: string; answers: Record<string, unknown>; daysAgo: number; 
       accounts: [
         { name: 'Everyday Checking', type: 'checking', balance: 4250, onBudget: true },
         { name: 'High-yield Savings', type: 'savings', balance: 14800, onBudget: true },
-        { name: 'Rewards Visa', type: 'credit_card', balance: 1287, apr: 0.2199, limit: 6000, minPayment: 35, onBudget: true },
+        { name: 'Rewards Visa', type: 'credit_card', balance: 1287, apr: 21.99, limit: 6000, minPayment: 35, onBudget: true },
       ],
       emergency: { current: 14800, months: 6, starter: 1000 },
       data: { source: 'sample' },
@@ -38,9 +38,9 @@ const DEMO: { appId: string; answers: Record<string, unknown>; daysAgo: number; 
       experience: 'intermediate',
       accounts: [{ name: 'Brokerage', broker: 'Harbor Invest', currency: 'USD', type: 'taxable', taxTreatment: 'taxable' }, { name: 'Roth IRA', broker: 'Harbor Invest', currency: 'USD', type: 'roth_ira', taxTreatment: 'free' }],
       depth: 'history',
-      targets: 'three_fund',
-      rebalance: 'hybrid',
-      risk: { horizon: 'long', drop: 'hold' },
+      targets: { preset: 'three_fund', age: 40, custom: [] },
+      rebalance: { mode: 'hybrid', calendar: 'annual', bandAbs: 5, bandRel: 25, cashFlowFirst: true, avoidTaxableSells: true, minTrade: 50 },
+      risk: { horizon: 'gt10', drop: 'hold', income: 'stable', goal: 'growth' },
     },
   },
   {
@@ -48,7 +48,7 @@ const DEMO: { appId: string; answers: Record<string, unknown>; daysAgo: number; 
     daysAgo: 70,
     answers: {
       jurisdiction: { country: 'US', region: 'CA', year: 2026, residency: 'resident' },
-      household: { status: 'single', dependents: 0, over65: 0 },
+      household: { filingStatus: 'single', dependents: 0, seniorOrBlind: 0 },
       income: ['employment', 'self_employment', 'interest', 'dividends', 'brokerage'],
       preparer: 'professional',
     },
@@ -58,13 +58,13 @@ const DEMO: { appId: string; answers: Record<string, unknown>; daysAgo: number; 
     appId: 'life-os',
     daysAgo: 120,
     ticks: ['capture5'],
-    answers: { style: 'mix', areas: ['Work', 'Health', 'Home', 'Money', 'Learning', 'Fun', 'Relationships', 'Side project'], priority: 'p1p4' },
+    answers: { style: 'mix', areas: ['work', 'health', 'home', 'money', 'learning', 'fun', 'relationships', 'side_project'], priority: 'p1_p4' },
   },
   {
     appId: 'habits',
     daysAgo: 150,
     answers: {
-      pick: ['read', 'walk', 'meditate', 'strength', 'water', 'nophone'],
+      pick: ['Read 20 min', 'Walk 8k steps', 'Meditate', 'Strength train', 'Water', 'No phone first hour'],
       identity: 'takes care of their body and mind',
       grace: 'never_miss_twice',
       review: true,

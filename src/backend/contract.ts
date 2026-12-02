@@ -622,6 +622,10 @@ export interface Commands {
   sheet_filter_set: C<{ sheetId: Id; filter: { rect: T.Rect; cols?: T.SheetFilterColumn[] } | null }, T.SheetMeta>;
   /** The values a filter column lists (rows hidden by other columns left out), with how many rows show each. */
   sheet_filter_values: C<{ sheetId: Id; col: number }, T.SheetFilterValues>;
+  // ── Sheet charts moved together (fix2b)
+  /** New cells for several charts of a sheet at once, one undo step: a chart moved over rows the filter hides and the
+   *  ones it pushes along. Each id is a chart of the sheet, once (≤ 64). */
+  sheet_chart_move: C<{ sheetId: Id; moves: { id: Id; anchor: T.Rect }[] }, void>;
 }
 
 export type CommandName = keyof Commands;
@@ -943,6 +947,7 @@ export const COMMAND_FLAGS: { readonly [K in CommandName]: CommandFlags & (Comma
   sheet_chart_suggest: none,
   sheet_filter_set: none,
   sheet_filter_values: none,
+  sheet_chart_move: none,
 };
 
 /** SPEC §11.3 normative list (must match `src-tauri/src/commands/mod.rs::ALL_COMMANDS`). */

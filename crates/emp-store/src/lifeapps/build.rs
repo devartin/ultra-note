@@ -1648,6 +1648,8 @@ fn reminders(
         return Ok(());
     };
     let now_local = cx.local_now();
+    // Items that get no reminder, told once per template in plain words (see `skipped_warnings`).
+    let mut skipped = Skipped::default();
     for (i, item) in items.iter().enumerate() {
         let sc = match item {
             Some(v) => scope.with_item(v, i),
@@ -1680,12 +1682,9 @@ fn reminders(
             Some(rule) => {
                 let start = at.unwrap_or_else(|| cx.today()).and_time(time);
                 let dtstart = start.format("%Y-%m-%dT%H:%M").to_string();
-                let parsed = match Rule::parse(&rule, &dtstart, Some(cx.tz.name())) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        b.warnings.push(format!("{key}: {e}"));
-                        continue;
-                    }
+                let Ok(parsed) = Rule::parse(&rule, &dtstart, Some(cx.tz.name())) else {
+                    skipped.unreadable += 1;
+                    continue;
                 };
                 let after = now_local + Duration::days(days_before);
                 let next = next_after(
@@ -1709,9 +1708,14 @@ fn reminders(
         };
         let fire_local = occ - Duration::days(days_before);
         if fire_local <= now_local {
+            // A repeating reminder simply waits for its next occurrence; a dated one is gone for good.
             if schedule.is_none() {
-                b.warnings
-                    .push(format!("{text}: the date has passed, no reminder was set."));
+                if occ <= now_local {
+                    skipped.passed += 1;
+                } else {
+                    skipped.close += 1;
+                    skipped.days_before = days_before;
+                }
             }
             continue;
         }
@@ -1744,7 +1748,67 @@ fn reminders(
             schedule,
         });
     }
+    let title = answers::render(&r.title, scope, actx);
+    b.warnings.extend(skipped.warnings(&title));
     Ok(())
+}
+
+/// The items of one reminder template that got no reminder.
+#[derive(Default)]
+struct Skipped {
+    /// Dated items whose date has passed.
+    passed: usize,
+    /// Dated items still ahead but nearer than `days_before` days, so the reminder's moment has passed.
+    close: usize,
+    days_before: i64,
+    /// Items whose schedule is not a rule the app can read.
+    unreadable: usize,
+}
+
+impl Skipped {
+    /// One plain line per reason, naming the template ("Deadline reminders: 2 dates have already passed, so no
+    /// reminders were set for them."). Never contradicts itself: a deadline 10 days away with "14 days before" is
+    /// "less than 14 days away", not "passed".
+    fn warnings(&self, title: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let tail = |n: usize| {
+            if n == 1 {
+                "so no reminder was set for it"
+            } else {
+                "so no reminders were set for them"
+            }
+        };
+        if self.passed > 0 {
+            let n = self.passed;
+            let what = if n == 1 {
+                "1 date has already passed".to_owned()
+            } else {
+                format!("{n} dates have already passed")
+            };
+            out.push(format!("{title}: {what}, {}.", tail(n)));
+        }
+        if self.close > 0 {
+            let n = self.close;
+            let d = self.days_before;
+            let days = if d == 1 { "day" } else { "days" };
+            let what = if n == 1 {
+                format!("1 date is less than {d} {days} away")
+            } else {
+                format!("{n} dates are less than {d} {days} away")
+            };
+            out.push(format!("{title}: {what}, {}.", tail(n)));
+        }
+        if self.unreadable > 0 {
+            let n = self.unreadable;
+            let what = if n == 1 {
+                "1 schedule could not be read".to_owned()
+            } else {
+                format!("{n} schedules could not be read")
+            };
+            out.push(format!("{title}: {what}, {}.", tail(n)));
+        }
+        out
+    }
 }
 
 #[cfg(test)]
@@ -1777,6 +1841,202 @@ mod tests {
         );
         assert_eq!(parse_day("@today+x", t), None);
         assert_eq!(parse_day("soon", t), None);
+    }
+
+    fn ctx_at(now: &str, pack: Option<Value>) -> BuildCtx {
+        let now_ms = NaiveDateTime::parse_from_str(now, "%Y-%m-%dT%H:%M")
+            .expect("test time")
+            .and_utc()
+            .timestamp_millis();
+        BuildCtx {
+            instance_id: "5d4f1f7e-3c55-4d4e-9a55-1c0f7d1e2a10".into(),
+            now_ms,
+            tz: chrono_tz::UTC,
+            currency: "USD".into(),
+            pack,
+            date_fmt: "mmm d, yyyy".into(),
+        }
+    }
+
+    fn plan_for(app: &str, answers: Value, cx: &BuildCtx) -> crate::lifeapps::plan::GenerationPlan {
+        let m = crate::lifeapps::manifest(app).expect("manifest");
+        let user = answers.as_object().cloned().unwrap_or_default();
+        crate::lifeapps::plan::plan(m, &user, answers::Mode::Guided, &[], cx).expect("plan")
+    }
+
+    fn count(plan: &crate::lifeapps::plan::GenerationPlan, key: &str) -> u32 {
+        plan.items
+            .iter()
+            .find(|i| i.key == key)
+            .and_then(|i| i.count)
+            .unwrap_or(0)
+    }
+
+    /// A bill whose schedule carries the ritual shape `{ rrule, time }` makes its reminder like a bare rule does,
+    /// and no unreadable-schedule warning.
+    #[test]
+    fn bill_schedule_object_makes_its_reminder() {
+        let cx = ctx_at("2026-12-02T10:00", None);
+        let bare = plan_for(
+            "money-hq",
+            json!({"bills": [{"name": "Phone", "amount": 60, "schedule": "FREQ=MONTHLY;BYMONTHDAY=12"}]}),
+            &cx,
+        );
+        let object = plan_for(
+            "money-hq",
+            json!({"bills": [{"name": "Phone", "amount": 60, "schedule": {"rrule": "FREQ=MONTHLY;BYMONTHDAY=12", "time": "09:00"}}]}),
+            &cx,
+        );
+        assert_eq!(count(&bare, "bill_reminders"), 1);
+        assert_eq!(count(&object, "bill_reminders"), 1);
+        assert_eq!(bare.warnings, object.warnings);
+        assert!(
+            object
+                .warnings
+                .iter()
+                .all(|w| !w.contains("RRule") && !w.contains("could not be read")),
+            "{:?}",
+            object.warnings
+        );
+        // A schedule that is not a rule is told in plain words, once.
+        let bad = plan_for(
+            "money-hq",
+            json!({"bills": [{"name": "Phone", "amount": 60, "schedule": "every other blue moon"}]}),
+            &cx,
+        );
+        assert_eq!(count(&bad, "bill_reminders"), 0);
+        assert!(
+            bad.warnings.contains(
+                &"Bill reminders: 1 schedule could not be read, so no reminder was set for it."
+                    .to_owned()
+            ),
+            "{:?}",
+            bad.warnings
+        );
+    }
+
+    /// Dated reminders that cannot be set say why without contradicting themselves: dates that passed, and dates
+    /// still ahead but nearer than "N days before".
+    #[test]
+    fn skipped_dated_reminders_are_told_plainly() {
+        let pack = json!({
+            "deadlines": [
+                {"name": "Employers furnish Form W-2", "date": "2027-01-31"},
+                {"name": "Federal return due", "date": "2027-04-15"}
+            ],
+            "estimatedPeriods": [
+                {"id": "Q1", "due": "2026-04-15"},
+                {"id": "Q2", "due": "2026-06-15"},
+                {"id": "Q3", "due": "2026-09-15"},
+                {"id": "Q4", "due": "2027-01-15"}
+            ]
+        });
+        let answers = json!({
+            "jurisdiction": {"country": "US", "year": 2026},
+            "income": ["employment", "self_employment"],
+            "reminders": {"first": 14, "second": 3}
+        });
+        let cx = ctx_at("2027-01-20T10:00", Some(pack));
+        let plan = plan_for("tax-organizer", answers, &cx);
+        // Q1-Q4 have passed; the W-2 date is 11 days away (inside "14 days before", outside "3 days before").
+        assert!(
+            plan.warnings.contains(
+                &"Estimated payment reminders: 4 dates have already passed, so no reminders were set for them.".to_owned()
+            ),
+            "{:?}",
+            plan.warnings
+        );
+        assert!(
+            plan.warnings.contains(
+                &"Deadline reminders: 1 date is less than 14 days away, so no reminder was set for it.".to_owned()
+            ),
+            "{:?}",
+            plan.warnings
+        );
+        assert!(
+            plan.warnings
+                .iter()
+                .all(|w| !w.contains("is due in") && !w.contains("Final deadline")),
+            "{:?}",
+            plan.warnings
+        );
+        assert_eq!(count(&plan, "deadline_first"), 1);
+        assert_eq!(count(&plan, "deadline_second"), 2);
+        assert_eq!(count(&plan, "estimate_reminders"), 0);
+    }
+
+    /// Numbers compare by value (`1000` and `1000.0` are the same answer).
+    fn same(a: &Value, b: &Value) -> bool {
+        match (a, b) {
+            (Value::Number(x), Value::Number(y)) => x.as_f64() == y.as_f64(),
+            (Value::Array(x), Value::Array(y)) => {
+                x.len() == y.len() && x.iter().zip(y).all(|(p, q)| same(p, q))
+            }
+            (Value::Object(x), Value::Object(y)) => {
+                x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| same(v, w)))
+            }
+            _ => a == b,
+        }
+    }
+
+    fn pack_file(name: &str) -> Value {
+        let path = format!(
+            "{}/../emp-finance/packs/tax/{name}.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        serde_json::from_str(&std::fs::read_to_string(path).expect("pack file")).expect("pack json")
+    }
+
+    /// The plans in testdata/plan_matrix.json, which the browser preview is held to as well
+    /// (src/features/lifeapps/engine/manifests.test.ts): item counts ("Document checklist ×2"), totals, warnings and
+    /// recommendations.
+    #[test]
+    fn plan_matrix() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("testdata/plan_matrix.json")).expect("fixture");
+        let (us, generic) = (pack_file("us-federal-2026"), pack_file("generic"));
+        for case in fixture["cases"].as_array().expect("cases") {
+            let app = case["app"].as_str().expect("app");
+            let user = case["answers"].as_object().cloned().unwrap_or_default();
+            let mut cx = ctx_at("2026-12-02T18:00", None);
+            let m = crate::lifeapps::manifest(app).expect("manifest");
+            if app == "tax-organizer" {
+                let r = answers::resolve(m, &user, answers::Mode::Guided, cx.today())
+                    .expect("resolve")
+                    .answers;
+                let us_return = r
+                    .get("jurisdiction")
+                    .and_then(|j| j.get("country"))
+                    .and_then(Value::as_str)
+                    .is_none_or(|c| c.eq_ignore_ascii_case("US"));
+                let pack = if us_return { &us } else { &generic };
+                cx.pack = Some(crate::repo::lifeapps::derive_pack(pack, &r));
+            }
+            let plan = crate::lifeapps::plan::plan(m, &user, answers::Mode::Guided, &[], &cx)
+                .expect("plan");
+            let counts = serde_json::to_value(&plan.counts).expect("counts");
+            let items: Map<String, Value> = plan
+                .items
+                .iter()
+                .filter_map(|i| i.count.map(|n| (i.key.clone(), json!(n))))
+                .collect();
+            let recs: Map<String, Value> = plan
+                .recommendations
+                .iter()
+                .map(|r| (r.step_id.clone(), r.value.clone()))
+                .collect();
+            let label = format!("{app} {}", case["answers"]);
+            assert!(same(&counts, &case["counts"]), "{label}: counts {counts}");
+            assert!(
+                same(&Value::Object(items.clone()), &case["items"]),
+                "{label}: items {items:?}"
+            );
+            assert_eq!(json!(plan.warnings), case["warnings"], "{label}: warnings");
+            assert!(
+                same(&Value::Object(recs.clone()), &case["recommendations"]),
+                "{label}: recommendations {recs:?}"
+            );
+        }
     }
 
     #[test]

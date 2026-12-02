@@ -169,48 +169,50 @@ export default function RebalancePlanner({ instanceId, summary: s }: { instanceI
             <Quiet icon={Scale} title="Nothing to trade" body="Every class is within its band. Add new cash to see where it would go." />
           )
         ) : (
-          <table className="fh-table">
-            <thead>
-              <tr>
-                <th style={{ width: 44 }} />
-                <th>Action</th>
-                <th>Account</th>
-                <th className="num">Quantity</th>
-                <th className="num">Approx. amount</th>
-                <th className="num">Est. gain</th>
-              </tr>
-            </thead>
-            <tbody>
-              <AnimatePresence initial={false}>
-                {plan.trades.map((x) => {
-                  const k = `${x.accountId}|${x.symbol}|${x.side}`;
-                  const acct = book.accounts.get(x.accountId);
-                  return (
-                    <m.tr key={k} initial={{ opacity: 0, y: 4 }} animate={{ opacity: done.has(k) ? 0.45 : 1, y: 0 }} transition={{ duration: 0.2 }} className="pf-trade" data-done={done.has(k) ? "" : undefined}>
-                      <td>
-                        <Checkbox celebrate checked={done.has(k)} onCheckedChange={() => setDone((d) => { const n = new Set(d); if (n.has(k)) n.delete(k); else n.add(k); return n; })} aria-label="Done" />
-                      </td>
-                      <td>
-                        <span className="inline-flex items-center gap-2">
-                          <span className="pf-side" data-side={x.side}>{x.side === "buy" ? "Buy" : "Sell"}</span>
-                          <b className="font-semibold">{ticker(x.symbol)}</b>
-                        </span>
-                      </td>
-                      <td className="text-secondary">
-                        {acct?.name ?? "—"}
-                        {acct ? <span className="text-caption text-tertiary ml-1.5">{acct.tax === "taxable" ? "taxable" : acct.tax === "deferred" ? "tax-deferred" : "tax-free"}</span> : null}
-                      </td>
-                      <td className="num"><Sensitive align="end">{fmtQty(x.qty)}</Sensitive></td>
-                      <td className="num font-medium" data-sensitive="">
-                        <RollingNumber value={num(x.amount)} format={(n) => fmtWhole(Math.round(n))} countUp={false} sensitive />
-                      </td>
-                      <td className="num text-secondary">{x.estRealizedGain ? <Sensitive align="end">{fmtWhole(x.estRealizedGain, { signed: true })}</Sensitive> : "—"}</td>
-                    </m.tr>
-                  );
-                })}
-              </AnimatePresence>
-            </tbody>
-          </table>
+          <div className="fh-table-scroll">
+            <table className="fh-table">
+              <thead>
+                <tr>
+                  <th style={{ width: 44 }} />
+                  <th>Action</th>
+                  <th>Account</th>
+                  <th className="num">Quantity</th>
+                  <th className="num">Approx. amount</th>
+                  <th className="num">Est. gain</th>
+                </tr>
+              </thead>
+              <tbody>
+                <AnimatePresence initial={false}>
+                  {plan.trades.map((x) => {
+                    const k = `${x.accountId}|${x.symbol}|${x.side}`;
+                    const acct = book.accounts.get(x.accountId);
+                    return (
+                      <m.tr key={k} initial={{ opacity: 0, y: 4 }} animate={{ opacity: done.has(k) ? 0.45 : 1, y: 0 }} transition={{ duration: 0.2 }} className="pf-trade" data-done={done.has(k) ? "" : undefined}>
+                        <td>
+                          <Checkbox celebrate checked={done.has(k)} onCheckedChange={() => setDone((d) => { const n = new Set(d); if (n.has(k)) n.delete(k); else n.add(k); return n; })} aria-label="Done" />
+                        </td>
+                        <td>
+                          <span className="inline-flex items-center gap-2">
+                            <span className="pf-side" data-side={x.side}>{x.side === "buy" ? "Buy" : "Sell"}</span>
+                            <b className="font-semibold">{ticker(x.symbol)}</b>
+                          </span>
+                        </td>
+                        <td className="text-secondary">
+                          {acct?.name ?? "—"}
+                          {acct ? <span className="text-caption text-tertiary ml-1.5">{acct.tax === "taxable" ? "taxable" : acct.tax === "deferred" ? "tax-deferred" : "tax-free"}</span> : null}
+                        </td>
+                        <td className="num"><Sensitive align="end">{fmtQty(x.qty)}</Sensitive></td>
+                        <td className="num font-medium" data-sensitive="">
+                          <RollingNumber value={num(x.amount)} format={(n) => fmtWhole(Math.round(n))} countUp={false} sensitive />
+                        </td>
+                        <td className="num text-secondary">{x.estRealizedGain ? <Sensitive align="end">{fmtWhole(x.estRealizedGain, { signed: true })}</Sensitive> : "—"}</td>
+                      </m.tr>
+                    );
+                  })}
+                </AnimatePresence>
+              </tbody>
+            </table>
+          </div>
         )}
         {plan?.trades.length && planNotes.length ? <p className="px-4 pb-3 pt-2 text-caption text-tertiary">{planNotes.join(". ")}.</p> : null}
       </Section>

@@ -64,7 +64,7 @@ export default function Accounts() {
     : undefined;
   return (
     <div className="flex flex-col gap-4">
-      <div className="fh-kpis" style={{ gridTemplateColumns: "repeat(3, minmax(0, 1fr))" }}>
+      <div className="fh-kpis fh-kpis-3">
         <SummaryTile id="assets" label="Assets" value={assets} currency={base} />
         <SummaryTile id="debts" label="Debts" value={liabilities} currency={base} />
         <SummaryTile id="networth" label="Net worth" value={netWorth} currency={base} emphasis inputs={nwInputs} note={foreignNote} />
@@ -95,11 +95,13 @@ export default function Accounts() {
           <Section title="Investments" actions={<span className="text-body-sm font-semibold tabular"><Sensitive>{fmtMoney(pfValue)}</Sensitive></span>} pad={false}>
             <div className="fh-acct">
               <Glyph name={ACCOUNT_GLYPH.investment} color="blue" size={36} />
-              <div className="min-w-0 flex-1 text-body font-medium">{appName("portfolio")}</div>
+              <div className="fh-acct-main text-body font-medium">{appName("portfolio")}</div>
               <Button size="xs" variant="ghost" iconRight={ExternalLink} onClick={() => pfInstance && navigate({ t: "app", instanceId: pfInstance })}>
                 Valued by {appName("portfolio")}
               </Button>
-              <Amount value={toMoney(pfValue)} className="text-body font-semibold w-[130px]" align="end" />
+              <div className="fh-acct-val">
+                <Amount value={toMoney(pfValue)} className="text-body font-semibold" align="end" />
+              </div>
             </div>
           </Section>
         ) : null}
@@ -157,7 +159,7 @@ function AccountRow({ a, value, spark, viaPortfolio, pfInstance, onReconcile }: 
   return (
     <div className="fh-acct">
       <Glyph name={ACCOUNT_GLYPH[a.type]} color={debt ? "orange" : a.type === "investment" ? "blue" : "green"} size={36} />
-      <div className="min-w-0 flex-1">
+      <div className="fh-acct-main">
         <div className="flex items-center gap-2">
           <span className="truncate text-body font-medium">{a.name}</span>
           {a.onBudget ? <Badge tone="outline">On budget</Badge> : null}
@@ -194,7 +196,7 @@ function AccountRow({ a, value, spark, viaPortfolio, pfInstance, onReconcile }: 
           </span>
         ) : null}
       </div>
-      <div className="flex flex-col items-end w-[130px] flex-none">
+      <div className="fh-acct-val">
         {value === null ? (
           <span className="text-caption text-tertiary" style={{ fontWeight: 400 }}>
             In the Portfolio value
@@ -208,7 +210,7 @@ function AccountRow({ a, value, spark, viaPortfolio, pfInstance, onReconcile }: 
           </span>
         ) : null}
       </div>
-      <div className="w-[96px] flex justify-end flex-none">
+      <div className="fh-acct-act">
         {a.onBudget ? (
           <Button size="xs" variant="secondary" icon={Scale} onClick={onReconcile}>
             Reconcile

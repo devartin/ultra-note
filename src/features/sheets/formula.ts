@@ -169,6 +169,19 @@ export function rankFunctions(list: SheetFunctionInfo[], prefix: string, names: 
   return [...fns, ...nm].sort((a, b) => a.s - b.s || a.name.localeCompare(b.name)).slice(0, 8);
 }
 
+/** "ROUND needs 2 values, separated by commas." for the desktop's "ROUND takes 2 arguments". A function that takes
+ *  any number of values (SUM, CHOOSE, IFS: up to the 254 or 255 a formula allows) "needs at least 1 value" — the
+ *  limit is the spreadsheet's, not something to learn. */
+function arityText(name: string, min: number, max: number): string {
+  if (max === 0) return `${name} doesn’t take any values. Leave its brackets empty.`;
+  const s = (n: number) => (n === 1 ? '' : 's');
+  if (max >= 254) return `${name} needs at least ${min} value${s(min)}${min > 1 ? ', separated by commas' : ''}.`;
+  const sep = max > 1 ? ', separated by commas' : '';
+  if (min === max) return `${name} needs ${min} value${s(min)}${sep}.`;
+  if (min === 0) return `${name} takes up to ${max} value${s(max)}${sep}.`;
+  return `${name} needs ${min} to ${max} values${sep}.`;
+}
+
 /**
  * A formula or cell error in plain words: the parser's position spans ("(at 3..4)") are dropped and the common
  * messages are explained the way a newcomer would understand them.
@@ -184,6 +197,7 @@ export function friendlyFormulaError(message: string): string {
     [/^Unexpected character '(.+)'$/i, (x) => `This formula can’t use the character “${x[1]}”.`],
     [/^Circular reference\.?$/i, 'This formula refers back to its own cell, directly or through other cells.'],
     [/^Unknown function or name\.?$/i, 'There is no function or named range with that name. Check the spelling.'],
+    [/^([A-Z][A-Z0-9._]*) takes (\d+)(?: to (\d+))? arguments?$/, (x) => arityText(x[1], Number(x[2]), Number(x[3] ?? x[2]))],
   ];
   for (const [re, out] of known) {
     const x = re.exec(m);

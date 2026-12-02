@@ -1,9 +1,9 @@
 /** Chart geometry, chart data shaping and hidden rows on the grid axis (objects layer, pure parts). */
 import { describe, expect, it } from 'vitest';
-import type { SheetChartData } from '@/backend/types';
+import type { Rect, SheetChartData } from '@/backend/types';
 import { Axis } from '../axis';
 import { categoryLabel, chartRows, chartSummary, dataSummary, emptyReason, hasPoints, pieLayout, pieSlices, scatterPoints, snapZero, truncatedNote, valueFormat } from './chartModel';
-import { anchorBox, chartBoxAt, chartBoxes, movedAnchor, nearestEdge, nudgedAnchor, paneOf, pointerContent, resizedAnchor, sameRect, type Box } from './geometry';
+import { anchorBox, chartBoxAt, chartBoxes, movedAnchor, nearestEdge, nudgedAnchor, paneOf, pointerContent, resizedAnchor, sameRect, settledAnchors, type Box } from './geometry';
 import { chartSlot } from './objectActions';
 
 const axes = () => ({ rows: new Axis(20, 1000), cols: new Axis(100, 100) });
@@ -166,15 +166,184 @@ describe('chart model', () => {
     // Row 14 (between them) shows: one row apart, as without the filter.
     expect(b.y).toBe(a.y + a.h + 24);
     expect(boxes.get('side')).toEqual(anchorBox(charts[2].anchor, ax));
-    // A chart's own place when it's clear of the one above, and charts put on each other stay so.
+    // A chart's own place when it's clear of the one above; one put on another goes under it while rows are hidden.
     expect(chartBoxAt(charts, 'b', { r0: 40, c0: 3, r1: 51, c1: 7 }, ax)).toEqual(anchorBox({ r0: 40, c0: 3, r1: 51, c1: 7 }, ax));
     const onTop = chartBoxAt(charts, 'b', { r0: 5, c0: 4, r1: 16, c1: 8 }, ax);
-    expect(onTop).toEqual(anchorBox({ r0: 5, c0: 4, r1: 16, c1: 8 }, ax));
+    expect(onTop.y).toBe(a.y + a.h);
+    // With no row hidden they are where their cells are, on each other.
+    ax.rows.setHidden([]);
+    expect(chartBoxAt(charts, 'b', { r0: 5, c0: 4, r1: 16, c1: 8 }, ax)).toEqual(anchorBox({ r0: 5, c0: 4, r1: 16, c1: 8 }, ax));
+    ax.rows.setHidden(runs);
     // Three in a column: each under the one before.
     const three = [...charts.slice(0, 2), { id: 'c', anchor: { r0: 27, c0: 2, r1: 38, c1: 6 } }];
     const t = chartBoxes(three, ax);
     expect(overlap(t.get('b')!, t.get('c')!)).toBe(0);
     expect(t.get('c')!.y).toBeGreaterThanOrEqual(t.get('b')!.y + t.get('b')!.h);
+  });
+
+  it('moving or resizing the top chart over hidden rows pushes the one under it along, never under it (review r5 #1)', () => {
+    // The spec's stack: D2:H13 and D15:H26 beside a 60-row table whose North and South rows (r % 4 is 0 or 1) are hidden.
+    const ax = { rows: new Axis(24, 1000), cols: new Axis(100, 50) };
+    const runs: [number, number][] = [];
+    for (let r = 1; r <= 60; r++) if (r % 4 < 2) runs.push([r, r]);
+    ax.rows.setHidden(runs);
+    const a0 = { r0: 1, c0: 3, r1: 12, c1: 7 };
+    const b0 = { r0: 14, c0: 3, r1: 25, c1: 7 };
+    const overlap = (p: Box, q: Box) => (Math.min(p.x + p.w, q.x + q.w) > Math.max(p.x, q.x) ? Math.max(0, Math.min(p.y + p.h, q.y + q.h) - Math.max(p.y, q.y)) : 0);
+    const lay = (a: Rect, b: Rect, extra: { id: string; anchor: Rect }[] = []) => chartBoxes([{ id: 'a', anchor: a }, { id: 'b', anchor: b }, ...extra], ax);
+    const start = lay(a0, b0);
+    const A = start.get('a')!;
+    const B = start.get('b')!;
+    expect(B.y).toBe(A.y + A.h + 24);
+    // One arrow press: the top chart's cells now reach the next one's first row (stored), yet that one stays under it.
+    const down = nudgedAnchor(a0, 'ArrowDown', false, ax, A.y);
+    expect(down.r1).toBeGreaterThanOrEqual(b0.r0);
+    const d = lay(down, b0);
+    expect(d.get('a')!.y).toBe(A.y + 24);
+    expect(d.get('b')!.y).toBe(B.y);
+    expect(overlap(d.get('a')!, d.get('b')!)).toBe(0);
+    // Every further press moves the top chart a row and pushes the other along (it never jumps up over it).
+    let a = down;
+    let prev = d;
+    for (let i = 0; i < 4; i++) {
+      a = nudgedAnchor(a, 'ArrowDown', false, ax, prev.get('a')!.y);
+      const n = lay(a, b0);
+      expect(n.get('a')!.y - prev.get('a')!.y).toBe(24);
+      expect(n.get('b')!.y).toBeGreaterThanOrEqual(prev.get('b')!.y);
+      expect(overlap(n.get('a')!, n.get('b')!)).toBe(0);
+      prev = n;
+    }
+    // Past the other chart's first row they swap places: no overlap either way.
+    const past = lay({ ...b0, r0: b0.r0 + 2, r1: b0.r1 + 2 }, b0);
+    expect(past.get('a')!.y).toBe(past.get('b')!.y + past.get('b')!.h);
+    // Shift+↓ twice: the top chart grows a row each time, the other is pushed, they never overlap.
+    let g = a0;
+    let gy = B.y;
+    for (let i = 0; i < 2; i++) {
+      g = nudgedAnchor(g, 'ArrowDown', true, ax);
+      const n = lay(g, b0);
+      expect(n.get('a')!.h).toBe(A.h + 24 * (i + 1));
+      expect(overlap(n.get('a')!, n.get('b')!)).toBe(0);
+      expect(n.get('b')!.y).toBeGreaterThanOrEqual(gy);
+      gy = n.get('b')!.y;
+    }
+    // A 30 px drag down from where it is drawn: one row on screen, the other stays under it.
+    const dragged = movedAnchor(a0, 0, 30, ax, A);
+    const m = lay(dragged, b0);
+    expect(m.get('a')!.y).toBe(A.y + 24);
+    expect(m.get('b')!.y).toBe(B.y);
+    // The bottom handle dragged 48 px: the same.
+    const tall = resizedAnchor(a0, 's', 0, 48, ax, A);
+    const r = lay(tall, b0);
+    expect(r.get('a')!.h).toBe(A.h + 48);
+    expect(overlap(r.get('a')!, r.get('b')!)).toBe(0);
+    // Sharing only some columns (G:K under D:H and J:N) works the same, and one beside them (no column in common) keeps
+    // its own place.
+    const side = { id: 'c', anchor: { r0: 14, c0: 8, r1: 25, c1: 9 } };
+    const part = lay(down, { r0: 14, c0: 6, r1: 25, c1: 10 }, [{ id: 'a2', anchor: { r0: 1, c0: 9, r1: 20, c1: 13 } }, side]);
+    expect(overlap(part.get('a')!, part.get('b')!)).toBe(0);
+    expect(overlap(part.get('a2')!, part.get('b')!)).toBe(0);
+    expect(part.get('b')!.y).toBeGreaterThanOrEqual(part.get('a2')!.y + part.get('a2')!.h);
+    const lone = chartBoxes([{ id: 'a', anchor: a0 }, side], ax);
+    expect(lone.get('c')).toEqual(anchorBox(side.anchor, ax));
+    // With the filter off every chart is at its own cells again: the press pushed the other's cells along too (see
+    // the next test), so they are apart.
+    const pushed = settledAnchors([{ id: 'a', anchor: a0 }, { id: 'b', anchor: b0 }], 'a', down, ax).find((m) => m.id === 'b')?.anchor;
+    expect(pushed?.r0).toBe(down.r1 + 1);
+    ax.rows.setHidden([]);
+    const off = lay(down, pushed ?? b0);
+    expect(off.get('a')).toEqual(anchorBox(down, ax));
+    expect(off.get('b')).toEqual(anchorBox(pushed ?? b0, ax));
+    expect(overlap(off.get('a')!, off.get('b')!)).toBe(0);
+  });
+
+  it('a move over hidden rows pushes the cells of the charts under it too, so clearing the filter leaves them apart (review r6 #1)', () => {
+    // The spec's stack again: D2:H13 over D15:H26, North and South rows hidden (r % 4 is 0 or 1).
+    const ax = { rows: new Axis(24, 1000), cols: new Axis(100, 50) };
+    const runs: [number, number][] = [];
+    for (let r = 1; r <= 60; r++) if (r % 4 < 2) runs.push([r, r]);
+    const hide = () => ax.rows.setHidden(runs);
+    hide();
+    const a0 = { r0: 1, c0: 3, r1: 12, c1: 7 };
+    const b0 = { r0: 14, c0: 3, r1: 25, c1: 7 };
+    const meets = (p: Rect, q: Rect) => p.r0 <= q.r1 && q.r0 <= p.r1 && p.c0 <= q.c1 && q.c0 <= p.c1;
+    const overlap = (p: Box, q: Box) => (Math.min(p.x + p.w, q.x + q.w) > Math.max(p.x, q.x) ? Math.max(0, Math.min(p.y + p.h, q.y + q.h) - Math.max(p.y, q.y)) : 0);
+    type C = { id: string; anchor: Rect };
+    const apply = (list: C[], moves: C[]) => list.map((c) => moves.find((m) => m.id === c.id) ?? c);
+    /** Moves `id` to `to` the way the objects layer does; returns the charts after, with what was drawn while filtered
+     *  and what shows once the filter is off. */
+    const move = (list: C[], id: string, to: Rect) => {
+      const moves = settledAnchors(list, id, to, ax);
+      expect(moves[0].id).toBe(id);
+      const after = apply(list, moves);
+      const shown = chartBoxes(after, ax);
+      // As drawn before the cells were settled: the moved chart doesn't jump, nothing is covered.
+      const unsettled = chartBoxes(apply(list, [{ id, anchor: to }]), ax);
+      expect(shown.get(id)!.y).toBe(unsettled.get(id)!.y);
+      ax.rows.setHidden([]);
+      const off = chartBoxes(after, ax);
+      hide();
+      return { after, moves, shown, off };
+    };
+    const noOverlap = (boxes: Map<string, Box>) => {
+      const ids = [...boxes.keys()];
+      for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) expect(overlap(boxes.get(ids[i])!, boxes.get(ids[j])!), `${ids[i]} / ${ids[j]}`).toBe(0);
+    };
+    const start: C[] = [
+      { id: 'a', anchor: a0 },
+      { id: 'b', anchor: b0 },
+    ];
+    // ↓ five times on the top chart: every press pushes the other chart's cells along, never into them.
+    let list = start;
+    for (let i = 0; i < 5; i++) {
+      const y = chartBoxes(list, ax).get('a')!.y;
+      const r = move(list, 'a', nudgedAnchor(list[0].anchor, 'ArrowDown', false, ax, y));
+      expect(r.shown.get('a')!.y).toBe(y + 24);
+      noOverlap(r.shown);
+      noOverlap(r.off);
+      expect(meets(r.after[0].anchor, r.after[1].anchor)).toBe(false);
+      list = r.after;
+    }
+    // The review's case: after five presses the top chart is at D12:H23; the other went down to D24:H35 (it was
+    // D15:H26, covered by 9 rows once the filter was off).
+    expect(list[0].anchor).toEqual({ r0: 11, c0: 3, r1: 22, c1: 7 });
+    expect(list[1].anchor).toEqual({ r0: 23, c0: 3, r1: 34, c1: 7 });
+    // Shift+↓ twice, a 30 px drag and a 48 px resize: the top chart's last row never reaches the other's first.
+    let g = start;
+    for (let i = 0; i < 2; i++) {
+      const r = move(g, 'a', nudgedAnchor(g[0].anchor, 'ArrowDown', true, ax));
+      noOverlap(r.off);
+      g = r.after;
+    }
+    expect(g[0].anchor.r1).toBe(14);
+    expect(g[1].anchor.r0).toBe(15);
+    const A = chartBoxes(start, ax).get('a')!;
+    for (const to of [movedAnchor(a0, 0, 30, ax, A), resizedAnchor(a0, 's', 0, 48, ax, A)]) {
+      const r = move(start, 'a', to);
+      noOverlap(r.shown);
+      noOverlap(r.off);
+      expect(r.after[1].anchor.r0).toBeGreaterThan(r.after[0].anchor.r1);
+    }
+    // Dropped into the rows of the chart above it, the lower chart lands under it, as drawn.
+    const drop = move(start, 'b', { r0: 5, c0: 3, r1: 16, c1: 7 });
+    expect(drop.moves).toEqual([{ id: 'b', anchor: { r0: 13, c0: 3, r1: 24, c1: 7 } }]);
+    noOverlap(drop.off);
+    // A push carries on down the stack, and a chart in other columns stays where it is.
+    const three: C[] = [...start, { id: 'c', anchor: { r0: 27, c0: 5, r1: 38, c1: 9 } }, { id: 'side', anchor: { r0: 13, c0: 9, r1: 24, c1: 12 } }];
+    const chain = move(three, 'a', { r0: 9, c0: 3, r1: 20, c1: 7 });
+    expect(chain.moves.map((m) => m.id)).toEqual(['a', 'b', 'c']);
+    noOverlap(chain.shown);
+    noOverlap(chain.off);
+    // Charts put on each other on purpose stay so; a move that reaches no other chart changes only itself.
+    const onPurpose: C[] = [
+      { id: 'a', anchor: a0 },
+      { id: 'b', anchor: { r0: 6, c0: 5, r1: 17, c1: 9 } },
+    ];
+    expect(settledAnchors(onPurpose, 'a', nudgedAnchor(a0, 'ArrowDown', false, ax, chartBoxes(onPurpose, ax).get('a')!.y), ax)).toHaveLength(1);
+    expect(settledAnchors(start, 'a', { ...a0, c0: 20, c1: 24 }, ax)).toEqual([{ id: 'a', anchor: { ...a0, c0: 20, c1: 24 } }]);
+    // With no row hidden charts are where their cells are (on each other if put there): nothing is pushed.
+    ax.rows.setHidden([]);
+    expect(settledAnchors(start, 'a', { r0: 5, c0: 3, r1: 16, c1: 7 }, ax)).toEqual([{ id: 'a', anchor: { r0: 5, c0: 3, r1: 16, c1: 7 } }]);
   });
 
   it('nudges by rows that show, so every press moves the chart on screen (review r4 #4)', () => {

@@ -290,6 +290,7 @@
     'sheet_chart_suggest',
     'sheet_filter_set',
     'sheet_filter_values',
+    'sheet_chart_move',
   ];
   /* END ALL_COMMANDS */
 

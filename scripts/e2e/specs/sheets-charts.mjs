@@ -27,9 +27,11 @@
 //                keeps its size when the filter changes); Ctrl+Shift+F works with the chart picked; a chart whose rows
 //                are all filtered out says the filter is why; Ctrl+Shift+D in the grid switches the theme, not a fill
 //   stacked      two charts inserted one under the other never cover each other when the filter hides rows beside
-//                them; arrows move a chart by rows that show (every press moves it on screen)
-//   studio       the Loan template's charts sit below its 7 frozen rows and scroll with the sheet; the Balance axis
-//                has no negative step; the stacked chart's summary gives each series' range, not shares
+//                them; arrows move a chart by rows that show (every press moves it on screen); ↓, Shift+↓ and a drag on
+//                the top chart push the one under it along (it never jumps up over the top chart)
+//   studio       the Loan template's two charts sit side by side under its 6 frozen summary rows, above the schedule
+//                (header row 23), wholly inside the grid at 1440 px, and scroll with the sheet; the Balance axis has
+//                no negative step; the stacked chart's summary gives each series' range, not shares
 //
 // Needs xdotool for the GTK file choosers. Port from E2E_PORT (default 5240).
 import { execSync } from 'node:child_process';
@@ -813,19 +815,98 @@ export default async function run({ shots }) {
       const held = (await charts(s)).find((c) => c.id === under.id).anchor;
       const b2 = await chartDom(s, under.id);
       expect(sameRect(held, under.anchor) && !!b2 && overlap(a1, b2) === 0, `↑ under the first chart moved it to ${JSON.stringify(held)} (y ${b2?.y}, the first chart ends at ${a1 && a1.y + a1.h})`);
+      // Review r5: moving or growing the TOP chart over hidden rows made the one under it jump up over it (its cells
+      // reached the other's first row). Now the one under it is pushed along: never higher, never covered.
+      const pickTop = async () => {
+        await s.exec(`window.__ctrl.selectChart(arguments[0])`, [top.id]);
+        await until(async () => (await chartDom(s, top.id))?.focused, 4000);
+      };
+      const anchorOf = async (id) => (await charts(s)).find((c) => c.id === id)?.anchor;
+      const pair = async () => ({ a: await chartDom(s, top.id), b: await chartDom(s, under.id), anchor: await anchorOf(top.id), under: await anchorOf(under.id) });
+      // Review r6: the stacking was only drawn — the lower chart's cells stayed put, so with the filter off the top chart
+      // covered it. Its cells are pushed along too: the two charts' cells never share a row.
+      const meets = (p, q) => !!p && !!q && p.r0 <= q.r1 && q.r0 <= p.r1 && p.c0 <= q.c1 && q.c0 <= p.c1;
+      const restore = async () => {
+        await s.exec(`return window.__ctrl.updateChart(arguments[0],{anchor:arguments[1]})`, [top.id, top.anchor]);
+        await s.exec(`return window.__ctrl.updateChart(arguments[0],{anchor:arguments[1]})`, [under.id, under.anchor]);
+        await until(async () => sameRect(await anchorOf(top.id), top.anchor) && sameRect(await anchorOf(under.id), under.anchor), 4000);
+        await sleep(400);
+      };
+      const settle = async (was) => {
+        await until(async () => !sameRect((await charts(s)).find((c) => c.id === top.id)?.anchor, was), 4000);
+        await sleep(400);
+        return pair();
+      };
+      const checkPair = (what, p, aY) => {
+        expect(!!p.a && !!p.b && overlap(p.a, p.b) === 0 && p.b.y >= p.a.y + p.a.h, `after ${what} on the top chart the charts overlap: ${JSON.stringify(p.a && [p.a.y, p.a.h])} ${JSON.stringify(p.b && [p.b.y, p.b.h])} (cells ${JSON.stringify(p.anchor)})`);
+        expect(!!p.b && !!b1 && p.b.y >= b1.y, `after ${what} on the top chart the one under it moved up from y ${b1?.y} to ${p.b?.y}`);
+        if (aY !== undefined) expect(!!p.a && Math.abs(p.a.y - aY) <= 1, `after ${what} the top chart is at y ${p.a?.y}, expected ${aY} (one row down)`);
+        expect(!meets(p.anchor, p.under), `after ${what} on the top chart its cells ${JSON.stringify(p.anchor)} reach into the other chart's ${JSON.stringify(p.under)}`);
+      };
+      await pickTop();
+      await s.keys(KEY.down);
+      checkPair('↓', await settle(top.anchor), a1 && a1.y + 24);
+      // One undo step puts both charts back.
+      await s.chord([KEY.ctrl], 'z');
+      const undone = await until(async () => sameRect(await anchorOf(top.id), top.anchor) && sameRect(await anchorOf(under.id), under.anchor), 4000);
+      expect(!!undone, `one undo after ↓ left the charts at ${JSON.stringify([await anchorOf(top.id), await anchorOf(under.id)])}, expected ${JSON.stringify([top.anchor, under.anchor])}`);
+      await restore();
+      await pickTop();
+      let grown = top.anchor;
+      for (let i = 0; i < 2; i++) {
+        await s.chord([KEY.shift], KEY.down);
+        const p = await settle(grown);
+        grown = p.anchor ?? grown;
+        checkPair(`Shift+↓ ×${i + 1}`, p);
+        expect(!!p.a && !!a1 && Math.abs(p.a.h - (a1.h + 24 * (i + 1))) <= 1, `Shift+↓ ×${i + 1} made the top chart ${p.a?.h} px tall, expected ${a1 && a1.h + 24 * (i + 1)}`);
+      }
+      await restore();
+      const at = await chartDom(s, top.id);
+      if (at) {
+        await drag(s, port, { x: at.x + 200, y: at.y + 120 }, 0, 30);
+        checkPair('a 30 px drag down', await settle(top.anchor), a1 && a1.y + 24);
+        await u.shot('stacked-top-moved-light-1440');
+      } else expect(false, 'the top chart is not on screen to drag');
+      await restore();
       // Filter off: back to their own rows, as inserted.
-      await s.exec('return window.__ctrl.toggleFilter()');
-      await until(async () => !(await filterState(s)));
-      await s.exec(`window.__ctrl.selectChart(null);document.querySelector('.emp-sheet-scroll').scrollTop=0`);
-      await sleep(600);
+      const filterOff = async () => {
+        await s.exec('return window.__ctrl.toggleFilter()');
+        await until(async () => !(await filterState(s)));
+        await s.exec(`window.__ctrl.selectChart(null);document.querySelector('.emp-sheet-scroll').scrollTop=0`);
+        await sleep(600);
+      };
+      await filterOff();
       const b3 = await chartDom(s, under.id);
       expect(!!b3 && !!b0 && Math.abs(b3.y - b0.y) <= 1, `with the filter off the second chart is at y ${b3?.y}, was ${b0?.y}`);
+      // The review's case: ↓ five times on the top chart under the filter, then the filter off. The top chart covered
+      // 9 of the other's 12 rows (216 px); now the other's cells went down with it and they are apart.
+      await sel(s, 'A2');
+      await s.exec('return window.__ctrl.toggleFilter()');
+      await until(async () => (await filterState(s))?.rect?.r1 === 60, 10000);
+      await s.exec('return window.__ctrl.setFilterColumn(0,["North","South"])');
+      if (!(await until(() => s.exec('return window.__ctrl.rows.hiddenCount===30'), 10000))) throw new Error('the filter did not come back on');
+      await s.exec(`document.querySelector('.emp-sheet-scroll').scrollTop=0`);
+      await sleep(600);
+      await pickTop();
+      let was = top.anchor;
+      for (let i = 0; i < 5; i++) {
+        await s.keys(KEY.down);
+        const p = await settle(was);
+        checkPair(`↓ ×${i + 1}`, p);
+        was = p.anchor ?? was;
+      }
+      const five = [await anchorOf(top.id), await anchorOf(under.id)];
+      await filterOff();
+      const oa = await chartDom(s, top.id);
+      const ob = await chartDom(s, under.id);
+      expect(!!oa && !!ob && overlap(oa, ob) === 0 && ob.y >= oa.y + oa.h, `after ↓ ×5 under the filter, with the filter off the charts overlap: ${JSON.stringify([oa && [oa.y, oa.h], ob && [ob.y, ob.h]])} (cells ${JSON.stringify(five)})`);
+      await u.shot('stacked-filter-off-after-moves-light-1440');
       for (const c of made) await s.exec(`return window.__ctrl.deleteChart(arguments[0])`, [c.id]);
       await until(async () => !(await charts(s)).length);
     });
 
     await step('Spreadsheet Studio loan charts', async () => {
-      // The Loan template's Calculations sheet freezes 7 rows and has two charts (Rust `set_charts`).
+      // The Loan template's Calculations sheet freezes its 6 summary rows and has two charts (Rust `set_charts`).
       await u.click('Spreadsheet Studio', { within: 'aside' });
       await u.waitText('Start from a template', 15000);
       await sleep(800);
@@ -837,7 +918,17 @@ export default async function run({ shots }) {
       const list = await until(async () => ((await charts(s)).length === 2 ? charts(s) : null), 10000);
       if (!list) throw new Error(`the Calculations sheet has charts ${JSON.stringify(await charts(s))}`);
       const [bal, split] = list;
-      expect(bal.anchor.r0 === 7 && split.anchor.r0 === 24, `the template charts start on rows ${bal.anchor.r0 + 1} and ${split.anchor.r0 + 1}, expected 8 and 25 (below the 7 frozen rows)`);
+      const want = [
+        { r0: 7, c0: 0, r1: 20, c1: 2 },
+        { r0: 7, c0: 3, r1: 20, c1: 6 },
+      ];
+      const rect = (a) => [a.r0, a.c0, a.r1, a.c1].join(',');
+      expect([bal.anchor, split.anchor].map(rect).join(' ') === want.map(rect).join(' '), `the template charts are anchored at ${JSON.stringify([bal.anchor, split.anchor])}, expected rows 8-21 in A-C and D-G (review r4 #2)`);
+      const frozen = await s.exec('return window.__ctrl.frozen.rows');
+      expect(frozen === 6, `Calculations freezes ${frozen} rows, expected the 6 summary rows`);
+      // The schedule moved down to make room: header on row 23, first payment on row 24.
+      const sched = await until(() => s.exec(`const c=window.__ctrl;return c.isLoaded(23,0)&&c.cell(22,0)?.d==='Period'&&c.cell(23,0)?.d==='1'&&c.cell(3,1)?.d==='360'`), 15000);
+      expect(!!sched, `the schedule is not on rows 23-24: A23 ${JSON.stringify(await s.exec('return window.__ctrl.cell(22,0)?.d ?? null'))}, A24 ${JSON.stringify(await s.exec('return window.__ctrl.cell(23,0)?.d ?? null'))}, B4 ${JSON.stringify(await s.exec('return window.__ctrl.cell(3,1)?.d ?? null'))}`);
       const b = await until(async () => {
         const d = await chartDom(s, bal.id);
         return d && d.ticks.length ? d : null;
@@ -849,9 +940,13 @@ export default async function run({ shots }) {
         return d && d.summary ? d : null;
       });
       expect(!!p2 && /^Interest vs principal: Interest from /.test(p2.summary) && !/%|Largest/.test(p2.summary), `the stacked chart's summary reads "${p2?.summary}"`);
-      // The cells beside the charts are painted too (the shot is of the sheet, not of a grid still loading).
-      const painted = await until(() => s.exec(`const c=window.__ctrl;return c.isLoaded(7,1)&&!!c.cell(7,1)?.d&&!!c.cell(0,0)?.d`), 15000);
-      expect(!!painted, `the Calculations cells did not load: B8 ${JSON.stringify(await s.exec('return window.__ctrl.cell(7,1)?.d ?? null'))}`);
+      // Both charts are wholly inside the grid at 1440 px, side by side, not past its right edge.
+      const grid = await s.exec(`const r=document.querySelector('.emp-sheet-scroll').getBoundingClientRect();return {x:Math.round(r.x),y:Math.round(r.y),right:Math.round(r.right),bottom:Math.round(r.bottom)}`);
+      const p1 = await chartDom(s, split.id);
+      expect(!!b && !!p1 && b.x >= grid.x && p1.x + p1.w <= grid.right && b.y + b.h <= grid.bottom && p1.y === b.y && p1.x >= b.x + b.w - 1, `the Loan charts are not both in view: Balance ${JSON.stringify(b && { x: b.x, y: b.y, w: b.w, h: b.h })}, split ${JSON.stringify(p1 && { x: p1.x, y: p1.y, w: p1.w, h: p1.h })}, grid ${JSON.stringify(grid)}`);
+      // The cells around the charts are painted too (the shot is of the sheet, not of a grid still loading).
+      const painted = await until(() => s.exec(`const c=window.__ctrl;return c.isLoaded(23,1)&&!!c.cell(23,1)?.d&&!!c.cell(0,0)?.d`), 15000);
+      expect(!!painted, `the Calculations cells did not load: B24 ${JSON.stringify(await s.exec('return window.__ctrl.cell(23,1)?.d ?? null'))}`);
       await sleep(300);
       await u.shot('loan-light-1440');
       // They scroll with the sheet.

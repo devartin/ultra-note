@@ -572,11 +572,11 @@ export const handlers: MockHandlers = {
     );
   },
   lifeapp_manifest: (req) => requireManifest(req.id),
-  lifeapp_recommend: (req) => {
+  lifeapp_recommend: (req, ctx) => {
     const m = requireManifest(req.appId);
     const step = m.steps.find((s) => s.id === req.stepId);
     if (!step) throw new BackendError('NOT_FOUND', 'Unknown step');
-    const rec = recommend(m, req.stepId, checkAnswers(req.answers ?? {}));
+    const rec = recommend(m, req.stepId, checkAnswers(req.answers ?? {}), isoDay(ctx.clock.now()));
     return rec ?? { value: step.default ?? null, why: step.why ?? 'Default starting point you can change later.', source: 'Default' };
   },
   lifeapp_preview: (req, ctx) => {

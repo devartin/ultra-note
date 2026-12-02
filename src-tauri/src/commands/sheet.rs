@@ -16,7 +16,8 @@ use emp_sheets::{
 };
 use emp_store::Store;
 use emp_store::repo::sheets::{
-    EditResult, FilterInput, FilterValues, RangeResult, SheetPatch, SortSpec, StyleResult,
+    ChartMove, EditResult, FilterInput, FilterValues, RangeResult, SheetPatch, SortSpec,
+    StyleResult,
 };
 use emp_store::repo::workbooks::{
     EvalResult, FindHit, LintItem, SheetMeta, WorkbookCreated, WorkbookInfo,
@@ -1092,6 +1093,34 @@ pub async fn sheet_chart_set(app: AppHandle, req: ChartSetReq) -> ApiResult<()> 
     blocking(move || {
         let store = session(&app)?;
         guarded(|| store.sheet_chart_set(&req.sheet_id, req.chart))
+    })
+    .await
+}
+
+/// `sheet_chart_move` request.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChartMoveReq {
+    sheet_id: String,
+    moves: Vec<ChartMove>,
+}
+
+/// `sheet_chart_move({ sheetId, moves: { id, anchor }[] }) → void`: new cells for several charts at once, one undo
+/// step (a chart moved over rows the filter hides and the ones it pushes along).
+#[tauri::command]
+pub async fn sheet_chart_move(app: AppHandle, req: ChartMoveReq) -> ApiResult<()> {
+    validate::id("sheetId", &req.sheet_id)?;
+    validate::list_len("moves", req.moves.len(), 64)?;
+    if req.moves.is_empty() {
+        return Err(ApiError::invalid("moves", "no chart to move"));
+    }
+    for m in &req.moves {
+        validate::bounded("moves.id", &m.id, 64)?;
+        rect("moves.anchor", &m.anchor)?;
+    }
+    blocking(move || {
+        let store = session(&app)?;
+        guarded(|| store.sheet_chart_move(&req.sheet_id, req.moves))
     })
     .await
 }

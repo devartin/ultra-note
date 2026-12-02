@@ -299,7 +299,9 @@ export function createPagesService(ctx: MockCtx): PagesService {
       list.push(...subtree.map((p) => p.id));
       byWs.set(rec.workspaceId, list);
       forgetInWorkspace(rec.workspaceId, subtree.map((p) => p.id), true);
-      if (!rec.deletedAt && rec.parentId) emitTree(rec.workspaceId, [rec.parentId], subtree.map((p) => p.id));
+      // As Rust (`page_purge`): the purged pages are always reported removed, also from Trash (a block showing one says
+      // it was deleted); a live parent is sent again (it lost a child).
+      emitTree(rec.workspaceId, !rec.deletedAt && rec.parentId ? [rec.parentId] : [], subtree.map((p) => p.id));
     }
     for (const [ws, list] of byWs) ctx.events.internal('page:purged', { ids: list, workspaceId: ws });
   };

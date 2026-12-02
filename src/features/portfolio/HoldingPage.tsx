@@ -129,46 +129,48 @@ export default function HoldingPage({ instanceId, symbol, summary }: { instanceI
           {book.loading ? (
             <div className="p-4"><Skeleton height={120} /></div>
           ) : (
-            <table className="fh-table">
-              <thead>
-                <tr>
-                  <th>Acquired</th>
-                  <th>Account</th>
-                  <th className="num">Quantity</th>
-                  <th className="num">Cost / share</th>
-                  <th className="num">Basis</th>
-                  <th className="num">Value</th>
-                  <th className="num">Gain</th>
-                  <th>Holding period</th>
-                </tr>
-              </thead>
-              <tbody>
-                {lots.slice().reverse().map((l, i) => {
-                  const g = price === null ? null : price * l.qty - l.basis;
-                  const days = daysBetween(l.acquired, todayIso());
-                  return (
-                    <tr key={i}>
-                      <td>{dayLabel(l.acquired, true)}</td>
-                      <td className="text-secondary">{l.accountName}</td>
-                      <td className="num"><Sensitive align="end">{fmtQty(l.qty)}</Sensitive></td>
-                      <td className="num text-secondary">{fmtPrice(l.costPerUnit)}</td>
-                      <td className="num"><Sensitive align="end">{fmtWhole(l.basis)}</Sensitive></td>
-                      <td className="num">{price === null ? <span className="text-tertiary">—</span> : <Sensitive align="end">{fmtWhole(price * l.qty)}</Sensitive>}</td>
-                      <td className="num">{g === null ? <span className="text-tertiary">—</span> : <Signed value={g}><Sensitive align="end">{fmtWhole(g, { signed: true })}</Sensitive></Signed>}</td>
-                      <td>
-                        {l.taxTreatment !== "taxable" ? (
-                          <span className="text-caption text-tertiary">Sheltered account</span>
-                        ) : days > 365 ? (
-                          <Badge tone="neutral">Long-term</Badge>
-                        ) : (
-                          <Badge tone="warning">Short-term · long in {365 - days + 1}d</Badge>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+            <div className="fh-table-scroll">
+              <table className="fh-table">
+                <thead>
+                  <tr>
+                    <th>Acquired</th>
+                    <th>Account</th>
+                    <th className="num">Quantity</th>
+                    <th className="num">Cost / share</th>
+                    <th className="num">Basis</th>
+                    <th className="num">Value</th>
+                    <th className="num">Gain</th>
+                    <th>Holding period</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {lots.slice().reverse().map((l, i) => {
+                    const g = price === null ? null : price * l.qty - l.basis;
+                    const days = daysBetween(l.acquired, todayIso());
+                    return (
+                      <tr key={i}>
+                        <td>{dayLabel(l.acquired, true)}</td>
+                        <td className="text-secondary">{l.accountName}</td>
+                        <td className="num"><Sensitive align="end">{fmtQty(l.qty)}</Sensitive></td>
+                        <td className="num text-secondary">{fmtPrice(l.costPerUnit)}</td>
+                        <td className="num"><Sensitive align="end">{fmtWhole(l.basis)}</Sensitive></td>
+                        <td className="num">{price === null ? <span className="text-tertiary">—</span> : <Sensitive align="end">{fmtWhole(price * l.qty)}</Sensitive>}</td>
+                        <td className="num">{g === null ? <span className="text-tertiary">—</span> : <Signed value={g}><Sensitive align="end">{fmtWhole(g, { signed: true })}</Sensitive></Signed>}</td>
+                        <td>
+                          {l.taxTreatment !== "taxable" ? (
+                            <span className="text-caption text-tertiary">Sheltered account</span>
+                          ) : days > 365 ? (
+                            <Badge tone="neutral">Long-term</Badge>
+                          ) : (
+                            <Badge tone="warning">Short-term · long in {365 - days + 1}d</Badge>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           )}
         </Section>
       </div>

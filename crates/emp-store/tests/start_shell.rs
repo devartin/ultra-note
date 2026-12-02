@@ -465,3 +465,106 @@ fn a_document_save_sends_the_new_edited_time_to_the_tree_first() {
     };
     assert!(tree < changed, "TreeChanged must come before PageChanged");
 }
+
+/// Getting Started ticking an item the person did elsewhere (review fix1-shell r4 #2: after a lock, or a heading added
+/// with `/` in another page, Getting Started jumped to the top of Home's Recent with "just now") ticks the to-do but
+/// keeps the page's edited time: Home orders Recent by the later of opened and edited, and the person neither opened
+/// nor edited it. The page still hears of the new document (`PageChanged` with its rev); the tree hears nothing,
+/// because no time moved. A save by the person still moves the time.
+#[test]
+fn a_getting_started_tick_keeps_the_page_edited_time() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    use emp_store::model::{AutoLock, DocOwnerKind};
+    use emp_store::{CreateOptions, Store, StoreEvent};
+
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(common::ManualClock(AtomicI64::new(common::T0)));
+    let events = Arc::new(Recorder::default());
+    let mut opts = common::options(dir.path(), &clock);
+    opts.events = events.clone();
+    opts.starter_tour = true;
+    let store = Store::create(
+        dir.path(),
+        CreateOptions {
+            password: None,
+            kdf: emp_crypto::KdfParams::INSECURE_TEST,
+            auto_lock: AutoLock::default(),
+            workspace_name: Some("Personal".into()),
+        },
+        opts,
+    )
+    .unwrap()
+    .store;
+    let ws = store.workspace_list().unwrap().remove(0).id;
+    let gs = store.getting_started_state().unwrap().unwrap().page_id;
+    let checked = |store: &Store| {
+        let doc = store.page_get(&gs).unwrap().doc.unwrap();
+        let mut out = Vec::new();
+        emp_store::doc::walk::for_each_block(&doc, &mut |b| {
+            if b.content.kind == "todoItem" {
+                out.push(b.content.attr("checked") == Some(&json!(true)));
+            }
+        });
+        out
+    };
+    let before = store.page_get(&gs).unwrap();
+    assert!(checked(&store).iter().all(|c| !c));
+
+    // Two minutes later the person writes a document elsewhere ("Write a document" ticks) and adds a block with `/`
+    // there ("Add a heading, list or table" ticks).
+    clock.0.fetch_add(120_000, Ordering::SeqCst);
+    events.0.lock().clear();
+    store
+        .page_create(emp_store::model::PageCreate::new(
+            &ws,
+            None,
+            emp_store::model::PageKind::Doc,
+            "Note 4",
+        ))
+        .unwrap();
+    store
+        .kv_set("ui.editor", "slashRecent", json!(["heading"]))
+        .unwrap();
+    let after = store.page_get(&gs).unwrap();
+    assert_eq!(&checked(&store)[..2], &[true, true], "both items ticked");
+    assert!(after.doc_rev > before.doc_rev, "the document changed");
+    assert_eq!(
+        after.meta.updated_at, before.meta.updated_at,
+        "a tick by the app is not an edit by the person"
+    );
+    let tree_meta = store
+        .workspace_open(&ws)
+        .unwrap()
+        .pages
+        .into_iter()
+        .find(|p| p.id == gs)
+        .unwrap();
+    assert_eq!(tree_meta.updated_at, before.meta.updated_at);
+    let seen = std::mem::take(&mut *events.0.lock());
+    assert!(
+        seen.iter().any(
+            |e| matches!(e, StoreEvent::PageChanged { id, doc_rev: Some(_), .. } if *id == gs)
+        ),
+        "an open Getting Started page reloads its document: {seen:?}"
+    );
+    assert!(
+        !seen
+            .iter()
+            .any(|e| matches!(e, StoreEvent::TreeChanged { upserted, .. }
+            if upserted.iter().any(|m| m.id == gs))),
+        "nothing moved for the tree: {seen:?}"
+    );
+
+    // The person's own save of Getting Started is an edit.
+    clock.0.fetch_add(60_000, Ordering::SeqCst);
+    let rev = store.page_get(&gs).unwrap().doc_rev;
+    store
+        .page_save_doc(&gs, DocOwnerKind::Page, common::doc_of(&["Mine now"]), rev)
+        .unwrap();
+    assert_eq!(
+        store.page_get(&gs).unwrap().meta.updated_at,
+        common::T0 + 180_000
+    );
+}

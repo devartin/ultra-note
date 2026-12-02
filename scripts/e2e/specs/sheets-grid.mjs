@@ -8,7 +8,8 @@
 //                least-used groups collapse into More first, nothing spills, and the page has no 1px scroll
 //   icon         an uploaded image as the spreadsheet's icon shows in its header
 //   formulas     Σ Functions → Sum commits with Enter; a named cell (TaxRate) used in =B1*TaxRate commits on Enter and
-//                =B4 is never turned into a name; an unfinished formula and a circular one explain themselves in words
+//                =B4 is never turned into a name; an unfinished formula, a circular one and =ROUND(Z2) (one value
+//                short) explain themselves in words, and the note under a cell in column Z stays inside the grid
 //   editing      Tab, Tab, Enter returns to the first column; one copied value pasted over three cells fills all three;
 //                bold in pasted HTML stays bold; Shift+F10 opens the cell menu; F2 right after a move edits the new cell
 //   data         sort an explicit selection (its first row too), autofit a column, Ctrl+Down across 13,000 rows,
@@ -414,6 +415,40 @@ export default async function run({ shots }) {
       await sleep(600);
       const note = await s.exec(`return document.querySelector('.emp-fbar-error')?.textContent||''`);
       expect(/refers back to its own cell/.test(note), `a circular formula says "${note}"`);
+      // A call with the wrong number of arguments is refused as it is typed, in words (the browser preview says the
+      // same), and the note under a cell at the right edge stays inside the grid (review r4 #3, #6).
+      await setWindowSize(s, port, 1440, 900);
+      await sleep(800);
+      await sel(s, 'Z1');
+      // The window just grew: the editor must still show (and keep what is typed) over the columns it uncovered.
+      await s.keys('=ROUND(Z2)');
+      await sleep(300);
+      const typing = await s.exec(`const w=document.querySelector('.emp-cell-editor');const e=window.__ctrl.edit;return {shown:!!w&&w.style.visibility!=='hidden',text:e&&e.text}`);
+      expect(typing.shown && typing.text === '=ROUND(Z2)', `typing at Z1 after the window grew: ${JSON.stringify(typing)}`);
+      await s.keys(KEY.enter);
+      await sleep(800);
+      const pop = await s.exec(
+        `const e=document.querySelector('.emp-cell-editor-error'),g=document.querySelector('.emp-sheet-scroll');if(!e||!g)return null;` +
+          `const r=e.getBoundingClientRect(),q=g.getBoundingClientRect();` +
+          `return {text:e.textContent.trim(),left:Math.round(r.left),right:Math.round(r.right),top:Math.round(r.top),bottom:Math.round(r.bottom),gl:Math.round(q.left),gr:Math.round(q.right),gt:Math.round(q.top),gb:Math.round(q.bottom),w:innerWidth}`,
+      );
+      const state = pop ? null : await s.exec(`const e=window.__ctrl.edit;const a=document.activeElement;return {edit:e&&{text:e.text,error:e.error||null,r:e.r,c:e.c},active:a&&(a.getAttribute('aria-label')||a.className),sel:window.__ctrl.selectionLabel}`);
+      expect(pop?.text === 'ROUND needs 2 values, separated by commas.', `=ROUND(Z2) says "${pop?.text}" ${state ? JSON.stringify(state) : ''}`);
+      expect(!!pop && pop.left >= pop.gl && pop.right <= Math.min(pop.gr, pop.w) && pop.top >= pop.gt && pop.bottom <= pop.gb, `the formula note at column Z is cut off: ${JSON.stringify(pop)}`);
+      await u.shot('round-entry-light-1440');
+      await s.keys(KEY.escape);
+      await sleep(300);
+      expect((await input(s, 'Z1')) === '', `=ROUND(Z2) was stored in Z1: "${await input(s, 'Z1')}"`);
+      // A function that takes any number of values doesn't quote the spreadsheet's 255 limit (review r6 #2).
+      await sel(s, 'Z1');
+      await s.keys(`=SUM()${KEY.enter}`);
+      await sleep(800);
+      const sumNote = await s.exec(`return document.querySelector('.emp-cell-editor-error')?.textContent.trim()||null`);
+      expect(sumNote === 'SUM needs at least 1 value.', `=SUM() says "${sumNote}"`);
+      await s.keys(KEY.escape);
+      await sleep(300);
+      await setWindowSize(s, port, 1280, 820);
+      await sleep(800);
     });
 
     await step('keyboard and paste', async () => {

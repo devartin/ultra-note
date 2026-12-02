@@ -1,0 +1,36 @@
+import { describe, expect, test } from 'vitest';
+import { changedSteps, taxProfileFromAnswers } from './taxProfile';
+
+describe('the Taxes profile from the setup wizard (fix1 r4: the hub said Single after "Married filing jointly")', () => {
+  const answers = {
+    jurisdiction: { country: 'US', year: 2026 },
+    household: { dependents: 2, filingStatus: 'mfj', seniorOrBlind: 1 },
+    income: ['employment'],
+    deductions: 'not_sure',
+    payments: { estimatesPaid: 0, expectEstimated: false, priorAgi: 98000, priorTax: 11250.5, withholdingRemaining: 1500, withholdingYtd: 9000.1 },
+  };
+  test('filing status, household, year, deductions and payments (keys in any order)', () => {
+    expect(taxProfileFromAnswers(answers)).toEqual({
+      year: 2026,
+      packId: 'us-federal-2026',
+      filingStatus: 'mfj',
+      dependents: 2,
+      age65OrBlind: 1,
+      deductions: 'auto',
+      withheld: '10500.1',
+      priorYearTax: '11250.5',
+      priorYearAgi: '98000',
+    });
+  });
+  test('another country keeps the Generic organizer; missing steps say nothing', () => {
+    expect(taxProfileFromAnswers({ jurisdiction: { country: 'CA', year: 2025 } })).toEqual({ year: 2025 });
+    expect(taxProfileFromAnswers({})).toEqual({});
+  });
+  test('a tune-up writes only the steps it changed', () => {
+    const before = { household: { filingStatus: 'single', dependents: 0 }, payments: { priorTax: 1 } };
+    const after = { household: { filingStatus: 'hoh', dependents: 0 }, payments: { priorTax: 1 } };
+    const only = changedSteps(before, after);
+    expect([...only]).toEqual(['household']);
+    expect(taxProfileFromAnswers(after, only)).toEqual({ filingStatus: 'hoh', dependents: 0 });
+  });
+});

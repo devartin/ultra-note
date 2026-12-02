@@ -1,6 +1,14 @@
-/** Compact rule editor for ritual answers `{ rrule, time }`: Daily · Weekdays · Weekly (day chips) · Monthly, plus a time. */
+/**
+ * Compact rule editor: Daily · Weekdays · Weekly (day chips) · Monthly (on a day, or the first Saturday), plus a time.
+ *
+ * Two answer shapes: ritual answers are `{ rrule, time }`; a list item's schedule (a bill's "How often") is the bare
+ * rule string, which is what the manifests read (`"rrule": "${item.schedule}"`), and has no time of its own (bill
+ * reminders go out at 09:00). Any other value (a fresh item's empty field, an older answer) reads as the default rule,
+ * so the editor always opens.
+ */
 import type { ReactNode } from "react";
 import { formatTime as formatClockTime } from "@/lib/dates";
+import { NumberField } from "@/ui/NumberField";
 import { Segmented } from "@/ui/Segmented";
 import { describeRRule } from "../engine/recurrence";
 
@@ -11,13 +19,27 @@ export interface RecurrenceAnswer {
 
 const DAYS: [string, string][] = [["MO", "M"], ["TU", "T"], ["WE", "W"], ["TH", "T"], ["FR", "F"], ["SA", "S"], ["SU", "S"]];
 const WEEKDAYS = ["MO", "TU", "WE", "TH", "FR"];
+const DEFAULT_RITUAL: RecurrenceAnswer = { rrule: "FREQ=WEEKLY;BYDAY=FR", time: "09:00" };
+/** A bill's schedule when none was picked: monthly, on the 1st. */
+export const DEFAULT_SCHEDULE = "FREQ=MONTHLY;BYMONTHDAY=1";
 
 type Freq = "daily" | "weekdays" | "weekly" | "monthly";
 
+/** The rule of an answer in either shape, or null when it has none. */
+export function ruleOf(value: unknown): string | null {
+  if (typeof value === "string") return value.trim() || null;
+  if (value && typeof value === "object" && typeof (value as RecurrenceAnswer).rrule === "string") return (value as RecurrenceAnswer).rrule.trim() || null;
+  return null;
+}
+
 function parse(rrule: string): { freq: Freq; days: string[]; monthly: string } {
-  const parts = Object.fromEntries(rrule.split(";").map((p) => p.split("=") as [string, string]));
+  const parts: Record<string, string> = {};
+  for (const p of rrule.replace(/^RRULE:/i, "").split(";")) {
+    const [k, v] = p.split("=");
+    if (k && v) parts[k.toUpperCase()] = v.toUpperCase();
+  }
   const days = (parts.BYDAY ?? "").split(",").filter(Boolean);
-  if (parts.FREQ === "MONTHLY") return { freq: "monthly", days: [], monthly: parts.BYDAY ? parts.BYDAY : `D${parts.BYMONTHDAY ?? "1"}` };
+  if (parts.FREQ === "MONTHLY") return { freq: "monthly", days: [], monthly: parts.BYDAY ? parts.BYDAY : `D${(parts.BYMONTHDAY ?? "1").split(",")[0]}` };
   if (parts.FREQ === "DAILY" && (!days.length || days.length === 7)) return { freq: "daily", days: [], monthly: "D1" };
   if (days.length === 5 && WEEKDAYS.every((d) => days.includes(d))) return { freq: "weekdays", days, monthly: "D1" };
   return { freq: "weekly", days: days.length ? days : ["FR"], monthly: "D1" };
@@ -36,23 +58,29 @@ function build(freq: Freq, days: string[], monthly: string): string {
   }
 }
 
-export function RecurrencePicker({ value, onChange, label }: { value: RecurrenceAnswer | null; onChange: (v: RecurrenceAnswer) => void; label?: ReactNode }) {
-  const v = value ?? { rrule: "FREQ=WEEKLY;BYDAY=FR", time: "09:00" };
-  const p = parse(v.rrule);
+type Props =
+  | { bare?: false; value: unknown; onChange: (v: RecurrenceAnswer) => void; label?: ReactNode }
+  | { bare: true; value: unknown; onChange: (v: string) => void; label?: ReactNode };
+
+export function RecurrencePicker(props: Props) {
+  const { value, label } = props;
+  const rule = ruleOf(value) ?? (props.bare ? DEFAULT_SCHEDULE : DEFAULT_RITUAL.rrule);
+  const time = props.bare ? undefined : value && typeof value === "object" && typeof (value as RecurrenceAnswer).time === "string" ? (value as RecurrenceAnswer).time : ruleOf(value) ? undefined : DEFAULT_RITUAL.time;
+  const p = parse(rule);
   const set = (patch: Partial<{ freq: Freq; days: string[]; monthly: string; time: string }>) => {
-    const freq = patch.freq ?? p.freq;
-    const days = patch.days ?? p.days;
-    const monthly = patch.monthly ?? p.monthly;
-    onChange({ rrule: build(freq, days, monthly), time: patch.time ?? v.time ?? "09:00" });
+    const next = build(patch.freq ?? p.freq, patch.days ?? p.days, patch.monthly ?? p.monthly);
+    if (props.bare) props.onChange(next);
+    else props.onChange({ rrule: next, time: patch.time ?? time ?? "09:00" });
   };
+  const monthDay = p.monthly.startsWith("D") ? Number(p.monthly.slice(1)) || 1 : null;
   return (
     <div className="la-rec">
       {label ? (
         <div className="la-rec-head">
           <span className="la-rec-label">{label}</span>
           <span className="la-rec-desc">
-            {describeRRule(v.rrule)}
-            {v.time ? ` · ${formatTime(v.time)}` : ""}
+            {describeRRule(rule)}
+            {time ? ` · ${formatTime(time)}` : ""}
           </span>
         </div>
       ) : null}
@@ -64,13 +92,7 @@ export function RecurrencePicker({ value, onChange, label }: { value: Recurrence
           options={[{ value: "daily", label: "Daily" }, { value: "weekdays", label: "Weekdays" }, { value: "weekly", label: "Weekly" }, { value: "monthly", label: "Monthly" }]}
           aria-label="How often"
         />
-        <input
-          type="time"
-          className="la-time"
-          value={v.time ?? ""}
-          onChange={(e) => set({ time: e.currentTarget.value })}
-          aria-label="Time"
-        />
+        {props.bare ? null : <input type="time" className="la-time" value={time ?? ""} onChange={(e) => set({ time: e.currentTarget.value })} aria-label="Time" />}
       </div>
       {p.freq === "weekly" ? (
         <div className="mt-2 flex gap-1" role="group" aria-label="Days of the week">
@@ -92,14 +114,18 @@ export function RecurrencePicker({ value, onChange, label }: { value: Recurrence
         </div>
       ) : null}
       {p.freq === "monthly" ? (
-        <div className="mt-2">
+        <div className="mt-2 flex flex-wrap items-center gap-2">
           <Segmented
             size="sm"
-            value={p.monthly.startsWith("D") ? "day" : "first"}
+            value={monthDay !== null ? "day" : "first"}
             onValueChange={(x) => set({ monthly: x === "day" ? "D1" : "1SA" })}
-            options={[{ value: "day", label: "On the 1st" }, { value: "first", label: "First Saturday" }]}
+            options={[{ value: "day", label: "On a day" }, { value: "first", label: "First Saturday" }]}
             aria-label="Which day of the month"
           />
+          {monthDay !== null ? (
+            // Days 1–28 fall in every month, so the reminder never skips a short month.
+            <NumberField size="sm" value={monthDay} min={1} max={28} onChange={(n) => (n !== null && n >= 1 && n <= 28 ? set({ monthly: `D${Math.round(n)}` }) : undefined)} prefix="Day" aria-label="Day of the month" wrapperClassName="w-[104px]" />
+          ) : null}
         </div>
       ) : null}
     </div>

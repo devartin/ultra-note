@@ -87,10 +87,15 @@ function groupMd(group: TipTapNode | undefined, out: MdOut, indent = ''): string
     const attrs = (content.attrs ?? {}) as Record<string, unknown>;
     const text = () => inlineMd(content.content, out);
     const kids = (pad = '  ') => (children ? groupMd(children, out, indent + pad) : []);
+    // A block after a line of text gets a blank line first, or it would be read as more of that text; a group under an
+    // item starts right after the item's line. Blocks under an item end with a blank line too, as Rust writes them.
     const para = (s: string) => {
-      if (lines.length && lines[lines.length - 1] !== '' && !indent) lines.push('');
+      if (lines.length ? lines[lines.length - 1] !== '' : !!indent) lines.push('');
       lines.push(...s.split('\n').map((l) => indent + l));
+      if (indent) lines.push('');
     };
+    /** An item's line; the lines of its text after a line break start under its text, as Rust writes them. */
+    const item = (marker: string) => text().split('\n').map((l, k) => (k ? indent + ' '.repeat(marker.length) : indent + marker) + l);
     n = content.type === 'numberedItem' ? n + 1 : 0;
     switch (content.type) {
       case 'paragraph':
@@ -107,13 +112,14 @@ function groupMd(group: TipTapNode | undefined, out: MdOut, indent = ''): string
         break;
       }
       case 'bulletItem':
-        lines.push(`${indent}- ${text()}`, ...kids());
+        lines.push(...item('- '), ...kids());
         break;
       case 'numberedItem':
-        lines.push(`${indent}${n}. ${text()}`, ...kids('   '));
+        // Nested blocks start where the item's text does ("10. " is four wide), as Rust writes them.
+        lines.push(...item(`${n}. `), ...kids(' '.repeat(`${n}. `.length)));
         break;
       case 'todoItem':
-        lines.push(`${indent}- [${attrs.checked ? 'x' : ' '}] ${text()}`, ...kids());
+        lines.push(...item(`- [${attrs.checked ? 'x' : ' '}] `), ...kids());
         break;
       case 'quote':
         para(text().split('\n').map((l) => `> ${l}`).join('\n'));

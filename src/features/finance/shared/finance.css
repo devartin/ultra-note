@@ -10,18 +10,26 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
+  /* The page is a size container: its sections reflow by the room the page really has, not by the window's width, so
+     the side panel docked beside it (320 px) narrows them as a narrower window would (fix1 r2 review: at 900-1000 px
+     with the panel open the column is 224-324 px). */
+  container: fh-page / inline-size;
 }
 /* Markets (HubPage wide) shares the one wide column: a wider literal gave it a third left edge (VIS-04). */
 @media (max-width: 900px) { .fh-page { padding-bottom: 48px; } }
 
-.fh-head { display: flex; align-items: center; gap: 16px; margin-bottom: 20px; }
+/* The actions wrap under the title when both don't fit on one line (never drawn over it). */
+.fh-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; margin-bottom: 20px; }
+.fh-head-main { flex: 1 1 auto; min-width: 0; }
 /* the page title every screen shares, --page-top below the top bar (tokens.css page anatomy, VIS-04) */
 .fh-title { margin: 0; font-size: var(--page-title-size); line-height: var(--page-title-leading); font-weight: var(--page-title-weight); letter-spacing: var(--page-title-tracking); color: var(--text-primary); }
 .fh-subtitle { margin-top: 2px; font-size: calc(13rem / 14); color: var(--text-tertiary); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.fh-head-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.fh-head-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: none; max-width: 100%; }
 .fh-tabs { margin-bottom: 24px; container: fh-tabs / inline-size; }
-/* a narrow hub (a 900px window with the sidebar shown) keeps every tab in view: the gap closes from 20 to 14px */
-@container fh-tabs (max-width: 600px) { .fh-tabs .emp-tabs-list > [role="tablist"] { gap: 14px; } }
+/* a narrow hub (a 900px window with the sidebar shown) keeps every tab in view: the gap closes from 20 to 14px, and
+   tabs that still don't fit go on a second row rather than out of sight (the underline follows the active tab) */
+.fh-tabs .emp-tabs-list > [role="tablist"] { flex-wrap: wrap; }
+@container fh-tabs (max-width: 600px) { .fh-tabs .emp-tabs-list > [role="tablist"] { gap: 0 14px; } }
 .fh-body { display: flex; flex-direction: column; gap: 32px; min-width: 0; }
 
 /* Grids */
@@ -33,13 +41,22 @@
 .fh-span-7 { grid-column: span 7; }
 .fh-span-8 { grid-column: span 8; }
 .fh-span-12 { grid-column: span 12; }
-@media (max-width: 1100px) {
+/* By the page's own width (fh-page): 760 px is a 1100 px window with the sidebar shown and no side panel, 480 px about
+   a 900 px window with the side panel open. */
+@container fh-page (max-width: 760px) {
   .fh-span-3 { grid-column: span 6; }
   .fh-span-4, .fh-span-5, .fh-span-7, .fh-span-8 { grid-column: span 12; }
 }
-@media (max-width: 760px) { .fh-span-3, .fh-span-6 { grid-column: span 12; } }
+/* Below 480 px twelve tracks and their 32 px gaps need 352 px on their own: one column, every card full width. */
+@container fh-page (max-width: 480px) {
+  .fh-grid { grid-template-columns: minmax(0, 1fr); }
+  .fh-grid > * { grid-column: 1 / -1; }
+}
 .fh-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
-@media (max-width: 1100px) { .fh-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.fh-kpis.fh-kpis-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@container fh-page (max-width: 760px) { .fh-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container fh-page (max-width: 480px) { .fh-kpis.fh-kpis-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container fh-page (max-width: 400px) { .fh-kpis, .fh-kpis.fh-kpis-3 { grid-template-columns: minmax(0, 1fr); } }
 
 /* Sections: ruled, not boxed (DESIGN v3 §1.4) — a 14/600 head over a hairline, no frame, no fill, one level. */
 .fh-card { position: relative; min-width: 0; }
@@ -53,6 +70,15 @@
 .fh-card-flush { padding: 0; }
 .fh-groove { height: 1px; background: var(--border); border: 0; }
 .fh-card-head { display: flex; align-items: flex-end; gap: 10px; margin-bottom: 12px; padding-bottom: 8px; min-height: 28px; border-bottom: 1px solid var(--border); }
+/* A narrow page: a card's actions (a range control, buttons) go under its title rather than past the card. */
+@container fh-page (max-width: 480px) {
+  .fh-card-head { flex-wrap: wrap; row-gap: 8px; }
+  .fh-card-head > :first-child { flex-basis: 160px; }
+}
+/* Segmented controls that may wrap onto a second row in a narrow column (the kit's control stays one row elsewhere). */
+.emp-seg.fh-seg-wrap { flex-wrap: wrap; height: auto; max-width: 100%; }
+.emp-seg.fh-seg-wrap .emp-seg-item { height: 24px; }
+.emp-seg.fh-seg-wrap[data-size="sm"] .emp-seg-item { height: 20px; }
 .fh-card-title { margin: 0; font-size: calc(14rem / 14); line-height: 20px; font-weight: 600; letter-spacing: 0; color: var(--text-primary); }
 .fh-card-sub { margin-top: 1px; font-size: calc(12rem / 14); color: var(--text-tertiary); }
 
@@ -123,6 +149,9 @@
 
 /* Tables */
 .fh-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: calc(13rem / 14); }
+/* A table wider than a narrow page scrolls inside its card, never the page; secondary columns drop out first. */
+.fh-table-scroll { overflow-x: auto; overscroll-behavior-x: contain; }
+@container fh-page (max-width: 480px) { .fh-table .fh-col-opt { display: none; } }
 .fh-table th {
   position: sticky; top: 0; z-index: 1; height: 32px; padding: 0 10px; text-align: left; white-space: nowrap;
   font-size: calc(11rem / 14); font-weight: 600;   color: var(--text-tertiary);
@@ -176,6 +205,8 @@ button.fh-row:focus-visible { outline: 2px solid var(--ring); outline-offset: 1p
 .fh-env-bar > i { display: block; height: 100%; border-radius: inherit; background: var(--text-primary); transform-origin: left; }
 .fh-env-bar > i[data-tone="over"] { background: var(--loss); }
 .fh-envelope:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.fh-env-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 24px; }
+@container fh-page (max-width: 480px) { .fh-env-grid { grid-template-columns: minmax(0, 1fr); } }
 
 .fh-metric {
   display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 0; text-align: left; min-width: 0; flex: 1 1 0;
@@ -190,11 +221,16 @@ button.fh-row:focus-visible { outline: 2px solid var(--ring); outline-offset: 1p
 .fh-insights { display: flex; flex-direction: column; }
 
 .fh-date-chip { width: 34px; flex: none; display: inline-flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1; }
+/* A narrow page gives the bill's name the room: the Autopay badge goes (Plan · Recurring still shows it). */
+@container fh-page (max-width: 480px) { .fh-bill-autopay { display: none; } }
 .fh-date-chip span { font-size: calc(11rem / 14); font-weight: 500; color: var(--text-tertiary); }
 .fh-date-chip b { margin-top: 3px; font-size: calc(14rem / 14); font-weight: 600; color: var(--text-primary); font-variant-numeric: tabular-nums; }
 .fh-glyph-unknown { color: var(--text-tertiary); }
 
 /* Transactions ledger */
+/* The filter is one control that wraps onto a second row in a narrow column (never past the page's edge). */
+.emp-seg.fh-txn-filter { flex-wrap: wrap; height: auto; max-width: 100%; }
+.emp-seg.fh-txn-filter .emp-seg-item { height: 20px; }
 .fh-txn-head, .fh-txn-main { display: flex; align-items: center; gap: 12px; padding: 0 12px 0 16px; }
 .fh-txn-head { height: 34px; border-bottom: 1px solid var(--border); font-size: calc(11rem / 14); font-weight: 600;   color: var(--text-tertiary); }
 .fh-txn-scroll { height: max(420px, calc(100vh - 330px)); overflow: auto; overscroll-behavior: contain; contain: strict; }
@@ -285,10 +321,12 @@ button.fh-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2
 .fh-catpick-clear:hover { background: var(--ghost-hover); color: var(--text-primary); }
 
 /* Budget */
-.fh-budget-hero { display: flex; align-items: center; gap: 32px; padding: 20px 22px; }
-.fh-budget-hero > :first-child { flex: 1; }
+/* The headline keeps at least 220 px: when it and the buttons don't fit side by side, the buttons go under it. */
+.fh-budget-hero { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 32px; padding: 20px 22px; }
+.fh-budget-hero > :first-child { flex: 1 1 220px; }
 .fh-budget-figs { display: flex; gap: 28px; padding: 0 24px; border-left: 1px solid var(--border-subtle); }
-@media (max-width: 1100px) { .fh-budget-figs { display: none; } }
+@container fh-page (max-width: 780px) { .fh-budget-figs { display: none; } }
+@container fh-page (max-width: 400px) { .fh-budget-hero { padding: 16px 0; } }
 .fh-bud-row { display: flex; align-items: center; gap: 14px; min-height: 36px; padding: 0 18px; border-bottom: 1px solid color-mix(in oklab, var(--groove-dark) 70%, transparent); transition: background-color var(--dur-hover-out) var(--ease-out); }
 .fh-bud-row:not(.fh-bud-head):not(.fh-bud-group):hover { background: var(--ghost-hover); transition-duration: var(--dur-hover); }
 .fh-bud-head { min-height: 34px; font-size: calc(11rem / 14); font-weight: 600;   color: var(--text-tertiary); }
@@ -341,7 +379,17 @@ button.fh-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2
 .fh-acct:hover { background: var(--ghost-hover); transition-duration: var(--dur-hover); }
 .fh-acct-spark { width: 120px; flex: none; }
 .fh-acct-mid { width: 160px; flex: none; display: flex; justify-content: flex-start; }
-@media (max-width: 1100px) { .fh-acct-spark, .fh-acct-mid { display: none; } }
+@container fh-page (max-width: 760px) { .fh-acct-spark, .fh-acct-mid { display: none; } }
+.fh-acct-main { flex: 1 1 0; min-width: 0; }
+.fh-acct-val { width: 130px; flex: none; display: flex; flex-direction: column; align-items: flex-end; }
+.fh-acct-act { width: 96px; flex: none; display: flex; justify-content: flex-end; }
+/* A narrow page: name on its own line beside the glyph, the balance and Reconcile under it. */
+@container fh-page (max-width: 480px) {
+  .fh-acct { flex-wrap: wrap; gap: 6px 12px; padding: 12px 14px; }
+  .fh-acct-main { flex: 1 1 calc(100% - 48px); }
+  .fh-acct-val { width: auto; flex: 1 1 auto; align-items: flex-start; margin-left: 48px; }
+  .fh-acct-act { width: auto; margin-left: auto; }
+}
 .fh-recon { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 10px; background: var(--warning-soft); color: var(--warning-text);  }
 .fh-recon[data-ok] { background: var(--bg-surface-2); color: var(--text-secondary); }
 .fh-recon .text-body-sm { color: var(--text-primary); }
@@ -359,6 +407,9 @@ button.fh-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2
 /* Detected series: ruled rows like every other list on the page, not filled plates. */
 .fh-detect { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-top: 1px solid var(--border); overflow: hidden; }
 .fh-cal { display: grid; grid-template-columns: repeat(30, minmax(0, 1fr)); gap: 4px; }
+/* Thirty days need about 640 px; a narrower page shows them as two or three weeks-ish rows. */
+@container fh-page (max-width: 640px) { .fh-cal { grid-template-columns: repeat(15, minmax(0, 1fr)); row-gap: 10px; } }
+@container fh-page (max-width: 360px) { .fh-cal { grid-template-columns: repeat(10, minmax(0, 1fr)); } }
 .fh-cal-day { display: flex; flex-direction: column; align-items: center; gap: 6px; border-radius: 6px; padding: 4px 0; outline-offset: 1px; transition: background-color var(--dur-hover-out) var(--ease-out); }
 .fh-cal-day:hover { background: var(--ghost-hover); transition-duration: var(--dur-hover); }
 .fh-cal-bars { position: relative; width: 100%; height: 64px; display: flex; align-items: flex-end; justify-content: center; gap: 2px; }
@@ -430,7 +481,7 @@ button.fh-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2
 .fh-key { display: inline-block; width: 14px; height: 3px; border-radius: 4px; }
 .fh-key-band { height: 9px; border-radius: 4px; background: color-mix(in oklab, var(--chart-line) 14%, transparent); }
 .fh-goals { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-@media (max-width: 1000px) { .fh-goals { grid-template-columns: minmax(0, 1fr); } }
+@container fh-page (max-width: 660px) { .fh-goals { grid-template-columns: minmax(0, 1fr); } }
 .fh-goal { padding: 16px 0 4px; display: flex; flex-direction: column; gap: 14px; border-top: 1px solid var(--border); }
 .fh-goal-foot { display: flex; align-items: center; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border); font-size: calc(12rem / 14); color: var(--text-secondary); }
 
@@ -473,6 +524,9 @@ button.fh-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2
 /* Scrub readouts update every frame; containment keeps each forced layout (recharts measures in a layout effect)
    scoped to the hero card instead of the whole page. */
 .fh-hero { overflow: hidden; contain: layout style; }
+/* The range control and the 30-day change go under the figure rather than off the card in a narrow page. */
+.fh-hero-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px 16px; }
+.fh-hero-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; padding-top: 10px; }
 
 /* S10 KPI plates: individual translate/scale compose with motion's projection transform. */
 
@@ -526,8 +580,8 @@ button.fh-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2
 .fh-race-lane[data-won] .fh-race-runner {  }
 /* The month over the winner's label: side by side they overran the 96 px column (and the section) at 1280 px. */
 .fh-race-result { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; font-size: calc(13rem / 14); font-weight: 600; line-height: 1.3; color: var(--text-primary); white-space: nowrap; }
-.fh-race-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
-@media (max-width: 760px) { .fh-race-lane { grid-template-columns: minmax(0, 1fr); } .fh-race-scale { margin: 0; } }
+.fh-race-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+@container fh-page (max-width: 480px) { .fh-race-lane { grid-template-columns: minmax(0, 1fr); } .fh-race-scale { margin: 0; } }
 :root[data-motion="reduced"] .fh-race-runner { animation: none !important; }
 .fh-slide-text { position: relative; display: inline-flex; overflow: hidden; vertical-align: top; padding: 0.06em 0; margin: -0.06em 0; }
 
