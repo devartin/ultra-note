@@ -4,9 +4,10 @@
 //! its language, `$$` math, GFM tables, images and files through the resolver's asset hrefs, page links as
 //! relative links. Inline databases and embedded spreadsheets that are part of the export become links to their
 //! files; other EMP-only blocks (`chart`, `kpi`, `watchlist`, `toc`, or a database outside the export) export as a
-//! fenced block with the `emp-block` info string carrying the node JSON, which makes re-import lossless.
+//! fenced block with the `emp-block` info string carrying the whole block (its `blockContainer`, nested blocks
+//! included) as JSON, which is what the Markdown importer turns back into the block: re-import is lossless.
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::PageResolver;
 use super::walk::inline_text;
@@ -52,8 +53,12 @@ fn render_group(group: &TipTapNode, r: &dyn PageResolver, indent: &str, out: &mu
         if after_list && !list && !out.is_empty() && !out.ends_with("\n\n") {
             out.push('\n');
         }
-        render_block(content, r, indent, n_index, out);
+        let fenced = render_block(c, content, r, indent, n_index, out);
         after_list = list;
+        if fenced {
+            // The fence carries the block's nested blocks too.
+            continue;
+        }
         for g in parts.filter(|p| p.kind == "blockGroup") {
             let child_indent = format!("{indent}  ");
             after_list |= render_group(g, r, &child_indent, out);
@@ -77,13 +82,16 @@ fn push_lines(out: &mut String, indent: &str, prefix: &str, text: &str) {
     }
 }
 
+/// Renders one block's content node; returns true when the whole block (`block`, its container) was written as an
+/// `emp-block` fence, nested blocks included.
 fn render_block(
+    block: &TipTapNode,
     content: &TipTapNode,
     r: &dyn PageResolver,
     indent: &str,
     n_index: u64,
     out: &mut String,
-) {
+) -> bool {
     let inline = || render_inline(content, r);
     match content.kind.as_str() {
         "paragraph" => {
@@ -236,13 +244,14 @@ fn render_block(
             out.push('\n');
         }
         _ => {
-            // EMP-only blocks: lossless fenced JSON.
-            let node = json!({ "type": content.kind, "attrs": content.attrs });
-            let body = serde_json::to_string(&node).unwrap_or_default();
+            // EMP-only blocks: the whole block as lossless fenced JSON (the importer reads a `blockContainer`).
+            let body = serde_json::to_string(block).unwrap_or_default();
             push_lines(out, indent, "", &format!("```emp-block\n{body}\n```"));
             out.push('\n');
+            return true;
         }
     }
+    false
 }
 
 fn fence_for(code: &str) -> String {
@@ -406,6 +415,7 @@ mod tests {
     use crate::doc::NoResolver;
     use crate::doc::schema::container;
     use crate::model::TipTapMark;
+    use serde_json::json;
 
     fn t(s: &str) -> TipTapNode {
         TipTapNode::text(s)
@@ -481,9 +491,13 @@ mod tests {
         assert!(md.contains("1. a\n2. b\n"));
         assert!(md.contains("```rust\nfn main() {}\n```"));
         assert!(md.contains("---"));
+        // The fence carries the whole block (its container), which is what the importer reads back.
         assert!(
-            md.contains("```emp-block\n{\"attrs\":{\"label\":\"Net\"},\"type\":\"kpi\"}\n```")
-                || md.contains("emp-block")
+            md.contains("```emp-block\n{\"type\":\"blockContainer\"")
+                && md.contains(
+                    "\"content\":[{\"type\":\"kpi\",\"attrs\":{\"label\":\"Net\"}}]}\n```"
+                ),
+            "{md}"
         );
     }
 
@@ -513,5 +527,90 @@ mod tests {
         assert!(md.contains("  - nested\n\nNext\n"), "{md}");
         assert!(md.ends_with("- [ ] order seeds\n- same list\n"), "{md}");
         assert!(!md.contains("\n\n\n"), "{md}");
+    }
+
+    /// Chart, key number, watchlist and contents blocks come back as themselves after export and re-import, not as
+    /// a code block of JSON (review r3): the fence carries the whole block, which the importer reads. Nested in a
+    /// list it comes back in the list; a block written under it comes back once (inside the fence, not again).
+    #[test]
+    fn emp_blocks_round_trip_through_markdown_import() {
+        use crate::import::markdown::{MdOptions, NoResolve, convert};
+        let chart = TipTapNode::new("chart")
+            .with_attr(
+                "source",
+                json!({"kind": "sheet", "workbookId": "01a2361a-7df0-72a5-a447-726f028c014f", "range": "Data!A1:B3"}),
+            )
+            .with_attr("spec", json!({"type": "bar", "x": {"prop": "$created"}, "y": [{"agg": "sum"}]}));
+        let para = |text: &str| {
+            container(
+                TipTapNode::new("paragraph").with_content(vec![t(text)]),
+                None,
+            )
+            .unwrap()
+        };
+        let blocks = vec![
+            para("Before"),
+            container(chart.clone(), Some(vec![para("under the chart")])).unwrap(),
+            container(
+                TipTapNode::new("kpi").with_attr("label", json!("Net")),
+                None,
+            )
+            .unwrap(),
+            container(
+                TipTapNode::new("watchlist").with_attr("watchlistId", json!("w1")),
+                None,
+            )
+            .unwrap(),
+            container(TipTapNode::new("toc"), None).unwrap(),
+            container(
+                TipTapNode::new("bulletItem").with_content(vec![t("Item")]),
+                Some(vec![container(chart.clone(), None).unwrap()]),
+            )
+            .unwrap(),
+            para("After"),
+        ];
+        let md = to_markdown(&TipTapDoc::from_blocks(blocks), &NoResolver);
+        assert!(
+            md.contains("```emp-block\n{\"type\":\"blockContainer\""),
+            "{md}"
+        );
+        assert!(
+            !md.contains("under the chart\n"),
+            "nested blocks travel inside the fence: {md}"
+        );
+        let back = convert(&md, MdOptions::default(), &mut NoResolve).unwrap();
+        let top = back.doc.content[0].children();
+        let kinds: Vec<&str> = top
+            .iter()
+            .filter_map(|c| c.children().first().map(|n| n.kind.as_str()))
+            .collect();
+        // The chart keeps no children (the schema lifts them out), so the block under it follows it, once.
+        assert_eq!(
+            kinds,
+            vec![
+                "paragraph",
+                "chart",
+                "paragraph",
+                "kpi",
+                "watchlist",
+                "toc",
+                "bulletItem",
+                "paragraph"
+            ]
+        );
+        assert_eq!(top[1].children()[0].attrs, chart.attrs);
+        assert_eq!(
+            crate::doc::walk::inline_text(&top[2].children()[0]),
+            "under the chart"
+        );
+        assert_eq!(top[4].children()[0].attr_str("watchlistId"), Some("w1"));
+        let in_list = top[6]
+            .children()
+            .get(1)
+            .map(TipTapNode::children)
+            .unwrap_or_default();
+        assert_eq!(in_list.len(), 1, "the chart in the list comes back in it");
+        assert_eq!(in_list[0].children()[0].kind, "chart");
+        assert_eq!(in_list[0].children()[0].attrs, chart.attrs);
     }
 }

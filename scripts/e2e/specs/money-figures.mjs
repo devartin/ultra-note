@@ -8,11 +8,14 @@
 //               while nothing is assigned (walk-enc#7).
 //   Edit        a transaction's payee and amount are edited in place from the payee and from the row menu, the
 //               balance follows, and the toast's Undo puts them back (walk-enc#2).
+//               A new spelling of the payee (capitals only) is shown, and its Undo puts the old one back (fix1 review).
 //   900 px      the payee column keeps its width and its header does not run into Category; Budget category names
-//               are not truncated (walk-plain#1, walk-enc#3, walk-enc#13).
+//               are not truncated (walk-plain#1, walk-enc#3, walk-enc#13). With the side panel open at 1100 px
+//               nothing hangs past the Transactions or Budget card and no name is cut (fix1 review).
 //   Investments with nothing held: "No holdings yet" (no "Prices as of"), no "Rebuild lots" in the header (the app menu
 //               has "Recalculate cost basis"), no "Example starting points" footer (e2e-b#8, walk-plain#14); the first
-//               trade shows at once (walk-plain#11); tile ink reads at ≥ 4.5:1 in Dark (walk-enc#11); after a
+//               trade shows at once (walk-plain#11) and, unpriced, claims no change today (fix1 review); tile ink
+//               reads at ≥ 4.5:1 in Dark (walk-enc#11); after a
 //               relaunch the positions show without waiting for prices (walk-enc#12).
 //   Markets     a first visit reads the watchlists and the Investments summary once each (K2).
 //   Debt plan   a card added while the Debt planner is open shows up in it (K3).
@@ -154,8 +157,17 @@ export default async function run({ shots }) {
       await press(s, 'More', { selector: 'button' });
       await press(s, 'Edit…', { selector: '[role=menuitem]', ms: 4000 });
       await u.waitText('Edit transaction', 4000);
-      await s.keys(KEY.escape);
-      await u.waitGone('Edit transaction', 4000);
+      // A new spelling of the same payee (capitals only) is saved and shown, not dropped (fix1 review: the row kept the
+      // Payees row's old spelling while the toast said "Transaction updated").
+      await setInput(s, 'Payee', 'PINGO DOCE', '[role=dialog]');
+      await sleep(300);
+      await press(s, 'Save', { within: '[role=dialog]', selector: 'button' });
+      await u.waitGone('Edit transaction', 8000);
+      const caps = await until((t) => t.includes('PINGO DOCE'), 5000);
+      expect(Number.isFinite(caps), `a capitals-only payee rename did not show: ${(await main()).slice(0, 300)}`);
+      await press(s, 'Undo', { selector: 'button', ms: 5000 });
+      const unCaps = await until((t) => t.includes('pingo doce') && !t.includes('PINGO DOCE'), 5000);
+      expect(Number.isFinite(unCaps), 'Undo did not put the payee\'s spelling back');
     });
 
     await step('900 px layouts', async () => {
@@ -175,6 +187,34 @@ export default async function run({ shots }) {
       const cut = await s.exec(`return [...document.querySelectorAll('main .fh-bud-row .truncate')].filter(e=>e.scrollWidth>e.clientWidth+1).map(e=>e.textContent)`);
       expect(cut.length === 0, `Budget names truncated at 900 px: ${cut.join(', ')}`);
       await u.shot('budget-900');
+      await setWindowSize(s, port, 1280, 820);
+      await sleep(500);
+    });
+
+    await step('1100 px with the side panel', async () => {
+      // The side panel open at an 1100 px window leaves the ledger a ~424 px card: rows take two lines rather than
+      // hanging the amount and the menu past the card or cutting category names (fix1 review).
+      await setWindowSize(s, port, 1100, 800);
+      await u.route(`#/app/${money}/transactions`);
+      await u.waitText('pingo doce', 15000);
+      await press(s, 'Show panel', { selector: 'button' });
+      await sleep(1200);
+      const past = `const card=document.querySelector(arguments[0]);if(!card)return null;const cr=card.getBoundingClientRect();let worst=0,what='';` +
+        `for(const e of card.querySelectorAll('*')){const r=e.getBoundingClientRect();if(r.width&&r.right-cr.right>worst){worst=Math.round(r.right-cr.right);what=e.className||e.tagName}}return{card:Math.round(cr.width),past:worst,what:String(what).slice(0,60)}`;
+      const tx = await s.exec(past, ['main .fh-txn-card']);
+      expect(tx && tx.card < 640 && tx.past <= 1, `Transactions with the panel open at 1100 px: ${JSON.stringify(tx)}`);
+      const amt = await s.exec(`const a=[...document.querySelectorAll('main .fh-txn-amt')].find(e=>/42\.80/.test(e.textContent));if(!a)return null;const r=a.getBoundingClientRect(),c=document.querySelector('main .fh-txn-card').getBoundingClientRect();return{inside:r.right<=c.right+1&&r.left>=c.left,text:a.textContent}`);
+      expect(amt && amt.inside, `the amount is cut off with the panel open: ${JSON.stringify(amt)}`);
+      await u.shot('transactions-1100-panel');
+      await u.route(`#/app/${money}/budget`);
+      await u.waitText('Assigned', 10000);
+      await sleep(1200);
+      const bud = await s.exec(past, ['main .fh-bud-card']);
+      expect(bud && bud.past <= 1, `Budget with the panel open at 1100 px: ${JSON.stringify(bud)}`);
+      const cut = await s.exec(`return [...document.querySelectorAll('main .fh-bud-row .truncate')].filter(e=>e.scrollWidth>e.clientWidth+1).map(e=>e.textContent)`);
+      expect(cut.length === 0, `Budget names truncated with the panel open at 1100 px: ${cut.join(', ')}`);
+      await u.shot('budget-1100-panel');
+      await press(s, 'Hide panel', { selector: 'button' });
       await setWindowSize(s, port, 1280, 820);
       await sleep(500);
     });
@@ -213,6 +253,14 @@ export default async function run({ shots }) {
       const ms = await until((t) => /\b1 holding\b/.test(t) && t.includes('2,500'), 8000);
       expect(ms <= 1500, `the first trade took ${ms} ms to show in the overview (limit 1,500 ms)`);
       console.log(`  first trade shown after ${ms} ms`);
+      // Nothing priced (market data unreachable here): no change is claimed for today (fix1 review: "$0.00 (0.00%)
+      // today" under a total valued at cost).
+      await sleep(800);
+      const t = await main();
+      if (/No prices yet/.test(t)) {
+        expect(!/\(0\.00%\) today/.test(t), `an unpriced portfolio claims a change today: ${(t.match(/.{60}today/) || [''])[0]}`);
+        expect(t.includes("Today's change appears once prices arrive"), 'the hero should say today\'s change waits for prices');
+      }
     });
 
     await step('tile contrast in Dark', async () => {

@@ -124,6 +124,27 @@ pub(crate) fn bump(tx: &Connection, db_id: &str, schema: bool, data: bool) -> Re
     Ok(())
 }
 
+/// [`bump`] for a change the person made to a database's rows or columns (not its views, computed values or an
+/// app's upkeep): the database page's edited time moves too, as after a document save or a spreadsheet edit (the
+/// database id is its page's id). [`Store::db_edited`] announces the new time once the write is committed.
+pub(crate) fn bump_edited(
+    tx: &Connection,
+    db_id: &str,
+    schema: bool,
+    data: bool,
+    now: i64,
+) -> Result<()> {
+    bump(tx, db_id, schema, data)?;
+    touch_edited(tx, db_id, now)
+}
+
+/// The edited-time half of [`bump_edited`], for a write that bumped the revisions itself.
+pub(crate) fn touch_edited(tx: &Connection, db_id: &str, now: i64) -> Result<()> {
+    tx.prepare_cached("UPDATE pages SET updated_at = max(updated_at, ?2) WHERE id = ?1")?
+        .execute(params![db_id, now])?;
+    Ok(())
+}
+
 /// A raw property row.
 #[derive(Debug, Clone)]
 pub(crate) struct PropRow {
@@ -1398,6 +1419,14 @@ impl Store {
         self.db_changes(vec![(database_id.to_owned(), None)]);
     }
 
+    /// After a write that called [`bump_edited`]: the tree (top bar, project contents, Home's Recent) gets each
+    /// database page's new edited time, as after a document save.
+    pub(crate) fn db_edited(&self, database_ids: impl IntoIterator<Item = impl AsRef<str>>) {
+        for id in database_ids {
+            self.page_edited(id.as_ref());
+        }
+    }
+
     /// [`Self::db_changed`] naming the rows whose values changed (see [`Self::db_changes`]).
     pub(crate) fn db_changed_rows(&self, database_id: &str, row_ids: Option<Vec<String>>) {
         self.db_changes(vec![(database_id.to_owned(), row_ids)]);
@@ -1610,8 +1639,13 @@ impl Store {
     /// `db_update`.
     pub fn db_update(&self, id: &str, patch: DbPatch) -> Result<DbSchema> {
         let s = self.session()?;
+        let now = self.now();
         let sess = Arc::clone(&s);
         let id_owned = id.to_owned();
+        // The description and row templates are content; hiding empty properties and inline are how it shows.
+        let content = patch.description.is_some()
+            || patch.templates.is_some()
+            || patch.default_template_id.is_some();
         let schema = self.write(move |tx| {
             let codec = &sess.codec;
             let row = load_db(tx, codec, &id_owned)?;
@@ -1656,8 +1690,14 @@ impl Store {
             }
             save_db(tx, codec, &row, &p)?;
             bump(tx, &id_owned, true, false)?;
+            if content {
+                touch_edited(tx, &id_owned, now)?;
+            }
             load_schema(tx, codec, &id_owned)
         })?;
+        if content {
+            self.db_edited([id]);
+        }
         self.db_changed(id);
         Ok(schema)
     }
@@ -1722,13 +1762,19 @@ impl Store {
             let dual_db = out
                 .get(1)
                 .map(|_| RelationConfig::clone(&out[0].relation()).target_database_id);
+            touch_edited(tx, &db, now)?;
+            if let Some(d) = &dual_db {
+                touch_edited(tx, d, now)?;
+            }
             Ok((
                 present(all).into_iter().find(|p| p.id == out[0].id),
                 dual_db,
             ))
         })?;
+        self.db_edited([database_id]);
         self.db_changed(database_id);
         if let Some(d) = created.1 {
+            self.db_edited([&d]);
             self.db_changed(&d);
         }
         created
@@ -1740,6 +1786,7 @@ impl Store {
     /// are converted to storage form).
     pub fn db_property_update(&self, id: &str, patch: PropertyPatch) -> Result<Property> {
         let s = self.session()?;
+        let now = self.now();
         let sess = Arc::clone(&s);
         let id_owned = id.to_owned();
         let (prop, db) = self.write(move |tx| {
@@ -1841,7 +1888,7 @@ impl Store {
                 p.description = (!d.is_empty()).then_some(d);
             }
             save_prop(tx, codec, &row, &p)?;
-            bump(tx, &row.database_id, true, false)?;
+            bump_edited(tx, &row.database_id, true, false, now)?;
             let all = present(live_properties(tx, codec, &row.database_id)?);
             Ok((
                 all.into_iter()
@@ -1850,6 +1897,7 @@ impl Store {
                 row.database_id,
             ))
         })?;
+        self.db_edited([&db]);
         self.db_changed(&db);
         Ok(prop)
     }
@@ -1976,7 +2024,7 @@ impl Store {
             payload.kind = to;
             payload.config = cfg;
             save_prop(tx, codec, &row, &payload)?;
-            bump(tx, &row.database_id, true, true)?;
+            bump_edited(tx, &row.database_id, true, true, now)?;
             let all = present(live_properties(tx, codec, &row.database_id)?);
             Ok((
                 all.into_iter()
@@ -1986,6 +2034,7 @@ impl Store {
             ))
         })?;
         progress.progress(1, 1, "convert");
+        self.db_edited([&db]);
         self.db_changed(&db);
         Ok(prop)
     }
@@ -2067,13 +2116,14 @@ impl Store {
             payload.kind = restored.kind;
             payload.config = restored.config;
             save_prop(tx, codec, &row, &payload)?;
-            bump(tx, &db, true, true)?;
+            bump_edited(tx, &db, true, true, now)?;
             Ok(tx.query_row(
                 "SELECT schema_rev FROM databases WHERE id = ?1",
                 [&db],
                 |r| r.get::<_, i64>(0),
             )?)
         })?;
+        self.db_edited([db_id]);
         self.db_changed(db_id);
         Ok(rev)
     }
@@ -2093,7 +2143,7 @@ impl Store {
             }
             tx.prepare_cached("UPDATE db_properties SET deleted_at = ?2 WHERE id = ?1")?
                 .execute(params![row.id, now])?;
-            bump(tx, &row.database_id, true, false)?;
+            bump_edited(tx, &row.database_id, true, false, now)?;
             let mut touched = vec![row.database_id.clone()];
             if row.payload.kind == PropType::Relation
                 && let Some(dual) = row.payload.relation().dual_prop().map(str::to_owned)
@@ -2107,13 +2157,14 @@ impl Store {
                     p.config.insert("dual".into(), Value::Null);
                     save_prop(tx, codec, &drow, &p)?;
                 }
-                bump(tx, &drow.database_id, true, false)?;
+                bump_edited(tx, &drow.database_id, true, false, now)?;
                 touched.push(drow.database_id);
             }
             // Views stop referencing the property.
             crate::repo::views::forget_property(tx, codec, &row.database_id, &row.id)?;
             Ok(touched)
         })?;
+        self.db_edited(&touched);
         for d in touched {
             self.db_changed(&d);
         }
@@ -2123,6 +2174,7 @@ impl Store {
     /// Restores a soft-deleted property.
     pub fn db_property_restore(&self, id: &str) -> Result<Property> {
         let s = self.session()?;
+        let now = self.now();
         let sess = Arc::clone(&s);
         let id_owned = id.to_owned();
         let (p, db) = self.write(move |tx| {
@@ -2130,7 +2182,7 @@ impl Store {
             let row = load_prop(tx, codec, &id_owned)?.ok_or(StoreError::NotFound("property"))?;
             tx.prepare_cached("UPDATE db_properties SET deleted_at = NULL WHERE id = ?1")?
                 .execute([&row.id])?;
-            bump(tx, &row.database_id, true, false)?;
+            bump_edited(tx, &row.database_id, true, false, now)?;
             let all = present(live_properties(tx, codec, &row.database_id)?);
             Ok((
                 all.into_iter()
@@ -2139,6 +2191,7 @@ impl Store {
                 row.database_id,
             ))
         })?;
+        self.db_edited([&db]);
         self.db_changed(&db);
         Ok(p)
     }
@@ -2163,6 +2216,7 @@ impl Store {
         after_id: Option<&str>,
     ) -> Result<Property> {
         let s = self.session()?;
+        let now = self.now();
         let sess = Arc::clone(&s);
         let (id_owned, before, after) = (
             id.to_owned(),
@@ -2179,7 +2233,7 @@ impl Store {
             let key = key_among(&sibs, after.as_deref(), before.as_deref(), Some(&row.id))?;
             tx.prepare_cached("UPDATE db_properties SET sort_key = ?2 WHERE id = ?1")?
                 .execute(params![row.id, key])?;
-            bump(tx, &row.database_id, true, false)?;
+            bump_edited(tx, &row.database_id, true, false, now)?;
             let all = present(live_properties(tx, codec, &row.database_id)?);
             Ok((
                 all.into_iter()
@@ -2188,6 +2242,7 @@ impl Store {
                 row.database_id,
             ))
         })?;
+        self.db_edited([&db]);
         self.db_changed(&db);
         Ok(p)
     }
@@ -2206,6 +2261,7 @@ impl Store {
             ));
         }
         let s = self.session()?;
+        let now = self.now();
         let sess = Arc::clone(&s);
         let pid = property_id.to_owned();
         let (p, db) = self.write(move |tx| {
@@ -2271,7 +2327,7 @@ impl Store {
             let mut p = row.payload.clone();
             config::set(&mut p.config, "options", &cfg.options);
             save_prop(tx, codec, &row, &p)?;
-            bump(tx, &row.database_id, true, false)?;
+            bump_edited(tx, &row.database_id, true, false, now)?;
             Ok((
                 load_prop(tx, codec, &pid)?
                     .ok_or(StoreError::NotFound("property"))?
@@ -2279,6 +2335,7 @@ impl Store {
                 row.database_id,
             ))
         })?;
+        self.db_edited([&db]);
         self.db_changed(&db);
         Ok(p)
     }
@@ -2325,7 +2382,7 @@ impl Store {
                 save_row_payload(tx, codec, &r.id, r.rev, &rp, now)?;
                 changed = true;
             }
-            bump(tx, &row.database_id, true, changed)?;
+            bump_edited(tx, &row.database_id, true, changed, now)?;
             Ok((
                 load_prop(tx, codec, &pid)?
                     .ok_or(StoreError::NotFound("property"))?
@@ -2333,6 +2390,7 @@ impl Store {
                 row.database_id,
             ))
         })?;
+        self.db_edited([&db]);
         self.db_changed(&db);
         Ok(p)
     }

@@ -3041,14 +3041,89 @@ command changes shape.
 shell calls `workspace_touch_recent` on every route to one), not when something reads a page: `page_get` (previews,
 Home's checklist) no longer touches the recents. The workspace stores when each recent page was last opened, and
 `workspace_open` returns it as `recentAt` (page id → ms; pages opened before this was recorded have none). Home's
-Recent lists the recent pages by when they were last used (opened or edited, whichever is later) and shows that time.
-A document save (`page_save_doc`) and a version restore also send `tree:changed` with the page's new meta (its
-`updatedAt` moved), before `page:changed`.
+Recent lists the recent pages by when they were last used (opened or edited, whichever is later; only the edited time
+for a page without an open time) and shows that time. A document save (`page_save_doc`) and a version restore also
+send `tree:changed` with the page's new meta (its `updatedAt` moved), before `page:changed`; so does every
+spreadsheet edit, and every change the person makes to a database's rows or columns (a row added, edited, deleted,
+restored, moved, duplicated or imported, a row's page body saved, a property added, changed, converted, reordered,
+deleted or restored, a select option changed, the description or row templates changed) moves the database page's
+`updatedAt` and sends `tree:changed` with it (so do the row writes an app makes in answer to one, such as Tasks
+setting `Completed at` or adding a repeating task's next occurrence); view changes, computed values (formulas, rollups,
+an app's calculated columns) and an app's schema upgrades do not. A page
+moved to Trash keeps its place in the stored recents and `workspace_open` still returns it there (the app lists only
+pages of the loaded tree, so it is hidden while in Trash), so a restored page is back in Recent in the same session and
+after a relaunch; purging it removes it from the recents for good.
 
 ```ts
 workspace_touch_recent({ pageId:Id }) → void   // NOT_FOUND for an unknown page; a page in Trash or a template is not recorded
 // workspace_open result gains: recentAt:Record<Id, Ts>
 ```
+
+**Password strength words (1.0, fix round 1).** `password_strength` also returns `guessesLog10` (zxcvbn's guesses
+estimate as log10); `crackTime` is that estimate at 10^6 guesses a second, as in the §9.10 table. The meter's word and
+bars come from that same time to guess, on one scale that the §9.10 table in Settings › About also uses for its bars
+and words: **Very weak** under an hour (or a leaked password), **Weak** to a month, **Fair** to 10 years, **Good** to
+10,000 years, **Strong** beyond (a month is 31 days, as in the time's words). The policy of §9.10 gains a floor on
+the same number (it supersedes "zxcvbn ≥ 3" alone, which accepted passwords guessed in two minutes): a new password
+must take at least a month to guess, i.e. `guessesLog10 ≥ 6 + log10(31 × 86,400) ≈ 12.43` (emp-crypto
+`MIN_CRACK_SECONDS`; refused as "too easy to guess"), besides ≥ 10 characters and not common. So an accepted password
+is always Fair, Good or Strong, and a refused one is shown as Weak at most. The suggested 5-word passphrase is Strong.
+
+```ts
+// password_strength result gains: guessesLog10:number
+```
+
+**Sheet charts and filter (1.0, fix round 2).** A sheet's charts float over its grid, anchored to a rectangle of
+cells (they move and grow with inserted rows and columns; their range follows structural edits and becomes `#REF!`
+when all its cells are deleted). `sheet_chart_set` takes a sheet chart spec, not the database `ChartSpec` of §11.2
+(a sheet has no properties to group by): its `range` is an A1 range on the chart's own sheet (whole columns `A:C`
+allowed), and `seriesIn`, `headers` and `labels` left out are detected from the cells (Excel's rules: more rows than
+columns → series in columns; a first line with text and no numbers over numbers is the header line; a first series
+line with text, dates, or an empty corner is the label line) and stored. `sheet_chart_data` computes what a chart
+draws from the current values (Rust is the source of truth; the browser mock implements the same rules), so the
+webview re-asks it when cells change. `sheet_chart_suggest` grows a single cell to its table (Excel's current region)
+and picks a line for dates or more than 12 points, else bars. The filter is an Excel autofilter: its rectangle's first
+row is the header row and each filtered column lists the display texts it hides (`""` = empty cells); a body row is
+hidden while any of its filtered cells shows a hidden text, re-evaluated on every read, so edits hide or show rows at
+once. `sheet_filter_set` with no `cols` turns the filter on (a single cell grows to its table); with `cols` it replaces
+the conditions; `null` turns it off. Charts and the filter are one undo step each, persist in the sheet payload
+(`filter` is a new optional field), and travel through xlsx: export writes native charts (`xl/charts/chartN.xml`,
+bar → clustered or stacked column) and an `<autoFilter>` listing the values each column shows, with the hidden rows
+written hidden; import keeps the autofilter (value lists; other conditions are dropped with a warning) and the charts
+whose series read cells of their own sheet (others are dropped with a warning). Sheets have no print/PDF path in 1.0:
+the general "PDF via the print path" export applies to documents; a sheet exports to xlsx or CSV.
+
+```ts
+type SheetChartType = 'line'|'bar'|'area'|'pie'|'scatter'
+type SheetChartSpec = { type:SheetChartType; range:string; title?:string; seriesIn?:'cols'|'rows'; headers?:boolean;
+  labels?:boolean; legend?:'bottom'|'right'|'none'; stacked?:boolean }
+type SheetChart = { id:Id; spec:SheetChartSpec; anchor:Rect }       // anchor: the cells it covers (inclusive)
+type SheetFilterColumn = { col:number; hidden:string[] }
+type SheetFilter = { rect:Rect; cols:SheetFilterColumn[]; hiddenRows:[number, number][] }   // hiddenRows: inclusive runs
+type SheetChartData = { categories:string[]; xs?:(number|null)[]; series:{ name:string; values:(number|null)[] }[];
+  numFmt?:string; seriesIn:'cols'|'rows'; headers:boolean; labels:boolean; truncated:boolean; error?:string;
+  allHidden?:boolean }   // allHidden: nothing to draw because the filter hides every row that holds a number
+// SheetMeta gains: charts?:SheetChart[]; filter?:SheetFilter     (left out when empty)
+// sheet_chart_set: chart = { id?:Id; spec:SheetChartSpec; anchor:Rect } | { id:Id; delete:true }
+sheet_chart_data({ sheetId:Id; spec:SheetChartSpec }) → SheetChartData   // ≤ 5,000 points, ≤ 24 series
+sheet_chart_suggest({ sheetId:Id; rect:Rect }) → SheetChartSpec
+sheet_filter_set({ sheetId:Id; filter:{ rect:Rect; cols?:SheetFilterColumn[] } | null }) → SheetMeta
+sheet_filter_values({ sheetId:Id; col:number }) → { values:{ text:string; count:number }[]; truncated:boolean }
+```
+
+**Sheet charts and filter: big tables, filtered rows, frozen panes (1.0, fix round 2A).** The webview only holds the
+256-row tiles it has loaded, so the backend grows a one-cell `rect` to its table over the whole sheet:
+`sheet_chart_suggest`, `sheet_filter_set` (turning it on) and `sheet_sort` all do. For a one-cell `sheet_sort` the
+backend also decides whether the table's first line is a header (a bold first line, or text headings over numbers) and
+`hasHeader` is ignored; a larger `rect` is sorted as sent. Turning the filter on from a lone empty cell is refused
+(`INVALID`, "Click inside a table to filter it."). `sheet_chart_data` and `sheet_chart_suggest` leave out the rows the
+sheet's filter hides, as Excel and Google Sheets draw them; the 5,000-point cap counts the rows shown. xlsx export still
+writes the whole ranges and the hidden rows (spreadsheet apps skip them). On screen a chart keeps its size when the
+filter hides rows under it (its top follows its first row; its height is its rows' own heights, as in Google Sheets),
+and a chart whose rows with numbers are all hidden says so (`allHidden`). A template chart's default anchor is right of
+the used cells, below the frozen rows and right of the frozen columns, 17 rows apart per chart, so it scrolls with
+the sheet. A chart whose top-left cell is in the frozen rows or columns stays in that frozen pane and is drawn whole
+(the pane reaches the grid's edge), as in Google Sheets; new charts are placed outside the frozen panes.
 
 **Normative list.** The commands named above are the complete `ALL_COMMANDS` list. `build.rs` and the isolation hook read it from `src-tauri/src/commands/mod.rs::ALL_COMMANDS`. A unit test checks that this list, the capability file and `contract.ts` all match.
 

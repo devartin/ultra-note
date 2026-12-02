@@ -20,8 +20,8 @@ use emp_crypto::TableTag;
 use emp_sheets::workbook::packed::Frozen;
 use emp_sheets::workbook::persist::{CellFile, NameFile, SheetFile, WorkbookFile};
 use emp_sheets::{
-    CacheHost, CalcSettings, CellStyle, Host, LintFinding, Rect, SheetError, SheetId, Value,
-    Workbook,
+    AutoFilter, CacheHost, CalcSettings, CellStyle, FilterColumn, Host, LintFinding, Rect,
+    SheetChart, SheetError, SheetId, Value, Workbook,
 };
 use parking_lot::{Mutex, RwLock};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -98,6 +98,9 @@ pub struct SheetPayload {
     /// Charts.
     #[serde(default)]
     pub charts: Vec<serde_json::Value>,
+    /// The sheet's filter (fix2: charts + filter).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<AutoFilter>,
     /// Last used row.
     #[serde(default)]
     pub max_row: u32,
@@ -139,6 +142,24 @@ pub struct SheetMeta {
     pub max_col: u32,
     /// Tab order.
     pub sort_key: String,
+    /// Charts floating over the sheet.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub charts: Vec<SheetChart>,
+    /// The sheet's filter, with the rows it hides.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filter: Option<FilterMeta>,
+}
+
+/// `SheetFilter` IPC DTO: a sheet's filter and the rows it currently hides.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilterMeta {
+    /// The filtered table (first row = header row).
+    pub rect: Rect,
+    /// Columns with a condition.
+    pub cols: Vec<FilterColumn>,
+    /// Hidden body rows as inclusive runs `[first, last]`.
+    pub hidden_rows: Vec<(u32, u32)>,
 }
 
 /// `sheet_workbook_get` result.
@@ -296,6 +317,7 @@ fn sheet_payload(sf: &SheetFile, max_row: u32, max_col: u32) -> SheetPayload {
             .filter_map(|c| serde_json::to_value(c).ok())
             .collect(),
         charts: sf.charts.clone(),
+        filter: sf.filter.clone(),
         max_row,
         max_col,
     }
@@ -371,6 +393,12 @@ impl Engine {
                     frozen: i.frozen,
                     max_row: i.max_row,
                     max_col: i.max_col,
+                    charts: self.wb.charts(i.id).to_vec(),
+                    filter: self.wb.filter(i.id).map(|f| FilterMeta {
+                        rect: f.rect,
+                        cols: f.cols.clone(),
+                        hidden_rows: self.wb.filter_hidden_rows(i.id),
+                    }),
                 })
             })
             .collect()
@@ -649,6 +677,7 @@ fn load_engine(
                 .filter_map(|c| serde_json::from_value(c).ok())
                 .collect(),
             charts: sp.charts,
+            filter: sp.filter,
         });
     }
     let file = WorkbookFile {
@@ -783,6 +812,9 @@ impl Store {
             Ok(()) => {
                 g.commit(&plan);
                 let rev = g.rev();
+                drop(g);
+                // The write moved the spreadsheet's edited time (`apply_plan`).
+                self.page_edited(wb_id);
                 Ok((out, rev))
             }
             Err(e) => {

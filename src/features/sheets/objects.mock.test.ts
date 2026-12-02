@@ -1,0 +1,268 @@
+/**
+ * Sheet charts and the filter on the browser mock (parity with emp-sheets `objects.rs` and its tests): detection,
+ * persistence through workbook_get, undo, structural edits, live filtering and the xlsx parts.
+ */
+import { describe, expect, it, vi } from 'vitest';
+import { mockApi } from '@/test/helpers';
+import type { SheetChartSpec } from '@/backend/types';
+import { unzip } from './engine/xlsx';
+import { BookBuilder } from './engine/templates';
+
+const visible = { r0: 0, c0: 0, r1: 99, c1: 25 };
+
+async function table() {
+  const { api, backend } = await mockApi();
+  const ws = backend.ctx.workspaceId();
+  const { page, sheets } = await api.sheet.workbookCreate({ workspaceId: ws, parentId: null, title: 'Chart test' });
+  const sheetId = sheets[0].id;
+  const rows = [
+    ['Month', 'Sales', 'Costs'],
+    ['Jan', '10', '4'],
+    ['Feb', '12', '5'],
+    ['Mar', '15', '7'],
+  ];
+  await api.sheet.setCells({ sheetId, visible, edits: rows.flatMap((row, r) => row.map((input, c) => ({ row: r, col: c, input }))) });
+  const meta = async () => (await api.sheet.workbookGet({ id: page.id })).sheets.find((s) => s.id === sheetId)!;
+  return { api, backend, workbookId: page.id, sheetId, meta };
+}
+
+/** A table far taller than the grid's 256-row tiles: Item / Amount, then 1,000 rows. */
+async function bigTable() {
+  const { api, backend } = await mockApi();
+  const ws = backend.ctx.workspaceId();
+  const { page, sheets } = await api.sheet.workbookCreate({ workspaceId: ws, parentId: null, title: 'Big table' });
+  const sheetId = sheets[0].id;
+  const edits = [{ row: 0, col: 0, input: 'Item' }, { row: 0, col: 1, input: 'Amount' }];
+  for (let r = 1; r <= 1000; r++) edits.push({ row: r, col: 0, input: `Item ${r}` }, { row: r, col: 1, input: String(r) });
+  await api.sheet.setCells({ sheetId, visible, edits });
+  return { api, workbookId: page.id, sheetId };
+}
+
+describe('sheet charts (mock)', () => {
+  it('suggests a chart from one cell of a table and detects headers and labels', async () => {
+    const { api, sheetId } = await table();
+    const spec = await api.sheet.chartSuggest({ sheetId, rect: { r0: 1, c0: 1, r1: 1, c1: 1 } });
+    expect(spec).toMatchObject({ type: 'bar', range: 'A1:C4', seriesIn: 'cols', headers: true, labels: true, legend: 'bottom' });
+    const data = await api.sheet.chartData({ sheetId, spec });
+    expect(data.categories).toEqual(['Jan', 'Feb', 'Mar']);
+    expect(data.series).toEqual([
+      { name: 'Sales', values: [10, 12, 15] },
+      { name: 'Costs', values: [4, 5, 7] },
+    ]);
+    // One series names the chart.
+    const one = await api.sheet.chartSuggest({ sheetId, rect: { r0: 0, c0: 0, r1: 3, c1: 1 } });
+    expect(one.title).toBe('Sales');
+  });
+
+  it('stores, edits, undoes and deletes a chart; data follows the cells', async () => {
+    const { api, workbookId, sheetId, meta } = await table();
+    const spec: SheetChartSpec = { type: 'line', range: 'a1:c4' };
+    await api.sheet.chartSet({ sheetId, chart: { id: 'c1', spec, anchor: { r0: 1, c0: 5, r1: 14, c1: 11 } } });
+    let m = await meta();
+    expect(m.charts).toHaveLength(1);
+    // The range is normalised and the flags left out are detected and stored.
+    expect(m.charts![0].spec).toMatchObject({ type: 'line', range: 'A1:C4', seriesIn: 'cols', headers: true, labels: true });
+
+    await api.sheet.setCells({ sheetId, visible, edits: [{ row: 2, col: 1, input: '40' }] });
+    const data = await api.sheet.chartData({ sheetId, spec: m.charts![0].spec });
+    expect(data.series[0].values).toEqual([10, 40, 15]);
+
+    await api.sheet.chartSet({ sheetId, chart: { id: 'c1', spec: { ...m.charts![0].spec, type: 'pie', title: '  Sales split  ' }, anchor: { r0: 2, c0: 6, r1: 15, c1: 12 } } });
+    m = await meta();
+    expect(m.charts![0]).toMatchObject({ spec: { type: 'pie', title: 'Sales split' }, anchor: { r0: 2, c0: 6 } });
+    await api.sheet.undo({ workbookId });
+    m = await meta();
+    expect(m.charts![0]).toMatchObject({ spec: { type: 'line' }, anchor: { r0: 1, c0: 5 } });
+
+    await api.sheet.chartSet({ sheetId, chart: { id: 'c1', delete: true } });
+    expect((await meta()).charts).toBeUndefined();
+    await api.sheet.undo({ workbookId });
+    expect((await meta()).charts).toHaveLength(1);
+  });
+
+  it('refuses ranges on other sheets, bad ranges and anchors off the grid', async () => {
+    const { api, sheetId } = await table();
+    const anchor = { r0: 0, c0: 5, r1: 10, c1: 10 };
+    await expect(api.sheet.chartSet({ sheetId, chart: { spec: { type: 'bar', range: 'Other!A1:B4' }, anchor } })).rejects.toMatchObject({ code: 'INVALID', message: expect.stringMatching(/own sheet/) });
+    await expect(api.sheet.chartSet({ sheetId, chart: { spec: { type: 'bar', range: 'nonsense' }, anchor } })).rejects.toMatchObject({ code: 'INVALID' });
+    await expect(api.sheet.chartSet({ sheetId, chart: { spec: { type: 'bar', range: 'A1:B4' }, anchor: { r0: 0, c0: 0, r1: 3000, c1: 4 } } })).rejects.toMatchObject({ code: 'INVALID' });
+    // Whole columns read the used part.
+    const data = await api.sheet.chartData({ sheetId, spec: { type: 'bar', range: 'A:B' } });
+    expect(data.series).toEqual([{ name: 'Sales', values: [10, 12, 15] }]);
+  });
+
+  it('moves charts with inserted rows and marks a deleted range #REF!', async () => {
+    const { api, workbookId, sheetId, meta } = await table();
+    await api.sheet.chartSet({ sheetId, chart: { id: 'c1', spec: { type: 'bar', range: 'A1:C4' }, anchor: { r0: 5, c0: 0, r1: 18, c1: 6 } } });
+    await api.sheet.insert({ sheetId, axis: 'rows', at: 0, count: 2 });
+    let m = await meta();
+    expect(m.charts![0].spec.range).toBe('A3:C6');
+    expect(m.charts![0].anchor).toMatchObject({ r0: 7, r1: 20 });
+    await api.sheet.deleteSpan({ sheetId, axis: 'rows', at: 2, count: 4 });
+    m = await meta();
+    expect(m.charts![0].spec.range).toBe('#REF!');
+    const data = await api.sheet.chartData({ sheetId, spec: m.charts![0].spec });
+    expect(data.error).toMatch(/deleted/);
+    await api.sheet.undo({ workbookId });
+    expect((await meta()).charts![0].spec.range).toBe('A3:C6');
+  });
+});
+
+describe('one cell of a big table (mock, parity with emp-sheets `a_cell_grows_to_the_whole_big_table`)', () => {
+  const deep = { r0: 700, c0: 1, r1: 700, c1: 1 };
+
+  it('charts, filters and sorts the whole table, not just the rows the grid has loaded', async () => {
+    const { api, sheetId } = await bigTable();
+    expect((await api.sheet.chartSuggest({ sheetId, rect: deep })).range).toBe('A1:B1001');
+    expect((await api.sheet.chartSuggest({ sheetId, rect: { r0: 2, c0: 0, r1: 2, c1: 0 } })).range).toBe('A1:B1001');
+    const on = await api.sheet.filterSet({ sheetId, filter: { rect: deep } });
+    expect(on.filter!.rect).toEqual({ r0: 0, c0: 0, r1: 1000, c1: 1 });
+    await api.sheet.filterSet({ sheetId, filter: null });
+
+    // Sorting from one cell sorts every row under the heading, and the heading stays put.
+    await api.sheet.sort({ sheetId, rect: deep, keys: [{ col: 1, dir: 'desc' }], hasHeader: false });
+    expect((await api.sheet.getCell({ sheetId, row: 0, col: 1 })).display).toBe('Amount');
+    expect((await api.sheet.getCell({ sheetId, row: 1, col: 1 })).display).toBe('1000');
+    expect((await api.sheet.getCell({ sheetId, row: 1000, col: 0 })).display).toBe('Item 1');
+  });
+
+  it('refuses to filter a lone empty cell', async () => {
+    const { api, sheetId } = await bigTable();
+    await expect(api.sheet.filterSet({ sheetId, filter: { rect: { r0: 40, c0: 8, r1: 40, c1: 8 } } })).rejects.toMatchObject({ code: 'INVALID', message: 'Click inside a table to filter it.' });
+  });
+});
+
+describe('charts and the filter together (mock)', () => {
+  it('leave out the rows the filter hides, as Excel and Google Sheets draw them', async () => {
+    const { api, sheetId } = await table();
+    const spec: SheetChartSpec = { type: 'bar', range: 'A1:C4' };
+    await api.sheet.filterSet({ sheetId, filter: { rect: { r0: 0, c0: 0, r1: 3, c1: 2 }, cols: [{ col: 0, hidden: ['Feb'] }] } });
+    const data = await api.sheet.chartData({ sheetId, spec });
+    expect(data.categories).toEqual(['Jan', 'Mar']);
+    expect(data.series[0]).toEqual({ name: 'Sales', values: [10, 15] });
+    expect(data.allHidden).toBeUndefined();
+    // Every month hidden: nothing to draw, and the data says the filter is why (Rust `all_hidden`).
+    await api.sheet.filterSet({ sheetId, filter: { rect: { r0: 0, c0: 0, r1: 3, c1: 2 }, cols: [{ col: 0, hidden: ['Jan', 'Feb', 'Mar'] }] } });
+    const none = await api.sheet.chartData({ sheetId, spec });
+    expect(none.categories).toEqual([]);
+    expect(none.allHidden).toBe(true);
+    expect((await api.sheet.chartData({ sheetId, spec: { type: 'bar', range: 'A1:A4' } })).allHidden).toBeUndefined();
+    await api.sheet.filterSet({ sheetId, filter: null });
+    const back = await api.sheet.chartData({ sheetId, spec });
+    expect(back.categories).toEqual(['Jan', 'Feb', 'Mar']);
+    expect(back.allHidden).toBeUndefined();
+  });
+});
+
+describe('template charts (mock, parity with Rust `set_charts` / `default_anchor`)', () => {
+  it('go right of the data and below the frozen rows, so they scroll with the sheet', () => {
+    let n = 0;
+    const b = new BookBuilder('wb', () => `s${++n}`);
+    const sh = b.sheet('Calculations');
+    for (let r = 0; r < 30; r++) sh.at(r, 0, String(r)).at(r, 3, String(r * 2));
+    sh.freeze(7, 1);
+    sh.chart({ type: 'area', range: 'Calculations!$D$7:$D$2000', title: 'Balance' });
+    sh.chart({ type: 'bar', range: 'B7:C2000', stacked: true });
+    sh.chart({ type: 'line', range: 'Other!A1:B4' });
+    expect(sh.data.charts).toEqual([
+      { id: 'c1', spec: { type: 'area', range: 'D7:D2000', title: 'Balance' }, anchor: { r0: 7, c0: 5, r1: 21, c1: 10 } },
+      { id: 'c2', spec: { type: 'bar', range: 'B7:C2000', stacked: true }, anchor: { r0: 24, c0: 5, r1: 38, c1: 10 } },
+    ]);
+  });
+
+  it('keep an anchor the manifest gives them (Rust `chart_from_value`), and ignore one outside the grid', () => {
+    let n = 0;
+    const b = new BookBuilder('wb', () => `s${++n}`);
+    const sh = b.sheet('Calculations');
+    for (let r = 0; r < 30; r++) sh.at(r, 0, String(r)).at(r, 3, String(r * 2));
+    sh.chart({ type: 'area', range: 'D1:D30', anchor: { r0: 7, c0: 5, r1: 21, c1: 8 } });
+    sh.chart({ type: 'line', range: 'D1:D30', anchor: { r0: 3, c0: 9, r1: 2, c1: 12 } });
+    sh.chart({ type: 'line', range: 'D1:D30', anchor: { r0: -1, c0: 0, r1: 4, c1: 4 } });
+    expect(sh.data.charts?.map((c) => c.anchor)).toEqual([
+      { r0: 7, c0: 5, r1: 21, c1: 8 },
+      { r0: 18, c0: 5, r1: 32, c1: 10 },
+      { r0: 35, c0: 5, r1: 49, c1: 10 },
+    ]);
+  });
+});
+
+describe('Spreadsheet Studio Loan charts (mock = desktop, review r2 #3)', () => {
+  it('draw the whole 360-payment schedule: IPMT, PPMT and CUMPRINC over SEQUENCE spill', async () => {
+    const { api, backend } = await mockApi();
+    const inst = (await api.lifeapp.instances({ workspaceId: backend.ctx.workspaceId() })).find((i) => i.appId === 'spreadsheet-studio');
+    expect(inst).toBeTruthy();
+    const page = await api.lifeapp.addWorkbook({ instanceId: inst!.id, intent: 'loan' });
+    const wb = await api.sheet.workbookGet({ id: page.id });
+    const calc = wb.sheets.find((s) => s.name === 'Calculations')!;
+    expect(calc.charts?.length).toBe(2);
+    for (const ch of calc.charts ?? []) {
+      const data = await api.sheet.chartData({ sheetId: calc.id, spec: ch.spec });
+      expect({ title: ch.spec.title, points: data.categories.length }).toEqual({ title: ch.spec.title, points: 360 });
+      for (const s of data.series) expect(s.values.every((v) => typeof v === 'number')).toBe(true);
+    }
+    const r = await api.sheet.getRange({ sheetId: calc.id, rect: { r0: 360, c0: 0, r1: 366, c1: 3 } });
+    expect(r.cells.d.filter((d) => /^#/.test(String(d)))).toEqual([]);
+  });
+});
+
+describe('sheet filter (mock)', () => {
+  it('turns on around a cell, lists values, hides rows live and turns off', async () => {
+    const { api, workbookId, sheetId, meta } = await table();
+    const on = await api.sheet.filterSet({ sheetId, filter: { rect: { r0: 2, c0: 1, r1: 2, c1: 1 } } });
+    expect(on.filter).toEqual({ rect: { r0: 0, c0: 0, r1: 3, c1: 2 }, cols: [], hiddenRows: [] });
+    const values = await api.sheet.filterValues({ sheetId, col: 0 });
+    expect(values.values.map((v) => v.text)).toEqual(['Feb', 'Jan', 'Mar']);
+
+    const set = await api.sheet.filterSet({ sheetId, filter: { rect: on.filter!.rect, cols: [{ col: 0, hidden: ['Feb', 'Feb'] }, { col: 9, hidden: ['x'] }] } });
+    expect(set.filter!.cols).toEqual([{ col: 0, hidden: ['Feb'] }]);
+    expect(set.filter!.hiddenRows).toEqual([[2, 2]]);
+    // Other columns list only the rows still shown.
+    expect((await api.sheet.filterValues({ sheetId, col: 1 })).values.map((v) => v.text)).toEqual(['10', '15']);
+    // Editing a cell re-filters at once.
+    await api.sheet.setCells({ sheetId, visible, edits: [{ row: 1, col: 0, input: 'Feb' }] });
+    expect((await meta()).filter!.hiddenRows).toEqual([[1, 2]]);
+
+    await api.sheet.filterSet({ sheetId, filter: null });
+    expect((await meta()).filter).toBeUndefined();
+    await api.sheet.undo({ workbookId });
+    expect((await meta()).filter!.cols).toEqual([{ col: 0, hidden: ['Feb'] }]);
+  });
+
+  it('drops the filter when its header row is deleted and shifts filtered columns', async () => {
+    const { api, sheetId, meta } = await table();
+    await api.sheet.filterSet({ sheetId, filter: { rect: { r0: 0, c0: 0, r1: 3, c1: 2 }, cols: [{ col: 2, hidden: ['5'] }] } });
+    await api.sheet.insert({ sheetId, axis: 'cols', at: 1, count: 1 });
+    expect((await meta()).filter).toMatchObject({ rect: { c0: 0, c1: 3 }, cols: [{ col: 3, hidden: ['5'] }], hiddenRows: [[2, 2]] });
+    await api.sheet.deleteSpan({ sheetId, axis: 'rows', at: 0, count: 1 });
+    expect((await meta()).filter).toBeUndefined();
+  });
+});
+
+describe('sheet objects in xlsx (mock)', () => {
+  it('exports native charts and the autofilter', async () => {
+    const { api, backend, workbookId, sheetId } = await table();
+    await api.sheet.chartSet({ sheetId, chart: { id: 'c1', spec: { type: 'bar', range: 'A1:C4', title: 'Sales & costs' }, anchor: { r0: 1, c0: 5, r1: 14, c1: 11 } } });
+    await api.sheet.filterSet({ sheetId, filter: { rect: { r0: 0, c0: 0, r1: 3, c1: 2 }, cols: [{ col: 0, hidden: ['Feb'] }] } });
+    let written: Blob | string | undefined;
+    vi.spyOn(backend.ctx.grants, 'write').mockImplementation((_id, data) => {
+      written = data;
+      return typeof data === 'string' ? data.length : data.size;
+    });
+    const grant = backend.ctx.grants.saveGrant('export', 'Chart test.xlsx');
+    await (await api.sheet.export({ workbookId, format: 'xlsx', grantId: grant.grantId })).result;
+    expect(written).toBeInstanceOf(Blob);
+    const files = await unzip(new Uint8Array(await (written as Blob).arrayBuffer()));
+    const text = (n: string) => new TextDecoder().decode(files.get(n));
+    const chart = text('xl/charts/chart1.xml');
+    expect(chart).toContain('<c:barChart>');
+    expect(chart).toContain('<c:f>Sheet1!$B$2:$B$4</c:f>');
+    expect(chart).toContain('<c:f>Sheet1!$A$2:$A$4</c:f>');
+    expect(chart).toContain('Sales &amp; costs');
+    expect(text('xl/drawings/drawing1.xml')).toContain('<xdr:col>5</xdr:col>');
+    expect(text('[Content_Types].xml')).toContain('/xl/charts/chart1.xml');
+    const sheet = text('xl/worksheets/sheet1.xml');
+    expect(sheet).toContain('<autoFilter ref="A1:C4"><filterColumn colId="0"><filters><filter val="Jan"/><filter val="Mar"/></filters></filterColumn></autoFilter>');
+    expect(sheet).toMatch(/<row r="3"[^>]* hidden="1">/);
+    expect(sheet).toContain('<drawing r:id="rId1"/>');
+  });
+});

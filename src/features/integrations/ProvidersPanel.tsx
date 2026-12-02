@@ -17,6 +17,7 @@ import { Button } from "@/ui/Button";
 import { SecretField } from "@/ui/SecretField";
 import { Skeleton } from "@/ui/Skeleton";
 import { Switch } from "@/ui/Switch";
+import { keyStorageNote, useKeyStorage } from "./keyStorage";
 import { openExternal } from "./useGoogle";
 import "./integrations.css";
 
@@ -65,6 +66,7 @@ function ProviderRow({ p, onChange }: { p: ProviderInfo; onChange: (p: ProviderI
   const [busy, setBusy] = useState<null | "save" | "check" | "toggle" | "remove">(null);
   const [note, setNote] = useState<Note>(null);
   const needsKeyForm = p.needsKey && (!p.configured || editing);
+  const storage = keyStorageNote(useKeyStorage());
 
   const saveKey = async () => {
     setBusy("save");
@@ -166,7 +168,7 @@ function ProviderRow({ p, onChange }: { p: ProviderInfo; onChange: (p: ProviderI
               }}
               error={keyError ?? undefined}
               // Always set, so the field keeps its wrapper when the error clears and focus stays in it.
-              helper={`Stored encrypted. Only ever sent to ${p.name}.`}
+              helper={`${storage ? `${storage} ` : ""}Only ever sent to ${p.name}.`}
               fieldClassName="flex-1"
               wrapperClassName="flex-1"
               aria-label={`${p.name} key`}

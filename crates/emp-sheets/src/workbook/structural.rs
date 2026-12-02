@@ -1,11 +1,12 @@
 //! Structural edits (insert/delete rows and columns): cells move, and every reference across the workbook
-//! (formulas, defined names, merges, conditional formats) is rewritten. References to deleted cells become
-//! `#REF!` (SPEC §14.2).
+//! (formulas, defined names, merges, conditional formats, charts and the filter) is rewritten. References to
+//! deleted cells become `#REF!` (SPEC §14.2).
 
+use super::objects::{AutoFilter, REF_ERROR, SheetChart, parse_chart_range};
 use super::ops::{Axis, CellData, Effects, Op};
 use super::sheet::{Cell, CellInput, CondFormatRule};
 use super::{DefinedName, SheetError, Workbook};
-use crate::address::{CellKey, Rect, SheetId};
+use crate::address::{CellKey, Rect, SheetId, format_rect};
 use crate::ast::{CellRef, Expr, RefTarget, Reference, SheetRef};
 use crate::limits::{MAX_COLS, MAX_ROWS};
 use std::collections::BTreeMap;
@@ -25,6 +26,7 @@ pub struct StructOp {
     merges: Option<Vec<Rect>>,
     sizes: Option<BTreeMap<u32, f64>>,
     cond_formats: Option<Vec<CondFormatRule>>,
+    objects: Option<(Vec<SheetChart>, Option<AutoFilter>)>,
 }
 
 impl StructOp {
@@ -56,6 +58,7 @@ impl StructOp {
             merges: None,
             sizes: None,
             cond_formats: None,
+            objects: None,
         })
     }
 }
@@ -227,6 +230,68 @@ impl StructOp {
         }
     }
 
+    /// A chart's anchor: moves and grows with its cells; when all its rows (columns) go, it keeps its size at the
+    /// edit position so the chart stays on the sheet.
+    fn rewrite_anchor(&self, a: &Rect) -> Rect {
+        if let Some(r) = self.rewrite_rect(a) {
+            return r;
+        }
+        let max = self.max();
+        if self.axis == Axis::Rows {
+            let h = a.r1 - a.r0;
+            let r0 = self.at.min(max - 1 - h);
+            Rect::new(r0, a.c0, r0 + h, a.c1)
+        } else {
+            let w = a.c1 - a.c0;
+            let c0 = self.at.min(max - 1 - w);
+            Rect::new(a.r0, c0, a.r1, c0 + w)
+        }
+    }
+
+    /// Charts and filter of the edited sheet after the edit.
+    fn rewrite_objects(
+        &self,
+        sheet_name: &str,
+        charts: &mut [SheetChart],
+        filter: &mut Option<AutoFilter>,
+    ) {
+        for c in charts.iter_mut() {
+            c.anchor = self.rewrite_anchor(&c.anchor);
+            if let Ok(rect) = parse_chart_range(&c.spec.range, sheet_name) {
+                c.spec.range = self
+                    .rewrite_rect(&rect)
+                    .map_or_else(|| REF_ERROR.to_string(), |r| format_rect(&r));
+            }
+        }
+        if let Some(f) = filter {
+            match self.rewrite_rect(&f.rect) {
+                // The header row went: the filter goes too.
+                Some(r) if self.axis == Axis::Cols || !self.deletes(f.rect.r0) => {
+                    f.rect = r;
+                    if self.axis == Axis::Cols {
+                        let (at, n, ins, max) = (self.at, self.count, self.insert, self.max());
+                        f.cols = std::mem::take(&mut f.cols)
+                            .into_iter()
+                            .filter_map(|mut fc| {
+                                if !ins && fc.col >= at && fc.col < at + n {
+                                    return None;
+                                }
+                                fc.col = shift_one(fc.col, at, n, ins, max)?;
+                                Some(fc)
+                            })
+                            .collect();
+                    }
+                }
+                _ => *filter = None,
+            }
+        }
+    }
+
+    /// Does this edit delete row/column `v`?
+    fn deletes(&self, v: u32) -> bool {
+        !self.insert && v >= self.at && v < self.at + self.count
+    }
+
     fn in_span(&self, r: u32, c: u32) -> bool {
         let v = if self.axis == Axis::Rows { r } else { c };
         v >= self.at && v < self.at + self.count
@@ -253,7 +318,7 @@ impl Workbook {
             return Err(SheetError::NotFound(format!("sheet {sid}")));
         }
         let names_before = self.names.clone();
-        let (merges_before, sizes_before, cf_before) = {
+        let (merges_before, sizes_before, cf_before, objects_before) = {
             let s = self
                 .sheet(sid)
                 .ok_or_else(|| SheetError::NotFound(format!("sheet {sid}")))?;
@@ -262,7 +327,12 @@ impl Workbook {
             } else {
                 s.col_widths.clone()
             };
-            (s.merges.clone(), sizes, s.cond_formats.clone())
+            (
+                s.merges.clone(),
+                sizes,
+                s.cond_formats.clone(),
+                (s.charts.clone(), s.filter.clone()),
+            )
         };
         // 1. Rewrite formulas everywhere, remembering the originals (at their original positions).
         let mut changed_formulas: Vec<(CellKey, CellInput)> = Vec::new();
@@ -329,6 +399,11 @@ impl Workbook {
                 }
             }
             s.cond_formats.retain(|cf| cf.rect.r0 != u32::MAX);
+            let mut charts = std::mem::take(&mut s.charts);
+            let mut filter = s.filter.take();
+            st.rewrite_objects(&s.name, &mut charts, &mut filter);
+            s.charts = charts;
+            s.filter = filter;
             let sizes = if st.axis == Axis::Rows {
                 &mut s.row_heights
             } else {
@@ -373,6 +448,10 @@ impl Workbook {
             if let Some(cf) = &st.cond_formats {
                 s.cond_formats = cf.clone();
             }
+            if let Some((charts, filter)) = &st.objects {
+                s.charts = charts.clone();
+                s.filter = filter.clone();
+            }
         }
         for (k, input) in &st.restore_formulas {
             if let Some(s) = self.sheet_mut(k.sheet())
@@ -403,6 +482,7 @@ impl Workbook {
             merges: Some(merges_before),
             sizes: Some(sizes_before),
             cond_formats: Some(cf_before),
+            objects: Some(objects_before),
         };
         Ok(Op::Structural(Box::new(inverse)))
     }

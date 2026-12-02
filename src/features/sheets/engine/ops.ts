@@ -210,9 +210,7 @@ export function fillEdits(calc: Calc, sheetId: string, source: Rect, target: Rec
 // ───────────────────────────────────────────────────────────────────────────── clipboard
 
 /** Excel-compatible TSV: cells containing tabs, newlines or quotes are quoted. */
-export function toTSV(rows: string[][]): string {
-  return rows.map((row) => row.map((v) => (/[\t\n\r"]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v)).join('\t')).join('\r\n');
-}
+export { toTSV } from './tsv';
 
 export function parseDelimited(text: string, delim = '\t'): string[][] {
   const rows: string[][] = [];

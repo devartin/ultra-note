@@ -17,6 +17,8 @@ import { useStepBack } from "@/features/integrations/useStepBack";
 import { primaryAccount, useGoogleStatus } from "@/features/integrations/useGoogle";
 import { formatRelative } from "@/lib/dates";
 import { notify } from "@/stores/toasts";
+import { useVault } from "@/stores/vault";
+import { connectionsLine } from "../security/score";
 import { AlertDialog } from "@/ui/AlertDialog";
 import { Button } from "@/ui/Button";
 import { Checkbox } from "@/ui/Checkbox";
@@ -49,6 +51,7 @@ function marketLine(list: ProviderInfo[] | null): string {
 type SetupStep = { feature: GoogleFeature; changeClient: boolean };
 
 export function ConnectionsSection() {
+  const vault = useVault((s) => s.status);
   const [rev, setRev] = useState(0);
   const [setup, setStep] = useState<SetupStep | null>(null);
   const [importKind, setImportStep] = useState<LinkKind | null>(null);
@@ -120,7 +123,7 @@ export function ConnectionsSection() {
 
   return (
     <div>
-      <SectionHeader title="Connections" description="Optional. They work only while Ultranote is unlocked, and keys are stored encrypted." />
+      <SectionHeader title="Connections" description={connectionsLine(vault)} />
 
       <Group>
         <GoogleRow status={status} onChanged={changed} onSetup={setSetup} />
@@ -346,7 +349,7 @@ function GoogleMore({ status, onSetup }: { status: ReturnType<typeof useGoogleSt
   if (!status || (!status.clientConfigured && !account)) return null;
   return (
     <Group id="google-more" title="Google">
-      <Row id="google-client" label="Google client" description="The OAuth client from your Google Cloud account that Ultranote signs in with.">
+      <Row id="google-client" label="Google client" description="The sign-in details you made in your Google account so Ultranote can connect to it.">
         <Button size="sm" variant="secondary" onClick={() => onSetup({ feature: grantedFeature(account), changeClient: true })}>
           Change client…
         </Button>

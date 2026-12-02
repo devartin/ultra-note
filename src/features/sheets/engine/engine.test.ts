@@ -67,6 +67,48 @@ describe('formula engine', () => {
     expect(v(calc, 'A6')?.value as number).toBeCloseTo(-934.1071, 3);
   });
 
+  it('lifts scalar functions over arrays, as Excel and the Rust engine do (a loan schedule over SEQUENCE)', () => {
+    const { calc } = book({
+      A1: '=SEQUENCE(12)',
+      B1: '=IPMT(0.06/12, SEQUENCE(12), 12, -1000)',
+      C1: '=PPMT(0.06/12, SEQUENCE(12), 12, -1000)',
+      D1: '=1000+CUMPRINC(0.06/12, 12, 1000, 1, SEQUENCE(12), 0)',
+      E1: '=ROUND(A1:A3*1.25, 0)',
+      F1: '=ABS(5)',
+    });
+    expect(v(calc, 'B12')?.f).toBe(2);
+    expect(v(calc, 'B1')?.value as number).toBeCloseTo(5, 6);
+    expect(v(calc, 'B12')?.value as number).toBeCloseTo(0.4282, 3);
+    expect((v(calc, 'B1')?.value as number) + (v(calc, 'C1')?.value as number)).toBeCloseTo(86.066, 3);
+    expect(v(calc, 'D12')?.value as number).toBeCloseTo(0, 6);
+    expect([v(calc, 'E1')?.value, v(calc, 'E2')?.value, v(calc, 'E3')?.value]).toEqual([1, 3, 4]);
+    expect(v(calc, 'F1')?.value).toBe(5);
+    expect(v(calc, 'F2')).toBeNull();
+  });
+
+  it('lifts every value argument Rust lifts, and only those (review r4 #5)', () => {
+    const { calc } = book({
+      Y1: 'ab', Y2: 'cde', Y3: 'f', Z1: '1', Z2: '2', Z3: '3',
+      A1: '=LEN(Y1:Y3)',
+      B1: '=UPPER(Y1:Y3)',
+      C1: '=ABS(SEQUENCE(200000))',
+      D1: '=SUM(Z1:Z3)',
+      E1: '=COUNTIF(Z1:Z3, {">1";">2"})',
+      F1: '=MATCH(Z1:Z3, Z1:Z3, 0)',
+      G1: '=TEXTJOIN("-", TRUE, Y1:Y3)',
+    });
+    expect([v(calc, 'A1')?.value, v(calc, 'A2')?.value, v(calc, 'A3')?.value]).toEqual([2, 3, 1]);
+    expect([v(calc, 'B1')?.value, v(calc, 'B2')?.value, v(calc, 'B3')?.value]).toEqual(['AB', 'CDE', 'F']);
+    expect(v(calc, 'C1')?.value).toBe(1);
+    expect(v(calc, 'C200000')?.value).toBe(200000);
+    // Range arguments stay ranges: one total, one joined string; a criteria array lifts (COUNTIF's second argument).
+    expect(v(calc, 'D1')?.value).toBe(6);
+    expect(v(calc, 'D2')).toBeNull();
+    expect([v(calc, 'E1')?.value, v(calc, 'E2')?.value]).toEqual([2, 1]);
+    expect([v(calc, 'F1')?.value, v(calc, 'F2')?.value, v(calc, 'F3')?.value]).toEqual([1, 2, 3]);
+    expect(v(calc, 'G1')?.value).toBe('ab-cde-f');
+  });
+
   it('lookups, criteria and text', () => {
     const { calc } = book({
       A1: 'apple', B1: '3', A2: 'banana', B2: '5', A3: 'cherry', B3: '7',
@@ -91,6 +133,17 @@ describe('formula engine', () => {
     expect(v(calc, 'A3')?.value).toBe(202602);
     expect(v(calc, 'A4')?.value).toBe(46081);
     expect(v(calc, 'A5')?.value).toBe(25);
+  });
+
+  it('shows a date function’s number as a date on a General cell, as Rust does (review r4 #5)', () => {
+    const { calc } = book({ A1: '=DATE(2026,1,1)', A2: '=DATE(2026,1,1)+1', A3: '=TIME(9,30,0)', B1: '=DATE(2026,SEQUENCE(3),1)' });
+    expect(v(calc, 'A1')?.d).toBe('2026-01-01');
+    // Not the whole formula: a plain number, as in Rust.
+    expect(v(calc, 'A2')?.d).toBe('46024');
+    expect(v(calc, 'A3')?.d).toBe('9:30');
+    // A spill: its first cell (the formula's) as a date, the cells it spills into as numbers.
+    expect(v(calc, 'B1')?.d).toBe('2026-01-01');
+    expect(v(calc, 'B2')?.d).toBe('46054');
   });
 });
 

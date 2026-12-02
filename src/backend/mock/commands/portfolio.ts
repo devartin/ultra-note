@@ -13,6 +13,7 @@ import { liveRows, type DbApi, type DbRecord, type PropRecord, type RowRecord } 
 import { quoteNow } from './market';
 import { closeOn, instrument, priceNow } from '../market';
 import { centsToStr, pfSets, strToCents, type PfSet } from '../seed/finance';
+import { vaultSettings } from '../lib/settings';
 
 const DAY = 86_400_000;
 
@@ -160,6 +161,8 @@ export function ownedSecurities(ctx: MockCtx, q: string, limit: number): MarketS
   if (!needle) return [];
   const hits: { rank: number; r: MarketSearchResult }[] = [];
   const seen = new Set<string>();
+  // Rust `owned_securities`: each result in the portfolio's currency, which is the workspace's base currency.
+  const currency = vaultSettings(ctx).baseCurrency || 'USD';
   const live = pfSets(ctx).filter((s) => dbs(ctx).has(s.dbs.txns) && !ctx.pages.get(s.dbs.txns)?.deletedAt);
   for (const set of live) {
     for (const sec of readPortfolio(ctx, set).securities) {
@@ -167,7 +170,7 @@ export function ownedSecurities(ctx: MockCtx, q: string, limit: number): MarketS
       const rank = ticker.toLowerCase().startsWith(needle) ? 0 : sec.name.toLowerCase().includes(needle) ? 1 : -1;
       if (rank < 0 || seen.has(sec.key)) continue;
       seen.add(sec.key);
-      hits.push({ rank, r: { symbol: sec.key, name: sec.name || ticker, exchange: mic, type: sec.cls.toLowerCase() === 'crypto' ? 'crypto' : 'equity', currency: 'USD' } });
+      hits.push({ rank, r: { symbol: sec.key, name: sec.name || ticker, exchange: mic, type: sec.cls.toLowerCase() === 'crypto' ? 'crypto' : 'equity', currency } });
     }
   }
   return hits

@@ -3,7 +3,8 @@
 //   - The app runs in America/Los_Angeles (E2E_TZ), so the Settings time zone is behind UTC.
 //   - Tasks quick add: "Call the bank" lands in the Inbox at the top (toast, row, header count from Rust's
 //     lifeos_today) and fades in (data-fresh), while rows from the first load or a refresh never do; a dated task
-//     ("… tomorrow 3pm") lands in Next showing "Tomorrow 3 PM"; "Settle rent today 11pm" (07:00 UTC tomorrow) is due
+//     ("… tomorrow 3pm") lands in Scheduled showing "Tomorrow · 3:00 PM", one four days out at 4pm shows its day and
+//     "· 4:00 PM" (day and time kept apart, minutes always); "Settle rent today 11pm" (07:00 UTC tomorrow) is due
 //     today on the row, in the header and in lifeos_today; "#<list>" files a task in that list (lifeos_lists).
 //   - Completing a task: the tick and strike show first (the row stays ~340 ms), then the row leaves; "Task
 //     completed · Undo" brings it back to the Inbox (the row fades in) and Rust agrees (status inbox). Clicking the
@@ -158,18 +159,29 @@ export default async function run({ shots }) {
     // switches, and its day shows on the row.
     await typeInto(s, 'input[aria-label="Add a task"]', 'Pay the rent tomorrow 3pm', { submit: false });
     await waitFor(async () => s.exec(`return [...document.querySelectorAll('.lo-field-chip')].some(e=>e.textContent.trim()==='Scheduled')`), 3000, 'the "Scheduled" chip while typing a dated task');
+    // fix1 r2: the day and the time are kept apart on the chip ("Thu, Dec 3 · 3:00 PM", not "Thu, Dec 3 3 PM").
+    const when = await s.exec(`return [...document.querySelectorAll('.lo-field-chip')].map(e=>e.textContent.trim())[0]||''`);
+    check(/^\S.* · (3:00 PM|15:00)$/.test(when), `the quick add date chip reads "${when}"`);
     await s.keys(KEY.enter);
     await waitFor(async () => (await rowTitles(s)).includes('Pay the rent'), 5000, '"Pay the rent" in Scheduled');
     check(await s.exec(`return [...document.querySelectorAll('.emp-seg [aria-checked="true"], .emp-seg [data-state="on"], .emp-seg [data-state="checked"]')].some(e=>e.textContent.trim().startsWith('Scheduled'))`), 'the list did not switch to Scheduled for a dated task');
     const rent = await rowInfo(s, 'Pay the rent');
-    check(/Tomorrow 3 PM/.test(rent?.text ?? ''), `the dated task should show "Tomorrow 3 PM": ${rent?.text}`);
+    // fix1 r3: on the row too the day and the time are kept apart, with minutes ("Tomorrow · 3:00 PM"), as on Home.
+    check(/Tomorrow · 3:00 PM/.test(rent?.text ?? ''), `the dated task should show "Tomorrow · 3:00 PM": ${rent?.text}`);
+    // A day further out reads "Fri, Dec 4 · 4:00 PM", never "Fri, Dec 4 4 PM" (the two numbers run together).
+    const later = await s.exec(`const d=new Date();d.setDate(d.getDate()+4);return {words:d.toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric'}),label:d.toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric'})}`);
+    await typeInto(s, 'input[aria-label="Add a task"]', `Book the vet on ${later.words} at 4pm`);
+    await waitFor(async () => (await rowTitles(s)).some((t) => t.startsWith('Book the vet')), 5000, '"Book the vet" in Scheduled');
+    const vetTitle = (await rowTitles(s)).find((t) => t.startsWith('Book the vet'));
+    const vet = await rowInfo(s, vetTitle);
+    check((vet?.text ?? '').includes(`${later.label} · 4:00 PM`) && !/\d 4 PM/.test(vet?.text ?? ''), `a task due ${later.label} at 4 PM should read "${later.label} · 4:00 PM" on its row: ${vet?.text}`);
 
     // 11 PM today in Los Angeles is tomorrow in UTC: still due today, on the row, in the header and in Rust.
     const tzBase = await call(s, 'lifeos_today', { instanceId: lo, today: day });
     await typeInto(s, 'input[aria-label="Add a task"]', 'Settle rent today 11pm');
     await waitFor(async () => (await rowTitles(s)).includes('Settle rent'), 5000, '"Settle rent" in Scheduled');
     const settle = await rowInfo(s, 'Settle rent');
-    check(/Today 11 PM/.test(settle?.text ?? ''), `"today 11pm" should read "Today 11 PM" on its row: ${settle?.text}`);
+    check(/Today · 11:00 PM/.test(settle?.text ?? ''), `"today 11pm" should read "Today · 11:00 PM" on its row: ${settle?.text}`);
     const tzAfter = await waitFor(async () => {
       const v = await call(s, 'lifeos_today', { instanceId: lo, today: day });
       return v.open === tzBase.open + 1 ? v : null;
@@ -481,6 +493,9 @@ export default async function run({ shots }) {
       // fix1 e2e-b#9: the habits were made today, so a day weeks ago is before the habit started, not "Not scheduled".
       check(/· Before you started$/.test(tip), `a day before the habit started reads "${tip}"`);
       check(await s.exec(`const c=document.querySelectorAll('.hb-heat')[0]?.querySelectorAll('.hb-cell');return !!c&&c[100].classList.contains('is-before')&&!c[100].classList.contains('is-off')`), 'a day before the habit started is not drawn as "before you started"');
+      // fix1 r2: those days are a faint ghost of an empty cell, so a new habit's heatmap still reads as a grid.
+      const ghost = await s.exec(`const c=document.querySelectorAll('.hb-heat')[0]?.querySelectorAll('.hb-cell');if(!c)return null;const bg=(e)=>getComputedStyle(e).backgroundColor;const a=(v)=>{const m=/rgba?\\(([^)]+)\\)/.exec(v);if(!m)return 1;const p=m[1].split(/[ ,/]+/).filter(Boolean);return p.length>3?Number(p[3]):1};return {before:bg(c[100]),alpha:a(bg(c[100]))}`);
+      check(ghost && ghost.alpha > 0.05, `a day before the habit started is drawn blank: ${JSON.stringify(ghost)}`);
       check(!(await s.exec(`return /Yes or no/.test(document.querySelector('.hb-grid')?.innerText||'')`)), 'a Habits card reads "Yes or no / target"');
       await u.shot('habits-grid');
 

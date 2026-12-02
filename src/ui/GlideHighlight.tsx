@@ -21,6 +21,11 @@ export interface GlideHighlightProps {
  * A single highlight plate under the highlighted item of a menu / palette / list (docs/DESIGN.md §5.5). Render it as a
  * child of the positioned scroll container that holds the items. It moves instantly (register.ts C0): highlight
  * follows the pointer and the arrow keys with no glide.
+ *
+ * It re-measures on events only, never on a timer (K6): a change of the highlight attributes or of the items, a style
+ * write inside the host (framer `layout` and `animate` move items by writing their transform each frame), the end of a
+ * CSS transition or animation inside the host, and a size change of the host or of the highlighted item
+ * (ResizeObserver). Each burst costs one measurement per frame and stops when the items stop moving.
  */
 export function GlideHighlight({ selector = '[data-highlighted], [data-selected="true"]', tone = "ghost", attributes = ["data-highlighted", "data-selected", "aria-selected"], squash = false }: GlideHighlightProps) {
   const ref = useRef<HTMLSpanElement>(null);
@@ -37,6 +42,15 @@ export function GlideHighlight({ selector = '[data-highlighted], [data-selected=
       void _dx;
       void _dy;
     };
+    // A size change of the host or of the highlighted item moves the plate too; the item is watched while it is the one.
+    let watched: Element | null = null;
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => schedule());
+    const watch = (item: Element | null) => {
+      if (!ro || item === watched) return;
+      if (watched) ro.unobserve(watched);
+      watched = item;
+      if (item) ro.observe(item);
+    };
     const update = () => {
       raf = 0;
       const item = host.querySelector<HTMLElement>(selector);
@@ -44,8 +58,10 @@ export function GlideHighlight({ selector = '[data-highlighted], [data-selected=
         plate.removeAttribute("data-on");
         shown = false;
         last = null;
+        watch(null);
         return;
       }
+      watch(item);
       const hr = host.getBoundingClientRect();
       const ir = item.getBoundingClientRect();
       const x = ir.left - hr.left + host.scrollLeft;
@@ -68,11 +84,22 @@ export function GlideHighlight({ selector = '[data-highlighted], [data-selected=
     const schedule = () => {
       if (!raf) raf = requestAnimationFrame(update);
     };
-    const mo = new MutationObserver(schedule);
-    mo.observe(host, { subtree: true, attributes: true, attributeFilter: attributes, childList: true });
+    ro?.observe(host);
+    // The plate's own writes (its size and transform) are not a reason to measure again.
+    const mo = new MutationObserver((records) => {
+      if (records.some((r) => r.target !== plate)) schedule();
+    });
+    mo.observe(host, { subtree: true, attributes: true, attributeFilter: [...attributes, "style"], childList: true });
+    const onSettled = (e: Event) => {
+      if (e.target !== plate) schedule();
+    };
+    const SETTLE_EVENTS = ["transitionend", "transitioncancel", "animationend", "animationcancel"] as const;
+    for (const t of SETTLE_EVENTS) host.addEventListener(t, onSettled);
     update();
     return () => {
       mo.disconnect();
+      ro?.disconnect();
+      for (const t of SETTLE_EVENTS) host.removeEventListener(t, onSettled);
       if (raf) cancelAnimationFrame(raf);
       host.removeAttribute("data-glide-ready");
     };

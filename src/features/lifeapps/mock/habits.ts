@@ -4,11 +4,11 @@
  */
 import type { Id, RowDTO } from '@/backend/types';
 import type { MockCtx } from '@/backend/mock/ctx';
-import { createReminder } from '@/backend/mock/commands/reminder';
 import type { DbApi } from '@/backend/mock/commands/db';
 import { HABIT_LIBRARY } from '../engine/manifests';
 import { habitColumns, type HabitDef, type HabitLogEntry } from '../engine/habitMath';
 import { md } from './content';
+import { ritualReminders, templateReminders } from './rituals';
 import { c, DAY, F, isoDay, lucide, P, prng, sel, cellNum, cellOpt, cellText, cellBool, cellDate, cellRel, type DbHandle, type Env, type InstanceRecord } from './env';
 
 interface PickItem {
@@ -21,12 +21,13 @@ interface PickItem {
   twoMinute?: string;
   cue?: string;
   timeOfDay?: string;
+  /** A daily reminder time ('HH:MM'); none, no reminder (habits.json `habit_reminders`). */
+  reminder?: string;
 }
 
 const TYPE_LABEL: Record<string, string> = { yes_no: 'Yes/no', count: 'Count', duration: 'Duration', quantity: 'Quantity', avoid: 'Avoid' };
 const SCHED_LABEL: Record<string, string> = { daily: 'Daily', x_per_week: 'X per week', weekdays: 'Weekdays', every_n_days: 'Every N days' };
 const TOD_LABEL: Record<string, string> = { morning: 'Morning', afternoon: 'Afternoon', evening: 'Evening', anytime: 'Anytime' };
-const TOD_TIME: Record<string, string> = { morning: '07:30', afternoon: '13:00', evening: '20:00', anytime: '12:00' };
 
 const LIB_DEFAULTS: Record<string, PickItem & { icon: string }> = {
   sleep: { name: 'Sleep 7–9 h', type: 'duration', schedule: 'daily', target: 7.5, unit: 'h', twoMinute: 'Lights out by 11', cue: 'After brushing teeth', timeOfDay: 'evening', icon: 'moon' },
@@ -80,11 +81,11 @@ export async function installHabits(env: Env): Promise<void> {
   const items = habitItems(answers);
 
   await env.step('Building your habit dashboard');
-  const dashId = env.inst.rootPageId;
-  env.keep('dash', dashId);
+  await env.step('Writing “How habits stick”');
+  env.page('guide', { title: 'How habits stick', icon: lucide('puzzle'), blocks: md(guideText(String(answers.grace ?? 'never_miss_twice'))) });
 
   await env.step('Creating the Habits database');
-  const habits = env.database('habits_db', {
+  const habits = env.database('habits', {
     title: 'Habits',
     icon: lucide('sprout'),
     props: [
@@ -170,15 +171,11 @@ How would you rate the week out of 5?`),
     });
   }
 
-  if (env.on('habit_rem')) {
-    await env.step('Setting gentle reminders');
-    for (const { id, item } of habitIds) {
-      const [h, m] = (TOD_TIME[item.timeOfDay ?? 'anytime'] ?? '12:00').split(':').map(Number);
-      let fire = Math.floor(env.now / DAY) * DAY + (h * 60 + m) * 60_000;
-      while (fire <= env.now) fire += DAY;
-      createReminder(ctx, { fireAt: fire, targetKind: 'row', targetId: id, text: `${item.name}${item.twoMinute ? `, or just ${item.twoMinute.toLowerCase()}` : ''}`, instanceId: env.inst.id, everyMs: DAY });
-    }
-  }
+  // As habits.json: a daily reminder for each habit given a reminder time, opening the Habits dashboard, and the
+  // weekly reflection on Sunday at 6 PM (local time).
+  // habits.json `habit_reminders`: one daily reminder per habit given a time, on the dashboard.
+  if (templateReminders(env, 'habit_reminders', env.inst.rootPageId)) await env.step('Setting gentle reminders');
+  ritualReminders(env, [{ key: 'weekly_ritual', ritual: 'weekly', text: 'Time for your weekly habit reflection', targetId: env.inst.keyMap.weekly, fallback: { rrule: 'FREQ=WEEKLY;BYDAY=SU', time: '18:00' } }]);
 
   if (env.sample) {
     await env.step('Adding 5 months of check-ins');
@@ -190,6 +187,30 @@ How would you rate the week out of 5?`),
     env.db.emitChanged(ctx, log.id);
   }
   void lucide;
+}
+
+/** habits.json `guide`, with the line for the chosen streak rule. */
+function guideText(grace: string): string {
+  const rule =
+    grace === 'strict'
+      ? 'You chose strict streaks: any miss resets the count.'
+      : grace === 'skip_days'
+        ? 'You chose skip days: mark rest or sick days as frozen and they will not break the streak.'
+        : 'Your streaks forgive a single miss but not two in a row.';
+  return `## Make it obvious
+Tie each habit to a **cue** you already have: *After I pour my coffee, I will meditate for one minute.* Put the trigger where you will see it.
+
+## Make it easy
+Every habit has a **two-minute version**: the smallest step that still counts. On a bad day, do that. Showing up matters more than intensity.
+
+## Never miss twice
+Missing once is an accident; missing twice is the start of a new habit. ${rule}
+
+## Adjust, do not quit
+If a habit stays under 40% for three weeks, make it smaller. If it stays above 90% for three weeks, raise the target. The advisor flags both.
+
+## Fewer, better
+More than five or six new habits at once tend to fail together. Add a new one when the last one feels automatic.`;
 }
 
 function setFilter(ctx: MockCtx, h: DbHandle, view: string, filter: unknown) {
@@ -245,7 +266,7 @@ export interface HabitsDbs {
 }
 
 export function readHabits(ctx: MockCtx, db: DbApi, inst: InstanceRecord): { defs: HabitDef[]; entries: HabitLogEntry[]; rows: RowDTO[] } | null {
-  const hid = inst.keyMap.habits_db;
+  const hid = inst.keyMap.habits;
   const lid = inst.keyMap.log;
   if (!hid || !lid) return null;
   let hs, ls;
@@ -285,7 +306,7 @@ export function refreshHabitStats(ctx: MockCtx, db: DbApi, inst: InstanceRecord,
   if (!data) return;
   const grace = (String(inst.answers.grace ?? 'never_miss_twice') as 'strict' | 'never_miss_twice' | 'skip_days');
   const today = isoDay(ctx.clock.now());
-  const hs = db.schema(ctx, inst.keyMap.habits_db);
+  const hs = db.schema(ctx, inst.keyMap.habits);
   const byRole = Object.fromEntries(hs.properties.map((p) => [p.role ?? p.name, p]));
   const updates: { id: Id; values: Record<Id, { t: 'number'; v: number }> }[] = [];
   for (const def of data.defs) {

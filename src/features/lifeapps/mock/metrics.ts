@@ -268,7 +268,7 @@ function portfolioMetrics(ctx: MockCtx, db: DbApi, inst: InstanceRecord): Raw {
   const out: Raw = {};
   const secs = table(ctx, db, inst, 'securities');
   const tx = table(ctx, db, inst, 'inv_txns');
-  const tg = table(ctx, db, inst, 'targets_db');
+  const tg = table(ctx, db, inst, 'targets');
   const dv = table(ctx, db, inst, 'dividends');
   if (!secs || !tx) return out;
   const qty = new Map<Id, number>();
@@ -326,10 +326,10 @@ function portfolioMetrics(ctx: MockCtx, db: DbApi, inst: InstanceRecord): Raw {
 function taxMetrics(ctx: MockCtx, db: DbApi, inst: InstanceRecord): Raw {
   const out: Raw = {};
   const today = isoDay(ctx.clock.now());
-  const docs = table(ctx, db, inst, 'documents_db');
-  const dl = table(ctx, db, inst, 'deadlines_db');
-  const ded = table(ctx, db, inst, 'deductions_db');
-  const est = table(ctx, db, inst, 'estimates_db');
+  const docs = table(ctx, db, inst, 'documents');
+  const dl = table(ctx, db, inst, 'deadlines');
+  const ded = table(ctx, db, inst, 'deductions');
+  const est = table(ctx, db, inst, 'estimates');
   if (docs) {
     const relevant = docs.rows.filter((r) => cellOpt(r, docs.role('doc.status', 'taxdoc.status')) !== 'N/A');
     const got = relevant.filter((r) => ['Received', 'Reviewed', 'Sent to preparer'].includes(cellOpt(r, docs.role('doc.status', 'taxdoc.status')) ?? '')).length;

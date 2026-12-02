@@ -383,6 +383,10 @@ impl Workbook {
     }
 
     /// Sort the rows of a rectangle by key columns. Formulas move with their rows.
+    ///
+    /// A single cell sorts the table around it (its current region, read from every row, loaded on screen or not),
+    /// and `has_header` is then decided here: the region keeps its first row on top when that row looks like
+    /// headings ([`Workbook::looks_like_header`]).
     pub fn sort_range(
         &mut self,
         sheet: SheetId,
@@ -393,6 +397,12 @@ impl Workbook {
         let s = self
             .sheet(sheet)
             .ok_or_else(|| SheetError::NotFound(format!("sheet {sheet}")))?;
+        let (rect, has_header) = if rect.r0 == rect.r1 && rect.c0 == rect.c1 {
+            let region = super::objects::current_region(s, rect.r0, rect.c0);
+            (region, self.looks_like_header(s, region))
+        } else {
+            (rect, has_header)
+        };
         if keys.is_empty() || keys.iter().any(|k| k.col < rect.c0 || k.col > rect.c1) {
             return Err(SheetError::Invalid(
                 "sort keys must be inside the range".into(),

@@ -1268,6 +1268,8 @@ impl Ledger {
                         u64::try_from((t0.elapsed() - rows_ms).as_millis()).unwrap_or(u64::MAX),
                     total_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                     txns = l.txns.len(),
+                    // Which caller paid for it: `money-prebuild` (Home's glance), else a command's blocking thread.
+                    thread = std::thread::current().name().unwrap_or("unnamed"),
                     "money ledger built"
                 );
                 l
@@ -6295,6 +6297,8 @@ pub fn txns_update(store: &Store, instance_id: &str, updates: &[TxnPatch]) -> Ap
     let mut out = Vec::new();
     // Payee rows added by this batch, by lower-case name (two edits naming the same new payee share one row).
     let mut new_payees: HashMap<String, String> = HashMap::new();
+    // Payee rows this batch renames (the first spelling given wins).
+    let mut respelled: HashSet<String> = HashSet::new();
     for u in updates {
         let Some(t) = l.txns.iter().find(|t| t.id == u.id) else {
             return Err(ApiError::not_found("transaction"));
@@ -6362,6 +6366,21 @@ pub fn txns_update(store: &Store, instance_id: &str, updates: &[TxnPatch]) -> Ap
                 let linked = match (&payee_col, pid) {
                     (Some(p), Some(pid)) => {
                         values.insert(p.clone(), Some(rel_cell(Some(&pid))));
+                        // Payees are matched without regard to capitals, and a transaction shows its payee's own
+                        // name: a name that differs from that row's only in capitals is a new spelling of the payee,
+                        // so the row takes it (fixing the capitals fixes them on all of its transactions). Without
+                        // this a case-only edit was saved but never shown (fix1 review: 'Pingo Doce' → 'PINGO DOCE').
+                        if let Some(pd) = l.dbs.get("payees")
+                            && let Some(row) = pd.rows.iter().find(|r| r.id == pid)
+                            && pd.title(row).trim() != name
+                            && respelled.insert(pid.clone())
+                        {
+                            out.push(RowUpdate::one(
+                                &pid,
+                                pd.title_id(),
+                                Some(CellValue::text(name)),
+                            ));
+                        }
                         true
                     }
                     _ => false,
@@ -6506,7 +6525,7 @@ pub fn txns_update(store: &Store, instance_id: &str, updates: &[TxnPatch]) -> Ap
 
 /// `finance_txns_update({ instanceId, updates: [{ id, categoryId?, memo?, date?, amount?, cleared?, reviewed?, payee?,
 /// accountId? }] }) → { updated }`: edits transactions by meaning (`cleared` is a key), in one batch. A new payee is
-/// found or added in *Payees*; a move to another account takes the split parts along (transfers cannot move); a new
+/// found (regardless of capitals: a new spelling renames it) or added in *Payees*; a move to another account takes the split parts along (transfers cannot move); a new
 /// amount on one side of a mirrored transfer moves the other side with it.
 #[tauri::command]
 pub async fn finance_txns_update(app: AppHandle, req: TxnsUpdateReq) -> ApiResult<UpdatedDto> {
@@ -9264,6 +9283,168 @@ mod tests {
         );
     }
 
+    /// `cargo test -p emp-app --release -- --ignored --nocapture cold_ledger_build`: the cold ledger build of a launch
+    /// (the vault opened afresh, nothing decoded yet) at 20k transactions shaped like the desktop perf seed, plain and
+    /// password-protected, and where its time goes (fix1 review: the perf gate's cold build ≤ 300 ms).
+    #[test]
+    #[ignore = "benchmark"]
+    fn cold_ledger_build_bench() {
+        for pw in [None, Some("plinth-ocelot-marzipan-quaver-87")] {
+            let dir = tempfile::tempdir().unwrap();
+            let opts = || {
+                let mut o = emp_store::StoreOptions::new(dir.path().join("device.key"));
+                o.background_indexing = false;
+                o
+            };
+            let secret = || pw.map(|p| emp_crypto::SecretString::from(p.to_owned()));
+            let vault = dir.path().join("vault");
+            let store = Store::create_at(
+                &vault,
+                emp_store::CreateOptions {
+                    password: secret(),
+                    kdf: emp_crypto::KdfParams::INSECURE_TEST,
+                    auto_lock: emp_store::model::AutoLock::default(),
+                    workspace_name: Some("Test".into()),
+                },
+                opts(),
+            )
+            .unwrap()
+            .store;
+            let inst = empty_money(&store);
+            let l = Ledger::load(&store, &inst).unwrap();
+            let acct = checking_of(&l);
+            let cats: Vec<String> = l
+                .categories
+                .iter()
+                .filter(|c| !c.is_income)
+                .map(|c| c.id.clone())
+                .collect();
+            let tdb = l.db("transactions").unwrap().id().to_owned();
+            drop(l);
+            let shops = [
+                "Corner Grocery",
+                "Metro Transit",
+                "City Power",
+                "Bookshop",
+                "Cafe Lumen",
+                "Pharmacy",
+                "Hardware Co",
+                "Cinema",
+            ];
+            for i in 0..48 {
+                txn_create(
+                    &store,
+                    &TxnCreateReq {
+                        instance_id: inst.clone(),
+                        date: (NaiveDate::from_ymd_opt(2026, 11, 30).unwrap()
+                            - chrono::Duration::days(i * 15))
+                        .to_string(),
+                        payee: shops[i as usize % shops.len()].into(),
+                        amount: format!("-{:.2}", 12.0 + i as f64 * 3.17),
+                        account_id: acct.clone(),
+                        category_id: Some(cats[i as usize % cats.len()].clone()),
+                        memo: None,
+                    },
+                )
+                .unwrap();
+            }
+            let seed: Vec<BTreeMap<String, CellValue>> = store
+                .db_rows_snapshot(&tdb)
+                .unwrap()
+                .0
+                .into_iter()
+                .map(|r| r.values)
+                .collect();
+            let all: Vec<BTreeMap<String, CellValue>> = seed
+                .iter()
+                .cycle()
+                .take(20_000 - seed.len())
+                .cloned()
+                .collect();
+            for chunk in all.chunks(1_000) {
+                store
+                    .db_rows_insert_bulk(&tdb, chunk.to_vec(), None)
+                    .unwrap();
+            }
+            store.close().unwrap();
+            drop(store);
+            let open = || {
+                let s = Store::open(&vault, opts()).unwrap();
+                match secret() {
+                    Some(p) => s.unlock(&p).unwrap(),
+                    None => s.unlock_device().unwrap(),
+                };
+                clear_ledger_cache();
+                s
+            };
+            // CPU time: this thread's (ms, from `/proc/thread-self/schedstat`) and the process's (ms, 10 ms ticks):
+            // wall time alone says little on a busy machine.
+            let cpu = || {
+                let thread = std::fs::read_to_string("/proc/thread-self/schedstat")
+                    .ok()
+                    .and_then(|s| s.split_whitespace().next()?.parse::<u128>().ok())
+                    .unwrap_or(0)
+                    / 1_000_000;
+                // Fields after the command name: state, ppid, …, utime (12th), stime (13th), in 10 ms ticks.
+                let process = std::fs::read_to_string("/proc/self/stat")
+                    .ok()
+                    .and_then(|s| {
+                        let f: Vec<&str> = s.rsplit_once(')')?.1.split_whitespace().collect();
+                        Some(
+                            (f.get(11)?.parse::<u128>().ok()? + f.get(12)?.parse::<u128>().ok()?)
+                                * 10,
+                        )
+                    })
+                    .unwrap_or(0);
+                (thread, process)
+            };
+            let timed = |f: &mut dyn FnMut()| {
+                let (t0, p0) = cpu();
+                let w = Instant::now();
+                f();
+                let (t1, p1) = cpu();
+                (w.elapsed().as_millis(), t1 - t0, p1 - p0)
+            };
+            let mut loads = Vec::new();
+            let mut parts = Vec::new();
+            for _ in 0..5 {
+                let store = open();
+                let mut n = 0;
+                loads.push(timed(&mut || {
+                    n = Ledger::load(&store, &inst).unwrap().txns.len();
+                }));
+                assert_eq!(n, 20_000);
+                store.close().unwrap();
+                // The same work, piece by piece, on another fresh session: the transactions first (their rows
+                // decoded, then turned into row DTOs), then the same again (DTOs only), then the ledger.
+                let store = open();
+                let mut lay = None;
+                let layout = timed(&mut || lay = Some(instance_layout(&store, &inst).unwrap()));
+                let lay = lay.unwrap();
+                let cold = timed(&mut || drop(store.db_rows_snapshot(&tdb).unwrap()));
+                let again = timed(&mut || drop(store.db_rows_snapshot(&tdb).unwrap()));
+                let others = timed(&mut || {
+                    for (_, s, _) in &lay.dbs {
+                        drop(store.db_rows_snapshot(&s.database.id).unwrap());
+                    }
+                });
+                let dbs = load_rows(&store, lay.dbs.clone()).unwrap();
+                let mut dbs = Some(dbs);
+                let build =
+                    timed(&mut || drop(Ledger::build(dbs.take().unwrap(), "USD".into()).unwrap()));
+                parts.push(format!(
+                    "layout {layout:?} txns cold {cold:?} again {again:?} others {others:?} build {build:?}"
+                ));
+                store.close().unwrap();
+            }
+            println!(
+                "cold ledger build ({}), (wall, thread cpu, process cpu) ms: loads {loads:?}\n  {}",
+                if pw.is_some() { "encrypted" } else { "plain" },
+                parts.join("\n  ")
+            );
+        }
+    }
+
     #[test]
     fn a_first_statement_sets_the_opening_balance_from_its_closing_balance() {
         let (_dir, store) = test_support::temp_store();
@@ -9440,6 +9621,35 @@ mod tests {
         assert_eq!(balance(&l, &checking), Decimal::new(-4280, 2));
         assert_eq!(balance(&l, &savings), Decimal::ZERO);
         drop(l);
+        // A new spelling of the same payee (capitals only) is shown, on every transaction of that payee (fix1 review:
+        // it was saved in the bank-text cell only and the row kept showing the old spelling).
+        let other = add_txn(
+            &store,
+            &inst,
+            &checking,
+            "Pingo Doce",
+            "-5.00",
+            "2026-03-09",
+        );
+        let payee_of = |id: &str| {
+            let l = Ledger::load(&store, &inst).unwrap();
+            let t = l.txns.iter().find(|t| t.id == id).unwrap();
+            (t.payee.clone(), t.raw.clone())
+        };
+        assert_eq!(
+            payee_of(&other).0,
+            "pingo doce",
+            "the payee is found regardless of capitals"
+        );
+        update(json!([{ "id": id, "payee": "PINGO DOCE" }])).unwrap();
+        assert_eq!(
+            payee_of(&id),
+            ("PINGO DOCE".to_owned(), "PINGO DOCE".to_owned())
+        );
+        assert_eq!(payee_of(&other).0, "PINGO DOCE", "one payee, one spelling");
+        update(json!([{ "id": id, "payee": "pingo doce" }])).unwrap();
+        assert_eq!(payee_of(&id).0, "pingo doce", "and the Undo puts it back");
+        txns_delete(&store, &inst, std::slice::from_ref(&other)).unwrap();
         // A split moves with its parts.
         let split: TxnSplitReq = serde_json::from_value(json!({ "instanceId": inst, "parentId": id,
             "parts": [{ "categoryId": cats[0], "amount": "-40" }, { "categoryId": cats[1], "amount": "-2.80" }] }))

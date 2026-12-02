@@ -385,9 +385,10 @@
 /* Headings (§6.1): H1 32 / H2 24 / H3 16 above, 4 below */
 .emp-h { margin: 0; padding: 3px 2px; font-family: inherit; display: flex; align-items: flex-start; gap: 2px; }
 .emp-h-text { flex: 1; min-width: 0; }
-.emp-h[data-level="1"] { font-size: calc(30rem / 14); line-height: calc(39 / 30); letter-spacing: -0.01em; font-weight: 600; }
-.emp-h[data-level="2"] { font-size: calc(24rem / 14); line-height: calc(31 / 24); letter-spacing: -0.01em; font-weight: 600; }
-.emp-h[data-level="3"] { font-size: calc(20rem / 14); line-height: calc(26 / 20); letter-spacing: -0.01em; font-weight: 600; }
+/* One step below the page title (30/600, VIS-04) so a "Heading 1" never reads as a second title (walk-plain#16). */
+.emp-h[data-level="1"] { font-size: calc(24rem / 14); line-height: calc(31 / 24); letter-spacing: -0.01em; font-weight: 600; }
+.emp-h[data-level="2"] { font-size: calc(20rem / 14); line-height: calc(26 / 20); letter-spacing: -0.01em; font-weight: 600; }
+.emp-h[data-level="3"] { font-size: calc(17rem / 14); line-height: calc(24 / 17); letter-spacing: 0; font-weight: 600; }
 .emp-group > .emp-block[data-type="heading"][data-level="1"] { margin-top: 32px; margin-bottom: 4px; }
 .emp-group > .emp-block[data-type="heading"][data-level="2"] { margin-top: 24px; margin-bottom: 4px; }
 .emp-group > .emp-block[data-type="heading"][data-level="3"] { margin-top: 16px; margin-bottom: 4px; }
@@ -1224,7 +1225,8 @@
 
 /* Slash menu: 320 wide, 44px items with a 32px icon tile */
 .emp-slash { width: 320px; padding: 0; }
-.emp-slash-list { overflow-y: auto; padding: 4px; min-height: 0; flex: 1; scrollbar-width: thin; }
+/* positioned: the GlideHighlight plate measures from this list, not from the menu under a sub-menu title (K6) */
+.emp-slash-list { position: relative; overflow-y: auto; padding: 4px; min-height: 0; flex: 1; scrollbar-width: thin; }
 .emp-slash-header { padding: 8px 8px 4px; }
 .emp-slash-list > .emp-slash-header:first-child { padding-top: 4px; }
 .emp-slash-item,

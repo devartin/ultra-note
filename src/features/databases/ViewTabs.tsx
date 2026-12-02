@@ -187,6 +187,7 @@ export function ViewTabs({ schema, activeId, onSelect, readOnly, compact }: View
             >
               <TabButton
                 v={v}
+                bare={order.length === 1 && v.name === LAYOUT_LABEL[v.layout]}
                 active={v.id === activeId}
                 renaming={renaming === v.id}
                 readOnly={readOnly}
@@ -243,7 +244,12 @@ export function ViewTabs({ schema, activeId, onSelect, readOnly, compact }: View
   );
 }
 
-function TabButton({ v, active, renaming, readOnly, onSelect, onRename, onStartRename, onDuplicate, onDelete }: { v: View; active: boolean; renaming: boolean; readOnly?: boolean; compact?: boolean; onSelect: () => void; onRename: (n: string) => void; onStartRename: () => void; onDuplicate: () => void; onDelete?: () => void }) {
+/**
+ * `bare`: the database's only view still has its layout's name ("Table"). Its tab shows the layout icon alone: the name
+ * adds nothing next to the database title, and a `/table` database read "Table  Table" (walk-plain#17). A renamed view,
+ * or any view once there are two, shows its name.
+ */
+function TabButton({ v, bare, active, renaming, readOnly, onSelect, onRename, onStartRename, onDuplicate, onDelete }: { v: View; bare?: boolean; active: boolean; renaming: boolean; readOnly?: boolean; compact?: boolean; onSelect: () => void; onRename: (n: string) => void; onStartRename: () => void; onDuplicate: () => void; onDelete?: () => void }) {
   const I = LAYOUT_ICON[v.layout];
   const input = useRef<HTMLInputElement>(null);
   const tab = useRef<HTMLButtonElement>(null);
@@ -257,7 +263,9 @@ function TabButton({ v, active, renaming, readOnly, onSelect, onRename, onStartR
       role="tab"
       aria-selected={active}
       data-state={active ? 'active' : undefined}
-      className={cn('emp-tab edb-tab', active && 'is-active')}
+      className={cn('emp-tab edb-tab', active && 'is-active', bare && !renaming && 'is-bare')}
+      aria-label={bare && !renaming ? `${v.name} view` : undefined}
+      title={bare && !renaming ? `${v.name} view` : undefined}
       onClick={onSelect}
       onDoubleClick={onStartRename}
       onFocus={(e) => {
@@ -286,7 +294,7 @@ function TabButton({ v, active, renaming, readOnly, onSelect, onRename, onStartR
           }}
           aria-label="View name"
         />
-      ) : (
+      ) : bare ? null : (
         <span className="truncate">{v.name}</span>
       )}
     </button>

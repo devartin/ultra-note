@@ -276,6 +276,8 @@ export interface PasswordStrength {
   warning?: string;
   suggestions: string[];
   common: boolean;
+  /** zxcvbn's guesses estimate as log10; `crackTime` is this at 10^6 guesses a second (fix round 1, walk-enc#9). */
+  guessesLog10?: number;
 }
 
 export interface GeneratedPassphrase {
@@ -839,7 +841,8 @@ export interface SheetSetCellsResult {
   errors?: { row: number; col: number; message: string }[];
 }
 
-export type SheetChartInput = { id?: Id; spec: ChartSpec & { range: string }; anchor: Rect } | { id: Id; delete: true };
+/** fix2: a sheet chart takes `SheetChartSpec` (below), not the database `ChartSpec` (SPEC §11.3 addendum). */
+export type SheetChartInput = { id?: Id; spec: SheetChartSpec; anchor: Rect } | { id: Id; delete: true };
 
 export interface SheetFunctionInfo {
   name: string;
@@ -1962,4 +1965,78 @@ export interface FinanceGlance {
   alert?: { kind: 'over' | 'bill'; name: string; amount: string; due?: string };
   /** Answered from a snapshot older than the data or from another day: ask again with `fresh: true`. */
   stale: boolean;
+}
+
+// ── Sheet charts and filter (fix round 2; SPEC §11.3 "Sheet charts and filter") ────────────────────────────────────
+
+export type SheetChartType = 'line' | 'bar' | 'area' | 'pie' | 'scatter';
+
+/** What a sheet chart shows. `seriesIn`, `headers` and `labels` left out are detected from the cells (and stored). */
+export interface SheetChartSpec {
+  type: SheetChartType;
+  /** A1 range on the chart's own sheet (`A1:C13`, `A:C`); `#REF!` once all its cells were deleted. */
+  range: string;
+  title?: string;
+  seriesIn?: 'cols' | 'rows';
+  /** The first row (series in columns) or column (series in rows) names the series. */
+  headers?: boolean;
+  /** The first column (series in columns) or row (series in rows) holds the labels (x values of a scatter). */
+  labels?: boolean;
+  legend?: 'bottom' | 'right' | 'none';
+  /** Stack the series (bar and area). */
+  stacked?: boolean;
+}
+
+/** A chart floating over a sheet; `anchor` is the cells it covers (inclusive). */
+export interface SheetChart {
+  id: Id;
+  spec: SheetChartSpec;
+  anchor: Rect;
+}
+
+/** One filtered column: the display texts it hides (`''` = empty cells). */
+export interface SheetFilterColumn {
+  col: number;
+  hidden: string[];
+}
+
+/** A sheet's filter (an autofilter): the first row of `rect` is the header row. */
+export interface SheetFilter {
+  rect: Rect;
+  cols: SheetFilterColumn[];
+  /** Rows the filter hides now, as inclusive runs `[first, last]`. */
+  hiddenRows: [number, number][];
+}
+
+export interface SheetMeta {
+  /** Charts floating over the sheet (left out when there are none). */
+  charts?: SheetChart[];
+  /** The sheet's filter (left out when it has none). */
+  filter?: SheetFilter;
+}
+
+/** `sheet_chart_data`: what a chart draws from the sheet's current values (≤ 5,000 points, ≤ 24 series). */
+export interface SheetChartData {
+  /** Category labels as the cells show them (`1`, `2`, … without a label line). */
+  categories: string[];
+  /** The label cells as numbers when all are numbers or empty (x values of a scatter). */
+  xs?: (number | null)[];
+  series: { name: string; values: (number | null)[] }[];
+  /** Number format of the first number plotted. */
+  numFmt?: string;
+  seriesIn: 'cols' | 'rows';
+  headers: boolean;
+  labels: boolean;
+  /** More points or series than a chart draws. */
+  truncated: boolean;
+  /** Why there is nothing to draw (its cells were deleted). */
+  error?: string;
+  /** Nothing is left to draw because the filter hides every row that holds a number. */
+  allHidden?: boolean;
+}
+
+/** `sheet_filter_values` result. */
+export interface SheetFilterValues {
+  values: { text: string; count: number }[];
+  truncated: boolean;
 }

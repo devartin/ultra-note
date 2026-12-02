@@ -65,6 +65,8 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
   const prop = schema.properties.find((p) => p.id === propIn.id) ?? propIn;
   const [page, setPage] = useState<'menu' | 'edit' | 'type'>(startPage);
   const [name, setName] = useState(prop.name);
+  // The name last sent: closing the menu and the field's blur can both save it.
+  const sentName = useRef<string | null>(null);
   const [confirm, setConfirm] = useState<null | 'delete' | { to: PropType }>(null);
   const [busy, setBusy] = useState(false);
   const dbId = schema.database.id;
@@ -73,19 +75,22 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
     if (open) {
       setPage(startPage);
       setName(prop.name);
+      sentName.current = null;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, prop.id]);
 
   const rename = async () => {
     const n = name.trim();
-    if (!n || n === prop.name) return;
+    if (!n || n === prop.name || n === sentName.current) return;
+    sentName.current = n;
     useSchemas.getState().patchProp(dbId, prop.id, { name: n });
     try {
       await api.db.propertyUpdate({ id: prop.id, patch: { name: n } });
     } catch (e) {
       useSchemas.getState().patchProp(dbId, prop.id, { name: prop.name });
       setName(prop.name);
+      sentName.current = null;
       notify.fromError(e, "Couldn't rename");
     }
   };
@@ -171,7 +176,14 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
   return (
     <>
       {/* While a confirmation is open the menu steps aside; its focus-outside dismissal must not unmount the dialog. */}
-      <RP.Root open={open && !confirm} onOpenChange={(o) => (o || !confirm) && onOpenChange(o)}>
+      {/* Closing saves a typed name: WebKit fires no blur when Escape unmounts the focused field (ed-db#7, DB-16). */}
+      <RP.Root
+        open={open && !confirm}
+        onOpenChange={(o) => {
+          if (!o) void rename();
+          if (o || !confirm) onOpenChange(o);
+        }}
+      >
         {anchorRef ? <RP.Anchor virtualRef={anchorRef as never} /> : null}
         <RP.Portal>
           <RP.Content side="bottom" align="start" sideOffset={4} collisionPadding={8} className="emp-popover emp-pop edb-prop-menu" style={{ zIndex: 70 }} onOpenAutoFocus={(e) => e.preventDefault()}>
@@ -427,7 +439,23 @@ export function AddPropertyMenu({ schema, view, patchView, anchor, open, onOpenC
                 <span className="edb-prop-head-icon">
                   <TypeIcon type={draft.type} size={16} />
                 </span>
-                <input className="edb-input flex-1" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} aria-label="Property name" onKeyDown={(e) => e.stopPropagation()} />
+                {/* The type list (and its focused item) is gone: the name takes the focus, as it does for a text or
+                    select property, so what is typed names the property (ed-db#7). */}
+                <input
+                  className="edb-input flex-1"
+                  value={draft.name}
+                  autoFocus
+                  onFocus={(e) => e.currentTarget.select()}
+                  onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                  aria-label="Property name"
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (e.key === 'Enter' && ready && !busy) {
+                      e.preventDefault();
+                      void create(draft.type, draft.config, draft.name.trim() || TYPE_META[draft.type].label);
+                    }
+                  }}
+                />
               </div>
               <div className="edb-cfg">
                 <PropertyConfig schema={schema} prop={draft} draft onConfig={(patch) => setDraft((d) => (d ? { ...d, config: { ...d.config, ...patch } } : d))} />

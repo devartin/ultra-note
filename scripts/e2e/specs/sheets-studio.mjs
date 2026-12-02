@@ -1,7 +1,8 @@
 // Spreadsheet Studio on the real desktop app: every template makes a real spreadsheet with numbers that check out.
 //
 //   hub          Quick setup (first run, nothing picked) made the default blank "Spreadsheet" (fix1 walk-enc#1), so the
-//                subtitle counts "1 spreadsheet" in words, no metric errors; every click makes a new spreadsheet
+//                subtitle counts "1 spreadsheet" in words, no metric errors; at 900 px the title stays whole (the header
+//                actions wrap below it, fix1 r2); every click makes a new spreadsheet
 //                ("Loan calculator", then "Loan calculator 2"), Blank ("Spreadsheet 2"), Project budget and Savings
 //                too, each listed under Spreadsheets in the sidebar
 //   loan         250,000 at 6.5% over 30 years: 1,580.17 a month, 360 periods ending Dec 1, 2056, shown in the
@@ -27,6 +28,7 @@ import { fileURLToPath } from 'node:url';
 import { desktopSession, sleep } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
 import { endSession, onboardPlain, waitBoot } from '../lib/flows.mjs';
+import { setWindowSize } from '../lib/shell.mjs';
 import { cells, cell, grab, gtkFile, headerMenu, input, put, style, toSheet, type } from './sheets-grid.mjs';
 
 export const name = 'sheets-studio';
@@ -108,6 +110,20 @@ export default async function run({ shots }) {
       expect(made.length === 1 && made[0] === 'Spreadsheet', `first run made ${JSON.stringify(made)}`);
       expect(!/Ultra Note/.test(t), 'the old product name is shown');
       await u.shot('hub');
+      // fix1 r2: in a 900 px window the title is whole ("Spreadsheet Studio", not "Spreadshe…"): the header actions move
+      // to their own line instead of cutting it short, and they all stay visible.
+      const was = await fetch(`http://127.0.0.1:${port}/session/${s.id}/window/rect`).then((r) => r.json()).then((r) => r.value).catch(() => null);
+      await setWindowSize(s, port, 900, 860);
+      await sleep(700);
+      const head = await s.exec(
+        `const h=document.querySelector('.la-hero h1');const a=[...document.querySelectorAll('.la-hero-actions button')];` +
+          `return h&&{text:h.textContent,cut:h.scrollWidth>h.clientWidth+1,actions:a.map(b=>{const r=b.getBoundingClientRect();return r.width>0&&r.right<=innerWidth+1})}`,
+      );
+      expect(head && head.text === 'Spreadsheet Studio' && !head.cut, `at 900 px the Studio title is cut short: ${JSON.stringify(head)}`);
+      expect(head && head.actions.length >= 3 && head.actions.every(Boolean), `at 900 px a Studio header action is hidden: ${JSON.stringify(head)}`);
+      await u.shot('hub-900');
+      await setWindowSize(s, port, was?.width || 1440, was?.height || 900);
+      await sleep(500);
     });
 
     await step('templates make spreadsheets', async () => {

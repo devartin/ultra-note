@@ -25,6 +25,13 @@ import { SearchField } from "@/ui/SearchField";
 import { PageIcon } from "./PageIcon";
 import "./shell.css";
 
+/** The sidebar section a top-level page lists in, by its 1.0 name (Projects, Spreadsheets, Apps, Documents). */
+function sectionOf(p: Pick<PageMeta, "kind" | "flags" | "appInstanceId">): string {
+  if (p.flags.project) return "Projects";
+  if (p.appInstanceId) return "Apps";
+  return p.kind === "sheet" ? "Spreadsheets" : "Documents";
+}
+
 const DAY = 86_400_000;
 
 function groupOf(ts: number, now: number): string {
@@ -113,7 +120,7 @@ export default function TrashPage() {
       if (main) useTree.getState().reveal(main.id);
       const parent = main?.parentId ? useTree.getState().byId.get(main.parentId) : null;
       notify.success(`Restored “${meta.title || "Untitled"}”`, {
-        description: parent ? `Back in ${parent.title || "Untitled"}.` : "Back at the top level of Pages.",
+        description: `Back in ${parent ? parent.title || "Untitled" : sectionOf(main ?? meta)}.`,
         action: main ? { label: "Open", onClick: () => navigate({ t: "page", id: main.id }) } : undefined,
       });
     } catch (e) {
@@ -186,8 +193,7 @@ export default function TrashPage() {
                   {g.items.map((p) => {
                     const parent = p.parentId ? byId.get(p.parentId) : null;
                     // Where it was: its parent page, or the sidebar section it listed in (1.0 sidebar names).
-                    const section = p.flags.project ? "Projects" : p.kind === "sheet" ? "Spreadsheets" : "Documents";
-                    const from = parent ? parent.title || "Untitled" : p.parentId ? "a deleted page" : section;
+                    const from = parent ? parent.title || "Untitled" : p.parentId ? "a deleted page" : sectionOf(p);
                     const when = formatRelative(p.deletedAt ?? now);
                     // A document opens read-only with Restore (PageView); databases, spreadsheets and projects are
                     // restored first.
@@ -196,7 +202,7 @@ export default function TrashPage() {
                     const body = (
                       <>
                         <span className="emp-trash-glyph">
-                          <PageIcon icon={p.icon} kind={p.kind} size={16} />
+                          <PageIcon page={p} size={16} />
                         </span>
                         <span className="flex min-w-0 flex-1 flex-col py-1.5">
                           <span className={cn("truncate text-body text-primary", canOpen && "underline-offset-4 group-hover:underline")}>{name}</span>

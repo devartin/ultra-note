@@ -6,6 +6,7 @@
 import type { GenerationItemKind, GenerationPlan, GenerationPlanItem, LifeAppManifest, LifeAppMode, Step, Template } from '@/backend/types';
 import { evalExpr, test, type Scope } from './expr';
 import type { TemplateSpec } from './manifests';
+import { plannedReminders } from './reminderPlan';
 
 export interface Recommendation {
   value: unknown;
@@ -115,17 +116,6 @@ const KIND_MAP: Record<Template['kind'], GenerationItemKind> = {
   row: 'goal',
 };
 
-const PLURAL: Record<GenerationItemKind, string> = {
-  page: 'pages',
-  database: 'databases',
-  view: 'views',
-  dashboard: 'dashboards',
-  reminder: 'reminders',
-  recurring: 'recurring',
-  sheet: 'sheets',
-  rule: 'rules',
-  goal: 'goals',
-};
 
 export const SHEET_TITLES: Record<string, string> = {
   loan: 'Loan calculator',
@@ -147,7 +137,10 @@ export function templateTitle(m: LifeAppManifest, t: Template, answers: Record<s
   return spec.title ?? t.key;
 }
 
-function templateCount(t: Template, scope: Scope): number | undefined {
+function templateCount(m: LifeAppManifest, t: Template, scope: Scope, now: number): number | undefined {
+  // Reminder templates count the reminders they make, as Rust's dry-run build counts them (reminderPlan.ts).
+  const planned = plannedReminders(m.id, t.key, scope.answers ?? {}, now);
+  if (planned) return planned.length;
   const c = ((t.spec ?? {}) as TemplateSpec).count;
   if (c === undefined) return undefined;
   if (typeof c === 'number') return c;
@@ -156,22 +149,30 @@ function templateCount(t: Template, scope: Scope): number | undefined {
   return Number.isFinite(n) ? Math.max(0, Math.round(n)) : undefined;
 }
 
-/** Plan items with `when` filtering, counts and opt-outs (`disabledKeys`). Non-optional items can't be disabled. */
-export function buildPlan(m: LifeAppManifest, user: Record<string, unknown>, mode: LifeAppMode, disabledKeys: string[], today?: string): GenerationPlan {
+/**
+ * Plan items with `when` filtering, counts and opt-outs (`disabledKeys`), as Rust's `plan::{select, preview}`:
+ * non-optional items can't be disabled, children of a disabled item are off, and reminders, recurring items, rules
+ * and goals count what they make (none when they make nothing) while everything else counts once.
+ */
+export function buildPlan(m: LifeAppManifest, user: Record<string, unknown>, mode: LifeAppMode, disabledKeys: string[], today?: string, now: number = Date.now()): GenerationPlan {
   const { answers, recommendations } = resolveAnswers(m, user, mode, today);
   const scope: Scope = { answers, today };
   const items: GenerationPlanItem[] = [];
   const counts: Record<string, number> = {};
+  const on = new Set<string>();
   for (const t of m.templates) {
     if (!test(t.when, scope)) continue;
     const kind = KIND_MAP[t.kind];
-    const enabled = !(t.optional && disabledKeys.includes(t.key));
+    const enabled = !(t.optional && disabledKeys.includes(t.key)) && (!t.parentKey || on.has(t.parentKey));
+    if (enabled) on.add(t.key);
     const item: GenerationPlanItem = { key: t.key, kind, title: templateTitle(m, t, answers), optional: t.optional, enabled };
     if (t.parentKey) item.parentKey = t.parentKey;
-    const n = templateCount(t, scope);
-    if (n !== undefined) item.count = n;
+    const n = templateCount(m, t, scope, now);
+    if (n !== undefined && n > 0 && kind !== 'page' && kind !== 'dashboard' && kind !== 'view' && kind !== 'sheet') item.count = n;
     items.push(item);
-    if (enabled) counts[PLURAL[kind]] = (counts[PLURAL[kind]] ?? 0) + (kind === 'reminder' || kind === 'rule' || kind === 'recurring' ? (n ?? 1) : 1);
+    // Keyed by item kind, as Rust's `plan::preview` (`{ page: 5, database: 10, reminder: 14, … }`).
+    const add = kind === 'reminder' || kind === 'rule' || kind === 'recurring' || kind === 'goal' ? (n ?? 0) : 1;
+    if (enabled && add > 0) counts[kind] = (counts[kind] ?? 0) + add;
   }
   // Spreadsheet Studio's first spreadsheet (the template picked in the wizard, its default "blank" when none was
   // sent) is made next to the hub, so it is listed too (Rust `push_studio_sheet`). "Import a file" makes none.
@@ -179,7 +180,7 @@ export function buildPlan(m: LifeAppManifest, user: Record<string, unknown>, mod
     const title = SHEET_TITLES[String(answers.intent ?? '')];
     if (title) {
       items.push({ key: `wb_${String(answers.intent)}`, kind: 'sheet', title, optional: false, enabled: true });
-      counts.sheets = (counts.sheets ?? 0) + 1;
+      counts.sheet = (counts.sheet ?? 0) + 1;
     }
   }
   // No encryption warning: the workspace's encryption was chosen at first run (1.0 brief §2.4); the wizard's review
@@ -193,15 +194,25 @@ export function buildPlan(m: LifeAppManifest, user: Record<string, unknown>, mod
   return { items, counts, recommendations, warnings };
 }
 
-/** "6 pages · 9 databases · 2 dashboards · 14 reminders" */
+/** How each item kind reads in the counts line, in the order it is listed. */
+const COUNT_WORDS: [GenerationItemKind, string, string][] = [
+  ['page', 'page', 'pages'],
+  ['database', 'database', 'databases'],
+  ['dashboard', 'dashboard', 'dashboards'],
+  ['sheet', 'spreadsheet', 'spreadsheets'],
+  ['view', 'view', 'views'],
+  ['reminder', 'reminder', 'reminders'],
+  ['recurring', 'recurring item', 'recurring items'],
+  ['rule', 'rule', 'rules'],
+  ['goal', 'goal', 'goals'],
+];
+
+/**
+ * "6 pages · 9 databases · 2 dashboards · 14 reminders" from a plan's `counts`, which both backends key by item kind
+ * (`page`, `database`, `sheet`, …: Rust `plan::preview`).
+ */
 export function describeCounts(counts: Record<string, number>): string {
-  const order = ['pages', 'databases', 'dashboards', 'sheets', 'views', 'reminders', 'recurring', 'rules', 'goals'];
-  return order
-    .filter((k) => counts[k])
-    .map((k) => {
-      const n = counts[k];
-      const label = n === 1 ? k.replace(/s$/, '').replace('recurring', 'recurring item') : k === 'recurring' ? 'recurring items' : k;
-      return `${n} ${label}`;
-    })
+  return COUNT_WORDS.filter(([k]) => (counts[k] ?? 0) > 0)
+    .map(([k, one, many]) => `${counts[k]} ${counts[k] === 1 ? one : many}`)
     .join(' · ');
 }

@@ -166,10 +166,11 @@
   --z-scrim: 50;
   --z-dialog: 60;
   --z-popover-dialog: 70;
-  --z-toast: 80;
   --z-tooltip: 90;
   --z-drag: 95;
   --z-lock: 100;
+  /* Above the lock and first-run stage: "Recovery key saved", the clipboard countdown and errors show there too. */
+  --z-toast: 110;
 
   /* ─── Motion register mirrors (src/ui/motion/register.ts; brief §4): C0 instant · C1 micro · C2 small · C3 signature ─── */
   --dur-micro: 60ms;

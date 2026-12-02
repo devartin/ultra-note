@@ -213,10 +213,10 @@ export function GoogleImportDialog({ open, onOpenChange, kind, parentId = null, 
         <p className="text-body text-primary">{clientMissing ? "Google’s sign-in client was deleted from this device." : account ? `Google needs you to sign in to ${account.email} again first.` : "First, connect your Google account."}</p>
         <p className="text-body-sm text-secondary">
           {clientMissing
-            ? `Add your Google Cloud client again; the next screen explains it in two sentences. Then you can paste the ${c.what}’s link here.`
+            ? `Set Google up again; the next screen walks you through it. Then you can paste the ${c.what}’s link here.`
             : status.clientConfigured || account
               ? `Google opens in your browser to ask whether Ultranote may read the ${c.what}. Then you can paste its link here.`
-              : `You set up Google once with your own Google Cloud client; the next screen explains it in two sentences. Then you can paste the ${c.what}’s link here.`}
+              : `Connecting Google takes a one-time setup in your Google account; the next screen walks you through it. Then you can paste the ${c.what}’s link here.`}
         </p>
       </div>
     );

@@ -3,6 +3,7 @@ import { BackendError } from '../../errors';
 import type { LifeAppInstance, Route, Workspace } from '../../types';
 import type { KnownServices, MockCtx, MockHandlers, WorkspaceRecord } from '../ctx';
 import { kvRead } from './kv';
+import { pushRecent } from './page';
 
 const table = (ctx: MockCtx) => ctx.db.table<WorkspaceRecord>('workspaces');
 /** Favourites kept per workspace (Rust `MAX_FAVORITES`). */
@@ -88,13 +89,26 @@ export const handlers: MockHandlers = {
     const workspace = toWorkspace(rec);
     // Favourites saved before their page left are not shown (as Rust).
     workspace.favorites = workspace.favorites.filter((id) => live.has(id));
+    // As Rust: pages in Trash keep their place (Home and the pickers list only pages of the tree), so a page restored
+    // after a relaunch is back in Recent; only ids whose page is gone for good are left out.
+    const recents = rec.recents.filter((id) => live.has(id) || ctx.pages.get(id)?.workspaceId === rec.id);
+    const recentAt = Object.fromEntries(recents.flatMap((id) => (rec.recentAt?.[id] !== undefined ? [[id, rec.recentAt[id]]] : [])));
     const out: ReturnType<NonNullable<MockHandlers['workspace_open']>> = {
       workspace,
       pages,
-      recents: rec.recents.filter((id) => live.has(id)),
+      recents,
+      recentAt,
       lifeapps,
     };
     if (lastRoute) (out as { lastRoute?: Route }).lastRoute = lastRoute;
     return out;
+  },
+
+  // As Rust: a visit to a page, spreadsheet or database; pages in Trash and templates are not recorded.
+  workspace_touch_recent: (req, ctx) => {
+    const rec = ctx.pages.get(req.pageId);
+    if (!rec) throw new BackendError('NOT_FOUND', 'Page not found');
+    if (rec.deletedAt || rec.flags.template) return;
+    pushRecent(ctx, rec.workspaceId, rec.id);
   },
 };

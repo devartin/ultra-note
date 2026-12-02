@@ -30,7 +30,7 @@ import { PageIcon } from "@/features/shell/PageIcon";
 import { useStableNow } from "@/features/lifeapps/data";
 import { useTodayTasks } from "@/features/lifeapps/views";
 import { CaptureField } from "./CaptureField";
-import { GettingStartedBlock, RecoveryReminder, useFirstRun } from "./firstRun";
+import { GettingStartedBlock, RecoveryReminder, useFirstRun, useSetupLandingOnHome } from "./firstRun";
 import { useAgendaNow, useHabitsToday, useMoneyGlance, useNoteTodos, useRecentPages, useTodayEvents, useTodayNoteMeta } from "./data";
 import "./home.css";
 
@@ -55,6 +55,17 @@ function Section({ title, link, children, label }: { title: string; link?: { lab
 /** Marks a section that is still loading, so `emp:route-ready` waits for it (routeReady.ts) and nothing is shown
  * until its data is real. */
 const Loading = () => <span data-route-busy="" hidden />;
+
+/**
+ * `value` once it has loaded (`null` means loading), else what it last loaded to: a part of Home that reloads (an app
+ * finishing its setup after Home opened, the day turning) keeps showing what it showed instead of blinking out and
+ * back in (fix1 e2e-a#6). `null` only before the first load. Values must be stable between renders (memoised).
+ */
+function useLastLoaded<T>(value: T | null): T | null {
+  const [last, setLast] = useState<T | null>(value);
+  if (value !== null && value !== last) setLast(value);
+  return value === null ? last : value;
+}
 
 /** Chained loads (a section's data, then its rows) leave short gaps; the body waits this long without one. */
 const SETTLE_QUIET_MS = 40;
@@ -160,7 +171,14 @@ interface TodoItem {
  * Home's tasks from Tasks' read model (`lifeos_today`, computed in Rust: starred, overdue and due-today tasks, at most
  * 20), so Home never pages every task row (3c perf). `more` counts the due tasks beyond those 20.
  */
-function useLifeOsTodos(today: string): { items: TodoItem[] | null; instanceId: Id | undefined; ids: ReadonlySet<Id>; more: number } {
+function useLifeOsTodos(today: string): { items: TodoItem[] | null; instanceId: Id | undefined; ids: ReadonlySet<Id>; more: number; reloading: boolean } {
+  const live = useLifeOsTodosNow(today);
+  // Tasks set up after Home opened (first-run setup) loads its first answer: Home keeps the last one meanwhile.
+  const shown = useLastLoaded(live.items === null ? null : live);
+  return shown ? { ...shown, reloading: live.items === null } : { ...live, reloading: false };
+}
+
+function useLifeOsTodosNow(today: string): { items: TodoItem[] | null; instanceId: Id | undefined; ids: ReadonlySet<Id>; more: number } {
   const { instanceId, tasks, total, toggle } = useTodayTasks(today);
   const items = useMemo(
     () =>
@@ -180,7 +198,8 @@ function useLifeOsTodos(today: string): { items: TodoItem[] | null; instanceId: 
   // Only the tasks To do lists leave the agenda; any other Life OS time block stays there.
   const ids = useMemo(() => new Set((tasks ?? []).map((t) => t.id)), [tasks]);
   const listed = (tasks ?? []).filter((t) => !t.checked).length;
-  return { items, instanceId, ids, more: Math.max(0, total - listed) };
+  const more = Math.max(0, total - listed);
+  return useMemo(() => ({ items, instanceId, ids, more }), [items, instanceId, ids, more]);
 }
 
 /** To do shows this many rows at first; the rest open in place. */
@@ -192,7 +211,10 @@ function Todo({ today, noteId, lifeos }: { today: string; noteId: Id | null; lif
   const note = useTodayNoteMeta(today);
   const { todos, setChecked } = useNoteTodos(note);
   const kept = useRef(new Set<string>());
-  const habits = useHabitsToday(today);
+  const habitsNow = useHabitsToday(today);
+  // Habits set up after Home opened loads its first answer: the section keeps its rows meanwhile (no blink).
+  const habits = useLastLoaded(habitsNow);
+  const reloading = lifeos.reloading || (habitsNow === null && habits !== null);
   const [all_, setAll] = useState(false);
   const noteItems: TodoItem[] = (todos ?? [])
     .filter((t) => !t.checked || kept.current.has(t.blockId))
@@ -215,7 +237,7 @@ function Todo({ today, noteId, lifeos }: { today: string; noteId: Id | null; lif
   const all = order.items;
   const habitLine = habits ?? null;
   // With Tasks set up the section stays, so the day says plainly that nothing is due (VIS-07).
-  if (!all.length && !habitLine && !instanceId) return null;
+  if (!all.length && !habitLine && !instanceId) return reloading ? <Loading /> : null;
   // A long list would push Money below the fold: the first rows show, the rest open in place.
   const over = all.length - TODO_FIRST;
   const hidden = all_ || over <= 1 ? 0 : over;
@@ -269,6 +291,7 @@ function Todo({ today, noteId, lifeos }: { today: string; noteId: Id | null; lif
           </li>
         ) : null}
       </ul>
+      {reloading ? <Loading /> : null}
     </Section>
   );
 }
@@ -361,12 +384,13 @@ function Recent() {
   return (
     <Section title="Recent">
       <ul className="hm-list">
-        {pages.map((p) => (
+        {pages.map(({ meta: p, at }) => (
           <li key={p.id}>
             <button type="button" data-home-item="" className="hm-row" onClick={(e) => (e.shiftKey ? useUi.getState().openPeek({ t: "page", id: p.id }) : navigate({ t: "page", id: p.id }))}>
-              <PageIcon icon={p.icon} kind={p.kind} size={16} className="hm-row-icon" />
+              <PageIcon page={p} size={16} className="hm-row-icon" />
               <span className="hm-row-title">{p.title || "Untitled"}</span>
-              <span className="hm-row-meta">{formatRelative(p.updatedAt)}</span>
+              {/* When it was last used (opened or edited, whichever is later): the list's order. */}
+              <span className="hm-row-meta">{formatRelative(Math.min(at, Date.now()))}</span>
             </button>
           </li>
         ))}
@@ -429,6 +453,7 @@ export default function HomePage() {
   const pageRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const settled = useSettled(bodyRef);
+  const landing = useSetupLandingOnHome();
   useListKeys(pageRef);
 
   return (
@@ -455,6 +480,8 @@ export default function HomePage() {
         <Todo today={today} noteId={note?.id ?? null} lifeos={lifeos} />
         <MoneyLine today={today} />
         {first ? <GettingStartedBlock state={first} set={setFirst} /> : <Loading />}
+        {/* First-run setup about to add To do, the habits line or Money: Home settles with them, not before. */}
+        {landing ? <Loading /> : null}
         <Recent />
       </div>
     </div>

@@ -43,6 +43,10 @@ pub use numfmt::{Formatted, NumLocale, format_value};
 pub use parser::{Dialect, ParseError, parse};
 pub use printer::print_excel;
 pub use value::{Array, ErrorKind, Value};
+pub use workbook::objects::{
+    AutoFilter, ChartData, ChartKind, ChartSeries, FilterColumn, FilterValue, LegendPos, SeriesIn,
+    SheetChart, SheetChartSpec,
+};
 pub use workbook::ops::{Axis, CellEdit, CellError, ClearWhat, EditOutcome};
 pub use workbook::packed::{CellInfo, PackedCells, RangeData, SheetInfo};
 pub use workbook::persist::WorkbookFile;

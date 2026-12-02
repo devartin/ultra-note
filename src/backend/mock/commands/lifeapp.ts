@@ -113,12 +113,12 @@ function autoChecklist(ctx: MockCtx, inst: InstanceRecord): Record<string, boole
     case 'portfolio':
       out.accounts = rows('inv_accounts') > 0;
       out.positions = rows('inv_txns') > 0;
-      out.targets = rows('targets_db') > 0;
+      out.targets = rows('targets') > 0;
       break;
     case 'tax-organizer':
       out.status = true;
-      out.docs = rows('documents_db') > 0;
-      out.deduction = rows('deductions_db') > 0;
+      out.docs = rows('documents') > 0;
+      out.deduction = rows('deductions') > 0;
       break;
     default:
       break;
@@ -189,13 +189,15 @@ export async function installApp(
     if (parent.appInstanceId) throw new BackendError('INVALID', "apps can't be added inside another app", { field: 'parentId' });
   }
   const today = isoDay(ctx.clock.now());
-  const plan: GenerationPlan = buildPlan(m, answers, input.mode, input.disabledKeys ?? [], today);
+  const plan: GenerationPlan = buildPlan(m, answers, input.mode, input.disabledKeys ?? [], today, ctx.clock.now());
   const resolved = resolveAnswers(m, answers, input.mode, today).answers;
   const total = plan.items.filter((i) => i.enabled).length + 2;
   progress(0, total, `Preparing ${m.title}`);
 
   const instanceId = ctx.id();
-  const rootTitle = plan.items.find((i) => i.kind === 'dashboard')?.title ?? m.title;
+  // The hub: the app's dashboard, or its first item when that is a page (Spreadsheet Studio), as Rust's `root_key`.
+  const rootItem = plan.items.find((i) => i.kind === 'dashboard') ?? plan.items.find((i) => i.key === m.templates[0]?.key && i.kind === 'page');
+  const rootTitle = rootItem?.title ?? m.title;
   const root = ctx.pages.create({
     workspaceId: input.workspaceId,
     parentId,
@@ -223,8 +225,7 @@ export async function installApp(
     sampleData: !!input.sampleData,
     touched: {},
   };
-  const firstKey = plan.items.find((i) => i.kind === 'dashboard')?.key;
-  if (firstKey) inst.keyMap[firstKey] = root.id;
+  if (rootItem) inst.keyMap[rootItem.key] = root.id;
   instancesTable(ctx).insert(inst);
   const env = createEnv({ ctx, db: dbApi(ctx), manifest: m, inst, answers: resolved, plan, sample: !!input.sampleData, progress, checkCancelled });
   try {
@@ -284,7 +285,7 @@ function tuneupDiff(ctx: MockCtx, inst: InstanceRecord, answers: Record<string, 
   const m = requireManifest(inst.appId);
   const today = isoDay(ctx.clock.now());
   const next = resolveAnswers(m, { ...inst.answers, ...answers }, 'guided', today).answers;
-  const plan = buildPlan(m, next, 'guided', [], today);
+  const plan = buildPlan(m, next, 'guided', [], today, ctx.clock.now());
   const changed = changedSteps(inst.answers, next);
   const add = plan.items.filter((i) => i.enabled && !inst.keyMap[i.key] && i.kind !== 'reminder' && i.kind !== 'rule' && i.kind !== 'recurring');
   // As in Rust: a database the app needs that is in the Trash comes back with the tune-up.
@@ -295,11 +296,11 @@ function tuneupDiff(ctx: MockCtx, inst: InstanceRecord, answers: Record<string, 
   const update: PlanDiff['update'] = [];
   const keep: string[] = [];
   const affects: Record<string, string[]> = {
-    'life-os': ['areas_db:areas', 'tasks:priority', 'weekly:rituals'],
-    habits: ['habits_db:pick', 'weekly:identity'],
+    'life-os': ['areas:areas', 'tasks:priority', 'weekly:rituals'],
+    habits: ['habits:pick', 'weekly:identity'],
     'money-hq': ['categories:method', 'how:method', 'accounts:accounts', 'recurring:bills', 'goals:goals'],
-    portfolio: ['targets_db:targets', 'ips:targets', 'ips:rebalance', 'inv_accounts:accounts'],
-    'tax-organizer': ['documents_db:income', 'hub:jurisdiction', 'estimates_db:income'],
+    portfolio: ['targets:targets', 'ips:targets', 'ips:rebalance', 'inv_accounts:accounts'],
+    'tax-organizer': ['documents:income', 'hub:jurisdiction', 'estimates:income'],
   };
   const map = affects[inst.appId] ?? [];
   for (const key of Object.keys(inst.keyMap)) {
@@ -329,22 +330,22 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
     progress(done, total, label);
     if (!ctx.seeding) await ctx.sleep(160);
   };
-  if (inst.appId === 'life-os' && inst.keyMap.areas_db) {
+  if (inst.appId === 'life-os' && inst.keyMap.areas) {
     const prev = new Set((inst.answers.areas as string[] | undefined) ?? []);
     const added = ((next.areas as string[] | undefined) ?? []).filter((a) => !prev.has(a));
     if (added.length) {
       await tick('Adding areas');
-      const schema = db.schema(ctx, inst.keyMap.areas_db);
+      const schema = db.schema(ctx, inst.keyMap.areas);
       const title = schema.properties.find((p) => p.type === 'title')!;
-      for (const a of added) changed.push(db.createRow(ctx, inst.keyMap.areas_db, { values: { [title.id]: c.text(a)! } }).id);
+      for (const a of added) changed.push(db.createRow(ctx, inst.keyMap.areas, { values: { [title.id]: c.text(a)! } }).id);
     }
   }
-  if (inst.appId === 'habits' && inst.keyMap.habits_db) {
+  if (inst.appId === 'habits' && inst.keyMap.habits) {
     const prev = new Set(habitItems(inst.answers).map((h) => h.name));
     const added = habitItems(next).filter((h) => !prev.has(h.name));
     if (added.length) {
       await tick('Adding habits');
-      const schema = db.schema(ctx, inst.keyMap.habits_db);
+      const schema = db.schema(ctx, inst.keyMap.habits);
       const byName = Object.fromEntries(schema.properties.map((p) => [p.name, p]));
       const optId = (prop: string, name: string) => ((byName[prop]?.config.options as { id: Id; name: string }[] | undefined) ?? []).find((o) => o.name === name)?.id ?? null;
       for (const h of added) {
@@ -354,7 +355,7 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
         values[byName.Started.id] = c.date(today)!;
         const sched = optId('Schedule', h.schedule === 'x_per_week' ? 'X per week' : h.schedule === 'weekdays' ? 'Weekdays' : 'Daily');
         if (sched) values[byName.Schedule.id] = { t: 'select', v: sched };
-        changed.push(db.createRow(ctx, inst.keyMap.habits_db, { values, icon: iconOf(h.icon) }).id);
+        changed.push(db.createRow(ctx, inst.keyMap.habits, { values, icon: iconOf(h.icon) }).id);
       }
     }
   }
@@ -580,7 +581,7 @@ export const handlers: MockHandlers = {
   },
   lifeapp_preview: (req, ctx) => {
     const m = requireManifest(req.appId);
-    return buildPlan(m, checkAnswers(req.answers ?? {}), req.mode === 'guided' ? 'guided' : 'quick', req.disabledKeys ?? [], isoDay(ctx.clock.now()));
+    return buildPlan(m, checkAnswers(req.answers ?? {}), req.mode === 'guided' ? 'guided' : 'quick', req.disabledKeys ?? [], isoDay(ctx.clock.now()), ctx.clock.now());
   },
   lifeapp_install: async (req, ctx) =>
     installApp(ctx, { appId: req.appId, answers: req.answers ?? {}, mode: req.mode === 'guided' ? 'guided' : 'quick', disabledKeys: req.disabledKeys ?? [], workspaceId: req.workspaceId, sampleData: !!req.sampleData, parentId: req.parentId ?? null }, ctx.progress, ctx.checkCancelled),
@@ -665,22 +666,22 @@ export const handlers: MockHandlers = {
     if (inst.sampleData && liveSampleRows(ctx, inst)) return { rows: 0 };
     const before = dbIds.reduce((s2, id) => s2 + db.rows(ctx, id).length, 0);
     const m = requireManifest(inst.appId);
-    const plan = buildPlan(m, inst.answers, 'guided', [], isoDay(ctx.clock.now()));
+    const plan = buildPlan(m, inst.answers, 'guided', [], isoDay(ctx.clock.now()), ctx.clock.now());
     const env = createEnv({ ctx, db, manifest: m, inst, answers: inst.answers, plan, sample: true, progress: () => undefined, checkCancelled: () => undefined });
     if (inst.appId === 'life-os') {
       const tasks = env.handle('tasks');
       const projects = env.handle('projects');
-      const areasDb = env.handle('areas_db');
+      const areasDb = env.handle('areas');
       const daily = env.handle('daily');
       if (tasks && projects && areasDb && daily) {
         const titleOf = (h: NonNullable<typeof areasDb>) => Object.values(h.props).find((p) => p.type === 'title');
         const areaIds: Record<string, Id> = {};
         for (const r of db.rows(ctx, areasDb.id)) areaIds[cellText(r, titleOf(areasDb))] = r.id;
-        sampleLifeOs(env, { tasks, projects, areasDb, daily, goals: env.handle('goals'), resources: env.handle('resources'), areaIds, prioName: tasks.props.Quadrant ? 'Quadrant' : 'Priority' });
+        sampleLifeOs(env, { tasks, projects, areasDb, daily, resources: env.handle('resources'), areaIds, prioName: tasks.props.Quadrant ? 'Quadrant' : 'Priority' });
       }
     } else if (inst.appId === 'habits') {
       const log = env.handle('log');
-      const habits = env.handle('habits_db');
+      const habits = env.handle('habits');
       if (log && habits) {
         const items = habitItems(inst.answers);
         const title = Object.values(habits.props).find((p) => p.type === 'title');

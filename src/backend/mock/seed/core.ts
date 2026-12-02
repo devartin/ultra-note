@@ -553,6 +553,7 @@ export function createStarterWorkspace(ctx: MockCtx, opts: { name?: string; demo
   // Not pinned to Favorites (it would list twice in the sidebar, 1.0 brief §2.1); the demo seed pins its own.
   ctx.db.table<WorkspaceRecord>('workspaces').update(ws.id, (w) => {
     w.recents = [gs.id];
+    w.recentAt = { [gs.id]: ctx.clock.now() };
   });
 
   ctx.seedRefs.set('core.workspace', ws.id);
@@ -1014,6 +1015,9 @@ function seedDemo(ctx: MockCtx) {
     w.recents = [todayNote?.id, relaunch, tour.blocks, trip, kitchen, tour.gettingStarted].filter(
       (x): x is string => typeof x === 'string',
     );
+    // Opened a few minutes apart, most recent first.
+    const now = ctx.clock.now();
+    w.recentAt = Object.fromEntries(w.recents.map((id, i) => [id, now - (i * 7 + 2) * 60_000]));
   });
 
   // A page already in Trash, to make the Trash view meaningful.

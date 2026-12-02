@@ -28,6 +28,9 @@ const LABELS: Record<string, string> = {
   monthStartDay: "Month starts on day",
   numberFormat: "Number format",
   billDays: "Remind days before bills",
+  // Taxes' deadline reminders ({ first: 14, second: 3 }).
+  first: "First reminder",
+  second: "Final reminder",
   splitPct: "Your share %",
   withheldYtd: "Withheld so far",
   withholdingRemaining: "Withholding still to come",

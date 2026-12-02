@@ -41,6 +41,11 @@ export function startTypeAhead(ms = 2500): void {
   };
 }
 
+/** A new row is being created and opened (a type-ahead is running): the row page is a fresh row, not one reopened. */
+export function typingAhead(): boolean {
+  return !!active && performance.now() <= active.until;
+}
+
 /** The text typed ahead (and the end of the type-ahead). */
 export function takeTypeAhead(): string {
   const text = active && performance.now() <= active.until ? active.text : '';

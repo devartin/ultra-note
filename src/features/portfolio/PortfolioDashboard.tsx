@@ -322,8 +322,11 @@ function HeroReadout({ scrub, data, summary: s, xf }: { scrub: ScrubStore; data:
               since {xf(first.t)} · {fmtFull(cur.t)}
             </span>
           </>
-        ) : s ? (
+        ) : s && s.holdings.some((h) => h.price !== null && h.price !== undefined) ? (
           <Delta money={s.dayChange} percent={s.dayChangePct} digits={2} label="today" />
+        ) : s?.holdings.length ? (
+          // Nothing priced yet (offline, or before the first quotes): no change is claimed for today (fix1 review).
+          <span className="text-tertiary">Today's change appears once prices arrive</span>
         ) : null}
       </div>
     </div>

@@ -5,7 +5,7 @@
 import { Database, FileText, FolderKanban, LayoutDashboard, LayoutGrid, Sheet } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "@/backend";
-import type { Icon, Id, PageKind } from "@/backend/types";
+import type { Icon, Id, PageFlags, PageKind } from "@/backend/types";
 import { cn } from "@/lib/cn";
 import { PageGlyphWith, requestedGlyph } from "@/ui/icons/glyphCore";
 import { iconSetPending, lucideByName, useLucide } from "./icons";
@@ -54,6 +54,11 @@ const KIND_ICON: Record<PageKind, typeof FileText> = {
 };
 
 export interface PageIconProps {
+  /**
+   * The page itself (a `PageMeta`): its icon, kind and whether it is a project, so a project never shows the document
+   * glyph because a caller forgot `project`. Explicit `icon` / `kind` / `project` props win over it.
+   */
+  page?: { icon?: Icon; kind: PageKind; flags?: Partial<PageFlags> };
   icon?: Icon;
   kind?: PageKind;
   /** Glyph box size in px (sidebar 18, breadcrumbs 16, headers 20+). */
@@ -69,7 +74,7 @@ export interface PageIconProps {
  * the sidebar, breadcrumbs or tabs. The lookup is the shell's boot set plus the lazily loaded kit registry, so the
  * boot chunk stays small; a named glyph that is still loading keeps its box empty rather than flash the kind glyph.
  */
-export function PageIcon({ icon, kind = "doc", size = 18, className, project }: PageIconProps) {
+export function PageIcon({ page, icon = page?.icon, kind = page?.kind ?? "doc", size = 18, className, project = page?.kind === "doc" && !!page.flags?.project }: PageIconProps) {
   const box = { width: size, height: size };
   const want = requestedGlyph(icon);
   const Named = useLucide(want ?? undefined);

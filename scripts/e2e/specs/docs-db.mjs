@@ -21,7 +21,25 @@
 //   7b. after dragging a table column and after moving an event in the calendar view, the next real click works the
 //      first time (the drag's click guard never stays armed when WebKit sends no click); 7c. an uploaded image as a
 //      database's icon shows in its header;
-//   9. words typed just before the window closes (Alt+F4, the app running on its own) are kept (ED-04).
+//   9. words typed just before the window closes (Alt+F4, the app running on its own) are kept (ED-04);
+//  10. fix round 2A: the block menu's "Move to…" opens the page picker with the mouse and the keyboard, without this
+//      page or a template, and moves the block (ED-29); a backlink reads its date mention as words; a pasted
+//      emp://page link is named after the page and Ctrl+K on it says which page (ED-28); a Heading 1 is smaller than
+//      the title; "/table" shows its view as an icon tab, not "Table  Table"; a chart from a spreadsheet names the
+//      spreadsheet, starts on its used range and is captioned by its data, on any sheet (walk-plain#12); "/sheet"
+//      offers a new or an existing spreadsheet and a range, and the block menu changes it (SH-31); the unique ID
+//      prefix saves on Enter and on Escape (DB-16); grouped table totals are formatted; a row from a template takes
+//      the keys typed at once; a new Formula property takes its name and Enter creates it (ed-db#5–#7); a dragged
+//      table row moves once, to where it is dropped (K5); review 2A: a chart of words only says it has no numbers, a
+//      title row is not plotted and a blank cell stays blank, a range like B2 is explained; a date range reads both
+//      ends in a backlink; a pasted link to a page in the trash is named after it. Review 2A r3: accounting
+//      negatives and zeros, the templates' dash zero and "In thousands (k)" are charted as their values; a title above
+//      a header of years is not plotted; a chart follows a renamed sheet and says so when its sheet is removed or its
+//      spreadsheet is in Trash; a link card and Ctrl+K say a linked page is in Trash. Review 2A r4: amounts that
+//      look like years ("Rent 1950 2000") are charted, not taken for a header; a key number whose spreadsheet is in
+//      Trash says so with "Change source"; that form names the spreadsheet "In Trash"; a deleted spreadsheet is said in
+//      words; "Choose a sheet" with one sheet left names it and takes the focus; an embed whose sheet was removed says
+//      so. This step runs in a fresh WebDriver session.
 // Port: E2E_PORT (default 5100; the native port is E2E_PORT + 1).
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -155,10 +173,14 @@ export default async function run({ shots }) {
     if (!ok) problems.push(msg);
   };
   let s = await desktopSession({ app, port, nativePort: port + 1, dataHome });
-  s.actions = (actions) =>
-    fetch(`http://127.0.0.1:${port}/session/${s.id}/actions`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ actions }) }).then(() =>
-      fetch(`http://127.0.0.1:${port}/session/${s.id}/actions`, { method: 'DELETE' }),
-    );
+  const withActions = (x) => {
+    x.actions = (actions) =>
+      fetch(`http://127.0.0.1:${port}/session/${x.id}/actions`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ actions }) }).then(() =>
+        fetch(`http://127.0.0.1:${port}/session/${x.id}/actions`, { method: 'DELETE' }),
+      );
+    return x;
+  };
+  withActions(s);
   let u = ui(s, { shotsDir: shots, prefix: name });
   try {
     await waitBoot(s, u);
@@ -319,9 +341,24 @@ export default async function run({ shots }) {
     await u.route(`#/page/${holder.id}`);
     await waitFor(() => s.exec(`return !!document.querySelector('.ProseMirror')`), 8000, 'the parent document opens');
     await sleep(400);
-    await caretEnd(s);
-    await typeText(s, '/page');
-    await sleep(700);
+    // Under load the keys can arrive before the new page's editor takes the caret (nothing lands): once the menu
+    // has not opened, clear the (fresh) page and type the command again.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await caretEnd(s);
+      await waitFor(() => s.exec(`return !!document.activeElement?.closest('.ProseMirror')`), 3000, 'the parent document takes the caret').catch(() => undefined);
+      await typeText(s, '/page');
+      const menu = await waitFor(() => s.exec(`return !!document.querySelector('.emp-slash [role=option]')`), 3000, 'the slash menu opens').then(
+        () => true,
+        () => false,
+      );
+      if (menu || attempt) break;
+      await s.keys(KEY.escape);
+      await caretEnd(s);
+      await s.chord([KEY.ctrl], 'a');
+      await s.keys(KEY.backspace);
+      await sleep(300);
+    }
+    await sleep(500);
     await s.keys(KEY.enter);
     await waitFor(async () => (await routeId(s)) !== holder.id && /^#\/page\//.test(await s.exec('return location.hash')), 8000, 'the sub-page opens');
     const sub = await routeId(s);
@@ -526,6 +563,566 @@ export default async function run({ shots }) {
 
     const errs = (await u.errors()).filter((e) => !/ResizeObserver loop/.test(e));
     check(!errs.length, `console errors: ${errs.join(' | ')}`);
+
+    // ── 10. Fix round 2A (docs-db). A fresh WebDriver session on the same data: WebKitWebDriver's pointer input stops
+    // reaching the page after the drags and the reload above (a click on the block handle did nothing).
+    await endSession(s);
+    s = withActions(await relaunch({ app, port, dataHome }));
+    u = ui(s, { shotsDir: shots, prefix: name });
+    await waitBoot(s, u);
+    await u.hookErrors();
+    {
+      const docJson = async (id) => JSON.stringify((await invoke(s, 'page_get', { id })).doc);
+      const visible = (css) => s.exec(`return [...document.querySelectorAll(arguments[0])].filter(e=>e.getBoundingClientRect().width>0).map(e=>e.innerText.replace(/\\s+/g,' ').trim())`, [css]);
+      const centre = (css, txt = '') =>
+        s.exec(
+          `const els=[...document.querySelectorAll(arguments[0])].filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&(!arguments[1]||(e.innerText||e.getAttribute('aria-label')||'').replace(/\\s+/g,' ').includes(arguments[1]))});const e=els[0];if(!e)return null;e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}`,
+          [css, txt],
+        );
+      const clickAt = (p) => pointer(s, [{ type: 'pointerMove', origin: 'viewport', x: p.x, y: p.y, duration: 30 }, { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }]);
+      const mouse = async (css, txt = '') => {
+        let p = null;
+        for (let i = 0; i < 30 && !p; i++) {
+          p = await centre(css, txt);
+          if (!p) await sleep(200);
+        }
+        if (!p) throw new Error(`no ${css} “${txt}”`);
+        await clickAt(p);
+      };
+      const menuRows = () => s.exec(`return [...document.querySelectorAll('.emp-slash-item, [role=option], [role=menuitem]')].filter(e=>e.getBoundingClientRect().width>0).map(e=>(e.querySelector('.emp-slash-title')?.innerText||e.innerText).split('\\n')[0].trim())`);
+      const openDoc = async (id) => {
+        await u.route(`#/page/${id}`);
+        await waitFor(() => s.exec(`return !!document.querySelector('.emp-page .ProseMirror')`), 10000, 'the page opens');
+        await sleep(500);
+      };
+      const grip = async (startsWith) => {
+        const p = await s.exec(`const pm=document.querySelector('.emp-page .ProseMirror');const e=[...pm.querySelectorAll('p')].find(e=>e.innerText.startsWith(arguments[0]));if(!e)return null;const r=e.getBoundingClientRect();return {x:Math.round(r.left+20),y:Math.round(r.top+10)}`, [startsWith]);
+        await pointer(s, [{ type: 'pointerMove', origin: 'viewport', x: p.x, y: p.y, duration: 60 }]);
+        await sleep(400);
+        await mouse('.emp-handle-grip');
+        await sleep(600);
+      };
+      const pickerShown = () => waitFor(async () => (await visible('.emp-picker')).length === 1, 3000, 'the page picker').then(() => true, () => false);
+
+      // Move to… with the mouse and with the keyboard (ED-29)
+      const target = (await invoke(s, 'page_create', { workspaceId: ws, parentId: null, kind: 'doc', title: 'Moved here' })).meta;
+      const tpl = (await invoke(s, 'page_create', { workspaceId: ws, parentId: null, kind: 'doc', title: 'Moved template' })).meta;
+      await invoke(s, 'page_set_template', { id: tpl.id, template: true });
+      const mover = (
+        await invoke(s, 'page_create', {
+          workspaceId: ws,
+          parentId: null,
+          kind: 'doc',
+          title: 'Mover',
+          doc: docOf(
+            { type: 'paragraph', content: [{ type: 'text', text: 'Alpha block' }] },
+            { type: 'paragraph', content: [{ type: 'text', text: 'Beta block' }] },
+            { type: 'paragraph', content: [{ type: 'text', text: 'Gamma block' }] },
+            { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: 'Big heading' }] },
+          ),
+        })
+      ).meta;
+      await openDoc(mover.id);
+      const sizes = await s.exec(`const px=(e)=>e?parseFloat(getComputedStyle(e).fontSize):0;return {title:px(document.querySelector('.emp-title')),h1:px(document.querySelector('.emp-page .ProseMirror .emp-h[data-level="1"]'))}`);
+      check(sizes.h1 > 0 && sizes.h1 < sizes.title, `a Heading 1 (${sizes.h1}px) is as large as the page title (${sizes.title}px)`);
+      await grip('Alpha');
+      await mouse('[role=menuitem]', 'Move to');
+      check(await pickerShown(), 'the block menu’s “Move to…” (mouse) opened no page picker');
+      await typeText(s, 'Moved');
+      await sleep(900);
+      const listed = (await visible('.emp-picker')).join(' ');
+      check(/Moved here/.test(listed) && !/Moved template/.test(listed) && !/Mover/.test(listed), `the Move to picker lists: ${listed}`);
+      await s.keys(KEY.enter);
+      await waitFor(async () => (await docJson(target.id)).includes('Alpha block') && !(await docJson(mover.id)).includes('Alpha block'), 6000, '“Move to…” moves the block').catch((e) => problems.push(e.message));
+      await grip('Beta');
+      for (let i = 0; i < 14 && !/^Move to/.test(await s.exec(`return document.activeElement?.innerText?.trim()||''`)); i++) {
+        await s.keys(KEY.down);
+        await sleep(80);
+      }
+      await s.keys(KEY.enter);
+      check(await pickerShown(), 'the block menu’s “Move to…” (keyboard) opened no page picker');
+      check(/emp-picker-input/.test(await active(s)), `after “Move to…” from the keyboard the focus is on ${await active(s)}`);
+      await typeText(s, 'Moved here');
+      await sleep(900);
+      await s.keys(KEY.enter);
+      await waitFor(async () => (await docJson(target.id)).includes('Beta block'), 6000, '“Move to…” from the keyboard moves the block').catch((e) => problems.push(e.message));
+
+      // A pasted emp://page link is named after its page; Ctrl+K on it says which page (ED-28)
+      const g = await s.exec(`const pm=document.querySelector('.emp-page .ProseMirror');const e=[...pm.querySelectorAll('p')].find(e=>e.innerText.startsWith('Gamma'));const r=e.getBoundingClientRect();return {x:Math.round(r.right-4),y:Math.round(r.top+10)}`);
+      await clickAt(g);
+      await sleep(300);
+      await s.keys('');
+      await s.keys(' ');
+      await s.exec(`const pm=document.querySelector('.emp-page .ProseMirror');const dt=new DataTransfer();dt.setData('text/plain',arguments[0]);pm.dispatchEvent(new ClipboardEvent('paste',{clipboardData:dt,bubbles:true,cancelable:true}))`, [`emp://page/${plan.id}`]);
+      await sleep(800);
+      const linkText = await s.exec(`return document.querySelector('.emp-page .ProseMirror a[href^="emp://page/"]')?.innerText ?? null`);
+      check(linkText === 'Plan', `a pasted emp://page link reads “${linkText}”, not the page title`);
+      await s.keys(KEY.escape);
+      await sleep(300);
+      await s.exec(`const pm=document.querySelector('.emp-page .ProseMirror');const a=pm.querySelector('a[href^="emp://page/"]');const r=document.createRange();r.selectNodeContents(a);const x=getSelection();x.removeAllRanges();x.addRange(r);pm.focus()`);
+      await sleep(300);
+      await s.chord([KEY.ctrl], 'k');
+      await sleep(700);
+      const pop = (await visible('.emp-link-pop')).join(' ');
+      check(/Links to “Plan”/.test(pop), `Ctrl+K on a page link shows: ${pop || 'nothing'}`);
+      await s.keys(KEY.escape);
+      await sleep(300);
+      // A link to a page in the trash is named after that page too, never emp://page/<id> (review 2A)
+      const gone = (await invoke(s, 'page_create', { workspaceId: ws, parentId: null, kind: 'doc', title: 'Old plan' })).meta;
+      await invoke(s, 'page_delete', { ids: [gone.id] });
+      const g2 = await s.exec(`const pm=document.querySelector('.emp-page .ProseMirror');const e=[...pm.querySelectorAll('p')].find(e=>e.innerText.startsWith('Gamma'));const r=e.getBoundingClientRect();return {x:Math.round(r.right-4),y:Math.round(r.top+10)}`);
+      await clickAt(g2);
+      await sleep(300);
+      await s.keys('\uE010'); // End
+      await s.keys(' ');
+      await s.exec(`const pm=document.querySelector('.emp-page .ProseMirror');const dt=new DataTransfer();dt.setData('text/plain',arguments[0]);pm.dispatchEvent(new ClipboardEvent('paste',{clipboardData:dt,bubbles:true,cancelable:true}))`, [`emp://page/${gone.id}`]);
+      const goneLink = () => s.exec(`return document.querySelector('.emp-page .ProseMirror a[href="emp://page/'+arguments[0]+'"]')?.innerText ?? null`, [gone.id]);
+      await waitFor(async () => (await goneLink()) === 'Old plan', 4000, 'the trashed page link is named').catch(async () => problems.push(`a pasted link to a page in the trash reads “${await goneLink()}” (want “Old plan”)`));
+      // Its card and Ctrl+K say the page is in Trash, and Open still shows it (with Restore), review 2A r3
+      await s.keys(KEY.escape);
+      await sleep(300);
+      const goneRect = await s.exec(`const a=document.querySelector('.emp-page .ProseMirror a[href="emp://page/'+arguments[0]+'"]');const r=a.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}`, [gone.id]);
+      await clickAt(goneRect);
+      await waitFor(() => s.exec(`return /In Trash/.test(document.querySelector('.emp-link-card')?.innerText ?? '')`), 4000, 'the link card').catch(() => {});
+      const card = await s.exec(`const c=document.querySelector('.emp-link-card');const o=c&&[...c.querySelectorAll('button')].find(b=>/Open/.test(b.innerText));return {text:c?.innerText.replace(/\\s+/g,' ').trim()??'',open:o?!o.disabled:null}`);
+      check(/Old plan/.test(card.text) && /In Trash/.test(card.text) && !/no longer exists/.test(card.text) && card.open === true, `the card of a link to a page in Trash shows ${JSON.stringify(card)}`);
+      await u.shot('10-link-card-trashed');
+      await s.keys(KEY.escape);
+      await sleep(300);
+      await s.exec(`const pm=document.querySelector('.emp-page .ProseMirror');const a=pm.querySelector('a[href="emp://page/'+arguments[0]+'"]');const r=document.createRange();r.selectNodeContents(a);const x=getSelection();x.removeAllRanges();x.addRange(r);pm.focus()`, [gone.id]);
+      await sleep(300);
+      await s.chord([KEY.ctrl], 'k');
+      await waitFor(() => s.exec(`return /Trash|no longer/.test(document.querySelector('.emp-link-pop')?.innerText ?? '')`), 4000, 'Ctrl+K').catch(() => {});
+      const goneEdit = (await visible('.emp-link-pop')).join(' ');
+      check(/Links to “Old plan”, which is in Trash/.test(goneEdit), `Ctrl+K on a link to a page in Trash shows: ${goneEdit || 'nothing'}`);
+      await s.keys(KEY.escape);
+      await sleep(300);
+      const raw = await s.exec(`return [...document.querySelectorAll('.emp-page .ProseMirror a')].map(a=>a.innerText).filter(t=>t.includes('emp://'))`);
+      check(!raw.length, `links read as raw addresses: ${JSON.stringify(raw)}`);
+      await s.keys(KEY.escape);
+      await sleep(300);
+
+      // A backlink reads its date mention as words (ed-db#3); "Source" mentions Plan and a date (step 5), "Trip"
+      // mentions Plan and a date range, read with both ends as the page shows it (review 2A)
+      await invoke(s, 'page_create', {
+        workspaceId: ws,
+        parentId: null,
+        kind: 'doc',
+        title: 'Trip',
+        doc: docOf({
+          type: 'paragraph',
+          content: [
+            { type: 'text', text: 'Trip with ' },
+            { type: 'mention', attrs: { kind: 'page', pageId: plan.id } },
+            { type: 'text', text: ' and ' },
+            { type: 'mention', attrs: { kind: 'date', date: { start: '2031-03-10', end: '2031-03-12', time: false } } },
+            { type: 'text', text: ' every day' },
+          ],
+        }),
+      });
+      const tripApi = (await invoke(s, 'page_backlinks', { id: plan.id })).map((b) => b.snippet).find((t) => /Trip with/.test(t)) ?? '';
+      check(/@2031-03-10→2031-03-12/.test(tripApi), `a date range in a backlink snippet is stored as “${tripApi}” (want both ends)`);
+      await openDoc(plan.id);
+      await mouse('.emp-backlinks-pill');
+      await sleep(800);
+      const snippets = await visible('.emp-backlink-snippet');
+      check(snippets.length > 0 && snippets.every((t) => !/\d{4}-\d{2}-\d{2}/.test(t)), `backlink snippets show raw dates: ${JSON.stringify(snippets)}`);
+      const trip = snippets.find((t) => /Trip with/.test(t)) ?? '';
+      check(/→/.test(trip) && (trip.match(/2031/g) ?? []).length === 2 && /every day/.test(trip), `a date range in a backlink reads “${trip}” (want both ends in words)`);
+
+      // "/table": one default view shows as an icon tab, not "Table  Table" (walk-plain#17)
+      const tables = (await invoke(s, 'page_create', { workspaceId: ws, parentId: null, kind: 'doc', title: 'Tables' })).meta;
+      await openDoc(tables.id);
+      await caretEnd(s);
+      await typeText(s, '/table');
+      await sleep(700);
+      await s.keys(KEY.enter);
+      await waitFor(() => s.exec(`return !!document.querySelector('.emp-page .edb-tab')`), 8000, 'the inline table').catch((e) => problems.push(e.message));
+      const tabs = await s.exec(`return [...document.querySelectorAll('.emp-page .edb-tab')].map(e=>({t:e.innerText.trim(),a:e.getAttribute('aria-label')}))`);
+      check(tabs.length === 1 && tabs[0].t === '' && tabs[0].a === 'Table view', `"/table" view tabs: ${JSON.stringify(tabs)}`);
+
+      // Charts from a spreadsheet: the picker names it, the range is its used range, the caption names its data, on
+      // any of its sheets (walk-plain#12)
+      const VIS = { r0: 0, c0: 0, r1: 40, c1: 10 };
+      const fill = (sheetId, rows) => invoke(s, 'sheet_set_cells', { sheetId, edits: rows.flatMap((r, i) => r.map((v, j) => ({ row: i, col: j, input: String(v) }))), visible: VIS });
+      const sales = await invoke(s, 'sheet_workbook_create', { workspaceId: ws, parentId: null, title: 'Sales' });
+      await fill(sales.sheets[0].id, [['Month', 'Revenue'], ['Jan', 120], ['Feb', 150], ['Mar', 90], ['Apr', 210]]);
+      const book = await invoke(s, 'sheet_workbook_create', { workspaceId: ws, parentId: null, title: 'Plan book' });
+      await fill(book.sheets[0].id, [['A', 'B'], ['x', 1]]);
+      const costs = await invoke(s, 'sheet_add', { workbookId: book.page.id, name: 'Costs' });
+      await fill(costs.id, [['Item', 'Amount'], ['Rent', 900], ['Food', 300], ['Fun', 80]]);
+      const chartSetup = async (title, workbook, sheetId) => {
+        const d = (await invoke(s, 'page_create', { workspaceId: ws, parentId: null, kind: 'doc', title })).meta;
+        await openDoc(d.id);
+        await caretEnd(s);
+        await typeText(s, '/chart');
+        await sleep(700);
+        await s.keys(KEY.enter);
+        await waitFor(() => s.exec(`return !!document.querySelector('.emp-source-setup')`), 6000, 'the chart setup');
+        await mouse('.emp-source-setup [role=radio], .emp-source-setup button', 'Sheet');
+        await sleep(400);
+        await mouse('.emp-source-pick', 'Choose a spreadsheet');
+        await sleep(700);
+        await typeText(s, workbook);
+        await sleep(900);
+        await s.keys(KEY.enter);
+        await waitFor(() => s.exec(`return !!document.querySelector('.emp-source-setup input[aria-label=Range]')?.value`), 6000, 'the range fills in');
+        if (sheetId) {
+          await s.exec(`const sel=document.querySelector('.emp-source-setup select');const set=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set;set.call(sel,arguments[0]);sel.dispatchEvent(new Event('change',{bubbles:true}))`, [sheetId]);
+          await sleep(800);
+        }
+        return d;
+      };
+      const chartFrom = async (title, workbook, sheetId) => {
+        const d = await chartSetup(title, workbook, sheetId);
+        const setup = await s.exec(`const b=document.querySelector('.emp-source-setup');return {pick:b.querySelector('.emp-source-pick')?.innerText.trim(),range:b.querySelector('input[aria-label=Range]')?.value}`);
+        await mouse('.emp-source-setup button', 'Show chart');
+        await waitFor(() => s.exec(`return !!document.querySelector('.emp-page .emp-chart-title')`), 8000, 'the chart').catch((e) => problems.push(e.message));
+        await sleep(800);
+        const caption = await s.exec(`return document.querySelector('.emp-page .emp-chart-title')?.innerText.trim() ?? ''`);
+        const source = (await docJson(d.id)).match(/"range":"([^"]*)"/)?.[1];
+        return { setup, caption, source, id: d.id };
+      };
+      const one = await chartFrom('Sales chart', 'Sales');
+      check(one.setup.pick === 'Sales' && one.setup.range === 'A1:B5', `the chart's spreadsheet source reads ${JSON.stringify(one.setup)} (want Sales, A1:B5)`);
+      check(one.caption === 'Sales · Revenue by Month', `a sheet chart is captioned “${one.caption}”`);
+      const two = await chartFrom('Costs chart', 'Plan book', costs.id);
+      check(two.setup.range === 'A1:B4' && two.source === 'Costs!A1:B4' && two.caption === 'Plan book · Costs · Amount by Item', `a chart from a second sheet: ${JSON.stringify(two)}`);
+      await u.shot('10-sheet-chart');
+
+      // A range of words says it has nothing to chart (no row of zero bars); a title and a note above the table are
+      // not plotted and do not name the series; a blank cell is a gap, not 0 (review 2A)
+      const fillSome = (sheetId, rows) => invoke(s, 'sheet_set_cells', { sheetId, edits: rows.flatMap((r, i) => r.flatMap((v, j) => (v == null ? [] : [{ row: i, col: j, input: String(v) }]))), visible: VIS });
+      const words = await invoke(s, 'sheet_workbook_create', { workspaceId: ws, parentId: null, title: 'Words only' });
+      await fillSome(words.sheets[0].id, [['Name', 'Colour'], ['Ann', 'red'], ['Bob', 'blue']]);
+      const scores = await invoke(s, 'sheet_workbook_create', { workspaceId: ws, parentId: null, title: 'Scores' });
+      await fillSome(scores.sheets[0].id, [['Team scores'], ['Higher is better'], ['Team', 'Q1', 'Q2'], ['Red', 5, 7], ['Blue', null, 8], ['Green', 4, 6]]);
+      await chartFrom('Words chart', 'Words only');
+      const wordsNote = await s.exec(`return {note:document.querySelector('.emp-page [data-chart-note]')?.innerText.trim()??'',figs:document.querySelectorAll('.emp-page figure.emp-chart').length,button:!!document.querySelector('.emp-page [data-chart-note] button')}`);
+      check(/no numbers to chart/.test(wordsNote.note) && wordsNote.figs === 0 && wordsNote.button, `a chart of words only shows ${JSON.stringify(wordsNote)}`);
+      await u.shot('10-chart-words');
+      const sc = await chartFrom('Scores chart', 'Scores');
+      check(sc.setup.range === 'A1:C6' && sc.caption === 'Scores · Q1, Q2 by Team', `a sheet with a title row charts as ${JSON.stringify(sc)} (want A1:C6, “Scores · Q1, Q2 by Team”)`);
+      const fig = await s.exec(`return document.querySelector('.emp-page figure.emp-chart')?.getAttribute('aria-label') ?? ''`);
+      check(fig && !/Team scores|Higher is better|Series/.test(fig), `the chart reads “${fig}” (a title or note plotted as a category)`);
+      await s.exec(`document.querySelector('.emp-page .emp-chart-block button[aria-label="View as table"]')?.click()`);
+      await sleep(600);
+      const table = await s.exec(`return [...document.querySelectorAll('.emp-page .emp-chart-table tbody tr')].map(tr=>[...tr.cells].map(c=>c.innerText.trim()))`);
+      check(JSON.stringify(table) === JSON.stringify([['Red', '5', '7'], ['Blue', '', '8'], ['Green', '4', '6']]), `the chart's table reads ${JSON.stringify(table)} (a blank cell should stay blank)`);
+      await u.shot('10-chart-title-row');
+
+      // The app's own number formats are charted as their values: "In thousands (k)", accounting negatives and zeros,
+      // the templates' dash zero; a title above a header of years leaves the years naming the series (review 2A r3)
+      const tableOf = async () => {
+        await s.exec(`document.querySelector('.emp-page .emp-chart-block button[aria-label="View as table"]')?.click()`);
+        await sleep(600);
+        return s.exec(`return [...document.querySelectorAll('.emp-page .emp-chart-table tbody tr')].map(tr=>[...tr.cells].map(c=>c.innerText.trim()))`);
+      };
+      const formats = await invoke(s, 'sheet_workbook_create', { workspaceId: ws, parentId: null, title: 'Formats' });
+      const fs = formats.sheets[0].id;
+      await fillSome(fs, [['Item', 'Thousands', 'Accounting', 'Dash zero', 'Percent'], ['a', 2000, 1, 5, 0.25], ['b', 1234500, -1234.5, 0, 0.5], ['c', 500, 0, 7, 0.125]]);
+      const styleCol = (col, numFmt) => invoke(s, 'sheet_set_style', { sheetId: fs, rects: [{ r0: 1, c0: col, r1: 3, c1: col }], patch: { numFmt } });
+      await styleCol(1, '#,##0.0,"k"');
+      await styleCol(2, '_($* #,##0.00_);_($* (#,##0.00);_($* "-"??_);_(@_)');
+      await styleCol(3, '$#,##0;-$#,##0;"–"');
+      await styleCol(4, '0.0%');
+      const shown = await invoke(s, 'sheet_get_range', { sheetId: fs, rect: { r0: 2, c0: 1, r1: 2, c1: 3 } });
+      const fmt = await chartFrom('Formats chart', 'Formats');
+      check(fmt.caption === 'Formats · Thousands, Accounting and 2 more by Item', `a chart of formatted columns (${JSON.stringify(shown.cells.d)}) is captioned “${fmt.caption}”`);
+      const fmtFig = await s.exec(`return document.querySelector('.emp-page figure.emp-chart')?.getAttribute('aria-label') ?? ''`);
+      const fmtTable = await tableOf();
+      const b = fmtTable.find((r) => r[0] === 'b') ?? [];
+      const c = fmtTable.find((r) => r[0] === 'c') ?? [];
+      check(fmtTable.length === 3 && b.length === 5 && /1,234,500/.test(b[1]) && /^[-−]1,234\.5/.test(b[2]) && b[3] === '0' && c[2] === '0', `the formatted chart's table reads ${JSON.stringify(fmtTable)} (${fmtFig})`);
+      await u.shot('10-chart-formats');
+      const yearly = await invoke(s, 'sheet_workbook_create', { workspaceId: ws, parentId: null, title: 'Yearly' });
+      await fillSome(yearly.sheets[0].id, [['Sales by year'], ['Region', 2024, 2025], ['North', 10, 12], ['South', 7, 9]]);
+      const yr = await chartFrom('Yearly chart', 'Yearly');
+      check(yr.caption === 'Yearly · 2024, 2025 by Region', `a title above a header of years charts as “${yr.caption}” (want “Yearly · 2024, 2025 by Region”)`);
+      const yrTable = await tableOf();
+      check(JSON.stringify(yrTable) === JSON.stringify([['North', '10', '12'], ['South', '7', '9']]), `the yearly chart's table reads ${JSON.stringify(yrTable)}`);
+      // A first row of amounts that look like years ("Rent 1950 2000" under a title) is data, not a header, so it is
+      // charted rather than silently dropped (review 2A r4)
+      const yearish = await invoke(s, 'sheet_workbook_create', { workspaceId: ws, parentId: null, title: 'Yearish' });
+      await fillSome(yearish.sheets[0].id, [['Costs'], ['Rent', 1950, 2000], ['Food', 300, 280]]);
+      const yish = await chartFrom('Yearish chart', 'Yearish');
+      const yishTable = await tableOf();
+      const plain = (t) => t.map((r) => r.map((c) => c.replace(/[,\s]/g, '')));
+      check(!/1950|2000/.test(yish.caption) && JSON.stringify(plain(yishTable)) === JSON.stringify([['Rent', '1950', '2000'], ['Food', '300', '280']]), `a headerless range whose first amounts look like years charts as “${yish.caption}” with ${JSON.stringify(yishTable)}`);
+
+      // A chart follows its sheet when it is renamed, and says so when the sheet is removed, rather than reading the
+      // first sheet; a spreadsheet in Trash is named and noted, and the chart comes back when it is restored (review 2A r3)
+      const captionOf = async (id) => {
+        // From another page, so the chart is read afresh (a chart does not follow edits to its sheet while it is shown).
+        await openDoc(tables.id);
+        await openDoc(id);
+        await waitFor(() => s.exec(`return !!document.querySelector('.emp-page .emp-chart-title') && !document.querySelector('.emp-page .emp-chart-block .emp-skeleton, .emp-page .emp-chart-block [class*=skeleton]')`), 8000, 'the chart').catch((e) => problems.push(e.message));
+        await sleep(900);
+        return s.exec(`return {caption:document.querySelector('.emp-page .emp-chart-title')?.innerText.trim()??'',note:document.querySelector('.emp-page [data-chart-note]')?.innerText.trim()??'',figs:document.querySelectorAll('.emp-page figure.emp-chart').length}`);
+      };
+      await invoke(s, 'sheet_update', { id: costs.id, patch: { name: 'Spending' } });
+      const renamed = await captionOf(two.id);
+      check(renamed.caption === 'Plan book · Spending · Amount by Item' && renamed.figs === 1, `after its sheet was renamed the chart reads ${JSON.stringify(renamed)}`);
+      await invoke(s, 'sheet_remove', { id: costs.id });
+      const removed = await captionOf(two.id);
+      check(removed.caption === 'Plan book' && /The sheet “Costs” isn’t in this spreadsheet any more/.test(removed.note) && removed.figs === 0, `after its sheet was removed the chart reads ${JSON.stringify(removed)}`);
+      await u.shot('10-chart-sheet-removed');
+      // "Choose a sheet" with one sheet left names that sheet and puts the focus in the form, not on the page (review 2A r4)
+      await mouse('.emp-page [data-chart-note] button', 'Choose a sheet');
+      await waitFor(() => s.exec(`return !!document.querySelector('.emp-page .emp-source-setup [data-sheet-name], .emp-page .emp-source-setup select')`), 6000, 'the Sheet field').catch((e) => problems.push(e.message));
+      await sleep(500);
+      const oneLeft = await s.exec(`const b=document.querySelector('.emp-page .emp-source-setup');const a=document.activeElement;return {sheet:b?.querySelector('[data-sheet-name]')?.innerText.trim()??b?.querySelector('select')?.selectedOptions[0]?.text??null,focus:a?(a.tagName+' '+(a.getAttribute('aria-label')??'')):''}`);
+      check(oneLeft.sheet === 'Sheet1' && /^(INPUT Range|SELECT)/.test(oneLeft.focus), `“Choose a sheet” with one sheet left shows ${JSON.stringify(oneLeft)}`);
+      await u.shot('10-chart-one-sheet-left');
+      await mouse('.emp-page .emp-source-setup button', 'Cancel');
+      await sleep(500);
+      // A key number on the same spreadsheet: with the spreadsheet in Trash it says so on the page with "Change source"
+      // (not an endless skeleton), and the chart's "Change source" names the spreadsheet as in Trash (review 2A r4)
+      const kpiDoc = (
+        await invoke(s, 'page_create', {
+          workspaceId: ws,
+          parentId: null,
+          kind: 'doc',
+          title: 'Yearly number',
+          doc: docOf({ type: 'kpi', attrs: { source: { kind: 'sheet', workbookId: yearly.page.id, range: 'A1:C4', sheetId: yearly.sheets[0].id }, agg: 'sum', label: 'Total', format: 'number' } }),
+        })
+      ).meta;
+      const kpiState = async () => {
+        await openDoc(tables.id);
+        await openDoc(kpiDoc.id);
+        await waitFor(() => s.exec(`const b=document.querySelector('.emp-page .emp-kpi-block');return !!b && (!!b.querySelector('[data-kpi-note]') || b.matches('[data-kpi-note]') || !b.querySelector('[class*=skeleton]'))`), 8000, 'the key number').catch((e) => problems.push(e.message));
+        await sleep(700);
+        return s.exec(`const b=document.querySelector('.emp-page .emp-kpi-block');return {text:b?.innerText.replace(/\\s+/g,' ').trim()??'',note:!!b?.matches('[data-kpi-note]'),button:b?.querySelector('[data-kpi-note] button, button.emp-embed-retry')?.innerText.trim()??'',skeleton:!!b?.querySelector('[class*=skeleton]')}`);
+      };
+      const kpiLive = await kpiState();
+      check(/Total17/.test(kpiLive.text.replace(/\s/g, '')) && !kpiLive.note, `a key number on a spreadsheet reads ${JSON.stringify(kpiLive)} (want Total 17)`);
+      await invoke(s, 'page_delete', { ids: [yearly.page.id] });
+      const kpiTrashed = await kpiState();
+      check(kpiTrashed.note && /“Yearly” is in Trash/.test(kpiTrashed.text) && kpiTrashed.button === 'Change source' && !kpiTrashed.skeleton, `a key number whose spreadsheet is in Trash shows ${JSON.stringify(kpiTrashed)}`);
+      await u.shot('10-kpi-trashed');
+      const trashed = await captionOf(yr.id);
+      check(trashed.caption === 'Yearly' && /“Yearly” is in Trash/.test(trashed.note) && trashed.figs === 0, `a chart whose spreadsheet is in Trash reads ${JSON.stringify(trashed)}`);
+      await u.shot('10-chart-trashed');
+      await mouse('.emp-page [data-chart-note] button', 'Change source');
+      await waitFor(() => s.exec(`return /Yearly/.test(document.querySelector('.emp-page .emp-source-setup .emp-source-pick')?.innerText ?? '')`), 6000, 'the spreadsheet named in the form').catch((e) => problems.push(e.message));
+      await sleep(400);
+      const trashForm = await s.exec(`const b=document.querySelector('.emp-page .emp-source-setup');const a=document.activeElement;return {pick:b?.querySelector('.emp-source-pick')?.innerText.replace(/\\s+/g,' ').trim()??'',hint:[...(b?.querySelectorAll('.emp-source-hint')??[])].map(e=>e.innerText.trim()).join(' '),save:[...(b?.querySelectorAll('button')??[])].find(x=>/Show chart/.test(x.innerText))?.disabled??null,focus:a?.className?.toString()??''}`);
+      check(/^Yearly\s*In Trash$/.test(trashForm.pick) && /in Trash/.test(trashForm.hint) && trashForm.save === true && /emp-source-pick/.test(trashForm.focus), `“Change source” on a chart whose spreadsheet is in Trash shows ${JSON.stringify(trashForm)}`);
+      await u.shot('10-chart-trashed-change-source');
+      await mouse('.emp-page .emp-source-setup button', 'Cancel');
+      await sleep(400);
+      await invoke(s, 'page_restore', { ids: [yearly.page.id] });
+      const back = await captionOf(yr.id);
+      check(back.caption === 'Yearly · 2024, 2025 by Region' && back.figs === 1, `after its spreadsheet was restored the chart reads ${JSON.stringify(back)}`);
+      const kpiBack = await kpiState();
+      check(/Total17/.test(kpiBack.text.replace(/\s/g, '')) && !kpiBack.note, `after its spreadsheet was restored the key number reads ${JSON.stringify(kpiBack)}`);
+
+      // A chart whose spreadsheet was deleted for good says so in a sentence, not "sheet not found" (review 2A r4)
+      const doomed = await invoke(s, 'sheet_workbook_create', { workspaceId: ws, parentId: null, title: 'Doomed book' });
+      await fillSome(doomed.sheets[0].id, [['Item', 'Amount'], ['a', 1], ['b', 2]]);
+      const doomedDoc = (
+        await invoke(s, 'page_create', {
+          workspaceId: ws,
+          parentId: null,
+          kind: 'doc',
+          title: 'Doomed chart',
+          doc: docOf({ type: 'chart', attrs: { source: { kind: 'sheet', workbookId: doomed.page.id, range: 'A1:B3', sheetId: doomed.sheets[0].id }, spec: { type: 'bar', x: { prop: '$created' }, y: [{ agg: 'sum' }] } } }),
+        })
+      ).meta;
+      await invoke(s, 'page_delete', { ids: [doomed.page.id] });
+      await invoke(s, 'page_purge', { ids: [doomed.page.id] });
+      const purged = await captionOf(doomedDoc.id);
+      const purgedButton = await s.exec(`return document.querySelector('.emp-page [data-chart-note] button')?.innerText.trim() ?? ''`);
+      check(purged.note.startsWith('The spreadsheet behind this chart was deleted.') && !/not found/i.test(purged.note) && purgedButton === 'Change source' && purged.figs === 0, `a chart whose spreadsheet was deleted reads ${JSON.stringify(purged)}`);
+      await u.shot('10-chart-purged');
+
+      // A range like B2 or A:B is explained, as in the "/sheet" range box, and "Show chart" waits (review 2A)
+      await chartSetup('Range hint', 'Sales');
+      const rangeState = () => s.exec(`const b=document.querySelector('.emp-source-setup');return {error:b.querySelector('.emp-source-error')?.innerText.trim()??'',off:[...b.querySelectorAll('button')].find(x=>/Show chart/.test(x.innerText))?.disabled??null,invalid:b.querySelector('input[aria-label=Range]')?.getAttribute('aria-invalid')}`);
+      for (const bad of ['B2', 'A:B']) {
+        await s.exec(`const i=document.querySelector('.emp-source-setup input[aria-label=Range]');i.focus();i.select()`);
+        await typeText(s, bad);
+        await sleep(300);
+        const st = await rangeState();
+        check(st.error === 'Use a range like A1:D20, or leave it empty.' && st.off === true && st.invalid === 'true', `the chart range “${bad}” shows ${JSON.stringify(st)}`);
+      }
+      await s.exec(`const i=document.querySelector('.emp-source-setup input[aria-label=Range]');i.focus();i.select()`);
+      await s.keys(KEY.backspace);
+      await sleep(300);
+      const cleared = await rangeState();
+      check(cleared.error === '' && cleared.off === false, `an empty chart range (the used range) shows ${JSON.stringify(cleared)}`);
+
+      // "/sheet": a new or an existing spreadsheet, then a range; the block menu changes it (SH-31)
+      const embeds = (await invoke(s, 'page_create', { workspaceId: ws, parentId: null, kind: 'doc', title: 'Embeds' })).meta;
+      await openDoc(embeds.id);
+      await caretEnd(s);
+      await typeText(s, '/sheet');
+      await sleep(700);
+      await s.keys(KEY.enter);
+      await sleep(900);
+      const sub = await menuRows();
+      check(sub[0] === 'New spreadsheet' && sub.includes('Sales') && sub.includes('Plan book'), `"/sheet" offers: ${JSON.stringify(sub)}`);
+      // the highlight plate sits on the active row under the sub-menu title and a group header (K6)
+      const plate = await s.exec(`const o=document.querySelector('.emp-slash [role=option][aria-selected="true"]');const g=document.querySelector('.emp-slash .emp-glide[data-on]');if(!o||!g)return null;const a=o.getBoundingClientRect(),b=g.getBoundingClientRect();return {dy:Math.round(b.top-a.top),dh:Math.round(b.height-a.height)}`);
+      check(plate && Math.abs(plate.dy) <= 1 && Math.abs(plate.dh) <= 1, `the "/sheet" highlight sits on its row: ${JSON.stringify(plate)}`);
+      await typeText(s, 'Sales');
+      await sleep(900);
+      const rows = await menuRows();
+      for (let i = 0; i < rows.indexOf('Sales'); i++) await s.keys(KEY.down);
+      await s.keys(KEY.enter);
+      await waitFor(async () => /Range/.test(await active(s)) || /emp-source-input/.test(await active(s)), 5000, 'the range field takes the focus').catch((e) => problems.push(e.message));
+      await typeText(s, 'A1:B3');
+      await s.keys(KEY.enter);
+      const embedAttrs = async () => (await docJson(embeds.id)).match(/"type":"sheetEmbed","attrs":\{[^}]*\}/)?.[0] ?? '';
+      await waitFor(async () => (await embedAttrs()).includes(sales.page.id) && (await embedAttrs()).includes('"range":"A1:B3"'), 6000, 'the embed keeps the spreadsheet and range').catch(async (e) => problems.push(`${e.message}: ${await embedAttrs()}`));
+      await waitFor(async () => /A1:B3/.test((await visible('.emp-page .ProseMirror [data-content-type=sheetEmbed], .emp-page .ProseMirror .emp-sheet-embed')).join(' ')), 8000, 'the embed shows A1:B3').catch((e) => problems.push(e.message));
+      const emb = await s.exec(`const e=document.querySelector('.emp-page .ProseMirror [data-content-type=sheetEmbed]')||document.querySelector('.emp-page .ProseMirror .emp-sheet-embed');e.scrollIntoView({block:'center'});const r=e.getBoundingClientRect();return {x:Math.round(r.left+30),y:Math.round(r.top+12)}`);
+      await pointer(s, [{ type: 'pointerMove', origin: 'viewport', x: emb.x, y: emb.y, duration: 60 }]);
+      await sleep(400);
+      await mouse('.emp-handle-grip');
+      await sleep(600);
+      await mouse('[role=menuitem]', 'Change range');
+      await sleep(900);
+      const cur = await s.exec(`return document.querySelector('.emp-sheet-range input[aria-label=Range]')?.value ?? null`);
+      check(cur === 'A1:B3', `“Change range…” opens with ${JSON.stringify(cur)}`);
+      await s.chord([KEY.ctrl], 'a');
+      await s.keys(KEY.backspace);
+      await s.keys(KEY.enter);
+      await waitFor(async () => (await embedAttrs()).includes('"range":""'), 5000, 'an empty range shows the whole sheet').catch((e) => problems.push(e.message));
+      await u.shot('10-sheet-embed');
+
+      // An embed whose sheet was removed says so, with "Choose a sheet", rather than showing the first sheet (review 2A r4)
+      const ebook = await invoke(s, 'sheet_workbook_create', { workspaceId: ws, parentId: null, title: 'Embed book' });
+      await fillSome(ebook.sheets[0].id, [['First']]);
+      const second = await invoke(s, 'sheet_add', { workbookId: ebook.page.id, name: 'Second' });
+      await fillSome(second.id, [['Second sheet text', 42]]);
+      const edoc = (
+        await invoke(s, 'page_create', { workspaceId: ws, parentId: null, kind: 'doc', title: 'Embed removed', doc: docOf({ type: 'sheetEmbed', attrs: { workbookId: ebook.page.id, sheetId: second.id, range: 'A1:B2' } }) })
+      ).meta;
+      const embedState = async () => {
+        await openDoc(tables.id);
+        await openDoc(edoc.id);
+        await waitFor(() => s.exec(`return !!document.querySelector('.emp-page [data-embed-note]') || /sheet text|First/.test(document.querySelector('.emp-page .ProseMirror')?.innerText ?? '')`), 8000, 'the embed').catch((e) => problems.push(e.message));
+        await sleep(600);
+        return s.exec(`const p=document.querySelector('.emp-page .ProseMirror');const n=p?.querySelector('[data-embed-note]');return {note:n?.innerText.replace(/\\s+/g,' ').trim()??'',button:n?.querySelector('button')?.innerText.trim()??'',second:/Second sheet text/.test(p?.innerText??''),first:/\\bFirst\\b/.test(p?.innerText??'')}`);
+      };
+      const shownEmbed = await embedState();
+      check(shownEmbed.second && !shownEmbed.note, `an embed of a second sheet shows ${JSON.stringify(shownEmbed)}`);
+      await invoke(s, 'sheet_remove', { id: second.id });
+      const goneEmbed = await embedState();
+      check(/The sheet shown here isn’t in the spreadsheet any more/.test(goneEmbed.note) && goneEmbed.button === 'Choose a sheet' && !goneEmbed.first && !goneEmbed.second, `an embed whose sheet was removed shows ${JSON.stringify(goneEmbed)}`);
+      await u.shot('10-embed-sheet-removed');
+      await mouse('.emp-page [data-embed-note] button', 'Choose a sheet');
+      await waitFor(() => s.exec(`return !!document.querySelector('.emp-sheet-range [data-sheet-name], .emp-sheet-range select')`), 6000, 'the embed settings').catch((e) => problems.push(e.message));
+      const embedForm = await s.exec(`const b=document.querySelector('.emp-sheet-range');return {pick:b?.querySelector('.emp-source-pick')?.innerText.trim()??'',sheet:b?.querySelector('[data-sheet-name]')?.innerText.trim()??null}`);
+      check(embedForm.pick === 'Embed book' && embedForm.sheet === 'Sheet1', `“Choose a sheet” on the embed opens ${JSON.stringify(embedForm)}`);
+      await s.keys(KEY.escape);
+      await sleep(500);
+
+      // Databases: ID prefix (Enter, Escape), grouped totals, template row typing, Formula name (ed-db#2, #5–#7)
+      const books = await invoke(s, 'db_create', {
+        workspaceId: ws,
+        parentId: null,
+        title: 'Ledger',
+        inline: false,
+        properties: [
+          { name: 'Status', type: 'select', config: { options: [{ id: 'o1', name: 'Todo', color: 'blue' }, { id: 'o2', name: 'Done', color: 'green' }] } },
+          { name: 'Money', type: 'money', config: { currency: 'USD' } },
+          { name: 'ID', type: 'unique_id' },
+        ],
+      });
+      let lsc = await invoke(s, 'db_get_schema', { id: books.page.id });
+      const LP = Object.fromEntries(lsc.properties.map((p) => [p.name, p]));
+      const ltitle = lsc.database.primaryPropId;
+      const optId = (n) => LP.Status.config.options.find((o) => o.name === n)?.id;
+      for (const [t, st, m] of [['Alpha', 'Todo', '1234.5'], ['Bravo', 'Todo', '10.25'], ['Charlie', 'Done', '99']]) {
+        await invoke(s, 'db_row_create', { databaseId: books.page.id, values: { [ltitle]: ROW(t), [LP.Status.id]: { t: 'select', v: optId(st) }, [LP.Money.id]: { t: 'money', v: m, cur: 'USD' } } });
+      }
+      await invoke(s, 'db_update', { id: books.page.id, patch: { templates: [{ id: 'tpl1', name: 'Review', values: { [ltitle]: ROW('Weekly review') } }] } });
+      const lview = lsc.views[0];
+      await invoke(s, 'db_view_update', { id: lview.id, patch: { visibleProps: [ltitle, LP.Status.id, LP.Money.id, LP.ID.id], footerAggs: { [LP.Money.id]: 'sum' }, groupBy: { prop: LP.Status.id } } });
+      await u.route(`#/db/${books.page.id}`);
+      await waitFor(() => s.exec(`return document.querySelectorAll('.edb-group-head').length === 2`), 10000, 'the grouped table').catch((e) => problems.push(e.message));
+      await sleep(600);
+      const heads = await visible('.edb-group-head');
+      check(heads.some((t) => t.includes('$1,244.75')) && heads.some((t) => t.includes('$99.00')), `grouped table totals: ${JSON.stringify(heads)}`);
+      await invoke(s, 'db_view_update', { id: lview.id, patch: { groupBy: null } });
+      await sleep(1000);
+      for (const [typed, close, want] of [['bk', 'enter', 'BK'], ['tk', 'escape', 'TK']]) {
+        await mouse('.edb-table [role=columnheader]', 'ID');
+        await sleep(600);
+        await mouse('button, [role=menuitem]', 'Edit property');
+        await sleep(600);
+        await mouse('input[aria-label="Prefix"]');
+        await s.chord([KEY.ctrl], 'a');
+        await typeText(s, typed);
+        if (close === 'enter') {
+          await s.keys(KEY.enter);
+          await sleep(400);
+        }
+        await s.keys(KEY.escape);
+        await sleep(300);
+        await s.keys(KEY.escape);
+        await sleep(800);
+        lsc = await invoke(s, 'db_get_schema', { id: books.page.id });
+        const prefix = lsc.properties.find((p) => p.id === LP.ID.id)?.config?.prefix;
+        check(prefix === want, `the ID prefix typed and closed with ${close} saved as ${JSON.stringify(prefix)} (want ${want})`);
+      }
+      const ids = await s.exec(`const ci=[...document.querySelectorAll('.edb-table [role=columnheader]')].findIndex(h=>h.innerText.trim()==='ID');return [...document.querySelectorAll('.edb-table [data-index]')].map(r=>r.querySelector('[data-col="'+ci+'"]')?.innerText.trim())`);
+      check(ids.length === 3 && ids.every((t) => /^TK-\d+$/.test(t)), `ID cells read ${JSON.stringify(ids)}`);
+      // New ▾ → a template: what is typed straight away lands at the end of the template's title
+      await mouse('.edb-new-more');
+      await sleep(500);
+      await mouse('[role=menuitem]', 'Review');
+      await typeText(s, ' two');
+      await waitFor(async () => (await s.exec(`return document.querySelector('.edb-rowpage-title')?.value ?? ''`)) === 'Weekly review two', 5000, 'keys typed after New from template name the row').catch(async (e) => problems.push(`${e.message}: ${await s.exec(`return document.querySelector('.edb-rowpage-title')?.value ?? null`)} (focus ${await active(s)})`));
+      await s.keys(KEY.escape);
+      await sleep(1000);
+      // + → Text: the name typed then Escape is kept; + → Formula: the name takes the focus and Enter creates it
+      for (const type of ['Text', 'Formula']) {
+        await mouse('.edb-th-add');
+        await sleep(600);
+        await mouse('button', type);
+        await sleep(800);
+        check(/edb-input/.test(await active(s)), `a new ${type} property focuses ${await active(s)}, not its name`);
+        await typeText(s, `My ${type.toLowerCase()}`);
+        await s.keys(type === 'Formula' ? KEY.enter : KEY.escape);
+        await sleep(900);
+        await s.keys(KEY.escape);
+        await sleep(300);
+        await s.keys(KEY.escape);
+        await sleep(500);
+      }
+      lsc = await invoke(s, 'db_get_schema', { id: books.page.id });
+      const names = lsc.properties.map((p) => `${p.name}:${p.type}`);
+      check(names.includes('My text:text') && names.includes('My formula:formula'), `new properties: ${JSON.stringify(names)}`);
+      // A dragged row moves once, to where it is dropped (K5: the move no longer runs inside a state updater)
+      const order = async () => (await invoke(s, 'db_query', { databaseId: books.page.id, window: { offset: 0, limit: 20 }, reqId: Math.floor(Math.random() * 1e6) })).rows.map((r) => r.values[ltitle]?.v?.map?.((x) => x.text).join(''));
+      const before = await order();
+      const rowBox = (i) => s.exec(`const r=document.querySelector('.edb-table [data-index="'+arguments[0]+'"]');const b=r.getBoundingClientRect();return {x:Math.round(b.left+40),y:Math.round(b.top+b.height/2),h:Math.round(b.height)}`, [i]);
+      const r0 = await rowBox(0);
+      await pointer(s, [{ type: 'pointerMove', origin: 'viewport', x: r0.x, y: r0.y, duration: 60 }]);
+      await sleep(400);
+      const dragGrip = await s.exec(`const g=document.querySelector('.edb-table [data-index="0"] .edb-drag');if(!g)return null;const b=g.getBoundingClientRect();return {x:Math.round(b.left+b.width/2),y:Math.round(b.top+b.height/2)}`);
+      const r3 = await rowBox(3);
+      if (!dragGrip) problems.push('a table row shows no drag handle on hover');
+      else {
+        await pointer(s, [
+          { type: 'pointerMove', origin: 'viewport', x: dragGrip.x, y: dragGrip.y, duration: 30 },
+          { type: 'pointerDown', button: 0 },
+          { type: 'pointerMove', origin: 'viewport', x: dragGrip.x, y: dragGrip.y + 10, duration: 80 },
+          { type: 'pointerMove', origin: 'viewport', x: dragGrip.x, y: r3.y - Math.round(r3.h / 2) + 2, duration: 200 },
+          { type: 'pause', duration: 150 },
+          { type: 'pointerUp', button: 0 },
+        ]);
+        const want = [before[1], before[2], before[0], ...before.slice(3)];
+        await waitFor(async () => JSON.stringify(await order()) === JSON.stringify(want), 5000, 'the dragged row lands below the third').catch(async (e) => problems.push(`${e.message}: ${JSON.stringify(await order())} (was ${JSON.stringify(before)})`));
+      }
+      await u.shot('10-database');
+    }
+
+    const errs10 = (await u.errors()).filter((e) => !/ResizeObserver loop/.test(e));
+    check(!errs10.length, `console errors (fix round 2A): ${errs10.join(' | ')}`);
 
     // ── 9. Words typed just before the window closes are kept. WebKit's WebDriver session keeps its window open, so
     // this step runs the app on its own: it starts on the page (Settings → start page), a real click puts the caret in

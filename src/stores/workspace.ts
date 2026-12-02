@@ -1,7 +1,7 @@
 /** Workspace (§11.3 Workspaces): the open workspace, favourites, recents and installed life apps. */
 import { create } from 'zustand';
 import { api } from '@/backend';
-import type { Id, LifeAppInstance, Route, Workspace, WorkspaceDefaults } from '@/backend/types';
+import type { Id, LifeAppInstance, Route, Ts, Workspace, WorkspaceDefaults } from '@/backend/types';
 import { notify } from './toasts';
 import { useTree } from './tree';
 
@@ -9,6 +9,8 @@ interface WorkspaceState {
   workspace: Workspace | null;
   workspaces: Workspace[];
   recents: Id[];
+  /** When each recent page was last opened (ms), where known. */
+  recentAt: Record<Id, Ts>;
   lifeapps: LifeAppInstance[];
   lastRoute: Route | null;
   loading: boolean;
@@ -21,14 +23,14 @@ interface WorkspaceState {
   isFavorite(pageId: Id): boolean;
   toggleFavorite(pageId: Id): Promise<void>;
   reorderFavorites(ids: Id[]): Promise<void>;
-  /** Local bump (the backend records recents on page_get). */
+  /** The person opened this page, spreadsheet or database: first in recents, here and in the backend. */
   touchRecent(pageId: Id): void;
   rename(name: string): Promise<void>;
   setDefaults(defaults: Partial<WorkspaceDefaults>): Promise<void>;
   refreshLifeapps(): Promise<void>;
 }
 
-const RECENTS_MAX = 20;
+const RECENTS_MAX = 50;
 
 /** `ids` without pages the loaded tree of `workspaceId` doesn't have (left for Trash), each once. */
 function livePages(workspaceId: Id, ids: Id[]): Id[] {
@@ -55,6 +57,7 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => {
     workspace: null,
     workspaces: [],
     recents: [],
+    recentAt: {},
     lifeapps: [],
     lastRoute: null,
     loading: false,
@@ -76,6 +79,7 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => {
         set({
           workspace: res.workspace,
           recents: res.recents,
+          recentAt: res.recentAt ?? {},
           lifeapps: res.lifeapps,
           lastRoute: res.lastRoute ?? null,
         });
@@ -85,7 +89,7 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => {
       }
     },
 
-    reset: () => set({ workspace: null, workspaces: [], recents: [], lifeapps: [], lastRoute: null }),
+    reset: () => set({ workspace: null, workspaces: [], recents: [], recentAt: {}, lifeapps: [], lastRoute: null }),
 
     isFavorite: (pageId) => !!get().workspace?.favorites.includes(pageId),
 
@@ -104,7 +108,15 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => {
     },
 
     touchRecent(pageId) {
-      set((s) => ({ recents: [pageId, ...s.recents.filter((r) => r !== pageId)].slice(0, RECENTS_MAX) }));
+      set((s) => {
+        const recents = [pageId, ...s.recents.filter((r) => r !== pageId)].slice(0, RECENTS_MAX);
+        const recentAt: Record<Id, Ts> = { [pageId]: Date.now() };
+        for (const id of recents) if (id !== pageId && s.recentAt[id] !== undefined) recentAt[id] = s.recentAt[id];
+        return { recents, recentAt };
+      });
+      // Stored so Recent is the same after a restart (sheets and databases included). Best effort: a locked or
+      // closing workspace simply doesn't record it.
+      api.workspace.touchRecent({ pageId }).catch(() => undefined);
     },
 
     async rename(name) {

@@ -4,7 +4,9 @@
 //!   defined names, number formats, bold/italic/underline, fills, column widths, row heights, freeze panes,
 //!   the 1904 date system.
 //! * [`xlsx_export::export_xlsx`]: values and formulas with cached results, styles and number formats,
-//!   sizes, merges, freeze panes, defined names and conditional formats (cell rules and data bars).
+//!   sizes, merges, freeze panes, defined names, conditional formats (cell rules and data bars), the sheet's
+//!   filter (autofilter) and its charts.
+//! * Import also keeps a sheet's autofilter (lists of values) and the charts that read cells of their own sheet.
 //! * [`legacy_import::import_legacy`]: `.xls` and `.ods` values (and xls formulas) through calamine.
 //! * [`csv`]: delimiter and encoding sniffing, streaming import, export with formula-injection protection.
 
@@ -13,6 +15,7 @@ pub mod csv;
 pub mod legacy_import;
 pub mod xlsx_export;
 pub mod xlsx_import;
+pub(crate) mod xlsx_objects;
 pub mod xlsx_styles;
 
 use crate::limits::IMPORT_CELL_CAP;

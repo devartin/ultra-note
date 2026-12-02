@@ -1034,7 +1034,8 @@ def('Dynamic arrays', 'SEQUENCE(rows, [columns], [start], [step])', 'A spilled l
   const rows = Math.floor(r as number);
   const cols = Math.floor(c as number);
   if (rows < 1 || cols < 1) return ERR.calc;
-  if (rows * cols > 100_000) return ERR.num;
+  // Rust `check_size`: at most `MAX_SPILL_CELLS`.
+  if (rows * cols > 1_000_000) return ERR.num;
   const out: Scalar[] = [];
   for (let i = 0; i < rows * cols; i++) out.push(round15((s as number) + i * (st as number)));
   return new Arr(rows, cols, out);
@@ -1730,6 +1731,77 @@ def('Information', 'ERROR.TYPE(error_val)', 'A number for an error type.', '=ERR
   const i = order.indexOf(v.code);
   return i < 0 ? ERR.na : i + 1;
 });
+
+// ───────────────────────────────────────────────────────────────────────────── lifting
+
+/** Cells a lifted call may return (Rust `MAX_SPILL_CELLS`). */
+const MAX_LIFT_CELLS = 1_000_000;
+
+/**
+ * How each argument is passed, as Rust declares it (`FnSpec::arg_kinds`): `V` a value, lifted over an array or a
+ * multi-cell range; `R` as it is (a range, an array or a value). Arguments past the list repeat its last kind, or the
+ * kinds from `@n` on. Functions not listed take values only (Rust: no `arg_kinds`, or all `Value`).
+ */
+const ARG_KINDS: Record<string, string> = {
+  'AND': 'R', 'AVERAGE': 'R', 'AVERAGEA': 'R', 'AVERAGEIF': 'RVR', 'AVERAGEIFS': 'RRV@1', 'COLUMN': 'R',
+  'COLUMNS': 'R', 'CONCAT': 'R', 'CORREL': 'R', 'COUNT': 'R', 'COUNTA': 'R', 'COUNTBLANK': 'R', 'COUNTIF': 'RV',
+  'COUNTIFS': 'RV@0', 'DROP': 'R', 'FILTER': 'R', 'FORECAST': 'VRR', 'FORECAST.LINEAR': 'VRR',
+  'FVSCHEDULE': 'VR', 'GCD': 'R', 'GEOMEAN': 'R', 'HLOOKUP': 'VRVV', 'HSTACK': 'R', 'INDEX': 'RV',
+  'INTERCEPT': 'R', 'IRR': 'RV', 'ISREF': 'R', 'LARGE': 'RV', 'LCM': 'R', 'LOOKUP': 'VRR', 'MATCH': 'VRV',
+  'MAX': 'R', 'MAXA': 'R', 'MAXIFS': 'RRV@1', 'MEDIAN': 'R', 'MIN': 'R', 'MINA': 'R', 'MINIFS': 'RRV@1',
+  'MIRR': 'RVV', 'MODE': 'R', 'MODE.SNGL': 'R', 'NETWORKDAYS': 'VVR', 'NPV': 'VR', 'OFFSET': 'RV', 'OR': 'R',
+  'PERCENTILE': 'RV', 'PERCENTILE.INC': 'RV', 'PRODUCT': 'R', 'QUARTILE.INC': 'RV', 'RANK': 'VRV',
+  'RANK.AVG': 'VRV', 'RANK.EQ': 'VRV', 'ROW': 'R', 'ROWS': 'R', 'SEQUENCE': 'R', 'SLOPE': 'R', 'SMALL': 'RV',
+  'SORT': 'R', 'SORTBY': 'R', 'STDEV': 'R', 'STDEV.P': 'R', 'STDEV.S': 'R', 'SUBTOTAL': 'VR', 'SUM': 'R',
+  'SUMIF': 'RVR', 'SUMIFS': 'RRV@1', 'SUMPRODUCT': 'R', 'SUMSQ': 'R', 'TAKE': 'R', 'TEXTJOIN': 'VVR',
+  'TEXTSPLIT': 'R', 'TRANSPOSE': 'R', 'TYPE': 'R', 'UNIQUE': 'R', 'VAR': 'R', 'VAR.P': 'R', 'VAR.S': 'R',
+  'VLOOKUP': 'VRVV', 'VSTACK': 'R', 'WORKDAY': 'VVR', 'XIRR': 'RRV', 'XLOOKUP': 'VRRRVV', 'XMATCH': 'VRVV',
+  'XNPV': 'VRR', 'XOR': 'R'
+};
+
+function argKind(kinds: string, i: number): string {
+  const at = kinds.indexOf('@');
+  const ks = at < 0 ? kinds : kinds.slice(0, at);
+  if (i < ks.length) return ks[i];
+  const from = Math.min(at < 0 ? ks.length - 1 : Number(kinds.slice(at + 1)), ks.length - 1);
+  return ks[from + ((i - from) % (ks.length - from))];
+}
+
+/**
+ * Excel lifting (Rust `EvalCtx::dispatch`): an array or multi-cell range where a value goes calls the function once
+ * per element (a single row or column is repeated) and spills the results, so `=IPMT(r, SEQUENCE(360), 360, -pv)` is a
+ * 360-row schedule and `=LEN(A1:A3)` three lengths, not the first one.
+ */
+function liftScalars(fn: FnSpec['fn'], kinds: string): FnSpec['fn'] {
+  return (args, cx) => {
+    let rows = 1;
+    let cols = 1;
+    let lifted: number[] | null = null;
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      if (!isArr(a) || (a.rows <= 1 && a.cols <= 1) || (kinds && argKind(kinds, i) !== 'V')) continue;
+      (lifted ??= []).push(i);
+      rows = rows === 1 ? a.rows : a.rows === 1 ? rows : Math.max(rows, a.rows);
+      cols = cols === 1 ? a.cols : a.cols === 1 ? cols : Math.max(cols, a.cols);
+    }
+    if (!lifted) return fn(args, cx);
+    if (rows * cols > MAX_LIFT_CELLS) return ERR.spill;
+    const call = args.slice();
+    const out: Scalar[] = new Array(rows * cols);
+    for (let r = 0; r < rows; r++)
+      for (let c = 0; c < cols; c++) {
+        for (const i of lifted) call[i] = (args[i] as Arr).get(r, c);
+        out[r * cols + c] = scalar(fn(call, cx));
+      }
+    return new Arr(rows, cols, out);
+  };
+}
+
+/** Every function Rust evaluates eagerly lifts its value arguments (the lazy ones, IF … SWITCH, pick their own). */
+for (const spec of FUNCTIONS.values()) {
+  const kinds = ARG_KINDS[spec.name] ?? '';
+  if (!spec.lazy && (!kinds || kinds.includes('V'))) spec.fn = liftScalars(spec.fn, kinds);
+}
 
 // ───────────────────────────────────────────────────────────────────────────── docs
 

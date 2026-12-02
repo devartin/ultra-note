@@ -34,6 +34,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
+import { withExactFill } from '../lib/shell.mjs';
 import { endSession, holdDevReloads, onboardEncrypted, onboardPlain, waitBoot, waitHome } from '../lib/flows.mjs';
 
 export const name = 'start-shell';
@@ -160,7 +161,7 @@ export default async function run({ shots }) {
 
   // ═════════════════════════════════════════════════════════════════════ plain workspace
   let s = await desktopSession({ app: APP, port, nativePort: port + 1 });
-  let u = ui(s, { shotsDir: shots, prefix: name });
+  let u = withExactFill(s, ui(s, { shotsDir: shots, prefix: name }));
   try {
     await waitBoot(s, u);
     await u.waitText('Welcome to Ultranote', 20000);
@@ -442,7 +443,7 @@ export default async function run({ shots }) {
 
   // ═════════════════════════════════════════════════════════════════════ encrypted workspace
   s = await desktopSession({ app: APP, port: port + 2, nativePort: port + 3 });
-  u = ui(s, { shotsDir: shots, prefix: `${name}-enc` });
+  u = withExactFill(s, ui(s, { shotsDir: shots, prefix: `${name}-enc` }));
   try {
     await waitBoot(s, u);
     await onboardEncrypted(s, u, { name: 'Robin', tasks: false, waitApps: false, password: PASSWORD });

@@ -4,7 +4,7 @@
  * unique-id prefix, rating, progress, ticker. Used both for editing and for creating properties that need config.
  */
 import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '@/backend';
 import type { BlockColor, DbSchema, Id, Property, PropType } from '@/backend/types';
 import { formatDate, formatTime } from '@/lib/dates';
@@ -34,6 +34,43 @@ export interface PropertyConfigProps {
   onConfig: (patch: Record<string, unknown>) => void;
   /** Create mode: the property doesn't exist yet. */
   draft?: boolean;
+}
+
+/**
+ * A text field that saves its value when it is confirmed (Enter), left (blur) or closed with the popover (Esc, or a
+ * click elsewhere that unmounts it). WebKit fires no blur when a focused field is removed from the page, so saving
+ * only on blur lost what was typed before Esc (DB-16).
+ */
+function CommitInput({ initial, onCommit, ...rest }: { initial: string; onCommit: (value: string) => void } & Omit<React.InputHTMLAttributes<HTMLInputElement>, 'defaultValue' | 'value' | 'onBlur' | 'onChange'>) {
+  const value = useRef(initial);
+  const saved = useRef(initial);
+  const commitRef = useRef(onCommit);
+  commitRef.current = onCommit;
+  const commit = () => {
+    if (value.current === saved.current) return;
+    saved.current = value.current;
+    commitRef.current(value.current);
+  };
+  const commitOnUnmount = useRef(commit);
+  commitOnUnmount.current = commit;
+  useEffect(() => () => commitOnUnmount.current(), []);
+  return (
+    <input
+      {...rest}
+      defaultValue={initial}
+      onChange={(e) => (value.current = e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        // Keys typed here belong to the field, not to the table or board behind the popover.
+        e.stopPropagation();
+        rest.onKeyDown?.(e);
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commit();
+        }
+      }}
+    />
+  );
 }
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
@@ -74,7 +111,7 @@ function NumberConfig({ prop, onConfig }: PropertyConfigProps) {
       </Row>
       {c.display === 'bar' || c.display === 'ring' ? (
         <Row label="Out of">
-          <input className="edb-input w-24" type="number" defaultValue={typeof c.divideBy === 'number' ? c.divideBy : fmt === 'percent' ? 1 : 100} onBlur={(e) => onConfig({ divideBy: Math.max(0.0001, Number(e.target.value) || 100) })} />
+          <CommitInput className="edb-input w-24" type="number" initial={String(typeof c.divideBy === 'number' ? c.divideBy : fmt === 'percent' ? 1 : 100)} onCommit={(v) => onConfig({ divideBy: Math.max(0.0001, Number(v) || 100) })} aria-label="Out of" />
         </Row>
       ) : null}
       <div className="edb-hint">Preview: <span className="tabular-nums text-primary">{sample}</span></div>
@@ -303,7 +340,7 @@ export function PropertyConfig(props: PropertyConfigProps) {
     case 'unique_id':
       return (
         <Row label="Prefix">
-          <input className="edb-input w-28 font-mono" defaultValue={String(prop.config.prefix ?? '')} placeholder="TASK" maxLength={12} onBlur={(e) => onConfig({ prefix: e.target.value.trim().toUpperCase() })} />
+          <CommitInput className="edb-input w-28 font-mono" initial={String(prop.config.prefix ?? '')} placeholder="TASK" maxLength={12} onCommit={(v) => onConfig({ prefix: v.trim().toUpperCase() })} aria-label="Prefix" />
         </Row>
       );
     case 'rating':

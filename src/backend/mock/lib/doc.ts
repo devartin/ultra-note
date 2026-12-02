@@ -209,9 +209,10 @@ export function inlineText(node: TipTapNode | undefined): string {
   if (node.type === 'emoji') return String((node.attrs as { native?: string } | undefined)?.native ?? '');
   if (node.type === 'mathInline') return String((node.attrs as { latex?: string } | undefined)?.latex ?? '');
   if (node.type === 'mention') {
-    const a = node.attrs as { label?: string; kind?: string; date?: { start?: string } } | undefined;
+    const a = node.attrs as { label?: string; kind?: string; date?: { start?: string; end?: string } } | undefined;
     if (a?.label) return a.label;
-    if (a?.kind === 'date' && a.date?.start) return a.date.start;
+    // As Rust `push_inline_text` writes it: `@2027-03-08`, a range `@2027-03-08→2027-03-10`.
+    if (a?.kind === 'date' && a.date?.start) return `@${a.date.start}${a.date.end ? `→${a.date.end}` : ''}`;
     return '';
   }
   if (!node.content) return '';

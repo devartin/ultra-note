@@ -34,6 +34,32 @@ export function ToggleStep({ step, value, onChange }: StepProps) {
 }
 
 export function NumberStep({ step, value, onChange }: StepProps) {
+  // A step whose answer is several numbers (Taxes' reminders, { first: 14, second: 3 } in tax-organizer.json): one
+  // field each, each keeping the others.
+  if (isObj(step.default) || isObj(value)) {
+    const obj: Record<string, unknown> = { ...(isObj(step.default) ? step.default : {}), ...(isObj(value) ? value : {}) };
+    const keys = Object.keys(obj).filter((k) => typeof obj[k] === "number" || obj[k] === null);
+    return (
+      <div className="grid max-w-[460px] grid-cols-2 gap-3">
+        {keys.map((k) => {
+          const fallback = isObj(step.default) && typeof step.default[k] === "number" ? (step.default[k] as number) : 0;
+          return (
+            <NumberField
+              key={k}
+              size="md"
+              label={humanize(k)}
+              value={typeof obj[k] === "number" ? (obj[k] as number) : fallback}
+              onChange={(v) => onChange({ ...obj, [k]: v ?? fallback })}
+              min={step.min}
+              max={step.max}
+              step={step.step}
+              suffix={k === "first" || k === "second" ? "days before" : undefined}
+            />
+          );
+        })}
+      </div>
+    );
+  }
   return (
     <NumberField
       size="lg"

@@ -27,7 +27,13 @@ interface SearchState {
   addRecent(q: string): void;
   recordOpen(id: Id): void;
   setIndexReady(ready: boolean, docs?: number): void;
-  load(): Promise<void>;
+  /**
+   * Recent queries and open frequency, and (unless `status: false`) the index status. Asking the status starts the
+   * vault's deferred post-unlock jobs at once (the index build: Rust's `search_status`), so the shell's boot leaves it
+   * out: those jobs wait for the first screen's quiet spell instead of competing with Home's first render and Money's
+   * ledger warm-up; `search:ready` and the palette's own load bring the status.
+   */
+  load(opts?: { status?: boolean }): Promise<void>;
 }
 
 const DEBOUNCE_MS = 60;
@@ -106,11 +112,12 @@ export const useSearch = create<SearchState>()((set, get) => ({
 
   setIndexReady: (ready, docs) => set((s) => ({ indexReady: ready, docs: docs ?? s.docs })),
 
-  async load() {
+  async load(opts) {
     try {
+      const s0 = get();
       const [kv, status] = await Promise.all([
         api.kv.getMany({ ns: 'ui.search', keys: ['recent', 'frequency'] }),
-        api.search.status(),
+        opts?.status === false ? { ready: s0.indexReady, docs: s0.docs } : api.search.status(),
       ]);
       const recent = Array.isArray(kv.recent) ? (kv.recent as unknown[]).filter((x): x is string => typeof x === 'string') : [];
       const frequency =

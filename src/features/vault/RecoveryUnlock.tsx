@@ -6,6 +6,7 @@ import { KeyRound } from "lucide-react";
 import { useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
 import { errorMessage, hasCode, isApiError } from "@/backend";
 import type { PasswordStrength } from "@/backend/types";
+import { notify } from "@/stores/toasts";
 import { useVault } from "@/stores/vault";
 import { Banner } from "@/ui/Banner";
 import { Button } from "@/ui/Button";
@@ -73,6 +74,8 @@ export function RecoveryUnlock({ lockoutUntil, onLockout }: { lockoutUntil: numb
     setError(null);
     try {
       await useVault.getState().unlockWithRecovery(words.map((w) => w.trim()), pw);
+      // The password changed with the unlock: say so, or the next lock screen is the first sign of it (walk-enc#20e).
+      notify.success("Password changed", { description: "Unlock with your new password from now on. Your recovery key still works." });
     } catch (e) {
       const retry = isApiError(e) ? e.details?.retryAfterMs : undefined;
       if (retry) onLockout(retry);

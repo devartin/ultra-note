@@ -21,6 +21,7 @@ import { Dialog } from "@/ui/Dialog";
 import { Input } from "@/ui/Input";
 import { SecretField } from "@/ui/SecretField";
 import { Spinner } from "@/ui/Spinner";
+import { keyStorageNote, useKeyStorage } from "./keyStorage";
 import { grantedLabel, hasScope, signInLinkOf } from "./links";
 import { confirmPassword, PasswordStep, SignInLinkBox } from "./steps";
 import { openExternal, primaryAccount, useGoogleStatus, useOfflineMode } from "./useGoogle";
@@ -82,6 +83,7 @@ export async function connectGoogle(feature: GoogleFeature, accountId: string | 
 export function GoogleSetupSheet({ open, onOpenChange, feature = "calendar", changeClient = false, onConnected, inline = false, backLabel = "Back" }: GoogleSetupSheetProps) {
   const { status, refresh } = useGoogleStatus(open);
   const { offline, turnOff } = useOfflineMode();
+  const storage = keyStorageNote(useKeyStorage());
   const [clientId, setClientId] = useState("");
   const [secret, setSecret] = useState("");
   const [fieldErr, setFieldErr] = useState<{
@@ -302,7 +304,7 @@ export function GoogleSetupSheet({ open, onOpenChange, feature = "calendar", cha
             value={secret}
             onChange={(e) => setSecret(e.currentTarget.value)}
             error={fieldErr?.field === "clientSecret" ? fieldErr.message : undefined}
-            helper={configured ? "Stored encrypted on this device. Empty keeps the saved secret when the client ID stays the same." : "Stored encrypted on this device."}
+            helper={configured ? `${storage ? `${storage} ` : ""}Empty keeps the saved secret when the client ID stays the same.` : storage || undefined}
           />
           {fieldErr && fieldErr.field !== "clientId" && fieldErr.field !== "clientSecret" ? (
             <Banner tone="danger" inline>

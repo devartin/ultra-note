@@ -44,6 +44,7 @@ interface SheetSpec {
   grid?: { at: string; rows: string[][] }[];
   styles?: StyleSpec[];
   condFormats?: CondSpec[];
+  charts?: Parameters<import('@/features/sheets/engine/templates').SheetBuilder['chart']>[0][];
 }
 
 interface WorkbookSpec {
@@ -135,6 +136,7 @@ export function buildFromManifest(b: BookBuilder, key: string, opts: StudioBuild
       const style: CellStyle | undefined = cf.fill || cf.color ? { ...(cf.fill ? { fill: cf.fill } : {}), ...(cf.color ? { font: { color: cf.color } } : {}) } : undefined;
       sh.cf(cf.range, { kind: cf.kind, ...(cf.op ? { op: cf.op } : {}), ...(cf.values ? { values: cf.values } : {}), ...(cf.formula ? { formula: cf.formula } : {}), ...(cf.colors ? { colors: cf.colors } : {}), ...(style ? { style } : {}) });
     }
+    for (const ch of s.charts ?? []) sh.chart(ch);
     if (s.color) sh.data.color = s.color as BlockColor;
   });
   return true;

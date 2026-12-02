@@ -4,14 +4,6 @@ import { FieldInput, humanize } from "./fields";
 import { RecurrencePicker, type RecurrenceAnswer } from "./RecurrencePicker";
 import { isObj, type StepProps } from "./types";
 
-/** Names for ritual keys no template names (the browser preview's simplified manifests). */
-const LABEL: Record<string, string> = {
-  daily: "Daily planning",
-  shutdown: "Shutdown",
-  weekly: "Weekly review",
-  monthly: "Monthly review",
-};
-
 /**
  * The names the app gives its rituals, in the order it lists them: each recurring item (or reminder) whose rule reads
  * `answers.<step>.<key>.rrule` names that key with its own title ("Weekly check-in" in Money, "Weekly review" in
@@ -42,7 +34,7 @@ export function Recurrence({ step, value, onChange, currency, manifest }: StepPr
     <div className="flex flex-col gap-3">
       {rec.map((k) => (
         <div key={k} className="la-card-row panel" data-flat="">
-          <RecurrencePicker label={names.get(k) ?? LABEL[k] ?? humanize(k)} value={obj[k] as RecurrenceAnswer} onChange={(v) => onChange({ ...obj, [k]: v })} />
+          <RecurrencePicker label={names.get(k) ?? humanize(k)} value={obj[k] as RecurrenceAnswer} onChange={(v) => onChange({ ...obj, [k]: v })} />
         </div>
       ))}
       {rest.length ? (

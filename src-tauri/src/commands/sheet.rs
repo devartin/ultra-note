@@ -11,11 +11,13 @@ use std::time::Duration;
 
 use emp_sheets::workbook::sheet::CondFormatRule;
 use emp_sheets::{
-    Axis, CellEdit, CellInfo, ClearWhat, CopyResult, ExternalKey, FillMode, FunctionInfo,
-    PasteMode, Rect, StylePatch,
+    Axis, CellEdit, CellInfo, ChartData, ClearWhat, CopyResult, ExternalKey, FillMode,
+    FunctionInfo, PasteMode, Rect, SheetChartSpec, StylePatch,
 };
 use emp_store::Store;
-use emp_store::repo::sheets::{EditResult, RangeResult, SheetPatch, SortSpec, StyleResult};
+use emp_store::repo::sheets::{
+    EditResult, FilterInput, FilterValues, RangeResult, SheetPatch, SortSpec, StyleResult,
+};
 use emp_store::repo::workbooks::{
     EvalResult, FindHit, LintItem, SheetMeta, WorkbookCreated, WorkbookInfo,
 };
@@ -1090,6 +1092,103 @@ pub async fn sheet_chart_set(app: AppHandle, req: ChartSetReq) -> ApiResult<()> 
     blocking(move || {
         let store = session(&app)?;
         guarded(|| store.sheet_chart_set(&req.sheet_id, req.chart))
+    })
+    .await
+}
+
+// ── fix2: chart data and the sheet filter (SPEC §11.3 addendum)
+
+fn chart_spec(field: &str, spec: &SheetChartSpec) -> ApiResult<()> {
+    validate::formula(field, &spec.range)?;
+    if let Some(t) = &spec.title {
+        validate::bounded(field, t, 200)?;
+    }
+    Ok(())
+}
+
+/// `sheet_chart_data` request.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChartDataReq {
+    sheet_id: String,
+    spec: SheetChartSpec,
+}
+
+/// `sheet_chart_data({ sheetId, spec }) → SheetChartData`: the numbers a chart draws from the current values.
+#[tauri::command]
+pub async fn sheet_chart_data(app: AppHandle, req: ChartDataReq) -> ApiResult<ChartData> {
+    validate::id("sheetId", &req.sheet_id)?;
+    chart_spec("spec", &req.spec)?;
+    blocking(move || {
+        let store = session(&app)?;
+        guarded(|| store.sheet_chart_data(&req.sheet_id, &req.spec))
+    })
+    .await
+}
+
+/// `sheet_chart_suggest({ sheetId, rect }) → SheetChartSpec`: a chart for a selection.
+#[tauri::command]
+pub async fn sheet_chart_suggest(app: AppHandle, req: SheetRectReq) -> ApiResult<SheetChartSpec> {
+    validate::id("sheetId", &req.sheet_id)?;
+    rect("rect", &req.rect)?;
+    blocking(move || {
+        let store = session(&app)?;
+        guarded(|| store.sheet_chart_suggest(&req.sheet_id, req.rect))
+    })
+    .await
+}
+
+/// `sheet_filter_set` request.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FilterSetReq {
+    sheet_id: String,
+    filter: Option<FilterInput>,
+}
+
+/// `sheet_filter_set({ sheetId, filter: { rect, cols? } | null }) → SheetMeta`: turns the filter on (a single cell
+/// grows to its table), changes its conditions, or turns it off.
+#[tauri::command]
+pub async fn sheet_filter_set(app: AppHandle, req: FilterSetReq) -> ApiResult<SheetMeta> {
+    validate::id("sheetId", &req.sheet_id)?;
+    if let Some(f) = &req.filter {
+        rect("filter.rect", &f.rect)?;
+        if let Some(cols) = &f.cols {
+            validate::list_len("filter.cols", cols.len(), 1_000)?;
+            for c in cols {
+                if c.col >= MAX_COLS {
+                    return Err(ApiError::invalid("filter.cols", "outside the grid"));
+                }
+                validate::list_len("filter.cols.hidden", c.hidden.len(), 10_000)?;
+                c.hidden
+                    .iter()
+                    .try_for_each(|t| validate::bounded("filter.cols.hidden", t, 1_024))?;
+            }
+        }
+    }
+    blocking(move || {
+        let store = session(&app)?;
+        guarded(|| store.sheet_filter_set(&req.sheet_id, req.filter))
+    })
+    .await
+}
+
+/// `sheet_filter_values` request.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FilterValuesReq {
+    sheet_id: String,
+    col: u32,
+}
+
+/// `sheet_filter_values({ sheetId, col }) → { values: { text, count }[]; truncated }`.
+#[tauri::command]
+pub async fn sheet_filter_values(app: AppHandle, req: FilterValuesReq) -> ApiResult<FilterValues> {
+    validate::id("sheetId", &req.sheet_id)?;
+    cell("col", 0, req.col)?;
+    blocking(move || {
+        let store = session(&app)?;
+        guarded(|| store.sheet_filter_values(&req.sheet_id, req.col))
     })
     .await
 }

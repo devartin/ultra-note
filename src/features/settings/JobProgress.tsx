@@ -60,9 +60,14 @@ export function useJob<R>() {
   return { state, start, cancel, reset };
 }
 
-export function JobProgress({ state, onCancel, title, className, doneLabel = "Done" }: { state: JobState<unknown>; onCancel?: () => void; title?: string; className?: string; doneLabel?: string }) {
+/**
+ * `title` names the job while it runs ("Backing up"); `doneTitle` replaces it once the job has finished ("Backup
+ * saved"), so a finished row never reads as still running beside its check.
+ */
+export function JobProgress({ state, onCancel, title, doneTitle, className, doneLabel = "Done" }: { state: JobState<unknown>; onCancel?: () => void; title?: string; doneTitle?: string; className?: string; doneLabel?: string }) {
   const pct = state.total > 0 ? Math.min(1, state.done / state.total) : 0;
   const done = state.phase === "done";
+  const heading = done && doneTitle ? doneTitle : title;
   return (
     <div className={cn("st-job", className)} data-phase={state.phase} role="status" aria-live="polite">
       <div className="st-job-top">
@@ -84,7 +89,7 @@ export function JobProgress({ state, onCancel, title, className, doneLabel = "Do
           </AnimatePresence>
         </span>
         <div className="min-w-0 flex-1">
-          {title ? <div className="st-job-title">{title}</div> : null}
+          {heading ? <div className="st-job-title">{heading}</div> : null}
           <div className="st-job-label">
             <AnimatePresence initial={false} mode="popLayout">
               <m.span
@@ -112,7 +117,7 @@ export function JobProgress({ state, onCancel, title, className, doneLabel = "Do
         indeterminate={state.phase === "running" && state.total === 0}
         size={4}
         color={state.phase === "error" ? "var(--loss)" : done ? "var(--gain)" : undefined}
-        aria-label={title ?? "Progress"}
+        aria-label={heading ?? "Progress"}
       />
     </div>
   );

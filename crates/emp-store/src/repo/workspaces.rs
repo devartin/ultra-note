@@ -216,14 +216,15 @@ impl Store {
         let s = self.session()?;
         let meta = crate::repo::pages::session_meta(self, &s, page_id)?
             .ok_or(StoreError::NotFound("page"))?;
-        if meta.deleted_at.is_some() || meta.flags.template {
+        if meta.deleted_at.is_some() || meta.flags.template == Some(true) {
             return Ok(());
         }
         let workspace_id = meta.workspace_id;
         self.workspace_touch_recent(&workspace_id, page_id)
     }
 
-    /// `workspace_open`: the workspace, its live page tree and recents (the app adds `lifeapps` / `lastRoute`).
+    /// `workspace_open`: the workspace, its live page tree and recents, those in Trash included (the app adds
+    /// `lifeapps` / `lastRoute`).
     ///
     /// The vault-open upgrade of older app installs (which renames and moves app pages) runs first, so the tree the
     /// app loads already has the new names and places.
@@ -235,13 +236,21 @@ impl Store {
             .ok_or(StoreError::NotFound("workspace"))?;
         let pages = self.page_tree(id)?;
         let live: std::collections::HashSet<&str> = pages.iter().map(|p| p.id.as_str()).collect();
-        let recents: Vec<String> = row
-            .payload
-            .recents
-            .iter()
-            .filter(|r| live.contains(r.as_str()))
-            .cloned()
-            .collect();
+        // Pages in Trash keep their place, as they do in the open app's list: Home and the pickers show only pages of
+        // the loaded tree, so a page restored after a relaunch is back in Recent where it was, here and after the
+        // next relaunch alike. Only ids whose page is gone for good are left out.
+        let recents: Vec<String> = self.read(|c| {
+            let mut trashed = c.prepare_cached(
+                "SELECT 1 FROM pages WHERE id = ?1 AND workspace_id = ?2 AND deleted_at IS NOT NULL",
+            )?;
+            let mut out = Vec::with_capacity(row.payload.recents.len());
+            for r in &row.payload.recents {
+                if live.contains(r.as_str()) || trashed.exists(params![r, id])? {
+                    out.push(r.clone());
+                }
+            }
+            Ok(out)
+        })?;
         let recent_at = recents
             .iter()
             .filter_map(|r| row.payload.recent_at.get(r).map(|t| (r.clone(), *t)))

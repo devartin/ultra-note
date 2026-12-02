@@ -30,7 +30,7 @@ import { describeRecurrence, parseNatural, type Priority, type Recurrence } from
 import { selectBaseCurrency, useSettings } from "@/stores/settings";
 import { useTree } from "@/stores/tree";
 import { useWorkspace } from "@/stores/workspace";
-import { formatTime } from "@/lib/dates";
+import { dayAndTime } from "@/features/calendar/clock";
 import { parseTypedDate, regionDayFirst } from "./dayFirst";
 
 export type Capture =
@@ -546,7 +546,7 @@ export function describeCapture(
   if (c.kind === "error") return { title: c.message, meta: [] };
   if (c.kind === "task") {
     const meta: string[] = [];
-    if (c.due) meta.push(c.hasTime ? `${shortDay(c.due)} ${formatTime(c.due)}` : shortDay(c.due));
+    if (c.due) meta.push(c.hasTime ? dayAndTime(shortDay(c.due), c.due) : shortDay(c.due));
     if (c.recurrence) meta.push(describeRecurrence(c.recurrence));
     if (c.minutes) meta.push(`${c.minutes} min`);
     if (c.priority) meta.push(`!${c.priority}`);

@@ -1,10 +1,12 @@
 /* App shell (§5.8 sidebar, §6.1 layout). Tokens only. */
 
-/* Live sidebar width during a resize drag; set on .emp-main only and not inherited, so a drag frame restyles one element. */
+/* Live sidebar width during a resize drag; set on .emp-main only and not inherited, so a drag frame restyles one element.
+   Universal syntax on purpose (K4): WebKit applies the root's `zoom` to a registered <length> when it computes it and
+   again where it is used, so at 120% the main column sat 60px off the sidebar. A "*" value stays a token list and is
+   zoomed once, like the sidebar's own width; with no initial value the var() fallback (--sb-w) applies until set. */
 @property --sb-live-w {
-  syntax: "<length>";
+  syntax: "*";
   inherits: false;
-  initial-value: 248px;
 }
 
 .emp-shell {

@@ -21,14 +21,17 @@ export interface TemplateSpec {
   count?: number | string;
   /** Short line for the preview. */
   note?: string;
+  /** Recurring items: the rule, as in the Rust manifest (`${answers.rituals.weekly.rrule}` names that ritual). */
+  rrule?: string;
 }
 
-const tpl = (key: string, kind: Template['kind'], title: string, extra: Partial<Template> & { icon?: string; count?: number | string; note?: string } = {}): Template => {
-  const { icon, count, note, ...rest } = extra;
+const tpl = (key: string, kind: Template['kind'], title: string, extra: Partial<Template> & { icon?: string; count?: number | string; note?: string; rrule?: string } = {}): Template => {
+  const { icon, count, note, rrule, ...rest } = extra;
   const spec: TemplateSpec = { title };
   if (icon) spec.icon = icon;
   if (count !== undefined) spec.count = count;
   if (note) spec.note = note;
+  if (rrule) spec.rrule = rrule;
   return { key, kind, optional: false, ...rest, spec };
 };
 
@@ -36,6 +39,17 @@ const tpl = (key: string, kind: Template['kind'], title: string, extra: Partial<
 const review = (title = 'Review and create'): Step => ({ id: 'finish', kind: 'review', title, quick: true, skippable: false });
 
 // ───────────────────────────────────────────────────────────────────────────── Money HQ (§16.2)
+
+/** The "How your budget works" page of each method (money-hq.json `how`, `how_zero_based` …). */
+export const MONEY_METHODS: [string, string][] = [
+  ['how', 'fifty_thirty_twenty'],
+  ['how_zero_based', 'zero_based'],
+  ['how_pay_yourself_first', 'pay_yourself_first'],
+  ['how_envelopes', 'envelopes'],
+  ['how_track_only', 'track_only'],
+];
+/** The debt guide is written when the user owes something (money-hq.json `debt_guide`). */
+const DEBT_WHEN = ['credit_card', 'student_loan', 'auto_loan', 'mortgage', 'personal_loan', 'other_liability'].map((t) => `answers.accounts_type_${t}`).join(' or ');
 
 const moneyHq: LifeAppManifest = {
   id: 'money-hq',
@@ -50,21 +64,30 @@ const moneyHq: LifeAppManifest = {
   disclaimer: FINANCE_DISCLAIMER,
   steps: [...MONEY_HQ_STEPS, review()],
   templates: [
+    // Keys, kinds, titles, `when` and opt-outs as in money-hq.json (engine/manifests.test.ts holds them together), so
+    // the wizard's counts line reads the same on both backends.
     tpl('hq', 'dashboard', 'Money', { icon: 'lucide:wallet', note: 'KPIs, Sankey, budget vs actual, forecast' }),
-    tpl('how', 'page', 'How your budget works', { icon: 'book-open' }),
+    ...MONEY_METHODS.map(([key, method]) => tpl(key, 'page', 'How your budget works', { icon: 'book-open', when: `answers.method == "${method}"` })),
     tpl('order', 'page', 'Financial order of operations', { icon: 'list-todo' }),
-    tpl('weekly', 'page', 'Weekly check-in', { icon: 'calendar', optional: true }),
-    tpl('monthly', 'page', 'Monthly review', { icon: 'calendar', optional: true }),
+    tpl('ef_guide', 'page', 'Your emergency fund', { icon: 'life-buoy' }),
+    tpl('debt_guide', 'page', 'Avalanche vs snowball', { icon: 'snowflake', when: DEBT_WHEN }),
+    tpl('weekly', 'page', 'Weekly check-in', { icon: 'calendar' }),
+    tpl('monthly', 'page', 'Monthly review', { icon: 'calendar' }),
     tpl('accounts', 'database', 'Accounts', { icon: 'landmark' }),
-    tpl('transactions', 'database', 'Transactions', { icon: 'credit-card' }),
+    tpl('payees', 'database', 'Payees', { icon: 'receipt' }),
     tpl('categories', 'database', 'Categories', { icon: 'tag' }),
+    tpl('transactions', 'database', 'Transactions', { icon: 'credit-card' }),
+    tpl('budgets', 'database', 'Budgets', { icon: 'chart-column', when: 'answers.method != "track_only"' }),
     tpl('recurring', 'database', 'Recurring', { icon: 'repeat' }),
     tpl('goals', 'database', 'Goals', { icon: 'flag' }),
+    tpl('networth', 'database', 'Net worth snapshots', { icon: 'trending-up' }),
     tpl('subscriptions', 'database', 'Subscriptions', { icon: 'tv', optional: true }),
-    tpl('rules', 'rule', 'Categorisation rules', { optional: true, count: 6 }),
-    tpl('bill_reminders', 'reminder', 'Bill reminders', { optional: true, count: 'max(answers.bills_count, 1)' }),
-    tpl('rituals', 'recurring', 'Weekly check-in & monthly review', { optional: true, count: 2 }),
-    tpl('ef_goal', 'row', 'Emergency fund goal', { optional: true }),
+    tpl('rules', 'database', 'Rules', { icon: 'settings', optional: true }),
+    // One reminder per bill with a schedule (reminderPlan.ts), as Rust's `forEach: answers.bills`.
+    tpl('bill_reminders', 'reminder', 'Bill reminders', { optional: true }),
+    // One recurring item per ritual, keyed and named as in money-hq.json (the rituals step names them from these).
+    tpl('weekly_ritual', 'recurring', 'Weekly check-in', { optional: true, count: 1, rrule: '${answers.rituals.weekly.rrule}' }),
+    tpl('monthly_ritual', 'recurring', 'Monthly review', { optional: true, count: 1, rrule: '${answers.rituals.monthly.rrule}' }),
   ],
   metrics: [
     'net_worth', 'net_worth_delta_30d', 'to_be_assigned', 'left_to_spend', 'savings_rate_3m', 'essential_monthly_spend', 'ef_months',
@@ -198,15 +221,20 @@ const portfolio: LifeAppManifest = {
     review(),
   ],
   templates: [
-    tpl('dashboard', 'dashboard', 'Investments', { icon: 'lucide:candlestick-chart', note: 'Value, allocation, drift, dividends' }),
+    // As in portfolio.json (engine/manifests.test.ts holds them together).
+    tpl('portfolio', 'dashboard', 'Investments', { icon: 'lucide:candlestick-chart', note: 'Value, allocation, drift, dividends' }),
     tpl('ips', 'page', 'Investment Policy Statement', { icon: 'scroll-text' }),
     tpl('rebalance', 'page', 'Rebalance planner', { icon: 'scale' }),
-    tpl('annual', 'page', 'Annual investing review', { icon: 'calendar', optional: true }),
+    tpl('review', 'page', 'Annual investing review', { icon: 'search' }),
     tpl('inv_accounts', 'database', 'Investment accounts', { icon: 'landmark' }),
     tpl('securities', 'database', 'Securities', { icon: 'bookmark' }),
     tpl('inv_txns', 'database', 'Investment transactions', { icon: 'repeat' }),
-    tpl('targets_db', 'database', 'Target allocation', { icon: 'target' }),
-    tpl('review_rem', 'reminder', 'Rebalance check reminders', { optional: true, count: 4 }),
+    tpl('lots', 'database', 'Lots', { icon: 'layers' }),
+    tpl('holdings', 'database', 'Holdings', { icon: 'briefcase' }),
+    tpl('targets', 'database', 'Target allocation', { icon: 'target' }),
+    tpl('watchlist', 'database', 'Watchlist', { icon: 'eye', optional: true }),
+    tpl('dividends', 'database', 'Dividends', { icon: 'hand-coins' }),
+    tpl('review_ritual', 'recurring', 'Annual investing review', { optional: true, count: 1, rrule: 'FREQ=YEARLY' }),
   ],
   metrics: ['total_value', 'day_change', 'unrealized', 'xirr_ytd', 'xirr_all', 'div_ttm', 'div_fwd_12m', 'max_drift', 'fees_per_year'].map((name) => ({ name, kind: 'rust' as const, fn: `portfolio.${name}`, deps: ['inv_txns.inv.qty'] })),
   advisor: [
@@ -294,26 +322,31 @@ const taxOrganizer: LifeAppManifest = {
         { value: 'not_sure', label: 'Not sure yet' },
       ],
     },
-    { id: 'reminders', kind: 'number', title: 'Remind me before deadlines (days)', quick: false, skippable: true, default: 14, min: 1, max: 60, step: 1 },
+    // As tax-organizer.json: two reminders before each deadline, the first and the final one (days before).
+    { id: 'reminders', kind: 'number', title: 'Deadline reminders', quick: false, skippable: true, help: 'Remind me this many days before each deadline.', default: { first: 14, second: 3 }, min: 1, max: 60, step: 1 },
     review(),
   ],
   templates: [
+    // As in tax-organizer.json (engine/manifests.test.ts holds them together); reminders count the pack's deadlines
+    // still ahead (reminderPlan.ts).
     tpl('hub', 'dashboard', 'Taxes', { icon: 'lucide:receipt-text', note: 'Status ring, countdown, estimate, timeline' }),
     tpl('estimator', 'page', 'Estimator', { icon: 'calculator' }),
-    tpl('quarterly', 'page', 'Quarterly payments', { icon: 'calendar', when: 'answers.income_self_employment' }),
-    tpl('packet', 'page', 'Preparer packet', { icon: 'package', when: 'answers.preparer != "software"' }),
-    tpl('yearend', 'page', 'Year-end planning checklist', { icon: 'circle-check' }),
-    tpl('retention', 'page', 'Record retention guide', { icon: 'archive', optional: true }),
-    tpl('documents_db', 'database', 'Document checklist', { icon: 'file-text' }),
-    tpl('deductions_db', 'database', 'Deductions & credits', { icon: 'receipt' }),
-    tpl('estimates_db', 'database', 'Estimated payments', { icon: 'hand-coins' }),
-    tpl('deadlines_db', 'database', 'Deadlines', { icon: 'alarm-clock' }),
-    tpl('mileage_db', 'database', 'Mileage log', { icon: 'car', when: 'answers.income_self_employment' }),
-    tpl('deadline_rem', 'reminder', 'Deadline reminders', { optional: true, count: 8 }),
+    tpl('quarterly', 'page', 'Quarterly payments', { icon: 'calendar-days' }),
+    tpl('packet', 'page', 'Preparer packet', { icon: 'package', optional: true }),
+    tpl('year_end', 'page', 'Year-end planning checklist', { icon: 'circle-check' }),
+    tpl('retention', 'page', 'Record retention guide', { icon: 'archive' }),
+    tpl('documents', 'database', 'Document checklist', { icon: 'file-text' }),
+    tpl('deductions', 'database', 'Deductions & credits', { icon: 'receipt' }),
+    tpl('estimates', 'database', 'Estimated payments', { icon: 'calendar' }),
+    tpl('deadlines', 'database', 'Deadlines', { icon: 'alarm-clock' }),
+    tpl('mileage', 'database', 'Mileage log', { icon: 'car', when: 'answers.income_self_employment' }),
+    tpl('deadline_first', 'reminder', 'Deadline reminders', { optional: true }),
+    tpl('deadline_second', 'reminder', 'Final deadline reminders', { optional: true }),
+    tpl('estimate_reminders', 'reminder', 'Estimated payment reminders', { optional: true }),
   ],
-  metrics: ['docs_received_pct', 'next_deadline', 'est_balance', 'est_effective_rate', 'deductions_total', 'quarterly_next'].map((name) => ({ name, kind: 'rust' as const, fn: `tax.${name}`, deps: ['documents_db'] })),
+  metrics: ['docs_received_pct', 'next_deadline', 'est_balance', 'est_effective_rate', 'deductions_total', 'quarterly_next'].map((name) => ({ name, kind: 'rust' as const, fn: `tax.${name}`, deps: ['documents'] })),
   advisor: [
-    { id: 'deadline-14', when: 'metrics.days_to_deadline <= 14 and metrics.days_to_deadline > 3', severity: 'tip', title: '{{metrics.next_deadline_label}} in {{metrics.days_to_deadline}} days', body: 'Check the document list.', mathMetrics: ['next_deadline'], actions: [{ label: 'Open deadlines', route: 'db:deadlines_db' }] },
+    { id: 'deadline-14', when: 'metrics.days_to_deadline <= 14 and metrics.days_to_deadline > 3', severity: 'tip', title: '{{metrics.next_deadline_label}} in {{metrics.days_to_deadline}} days', body: 'Check the document list.', mathMetrics: ['next_deadline'], actions: [{ label: 'Open deadlines', route: 'db:deadlines' }] },
   ],
   checklist: [
     { id: 'status', label: 'Confirm filing status', autoTick: { event: 'tax.status_confirmed' } },
@@ -329,7 +362,7 @@ const taxOrganizer: LifeAppManifest = {
 // ───────────────────────────────────────────────────────────────────────────── Spreadsheet Studio (§16.5)
 
 export const SHEET_INTENTS: { value: string; label: string; description: string; icon: string }[] = [
-  { value: 'loan', label: 'Loan / mortgage', description: 'PMT payment, amortization schedule, extra payments.', icon: 'landmark' },
+  { value: 'loan', label: 'Loan / mortgage calculator', description: 'PMT payment, amortization schedule, extra payments.', icon: 'landmark' },
   { value: 'budget', label: 'Budget sheet', description: 'Transactions → SUMIFS budget vs actual.', icon: 'wallet' },
   { value: 'decision', label: 'Decision matrix', description: 'Weighted scores, ranks and sensitivity.', icon: 'scale' },
   { value: 'project', label: 'Project budget', description: 'Line items, estimates vs actuals, contingency.', icon: 'hammer' },
@@ -337,7 +370,7 @@ export const SHEET_INTENTS: { value: string; label: string; description: string;
   { value: 'inventory', label: 'Inventory', description: 'Stock value and reorder alerts.', icon: 'package' },
   { value: 'split', label: 'Split expenses', description: 'Who paid, balances and who pays whom.', icon: 'split' },
   { value: 'compound', label: 'Savings / compound interest', description: 'FV growth with an inflation-adjusted column.', icon: 'sprout' },
-  { value: 'blank', label: 'Blank, well-structured', description: 'Inputs, Calculations, Output and Checks sheets.', icon: 'table-2' },
+  { value: 'blank', label: 'Blank with best-practice structure', description: 'Inputs, Calculations, Output and Checks sheets.', icon: 'table-2' },
   { value: 'import', label: 'Import a file', description: 'Pick an Excel, CSV or other file once the app is set up.', icon: 'file-up' },
 ];
 
@@ -357,8 +390,8 @@ const spreadsheetStudio: LifeAppManifest = {
       help: 'It opens as an ordinary spreadsheet under Spreadsheets. The other templates stay one click away in the app.',
     },
     {
-      id: 'structure', kind: 'multi_chips', title: 'Which sections should the spreadsheet have?', quick: false, skippable: true, default: ['inputs', 'calculations', 'output', 'checks', 'changelog'],
-      why: 'Separating inputs from formulas makes models easier to audit.',
+      id: 'structure', kind: 'multi_chips', title: 'Spreadsheet structure', quick: false, skippable: true, default: ['inputs', 'calculations', 'output', 'checks', 'changelog'],
+      why: 'Separating inputs, calculations and outputs is a spreadsheet best practice: it makes models easier to check and reuse.',
       options: [
         { value: 'inputs', label: 'Inputs' }, { value: 'calculations', label: 'Calculations' }, { value: 'output', label: 'Output' }, { value: 'checks', label: 'Checks' }, { value: 'changelog', label: 'Changelog' },
       ],
@@ -366,10 +399,9 @@ const spreadsheetStudio: LifeAppManifest = {
     review(),
   ],
   templates: [
-    tpl('studio', 'dashboard', 'Spreadsheet Studio', { icon: 'lucide:sheet', note: 'Templates and recent spreadsheets' }),
-    // The spreadsheet picked in the wizard is made next to the hub as an ordinary spreadsheet, not part of the app (as on
-    // desktop), so it is not a template here.
-    tpl('guide', 'page', 'How these spreadsheets are built', { icon: 'ruler', optional: true }),
+    // The hub is a page, as in spreadsheet-studio.json. The spreadsheet picked in the wizard is made next to it as an
+    // ordinary spreadsheet, not part of the app (as on desktop), so it is not a template here.
+    tpl('studio', 'page', 'Spreadsheet Studio', { icon: 'lucide:sheet', note: 'Templates and recent spreadsheets' }),
   ],
   metrics: [
     { name: 'workbook_count', kind: 'rust', fn: 'sheets.workbook_count', deps: [] },
@@ -443,16 +475,21 @@ const lifeOs: LifeAppManifest = {
     review(),
   ],
   templates: [
-    tpl('os', 'dashboard', 'Tasks', { icon: 'lucide:kanban', note: 'Tasks, lists and goals' }),
+    // As in life-os.json (engine/manifests.test.ts holds them together). The "Urgent and important" board is a view
+    // of Tasks, not an item of its own.
+    tpl('today', 'dashboard', 'Tasks', { icon: 'lucide:kanban', note: 'Tasks and lists' }),
+    tpl('method', 'page', 'How Tasks works', { icon: 'brain' }),
+    tpl('weekly', 'page', 'Weekly review', { icon: 'repeat' }),
     tpl('tasks', 'database', 'Tasks', { icon: 'circle-check', note: 'Inbox, Due, Upcoming, Board, Someday, Waiting, Completed' }),
     tpl('projects', 'database', 'Lists', { icon: 'target' }),
-    tpl('areas_db', 'database', 'Areas', { icon: 'compass' }),
+    tpl('areas', 'database', 'Areas', { icon: 'compass' }),
     tpl('resources', 'database', 'Resources', { icon: 'library', when: 'answers.style == "para" or answers.style == "mix"' }),
     tpl('daily', 'database', 'Daily notes', { icon: 'notebook' }),
-    tpl('eisenhower', 'view', 'Urgent and important board', { when: 'answers.priority == "eisenhower"' }),
-    tpl('weekly', 'page', 'Weekly review', { icon: 'repeat' }),
-    tpl('goals', 'database', 'Goals', { icon: 'mountain', optional: true }),
-    tpl('ritual_rem', 'reminder', 'Planning & shutdown reminders', { optional: true, count: 4 }),
+    // One recurring item per ritual, keyed and named as in life-os.json (the rituals step names them from these).
+    tpl('daily_plan', 'recurring', 'Daily planning', { optional: true, count: 1, rrule: '${answers.rituals.daily.rrule}' }),
+    tpl('shutdown', 'recurring', 'Shutdown', { optional: true, count: 1, rrule: '${answers.rituals.shutdown.rrule}' }),
+    tpl('weekly_ritual', 'recurring', 'Weekly review', { optional: true, count: 1, rrule: '${answers.rituals.weekly.rrule}' }),
+    tpl('monthly_reset', 'recurring', 'Monthly reset', { optional: true, count: 1, rrule: '${answers.rituals.monthly.rrule}' }),
   ],
   metrics: [
     { name: 'inbox_count', kind: 'rust', fn: 'lifeos.inbox_count', deps: ['tasks.task.status'] },
@@ -517,7 +554,8 @@ const habits: LifeAppManifest = {
         { name: 'Read 20 min', type: 'duration', schedule: 'daily', target: 20, unit: 'min', twoMinute: 'Read one page', cue: 'After dinner', timeOfDay: 'evening' },
         { name: 'Walk 8k steps', type: 'count', schedule: 'daily', target: 8000, unit: 'steps', twoMinute: 'Walk around the block', cue: 'After lunch', timeOfDay: 'afternoon' },
       ],
-      itemSchema: { name: 'text', type: 'enum(yes_no,count,duration,quantity,avoid)', schedule: 'enum(daily,x_per_week,weekdays,every_n_days)', target: 'number', unit: 'text', twoMinute: 'text', cue: 'text', timeOfDay: 'enum(morning,afternoon,evening,anytime)' },
+      // As habits.json: a habit given a reminder time gets a daily reminder (no time, no reminder).
+      itemSchema: { name: 'text', type: 'enum(yes_no,count,duration,quantity,avoid)', schedule: 'enum(daily,x_per_week,weekdays,every_n_days)', perWeek: 'number', everyN: 'number', target: 'number', unit: 'text', twoMinute: 'text', cue: 'text', timeOfDay: 'enum(morning,afternoon,evening,anytime)', reminder: 'time' },
       options: HABIT_LIBRARY.map(({ value, label, description }) => ({ value, label, description })),
     },
     { id: 'identity', kind: 'text', title: 'I’m becoming someone who…', quick: false, skippable: true, default: '' },
@@ -533,22 +571,25 @@ const habits: LifeAppManifest = {
     review(),
   ],
   templates: [
-    tpl('dash', 'dashboard', 'Habits', { icon: 'lucide:heart-pulse', note: 'Heatmaps, streaks, weekly score' }),
-    tpl('habits_db', 'database', 'Habits', { icon: 'sprout' }),
-    tpl('log', 'database', 'Habit log', { icon: 'notebook' }),
+    // As in habits.json (engine/manifests.test.ts holds them together): a reminder for each habit given a time.
+    tpl('dashboard', 'dashboard', 'Habits', { icon: 'lucide:heart-pulse', note: 'Heatmaps, streaks, weekly score' }),
+    tpl('guide', 'page', 'How habits stick', { icon: 'puzzle' }),
     tpl('weekly', 'page', 'Weekly habit review', { icon: 'scan-face', when: 'answers.review' }),
-    tpl('habit_rem', 'reminder', 'Habit reminders', { optional: true, count: 'answers.pick_count' }),
+    tpl('habits', 'database', 'Habits', { icon: 'sprout' }),
+    tpl('log', 'database', 'Habit log', { icon: 'notebook' }),
+    tpl('habit_reminders', 'reminder', 'Habit reminders', { optional: true }),
+    tpl('weekly_ritual', 'recurring', 'Weekly habit review', { optional: true, count: 1, rrule: 'FREQ=WEEKLY;BYDAY=SU', when: 'answers.review' }),
   ],
   metrics: [
-    { name: 'active_count', kind: 'rust', fn: 'habits.active_count', deps: ['habits_db'] },
+    { name: 'active_count', kind: 'rust', fn: 'habits.active_count', deps: ['habits'] },
     { name: 'today_done_pct', kind: 'rust', fn: 'habits.today_done_pct', deps: ['log'] },
     { name: 'best_streak', kind: 'rust', fn: 'habits.best_streak', deps: ['log'] },
     { name: 'rate_30d_avg', kind: 'rust', fn: 'habits.rate_30d_avg', deps: ['log'] },
   ],
   advisor: [
     { id: 'dont-miss-twice', when: 'metrics.missed_yesterday > 0', severity: 'tip', title: '{{metrics.missed_yesterday_names}} missed yesterday', body: '', mathMetrics: ['missed_yesterday'], actions: [{ label: 'Check in', route: 'tab:checkin' }] },
-    { id: 'make-smaller', when: 'metrics.struggling_count > 0', severity: 'tip', title: '{{metrics.struggling_name}}: under 40% for 3 weeks', body: 'A smaller target may stick better.', mathMetrics: ['rate_30d_avg'], actions: [{ label: 'Edit habit', route: 'db:habits_db' }] },
-    { id: 'level-up', when: 'metrics.thriving_count > 0', severity: 'info', title: '{{metrics.thriving_name}}: 90% for 21 days', body: '', mathMetrics: ['best_streak'], actions: [{ label: 'Raise the target', route: 'db:habits_db' }] },
+    { id: 'make-smaller', when: 'metrics.struggling_count > 0', severity: 'tip', title: '{{metrics.struggling_name}}: under 40% for 3 weeks', body: 'A smaller target may stick better.', mathMetrics: ['rate_30d_avg'], actions: [{ label: 'Edit habit', route: 'db:habits' }] },
+    { id: 'level-up', when: 'metrics.thriving_count > 0', severity: 'info', title: '{{metrics.thriving_name}}: 90% for 21 days', body: '', mathMetrics: ['best_streak'], actions: [{ label: 'Raise the target', route: 'db:habits' }] },
     { id: 'too-many', when: 'metrics.recent_started > 6', severity: 'tip', title: '{{metrics.recent_started}} habits started in 2 weeks', body: 'New habits stick better one at a time.', mathMetrics: ['active_count'], actions: [] },
   ],
   checklist: [

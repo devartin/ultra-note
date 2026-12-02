@@ -5,6 +5,7 @@
 //! implementation can never take the host process down (D-15).
 
 pub mod deps;
+pub mod objects;
 pub mod ops;
 pub mod packed;
 pub mod persist;

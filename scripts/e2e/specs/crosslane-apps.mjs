@@ -17,8 +17,8 @@
 //   into an ordinary page listing what it made (not "Your task list is missing"); the Tasks Tune up uses plain words (no GTD, PARA, Eisenhower
 //   or time-blocking), shows area names (not keys); with "Projects and areas" and "Urgent and important" picked, the
 //   changes panel names what it updates by title ("How Tasks works", never the key "method"); the review gives
-//   ritual times in the Clock setting's format, as the step does, never split from AM/PM; applying it creates an
-//   "Urgent and important" board and plain priority names (no "Eisenhower", no P1–P4); uninstalling with "keep" says
+//   ritual times in the Clock setting's format, as the step does, never split from AM/PM, and names every ritual;
+//   applying it creates an "Urgent and important" board and plain priority names (no "Eisenhower", no P1–P4); uninstalling with "keep" says
 //   where the pages are, lands on the hub, which lists what the app made (not "This app isn't set up"), and the hub
 //   really is there (not in Trash) with its pages under it in the sidebar.
 // Ports: E2E_PORT (default 6300) + 10 and + 11.
@@ -348,9 +348,12 @@ export default async function run({ shots }) {
     const review = steps[steps.length - 1];
     const ritualStep = steps.find((t) => /Planning rituals/.test(t) && /Daily planning/.test(t) && t !== review) ?? '';
     const onStep = (ritualStep.match(/Every weekday · (\d{1,2}:\d{2}(?:[ \u00a0\u202f][AP]M)?)/) || [])[1];
-    const onReview = (review.match(/Planning rituals\s*\n\s*Every weekday · (\d{1,2}:\d{2}(?:[ \u00a0\u202f][AP]M)?)/) || [])[1];
+    // The review lists every ritual by its name, one per line ("Daily planning: Every weekday · 8:30 AM"; fix1 r2).
+    const onReview = (review.match(/Daily planning: Every weekday · (\d{1,2}:\d{2}(?:[ \u00a0\u202f][AP]M)?)/) || [])[1];
     const norm = (t) => (t ?? '').replace(/[\u00a0\u202f]/g, ' ');
     check(!!onStep && norm(onStep) === norm(onReview), `ritual time: step "${onStep}", review "${onReview}"`);
+    const missing = ['Daily planning', 'Shutdown', 'Weekly review', 'Monthly reset'].filter((n) => !new RegExp(`${n}: \\S`).test(review));
+    check(!missing.length, `the review does not list the rituals ${missing.join(', ')}: ${review.replace(/\s+/g, ' ').slice(-400)}`);
     check(/Your working hours\s*\n\s*Weekdays · /.test(review), `review, working hours: ${(review.match(/Your working hours[^\n]*\n[^\n]*/) || [''])[0]}`);
     // A time never wraps away from its AM/PM: non-breaking spaces inside each time (12-hour clock here).
     const hours = (review.match(/Weekdays · ([^\n]*)/) || [])[1] ?? '';

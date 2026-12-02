@@ -108,3 +108,360 @@ fn workspace_update_keeps_only_live_favourites_once() {
         .unwrap();
     assert_eq!(e.store.workspace_get(&ws).unwrap().favorites, vec![b, a]);
 }
+
+/// Records every store event, in order.
+#[derive(Default)]
+struct Recorder(parking_lot::Mutex<Vec<emp_store::StoreEvent>>);
+
+impl emp_store::EventSink for Recorder {
+    fn emit(&self, event: emp_store::StoreEvent) {
+        self.0.lock().push(event);
+    }
+}
+
+/// Recent pages (fix round 1, walk-plain#4 / walk-enc#6): a visit puts the page first with the time it was opened, for
+/// any kind of page; `workspace_open` returns those times; opening the first page again within a minute writes
+/// nothing; visits to pages in Trash and templates are not recorded; a page in Trash keeps its place until it is
+/// purged; an unknown page is `NOT_FOUND`.
+#[test]
+fn visits_are_recorded_with_the_time_they_were_opened() {
+    use emp_store::model::{PageFlags, PageMetaPatch};
+    let e = env(false);
+    let ws = e.workspace();
+    let a = e.page(None, "Plan");
+    let b = e.page(None, "Budget");
+    let t = e.page(None, "Weekly template");
+    e.store
+        .page_update_meta(
+            &t,
+            PageMetaPatch {
+                flags: Some(PageFlags {
+                    template: Some(true),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    e.advance(1_000);
+    e.store.page_visited(&a).unwrap();
+    e.advance(5_000);
+    e.store.page_visited(&b).unwrap();
+    e.store.page_visited(&t).unwrap();
+    let open = e.store.workspace_open(&ws).unwrap();
+    assert_eq!(&open.recents[..2], &[b.clone(), a.clone()]);
+    assert!(
+        !open.recents.contains(&t),
+        "a template is not a recent page"
+    );
+    assert_eq!(open.recent_at.get(&b), Some(&(common::T0 + 6_000)));
+    assert_eq!(open.recent_at.get(&a), Some(&(common::T0 + 1_000)));
+
+    // The first page again within a minute: unchanged. Later: the time moves on.
+    e.advance(10_000);
+    e.store.page_visited(&b).unwrap();
+    assert_eq!(
+        e.store.workspace_open(&ws).unwrap().recent_at.get(&b),
+        Some(&(common::T0 + 6_000))
+    );
+    e.advance(60_000);
+    e.store.page_visited(&b).unwrap();
+    assert_eq!(
+        e.store.workspace_open(&ws).unwrap().recent_at.get(&b),
+        Some(&(common::T0 + 76_000))
+    );
+    // Opening `a` again brings it back to the front.
+    e.store.page_visited(&a).unwrap();
+    assert_eq!(
+        &e.store.workspace_open(&ws).unwrap().recents[..2],
+        &[a.clone(), b.clone()]
+    );
+
+    // Trash: the page leaves the tree (Home and the pickers list only pages of the tree) but keeps its place and time
+    // in the recents, as the open app's list does (review fix1-shell r2 #1: restored after a relaunch, it was missing
+    // from Recent until the next one); a visit to it is not recorded.
+    e.store.page_delete(std::slice::from_ref(&a)).unwrap();
+    e.advance(5_000);
+    e.store.page_visited(&a).unwrap();
+    let open = e.store.workspace_open(&ws).unwrap();
+    assert!(
+        open.pages.iter().all(|p| p.id != a),
+        "a page in Trash is not in the tree"
+    );
+    assert_eq!(&open.recents[..2], &[a.clone(), b.clone()]);
+    assert_eq!(open.recent_at.get(&a), Some(&(common::T0 + 76_000)));
+
+    // Restored (review fix1-shell #5), in this session or after a relaunch alike: back in its place with the time it
+    // was last opened.
+    e.store.page_restore(std::slice::from_ref(&a)).unwrap();
+    let open = e.store.workspace_open(&ws).unwrap();
+    assert_eq!(&open.recents[..2], &[a.clone(), b.clone()]);
+    assert_eq!(open.recent_at.get(&a), Some(&(common::T0 + 76_000)));
+
+    // Purged: gone for good, even if a page with that id came back.
+    e.store.page_delete(std::slice::from_ref(&a)).unwrap();
+    e.store.page_purge(std::slice::from_ref(&a)).unwrap();
+    let open = e.store.workspace_open(&ws).unwrap();
+    assert!(!open.recents.contains(&a));
+    assert_eq!(open.recents.first(), Some(&b));
+    assert_eq!(e.store.page_visited(&a).unwrap_err().code(), "NOT_FOUND");
+
+    let err = e.store.page_visited("no-such-page").unwrap_err();
+    assert_eq!(err.code(), "NOT_FOUND");
+}
+
+/// A spreadsheet edit moves the workbook page's edited time, and the tree hears it (review fix1-shell #2): project
+/// contents, the top bar and Home's Recent show the time of the edit, as they do after a document save.
+#[test]
+fn a_spreadsheet_edit_sends_the_new_edited_time_to_the_tree() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicI64;
+
+    use emp_sheets::{CellEdit, Rect};
+    use emp_store::model::AutoLock;
+    use emp_store::{CreateOptions, Store, StoreEvent};
+
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(common::ManualClock(AtomicI64::new(common::T0)));
+    let events = Arc::new(Recorder::default());
+    let mut opts = common::options(dir.path(), &clock);
+    opts.events = events.clone();
+    let store = Store::create(
+        dir.path(),
+        CreateOptions {
+            password: None,
+            kdf: emp_crypto::KdfParams::INSECURE_TEST,
+            auto_lock: AutoLock::default(),
+            workspace_name: Some("Personal".into()),
+        },
+        opts,
+    )
+    .unwrap()
+    .store;
+    let ws = store.workspace_list().unwrap().remove(0).id;
+    let wb = store
+        .sheet_workbook_create(&ws, None, "Plot costs", None)
+        .unwrap();
+    let before = store.page_get(&wb.page.id).unwrap().meta.updated_at;
+    events.0.lock().clear();
+    let visible = Rect {
+        r0: 0,
+        c0: 0,
+        r1: 20,
+        c1: 5,
+    };
+    store
+        .sheet_set_cells(
+            &wb.sheets[0].id,
+            vec![CellEdit {
+                row: 0,
+                col: 0,
+                input: Some("12".into()),
+            }],
+            visible,
+            None,
+        )
+        .unwrap();
+    let after = store.page_get(&wb.page.id).unwrap().meta.updated_at;
+    let seen = std::mem::take(&mut *events.0.lock());
+    let sent = seen.iter().find_map(|e| match e {
+        StoreEvent::TreeChanged {
+            workspace_id,
+            upserted,
+            removed,
+        } if *workspace_id == ws && removed.is_empty() => upserted
+            .iter()
+            .find(|m| m.id == wb.page.id)
+            .map(|m| m.updated_at),
+        _ => None,
+    });
+    assert_eq!(
+        sent,
+        Some(after),
+        "no TreeChanged with the workbook's new edited time: {seen:?}"
+    );
+    assert!(after >= before);
+}
+
+/// A change to a database's rows or columns moves the database page's edited time, and the tree hears it (review
+/// fix1-shell r2 #2: after a new row the project's Contents still said "Edited 2m ago"), as a document save or a
+/// spreadsheet edit does. How it is shown (a view's sort) is not an edit.
+#[test]
+fn a_database_row_or_column_change_sends_the_new_edited_time_to_the_tree() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    use emp_store::model::AutoLock;
+    use emp_store::query::model::{
+        CellValue, DbCreate, PropType, RowCreate, RowUpdate, Sort, SortDir, ViewPatch,
+    };
+    use emp_store::{CreateOptions, Store, StoreEvent};
+
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(common::ManualClock(AtomicI64::new(common::T0)));
+    let events = Arc::new(Recorder::default());
+    let mut opts = common::options(dir.path(), &clock);
+    opts.events = events.clone();
+    let store = Store::create(
+        dir.path(),
+        CreateOptions {
+            password: None,
+            kdf: emp_crypto::KdfParams::INSECURE_TEST,
+            auto_lock: AutoLock::default(),
+            workspace_name: Some("Personal".into()),
+        },
+        opts,
+    )
+    .unwrap()
+    .store;
+    let ws = store.workspace_list().unwrap().remove(0).id;
+    let created = store
+        .db_create(DbCreate::new(&ws, None, "Seed tracker"))
+        .unwrap();
+    let db = created.page.id.clone();
+    let title = created
+        .schema
+        .properties
+        .iter()
+        .find(|p| p.kind == PropType::Title)
+        .unwrap()
+        .id
+        .clone();
+    let edited = || store.page_get(&db).unwrap().meta.updated_at;
+    // The `TreeChanged` time this database's page was sent with since the last call, if any.
+    let sent = || {
+        let seen = std::mem::take(&mut *events.0.lock());
+        seen.iter().rev().find_map(|e| match e {
+            StoreEvent::TreeChanged {
+                workspace_id,
+                upserted,
+                ..
+            } if *workspace_id == ws => upserted.iter().find(|m| m.id == db).map(|m| m.updated_at),
+            _ => None,
+        })
+    };
+    let tick = |ms: i64| clock.0.fetch_add(ms, Ordering::SeqCst) + ms;
+
+    // A new row.
+    let now = tick(120_000);
+    events.0.lock().clear();
+    let row = store
+        .db_row_create(RowCreate::new(&db).with(&title, CellValue::text("Tomato seeds")))
+        .unwrap();
+    assert_eq!(edited(), now, "a new row moves the edited time");
+    assert_eq!(sent(), Some(now), "the tree hears of the new row");
+
+    // An edited value.
+    let now = tick(60_000);
+    let mut values = std::collections::BTreeMap::new();
+    values.insert(title.clone(), Some(CellValue::text("Tomato seeds, early")));
+    store
+        .db_rows_update(vec![RowUpdate {
+            id: row.id.clone(),
+            values,
+            base_rev: None,
+        }])
+        .unwrap();
+    assert_eq!(edited(), now);
+    assert_eq!(sent(), Some(now));
+
+    // A new column.
+    let now = tick(60_000);
+    store
+        .db_property_create(&db, "Sown", PropType::Date, None, None)
+        .unwrap();
+    assert_eq!(edited(), now);
+    assert_eq!(sent(), Some(now));
+
+    // A deleted and a restored row.
+    let now = tick(60_000);
+    store.db_rows_delete(std::slice::from_ref(&row.id)).unwrap();
+    assert_eq!((edited(), sent()), (now, Some(now)));
+    let now = tick(60_000);
+    store
+        .db_rows_restore(std::slice::from_ref(&row.id))
+        .unwrap();
+    assert_eq!((edited(), sent()), (now, Some(now)));
+
+    // Sorting a view changes how it shows, not what it holds.
+    tick(60_000);
+    let view = store.db_get_schema(&db).unwrap().views[0].id.clone();
+    store
+        .db_view_update(
+            &view,
+            ViewPatch {
+                sorts: Some(vec![Sort {
+                    prop: title.clone(),
+                    dir: SortDir::Asc,
+                }]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(edited(), now, "a view change is not an edit");
+    assert_eq!(sent(), None);
+}
+
+/// A document save moves the page's edited time, and the tree hears it (fix round 1, walk-plain#5 / walk-enc#16): the
+/// save sends `TreeChanged` with the page's new meta before `PageChanged`.
+#[test]
+fn a_document_save_sends_the_new_edited_time_to_the_tree_first() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicI64;
+
+    use emp_store::model::{AutoLock, DocOwnerKind};
+    use emp_store::{CreateOptions, Store, StoreEvent};
+
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(common::ManualClock(AtomicI64::new(common::T0)));
+    let events = Arc::new(Recorder::default());
+    let mut opts = common::options(dir.path(), &clock);
+    opts.events = events.clone();
+    let store = Store::create(
+        dir.path(),
+        CreateOptions {
+            password: None,
+            kdf: emp_crypto::KdfParams::INSECURE_TEST,
+            auto_lock: AutoLock::default(),
+            workspace_name: Some("Personal".into()),
+        },
+        opts,
+    )
+    .unwrap()
+    .store;
+    let ws = store.workspace_list().unwrap().remove(0).id;
+    let page = store
+        .page_create(emp_store::model::PageCreate::new(
+            &ws,
+            None,
+            emp_store::model::PageKind::Doc,
+            "Seed list",
+        ))
+        .unwrap()
+        .meta;
+    clock
+        .0
+        .fetch_add(90_000, std::sync::atomic::Ordering::SeqCst);
+    events.0.lock().clear();
+    let rev = store.page_get(&page.id).unwrap().doc_rev;
+    store
+        .page_save_doc(
+            &page.id,
+            DocOwnerKind::Page,
+            common::doc_of(&["Tomatoes"]),
+            rev,
+        )
+        .unwrap();
+    let seen = std::mem::take(&mut *events.0.lock());
+    let tree = seen.iter().position(|e| {
+        matches!(e, StoreEvent::TreeChanged { upserted, .. }
+            if upserted.iter().any(|m| m.id == page.id && m.updated_at == common::T0 + 90_000))
+    });
+    let changed = seen.iter().position(
+        |e| matches!(e, StoreEvent::PageChanged { id, doc_rev: Some(_), .. } if *id == page.id),
+    );
+    let (Some(tree), Some(changed)) = (tree, changed) else {
+        panic!("no TreeChanged with the new edited time, or no PageChanged: {seen:?}");
+    };
+    assert!(tree < changed, "TreeChanged must come before PageChanged");
+}

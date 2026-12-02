@@ -11,6 +11,8 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { api } from "@/backend";
 import type { SecurityLogEntry } from "@/backend/types";
+import { keyStorageFaq, useKeyStorage } from "@/features/integrations/keyStorage";
+import { LEVEL_LABEL, levelForSeconds } from "@/features/vault/strength";
 import { formatDate, formatTime, isToday } from "@/lib/dates";
 import { Button } from "@/ui/Button";
 import { Checkbox } from "@/ui/Checkbox";
@@ -188,40 +190,51 @@ export function DiskDisclosure() {
 
 // ───────────────────────────────────────────────────────────────────────────── §9.10 table
 
-const STRENGTH: { pw: string; time: string; level: number }[] = [
-  { pw: "Leaked top 10 million password", time: "~10 seconds", level: 0 },
-  { pw: "8 lowercase letters", time: "~2–3 days", level: 1 },
-  { pw: "4 random dictionary words", time: "~100 years", level: 2 },
-  { pw: "10 random characters", time: "~1.7 million years", level: 3 },
-  { pw: "6 random dictionary words", time: "billions of years", level: 4 },
+/**
+ * §9.10's rows, each with the seconds behind its time at 10^6 guesses a second, so its bars and word come from the
+ * password meter's own scale (features/vault/strength.ts): the table and the meter always agree (walk-enc#9).
+ */
+const STRENGTH: { pw: string; time: string; seconds: number; leaked?: boolean }[] = [
+  { pw: "Leaked top 10 million password", time: "~10 seconds", seconds: 10, leaked: true },
+  { pw: "8 lowercase letters", time: "~2–3 days", seconds: 26 ** 8 / 1e6 },
+  { pw: "4 random dictionary words", time: "~100 years", seconds: 7776 ** 4 / 1e6 },
+  { pw: "10 random characters", time: "~1.7 million years", seconds: 94 ** 10 / 1e6 },
+  { pw: "6 random dictionary words", time: "billions of years", seconds: 7776 ** 6 / 1e6 },
 ];
 
 export function StrengthTable() {
   return (
-    <Group title="How strong is my password?" description="Rough time to try every possibility at a million guesses a second.">
+    <Group title="How strong is my password?" description="Rough time to try every possibility at a million guesses a second, in the words the password meter uses. A new password needs at least Fair.">
       <table className="st-table">
         <thead>
           <tr>
             <th scope="col">Password</th>
+            <th scope="col">Strength</th>
             <th scope="col" className="text-right">
               Time to exhaust
             </th>
           </tr>
         </thead>
         <tbody>
-          {STRENGTH.map((r) => (
-            <tr key={r.pw}>
-              <td>
-                <span className="st-strength-bar" data-level={r.level} aria-hidden>
-                  {Array.from({ length: 4 }, (_, i) => (
-                    <i key={i} data-on={i < r.level ? "" : undefined} />
-                  ))}
-                </span>
-                {r.pw}
-              </td>
-              <td className="text-right tabular">{r.time}</td>
-            </tr>
-          ))}
+          {STRENGTH.map((r) => {
+            const level = r.leaked ? 0 : levelForSeconds(r.seconds);
+            return (
+              <tr key={r.pw}>
+                <td>
+                  <span className="st-strength-bar" data-level={level} aria-hidden>
+                    {Array.from({ length: 4 }, (_, i) => (
+                      <i key={i} data-on={i < level ? "" : undefined} />
+                    ))}
+                  </span>
+                  {r.pw}
+                </td>
+                <td className="st-strength-word" data-level={level}>
+                  {LEVEL_LABEL[level]}
+                </td>
+                <td className="text-right tabular">{r.time}</td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </Group>
@@ -230,7 +243,8 @@ export function StrengthTable() {
 
 // ───────────────────────────────────────────────────────────────────────────── FAQ (§9.22)
 
-const FAQ: { q: string; a: string[] }[] = [
+/** `keys`: the answer ends with how this workspace keeps API keys (`keyStorageFaq`), in the Connections words. */
+const FAQ: { q: string; a: string[]; keys?: true }[] = [
   {
     q: "Is Ultranote military-grade encryption?",
     a: [
@@ -249,8 +263,8 @@ const FAQ: { q: string; a: string[] }[] = [
     q: "Does Ultranote connect to the internet?",
     a: [
       "Nothing connects to the internet unless you turn on an integration or an update check. You can see every request Ultranote makes in Settings, Privacy & security, More options.",
-      "API keys and account connections are always stored encrypted.",
     ],
+    keys: true,
   },
   {
     q: "What happens if someone edits my files?",
@@ -260,6 +274,7 @@ const FAQ: { q: string; a: string[] }[] = [
 
 export function Faq() {
   const [open, setOpen] = useState<number | null>(null);
+  const keys = keyStorageFaq(useKeyStorage());
   return (
     <Group id="faq" title="How encryption works">
       <div className="st-faq">
@@ -274,7 +289,7 @@ export function Faq() {
               {/* Same recipe as More options: 160ms grid rows + opacity, instant with reduced motion. */}
               <div className="st-faq-a" data-closed={isOpen ? undefined : ""} inert={!isOpen}>
                 <div className="st-faq-a-inner">
-                  {f.a.map((p) => (
+                  {(f.keys ? [...f.a, keys] : f.a).map((p) => (
                     <p key={p}>{p}</p>
                   ))}
                 </div>

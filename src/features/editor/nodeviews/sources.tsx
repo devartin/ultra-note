@@ -1,21 +1,28 @@
 /**
- * Data sources for chart / KPI blocks (§7.1): `{kind:'db', databaseId, viewId?}`, `{kind:'sheet', workbookId, range}`,
- * `{kind:'metric', instanceId, metric}`. Loading helpers plus the setup form shared by both blocks.
+ * Data sources for chart / KPI blocks (§7.1): `{kind:'db', databaseId, viewId?}`, `{kind:'sheet', workbookId, range,
+ * sheetId?}`, `{kind:'metric', instanceId, metric}`. Loading helpers plus the setup form shared by both blocks.
  */
-import { BarChart3, Database, LineChart as LineIcon, PieChart, Sheet, LayoutGrid, AreaChart as AreaIcon } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { BarChart3, Database, LineChart as LineIcon, PieChart, LayoutGrid, AreaChart as AreaIcon } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '@/backend';
-import type { AggFn, ChartData, ChartSpec, ChartType, DbSchema, Id, LifeAppMetric, Property } from '@/backend/types';
+import type { AggFn, ChartData, ChartSpec, ChartType, DbSchema, Id, LifeAppMetric, PageMeta, Property } from '@/backend/types';
 import { cn } from '@/lib/cn';
+import { useTree } from '@/stores/tree';
 import { useWorkspace } from '@/stores/workspace';
 import { Button } from '@/ui/Button';
 import { Segmented } from '@/ui/Segmented';
 import { PagePicker } from '../menus/PagePicker';
+import { usePageMeta } from '../lib/pageInfo';
 import { identity } from '@/features/lifeapps/identity';
+import { parseRect, splitSheetRef } from '@/features/sheets/engine/addr';
+import { isBoxRange, pickRange, resolveRange, SheetPickFields, visibleSheets, type SheetPick } from './sheetSource';
+import type { ChartCell } from '../lib/sheetChart';
 
 export type BlockSource =
   | { kind: 'db'; databaseId: Id; viewId?: Id }
-  | { kind: 'sheet'; workbookId: Id; range: string }
+  // `sheetId`: the sheet the range was chosen on, so a renamed sheet is still found (sources saved before it name the
+  // sheet in `range` only).
+  | { kind: 'sheet'; workbookId: Id; range: string; sheetId?: Id }
   | { kind: 'metric'; instanceId: Id; metric: string };
 
 export function isSource(v: unknown): v is BlockSource {
@@ -81,36 +88,137 @@ export async function loadMetric(src: Extract<BlockSource, { kind: 'metric' }>):
   return res[src.metric] ?? null;
 }
 
-/** Sheet range → ChartData: first column labels, other columns numeric series, first row headers. */
-export async function loadSheetData(src: Extract<BlockSource, { kind: 'sheet' }>): Promise<ChartData> {
-  const wb = await api.sheet.workbookGet({ id: src.workbookId });
-  const sheet = wb.sheets[0];
-  if (!sheet) return { x: [], series: [] };
-  const m = /^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i.exec(src.range.trim());
-  const col = (s: string) => s.toUpperCase().split('').reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
-  const rect = m ? { r0: Number(m[2]) - 1, c0: col(m[1]), r1: Number(m[4]) - 1, c1: col(m[3]) } : { r0: 0, c0: 0, r1: 24, c1: 4 };
+/** A chart built from a sheet range, with the names a caption needs. */
+export interface SheetChart extends ChartData {
+  /** The spreadsheet's title ('' when it has none). */
+  book: string;
+  /** The spreadsheet is in Trash: nothing is read from it, the block says so. */
+  trashed?: boolean;
+  /** The spreadsheet was deleted for good (purged from Trash): the block says so, in words. */
+  gone?: boolean;
+  /** The sheet the range was on is gone (removed, or renamed before sources kept its id): its name, or ''. */
+  missingSheet?: string;
+  /** The sheet the range is on. */
+  sheetName: string;
+  /** More than one sheet to choose from: a caption names the sheet. */
+  multiSheet: boolean;
+  /** The header above the first column ("Month"): what the series are plotted by. */
+  xLabel: string;
+  /** The range has words but no numbers, so there is nothing to plot. */
+  noNumbers?: boolean;
+}
+
+/**
+ * A page's details, also for a page in Trash (`page_get_meta`, else the page tree). `gone`: the backend says there is
+ * no such page (deleted for good), which a spreadsheet's cached sheets must not hide.
+ */
+async function pageMeta(id: Id): Promise<{ meta: PageMeta | null; gone: boolean }> {
+  return api.page
+    .getMeta({ ids: [id] })
+    .then((list) => {
+      const meta = list.find((m) => m.id === id) ?? null;
+      return { meta, gone: !meta };
+    })
+    .catch(() => ({ meta: useTree.getState().byId.get(id) ?? null, gone: false }));
+}
+
+/** Why a block has nothing to show, in words, and the button that fixes it ("Change source", "Choose a sheet"). */
+export interface BlockNote {
+  text: string;
+  action: string;
+}
+
+/** A reason a block cannot show its data, written for the page (not a backend message): shown with its action. */
+export class BlockProblem extends Error {
+  readonly action: string;
+  constructor(text: string, action = 'Change source') {
+    super(text);
+    this.action = action;
+  }
+}
+
+/**
+ * What a chart or key number says when its source cannot be read: our own sentence (a `BlockProblem`), else a plain
+ * one for the kind of source, never a backend message such as "sheet not found".
+ */
+export function blockNote(e: unknown, kind: BlockSource['kind'], block: 'chart' | 'number'): BlockNote {
+  if (e instanceof BlockProblem) return { text: e.message, action: e.action };
+  const what = kind === 'db' ? 'database' : kind === 'sheet' ? 'spreadsheet' : 'app';
+  return { text: `The ${what} behind this ${block} can’t be read right now.`, action: 'Change source' };
+}
+
+/**
+ * Why a sheet source has nothing to show, in words (its spreadsheet is in Trash or deleted, its sheet is gone), with
+ * the action that fixes it; null when it reads fine.
+ */
+export function sheetChartProblem(c: Pick<SheetChart, 'book' | 'trashed' | 'gone' | 'missingSheet'>, block: 'chart' | 'number' = 'chart'): BlockNote | null {
+  if (c.gone) return { text: `The spreadsheet behind this ${block} was deleted.`, action: 'Change source' };
+  if (c.trashed) return { text: `“${c.book || 'Untitled spreadsheet'}” is in Trash. Restore it to show this ${block}.`, action: 'Change source' };
+  if (c.missingSheet != null) {
+    return { text: c.missingSheet ? `The sheet “${c.missingSheet}” isn’t in this spreadsheet any more.` : `The sheet this ${block} showed isn’t in the spreadsheet any more.`, action: 'Choose a sheet' };
+  }
+  return null;
+}
+
+/**
+ * A spreadsheet source's book as the page tree sees it ("live:Budget", "trashed:Budget", "none"): a block keys its
+ * reading on it, so renaming the spreadsheet, moving it to Trash or restoring it reads the block again. Null for
+ * other sources.
+ */
+export function useSourceBook(source: BlockSource | null): string | null {
+  return useTree((s) => {
+    if (source?.kind !== 'sheet') return null;
+    const m = s.byId.get(source.workbookId);
+    return m ? `${m.deletedAt ? 'trashed' : 'live'}:${m.title}` : 'none';
+  });
+}
+
+/**
+ * Sheet range → ChartData (`chartFromGrid`: first column labels, columns of numbers as series, the row of labels above
+ * the numbers as their names; numbers are read with their cells' number formats). The source names its sheet by id
+ * (`sheetId`) and in its range (`'Q2'!A1:B5`); a plain range is on the spreadsheet's first visible sheet.
+ */
+export async function loadSheetChart(src: Extract<BlockSource, { kind: 'sheet' }>): Promise<SheetChart> {
+  const reading = api.sheet.workbookGet({ id: src.workbookId });
+  reading.catch(() => undefined); // A spreadsheet in Trash may not be readable; that is said below, not thrown.
+  const { meta, gone } = await pageMeta(src.workbookId);
+  const book = meta?.title ?? '';
+  const none: SheetChart = { x: [], series: [], book, sheetName: '', multiSheet: false, xLabel: '' };
+  if (meta?.deletedAt) return { ...none, trashed: true };
+  // No such page (or, when that could not be asked, nothing to read): the spreadsheet was deleted for good. Said in
+  // words, as each backend words "not found" its own way.
+  if (gone) return { ...none, gone: true };
+  const wb = meta ? await reading : await reading.catch(() => null);
+  if (!wb) return { ...none, gone: true };
+  const { sheet, ref, missing } = resolveRange(wb.sheets, src.range, src.sheetId);
+  const empty: SheetChart = { x: [], series: [], book, sheetName: sheet?.name ?? missing ?? '', multiSheet: visibleSheets(wb.sheets).length > 1, xLabel: '' };
+  if (!sheet) return { ...empty, missingSheet: missing ?? '' };
+  const rect = (isBoxRange(ref) ? parseRect(ref.replace(/\$/g, '')) : null) ?? { r0: 0, c0: 0, r1: Math.max(0, sheet.maxRow), c1: Math.max(0, sheet.maxCol) };
   const capped = { r0: rect.r0, c0: rect.c0, r1: Math.min(rect.r1, rect.r0 + 200), c1: Math.min(rect.c1, rect.c0 + 12) };
   const res = await api.sheet.getRange({ sheetId: sheet.id, rect: capped });
   const rows = capped.r1 - capped.r0 + 1;
   const cols = capped.c1 - capped.c0 + 1;
-  const grid: { display: string }[][] = Array.from({ length: rows }, () => Array.from({ length: cols }, () => ({ display: '' })));
+  const grid: ChartCell[][] = Array.from({ length: rows }, () => Array.from({ length: cols }, () => ({ d: '', k: 0 })));
   res.cells.r.forEach((r, i) => {
     const row = grid[r - capped.r0];
     const c = res.cells.c[i] - capped.c0;
-    if (row && c >= 0 && c < cols) row[c] = { display: res.cells.d[i] ?? '' };
+    // The number format says what the text shows: a date, "1,234.5k" in thousands, a dash for zero.
+    if (row && c >= 0 && c < cols) row[c] = { d: res.cells.d[i] ?? '', k: res.cells.k[i] ?? 0, f: wb.styles[res.cells.s?.[i] ?? 0]?.numFmt };
   });
-  const cells = grid.filter((row) => row.some((x) => x.display));
-  if (cells.length < 2) return { x: [], series: [] };
-  const header = cells[0];
-  const body = cells.slice(1);
-  const num = (s: string) => {
-    const n = Number(s.replace(/[^0-9.\-−]/g, '').replace('−', '-'));
-    return Number.isFinite(n) ? n : null;
-  };
-  return {
-    x: body.map((r) => r[0]?.display ?? ''),
-    series: header.slice(1).map((h, i) => ({ key: `s${i}`, label: h.display || `Series ${i + 1}`, values: body.map((r) => num(r[i + 1]?.display ?? '')) })),
-  };
+  // The reader loads with the first sheet chart (most pages have none).
+  const { chartFromGrid } = await import('../lib/sheetChart');
+  return { ...empty, ...chartFromGrid(grid, { row: capped.r0, col: capped.c0 }) };
+}
+
+/**
+ * Sheet range → ChartData (see `loadSheetChart`); a spreadsheet in Trash or deleted, or a sheet that is gone, is a
+ * `BlockProblem` the key number shows with its action.
+ */
+export async function loadSheetData(src: Extract<BlockSource, { kind: 'sheet' }>): Promise<ChartData> {
+  const c = await loadSheetChart(src);
+  const problem = sheetChartProblem(c, 'number');
+  if (problem) throw new BlockProblem(problem.text, problem.action);
+  return { x: c.x, series: c.series };
 }
 
 // ───────────────────────────────────────────────────────────────────────────── setup form
@@ -139,7 +247,18 @@ export interface SetupValue {
   label?: string;
 }
 
-export function SourceSetup({ mode, initial, onDone, onCancel }: { mode: 'chart' | 'kpi'; initial?: SetupValue | null; onDone: (v: SetupValue) => void; onCancel?: () => void }) {
+/**
+ * Where focus goes when the form opens from a block (the button that opened it is gone): 'sheet' for "Choose a sheet",
+ * 'source' for "Change source" (the spreadsheet or database picker), 'first' for the block's settings button.
+ */
+export type SetupFocus = 'sheet' | 'source' | 'first';
+
+/** The form for a block's action ("Change source", "Choose a sheet"): focus goes where the action points. */
+export function focusFor(action: string | undefined): SetupFocus {
+  return action === 'Choose a sheet' ? 'sheet' : action ? 'source' : 'first';
+}
+
+export function SourceSetup({ mode, initial, onDone, onCancel, focus }: { mode: 'chart' | 'kpi'; initial?: SetupValue | null; onDone: (v: SetupValue) => void; onCancel?: () => void; focus?: SetupFocus }) {
   const [kind, setKind] = useState<'db' | 'metric' | 'sheet'>(initial?.source.kind ?? 'db');
   const [dbId, setDbId] = useState<Id | null>(initial?.source.kind === 'db' ? initial.source.databaseId : null);
   const [dbTitle, setDbTitle] = useState<string>('');
@@ -148,11 +267,28 @@ export function SourceSetup({ mode, initial, onDone, onCancel }: { mode: 'chart'
   const [agg, setAgg] = useState<AggFn>(initial?.agg ?? 'count');
   const [prop, setProp] = useState<Id | undefined>(initial?.prop);
   const [metric, setMetric] = useState<MetricOption | null>(null);
-  const [sheetId, setSheetId] = useState<Id | null>(initial?.source.kind === 'sheet' ? initial.source.workbookId : null);
-  const [range, setRange] = useState(initial?.source.kind === 'sheet' ? initial.source.range : 'A1:B13');
-  const [picker, setPicker] = useState<null | { kinds: ('database' | 'sheet')[]; anchor: DOMRect }>(null);
+  const [sheet, setSheet] = useState<SheetPick>(() => {
+    if (initial?.source.kind !== 'sheet') return { workbookId: null, sheetId: null, range: '' };
+    const { sheet: name, ref } = splitSheetRef(initial.source.range);
+    return { workbookId: initial.source.workbookId, sheetId: initial.source.sheetId ?? null, sheetName: name ?? null, range: ref, touched: true };
+  });
+  const [picker, setPicker] = useState<null | { anchor: DOMRect }>(null);
   const [error, setError] = useState<string | null>(null);
   const metrics = useMetricOptions(kind === 'metric');
+  // A spreadsheet in Trash or deleted is named in the form, but a block is not pointed at it again.
+  const bookMeta = usePageMeta(kind === 'sheet' ? sheet.workbookId : null);
+  const root = useRef<HTMLDivElement>(null);
+
+  // Opened from a block's button (which is gone now): focus the form, not the page. A spreadsheet source focuses
+  // through its fields (its Sheet list loads first); the others focus their picker or first field.
+  useEffect(() => {
+    if (!focus || kind === 'sheet') return;
+    const body = root.current?.querySelector<HTMLElement>('.emp-source-body button, .emp-source-body select, .emp-source-body input');
+    const target = body ?? root.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"], button');
+    target?.focus({ preventScroll: true });
+    // Once, when the form opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     if (!dbId) return;
@@ -177,12 +313,12 @@ export function SourceSetup({ mode, initial, onDone, onCancel }: { mode: 'chart'
   const ySpec = spec?.y[0];
 
   const canSave =
-    (kind === 'db' && !!dbId && !!schema && (mode === 'kpi' ? agg === 'count' || !!prop : !!spec)) || (kind === 'metric' && !!metric) || (kind === 'sheet' && !!sheetId && /^[A-Z]+\d+:[A-Z]+\d+$/i.test(range));
+    (kind === 'db' && !!dbId && !!schema && (mode === 'kpi' ? agg === 'count' || !!prop : !!spec)) || (kind === 'metric' && !!metric) || (kind === 'sheet' && !!sheet.workbookId && !!bookMeta && !bookMeta.deletedAt && !!sheet.sheetName && isBoxRange(sheet.range.trim() || sheet.used || ''));
 
   const save = () => {
     if (kind === 'db' && dbId) onDone({ source: { kind: 'db', databaseId: dbId }, spec: spec ?? undefined, agg, prop, label: mode === 'kpi' ? labelFor() : undefined });
     else if (kind === 'metric' && metric) onDone({ source: { kind: 'metric', instanceId: metric.instanceId, metric: metric.metric }, spec: spec ?? { type: 'line', x: { prop: '$created' }, y: [{ agg: 'sum' }] }, label: humanMetric(metric.metric) });
-    else if (kind === 'sheet' && sheetId) onDone({ source: { kind: 'sheet', workbookId: sheetId, range: range.toUpperCase() }, spec: spec ?? { type: 'bar', x: { prop: '$created' }, y: [{ agg: 'sum' }] }, agg: 'sum', label: 'Total' });
+    else if (kind === 'sheet' && sheet.workbookId) onDone({ source: { kind: 'sheet', workbookId: sheet.workbookId, range: pickRange(sheet), ...(sheet.sheetId ? { sheetId: sheet.sheetId } : {}) }, spec: spec ?? { type: 'bar', x: { prop: '$created' }, y: [{ agg: 'sum' }] }, agg: 'sum', label: 'Total' });
   };
 
   const labelFor = () => {
@@ -192,7 +328,7 @@ export function SourceSetup({ mode, initial, onDone, onCancel }: { mode: 'chart'
   };
 
   return (
-    <div className="emp-source-setup">
+    <div className="emp-source-setup" ref={root}>
       <div className="emp-source-head">
         <span className="emp-source-title">{mode === 'chart' ? 'Chart data' : 'Key number source'}</span>
         <Segmented
@@ -208,7 +344,7 @@ export function SourceSetup({ mode, initial, onDone, onCancel }: { mode: 'chart'
       </div>
       {kind === 'db' ? (
         <div className="emp-source-body">
-          <button type="button" className={cn('emp-source-pick', dbId && 'is-set')} onClick={(e) => setPicker({ kinds: ['database'], anchor: e.currentTarget.getBoundingClientRect() })}>
+          <button type="button" className={cn('emp-source-pick', dbId && 'is-set')} onClick={(e) => setPicker({ anchor: e.currentTarget.getBoundingClientRect() })}>
             <Database size={15} />
             <span>{dbId ? dbTitle || 'Loading…' : 'Choose a database…'}</span>
           </button>
@@ -306,14 +442,7 @@ export function SourceSetup({ mode, initial, onDone, onCancel }: { mode: 'chart'
         </div>
       ) : (
         <div className="emp-source-body">
-          <button type="button" className={cn('emp-source-pick', sheetId && 'is-set')} onClick={(e) => setPicker({ kinds: ['sheet'], anchor: e.currentTarget.getBoundingClientRect() })}>
-            <Sheet size={15} />
-            <span>{sheetId ? 'Spreadsheet selected' : 'Choose a spreadsheet…'}</span>
-          </button>
-          <label className="emp-source-row">
-            <span>Range</span>
-            <input className="emp-source-input" value={range} onChange={(e) => setRange(e.target.value)} placeholder="A1:B13" spellCheck={false} />
-          </label>
+          <SheetPickFields value={sheet} onChange={setSheet} fill="used" autoFocus={focus === 'sheet' ? 'sheet' : focus ? 'book' : undefined} />
         </div>
       )}
       <div className="emp-source-foot">
@@ -329,18 +458,15 @@ export function SourceSetup({ mode, initial, onDone, onCancel }: { mode: 'chart'
       <PagePicker
         open={!!picker}
         anchor={picker?.anchor ?? null}
-        title={picker?.kinds[0] === 'sheet' ? 'Spreadsheets' : 'Databases'}
-        kinds={picker?.kinds ?? ['database']}
-        placeholder={picker?.kinds[0] === 'sheet' ? 'Search spreadsheets…' : 'Search databases…'}
+        title="Databases"
+        kinds={['database']}
+        placeholder="Search databases…"
         onClose={() => setPicker(null)}
         onPick={(id, hit) => {
-          if (picker?.kinds[0] === 'sheet') setSheetId(id);
-          else {
-            setSpec(null);
-            setSchema(null);
-            setDbTitle(hit.title);
-            setDbId(id);
-          }
+          setSpec(null);
+          setSchema(null);
+          setDbTitle(hit.title);
+          setDbId(id);
           setPicker(null);
         }}
       />

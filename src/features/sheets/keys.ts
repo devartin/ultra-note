@@ -30,6 +30,15 @@ export function handleGridKey(e: React.KeyboardEvent, ctrl: GridController, ui: 
     case 'ArrowDown':
     case 'ArrowLeft':
     case 'ArrowRight': {
+      // Alt+↓ on a filter heading opens its menu (Excel).
+      if (k === 'ArrowDown' && e.altKey && !m && !shift) {
+        const f = ctrl.filter;
+        const a = ctrl.active;
+        if (f && a.r === f.rect.r0 && a.c >= f.rect.c0 && a.c <= f.rect.c1 && ctrl.openFilterMenu) {
+          ctrl.openFilterMenu(a.c);
+          return true;
+        }
+      }
       const dr = k === 'ArrowUp' ? -1 : k === 'ArrowDown' ? 1 : 0;
       const dc = k === 'ArrowLeft' ? -1 : k === 'ArrowRight' ? 1 : 0;
       if (m) ctrl.jump(dr, dc, shift);
@@ -109,8 +118,12 @@ export function handleGridKey(e: React.KeyboardEvent, ctrl: GridController, ui: 
     default:
       break;
   }
-  if (!m) return false;
+  // ⌘⌥ / Ctrl+Alt combinations are the app's (⌘⌥D, Today's note): none is a grid key.
+  if (!m || e.altKey) return false;
   const key = k.length === 1 ? k.toLowerCase() : k;
+  // With Shift, only the grid keys that mean something with it (⌘⇧Z, ⌘⇧F, ⌘⇧;, ⌘⇧1/4/5): the rest are the app's
+  // (⌘⇧D theme, ⌘⇧H hide numbers, ⌘⇧U parent page …) and must reach it instead of changing cells.
+  if (shift && (key === 'a' || key === 'b' || key === 'i' || key === 'u' || key === 'y' || key === 'd' || key === 'r' || key === 'h')) return false;
   switch (key) {
     case 'a':
       ctrl.selectAll();
@@ -138,7 +151,11 @@ export function handleGridKey(e: React.KeyboardEvent, ctrl: GridController, ui: 
       void ctrl.fillRight();
       return true;
     case 'f':
-      if (shift) return false;
+      // ⌘⇧F / Ctrl+Shift+F: the filter on or off (the table around the selection).
+      if (shift) {
+        void ctrl.toggleFilter();
+        return true;
+      }
       ui.openFind(false);
       return true;
     case 'h':
@@ -146,6 +163,7 @@ export function handleGridKey(e: React.KeyboardEvent, ctrl: GridController, ui: 
       ui.openFind(true);
       return true;
     case ';':
+    case ':':
       ctrl.beginEdit({ mode: 'enter', text: shift ? new Date().toTimeString().slice(0, 5) : today() });
       return true;
     case '1':

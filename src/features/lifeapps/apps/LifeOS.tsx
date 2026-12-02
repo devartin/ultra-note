@@ -21,8 +21,8 @@ import { api } from "@/backend";
 import type { CellValue, DbQueryOverride, Id, LifeAppInstance, LifeOsList, LifeOsToday, RowDTO } from "@/backend/types";
 import { navigate } from "@/app/router";
 import { cn } from "@/lib/cn";
-import { formatTime } from "@/lib/dates";
 import { parseNatural } from "@/lib/nlp";
+import { clockText } from "@/features/calendar/clock";
 import { regionDayFirst } from "@/features/search/dayOrder";
 import { notify } from "@/stores/toasts";
 import { useUi } from "@/stores/ui";
@@ -116,8 +116,9 @@ function TaskRow({ row, db, today, listName, leaving, fresh, onToggle }: RowProp
   const due = read.date(row, db.p("task.due"));
   const sched = read.date(row, db.p("task.scheduled"));
   const dl = dueLabel(due, today);
-  // The due time shows next to its day ("Tomorrow 3 PM"), unless the row shows its time block already.
-  const dueTime = due?.time && due.start && !sched?.time ? ` ${formatTime(due.start)}` : "";
+  // The due time follows its day, kept apart and with minutes ("Tomorrow · 3:00 PM", as the quick-add chip and
+  // Calendar's reminders read), unless the row shows its time block already.
+  const dueTime = due?.time && due.start && !sched?.time ? ` · ${clockText(due.start)}` : "";
   const title = read.text(row, db.p("task.title")) || "Untitled";
   const repeat = row.values[db.p("task.recurrence")?.id ?? ""];
   const top3 = read.bool(row, db.p("task.top3"));
@@ -136,7 +137,7 @@ function TaskRow({ row, db, today, listName, leaving, fresh, onToggle }: RowProp
         {top3 ? <Star size={11} aria-label="Top 3" /> : null}
         {repeat ? <RotateCcw size={11} aria-label="Repeats" /> : null}
         {listName ? <span className="max-w-[140px] truncate">{listName}</span> : null}
-        {sched?.time && sched.start ? <span className="tabular">{formatTime(sched.start)}</span> : null}
+        {sched?.time && sched.start ? <span className="tabular">{clockText(sched.start)}</span> : null}
         {dl ? (
           <span className={cn("tabular", !done && dl.cls)}>
             {dl.text}
@@ -231,6 +232,12 @@ function TaskList({ win, db, today, listNames, leaving, fresh, glide, reveal, on
 
 // ───────────────────────────────────────────────────────────────────────────── quick add
 
+/** "Thu, Dec 3 · 3:00 PM": the day and the time kept apart, minutes always shown (as Home and Calendar's reminders). */
+function chipWhen(d: Date, timed: boolean): string {
+  const day = d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+  return timed ? `${day} · ${clockText(d)}` : day;
+}
+
 function QuickAdd({ db, lists, today, autoFocus, inputRef, onAdded }: { db: AppDb | undefined; lists: LifeOsList[] | null; today: string; autoFocus?: boolean; inputRef: RefObject<HTMLInputElement | null>; onAdded: (list: ListKey, id: Id) => void }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -307,7 +314,7 @@ function QuickAdd({ db, lists, today, autoFocus, inputRef, onAdded }: { db: AppD
     // `submit` reads this render's text and database; it only runs when the database arrives with Enter pending.
   }, [queued, db]);
   const meta: string[] = [];
-  if (parsed?.start) meta.push(`${parsed.start.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}${parsed.hasTime ? ` ${formatTime(parsed.start)}` : ""}`);
+  if (parsed?.start) meta.push(chipWhen(parsed.start, parsed.hasTime));
   if (parsed?.priority) meta.push(parsed.priority === "high" ? "High priority" : parsed.priority === "med" ? "Medium priority" : "Low priority");
   if (list) meta.push(list.name);
   if (parsed?.durationMinutes) meta.push(`${parsed.durationMinutes} min`);

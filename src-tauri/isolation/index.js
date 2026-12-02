@@ -285,6 +285,11 @@
     'app_settled',
     'market_symbols',
     'market_bars_batch',
+    'workspace_touch_recent',
+    'sheet_chart_data',
+    'sheet_chart_suggest',
+    'sheet_filter_set',
+    'sheet_filter_values',
   ];
   /* END ALL_COMMANDS */
 

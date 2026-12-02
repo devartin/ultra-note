@@ -222,7 +222,7 @@ export function BackupsSection() {
         </Row>
         {snapJob.state.phase === "running" || snapJob.state.phase === "done" ? (
           <Block>
-            <JobProgress state={snapJob.state} title="Backing up" onCancel={snapJob.cancel} doneLabel="Backup saved" />
+            <JobProgress state={snapJob.state} title="Backing up" doneTitle="Backup saved" onCancel={snapJob.cancel} doneLabel="It’s listed under Last backup." />
           </Block>
         ) : null}
         <Row id="restore" label="Restore from a backup" description="Opens it as a new workspace, so nothing here is overwritten.">
@@ -501,7 +501,7 @@ function Maintenance() {
       </Row>
       {reindex.state.phase !== "idle" ? (
         <Block>
-          <JobProgress state={reindex.state} title="Rebuilding the search index" doneLabel="Index rebuilt" />
+          <JobProgress state={reindex.state} title="Rebuilding the search index" doneTitle="Search index rebuilt" doneLabel="Search covers everything again." />
         </Block>
       ) : null}
       <Row id="jobs" label="Background jobs" description={running.length ? undefined : "Nothing running. Imports, exports and backups show here while they run."} />

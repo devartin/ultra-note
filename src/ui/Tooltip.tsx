@@ -31,13 +31,28 @@ export interface TooltipProps {
   children: ReactElement;
 }
 
-/** Tooltip (§5.7): opens on hover and focus, opaque, 12/16 500, max width 240. */
+/**
+ * Keyboard focus only: a focus moved by code after a click (Hide sidebar handing focus to Show sidebar) is not a
+ * reason to show a tooltip that then stays put away from the pointer. `:focus-visible` is the browser's own answer.
+ */
+function keyboardFocus(el: Element): boolean {
+  try {
+    return el.matches(":focus-visible");
+  } catch {
+    return true;
+  }
+}
+
+/** Tooltip (§5.7): opens on hover and on keyboard focus, opaque, 12/16 500, max width 240. */
 export function Tooltip({ content, shortcut, side = "top", align = "center", sideOffset = 6, disabled, open, onOpenChange, children }: TooltipProps) {
   const has = useContext(HasProvider);
   if (disabled || (!content && !shortcut)) return children;
   const root = (
     <RT.Root open={open} onOpenChange={onOpenChange}>
-      <RT.Trigger asChild>{children}</RT.Trigger>
+      {/* preventDefault on a pointer-made or scripted focus skips Radix's own open-on-focus. */}
+      <RT.Trigger asChild onFocus={(e) => !keyboardFocus(e.currentTarget) && e.preventDefault()}>
+        {children}
+      </RT.Trigger>
       <RT.Portal>
         <RT.Content className="emp-tip" side={side} align={align} sideOffset={sideOffset} collisionPadding={8}>
           {content}

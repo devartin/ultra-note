@@ -1,6 +1,7 @@
 //! Primitive, invertible edit operations, the undo stack (200 groups per workbook, §14.2), and the
 //! high-level edit API used by the IPC layer.
 
+use super::objects::{AutoFilter, SheetChart};
 use super::recalc::{RecalcReport, Seeds};
 use super::sheet::{Cell, CellInput, CondFormatRule, Sheet};
 use super::structural::StructOp;
@@ -120,7 +121,14 @@ pub enum Op {
         /// Sheet.
         sheet: SheetId,
         /// Charts.
-        charts: Vec<serde_json::Value>,
+        charts: Vec<SheetChart>,
+    },
+    /// Replace (or remove) the filter.
+    Filter {
+        /// Sheet.
+        sheet: SheetId,
+        /// Filter.
+        filter: Option<AutoFilter>,
     },
     /// Replace calculation settings.
     Calc(CalcSettings),
@@ -428,6 +436,17 @@ impl Workbook {
                 Ok(Op::Charts {
                     sheet,
                     charts: prev,
+                })
+            }
+            Op::Filter { sheet, filter } => {
+                let s = self
+                    .sheet_mut(sheet)
+                    .ok_or_else(|| SheetError::NotFound(format!("sheet {sheet}")))?;
+                let prev = std::mem::replace(&mut s.filter, filter);
+                fx.sheet(sheet);
+                Ok(Op::Filter {
+                    sheet,
+                    filter: prev,
                 })
             }
             Op::Calc(c) => {
@@ -1052,15 +1071,6 @@ impl Workbook {
             None,
             vec![Op::CondFormats { sheet, rules }],
         )
-    }
-
-    /// Replace the charts of a sheet (opaque JSON specs).
-    pub fn set_charts(
-        &mut self,
-        sheet: SheetId,
-        charts: Vec<serde_json::Value>,
-    ) -> Result<EditOutcome, SheetError> {
-        self.transact("Charts", None, vec![Op::Charts { sheet, charts }])
     }
 
     /// Change calculation settings.

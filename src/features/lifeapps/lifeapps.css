@@ -271,7 +271,12 @@
 .la-hero { position: relative; padding: 0 var(--page-gutter); }
 /* the wide column, gutter and page title every screen shares (tokens.css page anatomy, VIS-04) */
 .la-hero-inner { position: relative; max-width: var(--page-wide); margin: 0; padding-top: calc(var(--page-top) - 4px); }
-.la-hero-row { position: relative; isolation: isolate; display: flex; align-items: center; gap: 16px; padding: 4px 0 6px; }
+/* AppHeader: the title block is as wide as the title (the subtitle, which truncates, does not count), so the row wraps
+   the actions onto their own line before it would cut the title short. */
+.la-hero-row { position: relative; isolation: isolate; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 4px 0 6px; }
+.la-hero-title { flex: 1 1 auto; min-width: 0; }
+.la-hero-sub { contain: inline-size; }
+.la-hero-actions { display: flex; flex: none; align-items: center; gap: 4px; }
 .la-hero-glyph { display: inline-flex; flex: none; color: var(--text-secondary); }
 .la-hero h1 { font-size: var(--page-title-size); line-height: var(--page-title-leading); font-weight: var(--page-title-weight); letter-spacing: var(--page-title-tracking); color: var(--text-primary); }
 /* Same content box as .la-hero-inner (1120px inside the hero's 48px gutters), so KPIs, tabs and tab panels share one left edge.
@@ -412,8 +417,9 @@
 .hb-cell[data-level="4"] { --lvl: 90%; }
 .hb-cell.is-today { outline: 1.5px solid var(--border-strong); outline-offset: 1px; }
 .hb-cell.is-off { background: transparent; border: 1px solid var(--border-subtle); }
-/* Days before the habit started: nothing to show yet (not "missed", not "not scheduled"). */
-.hb-cell.is-before { background: transparent; }
+/* Days before the habit started: nothing to show yet (not "missed", not "not scheduled"), drawn as a ghost of the empty
+   cell so a new habit's grid still reads as a grid (fix1 r2). */
+.hb-cell.is-before { background: color-mix(in oklab, var(--bg-surface-2) 50%, transparent); }
 
 .hb-today { display: flex; flex-direction: column; gap: 4px; }
 /* Check-in rows: the round check on the left, the name, an amount only for quantity habits; ruled (no plates). */

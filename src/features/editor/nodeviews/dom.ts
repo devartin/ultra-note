@@ -10,8 +10,6 @@ import { api } from '@/backend';
 import type { DateValue, Icon } from '@/backend/types';
 import { navigate } from '@/app/router';
 import { formatBytes } from '@/lib/format';
-import { formatDate, formatDayLabel, formatTime, toDate } from '@/lib/dates';
-import { format as dfmt, isSameDay } from 'date-fns';
 import { glyphSvg } from '@/ui/icons/domGlyph';
 import { glyphName } from '@/ui/icons/Icon';
 import { motionMs } from '@/ui/motion/register';
@@ -22,6 +20,7 @@ import { allBlocks, infoAt, makeContainer } from '../lib/blocks';
 import { cachedAsset, loadAsset, pickFiles, uploadBlob } from '../lib/assets';
 import { editorContext } from '../lib/context';
 import { domIcon, el } from '../lib/domIcons';
+import { mentionDateText } from '../lib/dateText';
 import { pageInfo, subscribePageInfo } from '../lib/pageInfo';
 import { openOverlay, rectOf } from '../menus/overlay';
 import { renderKatex } from '../lib/katex';
@@ -898,23 +897,6 @@ export const columnListView: NodeViewRenderer = ({ node, editor, getPos }) => {
 };
 
 // ───────────────────────────────────────────────────────────────────────────── inline: mention, emoji, maths
-
-/**
- * A date mention as written in a page: "Today", "Tomorrow", "Yesterday" stay relative; any other day keeps its date
- * ("Thu, Dec 3, 3 PM", not "Thursday 3 PM", ED-29), so the text still reads right next week.
- */
-function mentionDateText(d: DateValue): string {
-  const day = (v: string) => {
-    const label = formatDayLabel(v);
-    if (label === 'Today' || label === 'Tomorrow' || label === 'Yesterday') return label;
-    const x = toDate(v);
-    return `${dfmt(x, 'EEE')}, ${formatDate(x)}`;
-  };
-  const one = (v: string) => (d.time ? `${day(v)}, ${formatTime(v)}` : day(v));
-  if (!d.end) return one(d.start);
-  const sameDay = d.time && isSameDay(toDate(d.start), toDate(d.end));
-  return `${one(d.start)} → ${sameDay ? formatTime(d.end) : one(d.end)}`;
-}
 
 function mentionLabel(node: PMNode): { text: string; kind: 'page' | 'date' | 'missing' | 'loading'; icon?: Icon } {
   if (node.attrs.kind === 'date') {

@@ -4,7 +4,7 @@
  * shift / ⌘ selection, drag-select with auto-scroll, header selection, column / row resize (double-click to fit),
  * the fill handle (⌥ to copy instead of extending a series), point mode while typing a formula, and the context menu.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { isMac } from '@/lib/platform';
 import { ContextMenu, ContextMenuTrigger } from '@/ui/ContextMenu';
 import { CellEditor } from './CellEditor';
@@ -31,6 +31,9 @@ export interface GridViewProps {
 
 const EDGE = 4;
 
+// Charts and filter keys load with the first sheet that has one (plain sheets don't pay for them).
+const SheetObjects = lazy(() => import('./objects/SheetObjects'));
+
 export function GridView({ ctrl, ui, barRef }: GridViewProps) {
   useGridVersion(ctrl);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -42,6 +45,7 @@ export function GridView({ ctrl, ui, barRef }: GridViewProps) {
   const pointer = useRef<{ x: number; y: number } | null>(null);
   const autoRaf = useRef(0);
   const [menuZone, setMenuZone] = useState<'cell' | 'colhead' | 'rowhead'>('cell');
+  const objectsShown = useRef(false);
 
   // Canvas renderer lifecycle.
   useLayoutEffect(() => {
@@ -282,6 +286,8 @@ export function GridView({ ctrl, ui, barRef }: GridViewProps) {
     const el = scrollRef.current!;
     // Ignore clicks on the native scrollbars.
     if (x > el.clientWidth || y > el.clientHeight) return;
+    // A click on the cells puts a picked chart down.
+    if (ctrl.selectedChart) ctrl.selectChart(null);
     const h = ctrl.hit(x, y);
     const add = isMac ? e.metaKey : e.ctrlKey;
     if (e.button === 2) {
@@ -403,6 +409,7 @@ export function GridView({ ctrl, ui, barRef }: GridViewProps) {
 
   useEffect(() => () => cancelAnimationFrame(autoRaf.current), []);
 
+  if (ctrl.charts.length || ctrl.filter) objectsShown.current = true;
   const l = ctrl.layout();
   const spacerW = l.headerW + ctrl.cols.total();
   const spacerH = l.headerH + ctrl.rows.total();
@@ -432,6 +439,11 @@ export function GridView({ ctrl, ui, barRef }: GridViewProps) {
         </ContextMenuTrigger>
         <GridContextMenu ctrl={ctrl} zone={menuZone} onCondFormat={ui.openCondFormat} />
       </ContextMenu>
+      {objectsShown.current ? (
+        <Suspense fallback={null}>
+          <SheetObjects ctrl={ctrl} scrollRef={scrollRef} />
+        </Suspense>
+      ) : null}
       <CellEditor ctrl={ctrl} ui={keyUi} gridRef={rootRef} barRef={barRef} />
     </div>
   );

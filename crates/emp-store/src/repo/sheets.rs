@@ -4,8 +4,9 @@
 
 use emp_sheets::workbook::sheet::CondFormatRule;
 use emp_sheets::{
-    Axis, CellEdit, CellError, CellInfo, ClearWhat, CopyResult, EditOutcome, FillMode, PackedCells,
-    PasteMode, RangeData, Rect, SheetId, StylePatch,
+    AutoFilter, Axis, CellEdit, CellError, CellInfo, ChartData, ClearWhat, CopyResult, EditOutcome,
+    FillMode, FilterColumn, FilterValue, PackedCells, PasteMode, RangeData, Rect, SheetChartSpec,
+    SheetId, StylePatch,
 };
 use serde::{Deserialize, Serialize};
 
@@ -16,6 +17,36 @@ use crate::{Result, Store, StoreError};
 pub const MAX_EDITS: usize = 100_000;
 /// Maximum area of one range read.
 pub const MAX_RANGE_AREA: u64 = 1_000_000;
+
+/// `sheet_chart_set` upsert input.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ChartUpsert {
+    #[serde(default)]
+    id: Option<String>,
+    spec: SheetChartSpec,
+    anchor: Rect,
+}
+
+/// `sheet_filter_set` input.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FilterInput {
+    /// The table (a single cell grows to its table when `cols` is left out).
+    pub rect: Rect,
+    /// Conditions; left out when turning the filter on.
+    #[serde(default)]
+    pub cols: Option<Vec<FilterColumn>>,
+}
+
+/// `sheet_filter_values` result.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct FilterValues {
+    /// Distinct values (numbers in order, then text, then empty cells).
+    pub values: Vec<FilterValue>,
+    /// More values than listed.
+    pub truncated: bool,
+}
 
 /// A rectangle of a sheet that changed outside the visible window.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -575,38 +606,81 @@ impl Store {
         Ok(())
     }
 
-    /// `sheet_chart_set`: upserts (`chart` with optional `id`) or deletes (`{id, delete:true}`) a chart.
+    /// `sheet_chart_set`: upserts (`{id?, spec, anchor}`) or deletes (`{id, delete:true}`) a chart. A chart without
+    /// an id gets a new one. One undo step.
     pub fn sheet_chart_set(&self, sheet_id: &str, chart: serde_json::Value) -> Result<()> {
         if serde_json::to_vec(&chart)?.len() > 256 * 1024 {
             return Err(StoreError::TooLarge("chart"));
         }
-        self.sheet_edit(sheet_id, None, move |e, sid| {
-            let mut charts =
-                e.wb.sheet(sid)
-                    .map(|s| s.charts.clone())
-                    .unwrap_or_default();
+        let delete = chart.get("delete").and_then(serde_json::Value::as_bool) == Some(true);
+        if delete {
             let id = chart
                 .get("id")
                 .and_then(serde_json::Value::as_str)
-                .map(str::to_owned);
-            if chart.get("delete").and_then(serde_json::Value::as_bool) == Some(true) {
-                charts.retain(|c| c.get("id").and_then(serde_json::Value::as_str) != id.as_deref());
-            } else {
-                let mut c = chart.clone();
-                let id = id.unwrap_or_else(crate::model::ids::new_id);
-                if let Some(o) = c.as_object_mut() {
-                    o.insert("id".into(), serde_json::json!(id));
-                }
-                match charts
-                    .iter_mut()
-                    .find(|x| x.get("id").and_then(serde_json::Value::as_str) == Some(id.as_str()))
-                {
-                    Some(slot) => *slot = c,
-                    None => charts.push(c),
-                }
-            }
-            e.wb.set_charts(sid, charts)
+                .ok_or_else(|| StoreError::invalid("a chart to delete needs its id"))?
+                .to_owned();
+            self.sheet_edit(sheet_id, None, move |e, sid| e.wb.delete_chart(sid, &id))?;
+            return Ok(());
+        }
+        let input: ChartUpsert = serde_json::from_value(chart)
+            .map_err(|e| StoreError::invalid(format!("invalid chart: {e}")))?;
+        let id = input.id.unwrap_or_else(crate::model::ids::new_id);
+        self.sheet_edit(sheet_id, None, move |e, sid| {
+            e.wb.upsert_chart(sid, &id, input.spec, input.anchor)
         })?;
         Ok(())
+    }
+
+    /// `sheet_chart_data`: the numbers a chart (saved or not) draws from the sheet's current values.
+    pub fn sheet_chart_data(&self, sheet_id: &str, spec: &SheetChartSpec) -> Result<ChartData> {
+        self.sheet_view(sheet_id, |e, sid| {
+            e.wb.chart_data(sid, spec).map_err(sheet_err)
+        })
+    }
+
+    /// `sheet_chart_suggest`: a chart for a selection (a single cell grows to its table).
+    pub fn sheet_chart_suggest(&self, sheet_id: &str, rect: Rect) -> Result<SheetChartSpec> {
+        check_rect(&rect)?;
+        self.sheet_view(sheet_id, |e, sid| {
+            e.wb.suggest_chart(sid, rect).map_err(sheet_err)
+        })
+    }
+
+    /// `sheet_filter_set`: turns the filter on (`cols` left out: a single cell grows to its table), changes its
+    /// conditions, or (`None`) turns it off. One undo step.
+    pub fn sheet_filter_set(
+        &self,
+        sheet_id: &str,
+        filter: Option<FilterInput>,
+    ) -> Result<SheetMeta> {
+        if let Some(f) = &filter {
+            check_rect(&f.rect)?;
+            if f.cols.as_ref().is_some_and(|c| c.len() > 1_000) {
+                return Err(StoreError::TooLarge("filter"));
+            }
+        }
+        self.sheet_edit(sheet_id, None, move |e, sid| {
+            let filter = match filter {
+                None => None,
+                Some(FilterInput { rect, cols: None }) => Some(AutoFilter {
+                    rect: e.wb.filter_region(sid, rect)?,
+                    cols: Vec::new(),
+                }),
+                Some(FilterInput {
+                    rect,
+                    cols: Some(cols),
+                }) => Some(AutoFilter { rect, cols }),
+            };
+            e.wb.set_filter(sid, filter)
+        })?;
+        self.sheet_meta(sheet_id)
+    }
+
+    /// `sheet_filter_values`: the values a filter column lists, with how many rows show each.
+    pub fn sheet_filter_values(&self, sheet_id: &str, col: u32) -> Result<FilterValues> {
+        self.sheet_view(sheet_id, |e, sid| {
+            let (values, truncated) = e.wb.filter_values(sid, col).map_err(sheet_err)?;
+            Ok(FilterValues { values, truncated })
+        })
     }
 }

@@ -14,6 +14,7 @@ import { api, errorMessage, listen } from "@/backend";
 import type { CalendarEvent, GoogleCalendarInfo, Id, LocalCalendar, Reminder, Route } from "@/backend/types";
 import { cn } from "@/lib/cn";
 import { formatTime, getWeekStart, monthGrid } from "@/lib/dates";
+import { dayAndTime } from "./clock";
 import { useSettings } from "@/stores/settings";
 import { notify } from "@/stores/toasts";
 import { useUi } from "@/stores/ui";
@@ -804,7 +805,7 @@ export default function CalendarPage() {
         const date = schema.properties.find((p) => p.type === "date");
         if (!date) throw new Error("The Events calendar has no date property");
         await api.db.rowsUpdate({ updates: [{ id: rowId, values: { [date.id]: value } }] });
-        const label = e.allDay ? parseDay(start).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }) : `${new Date(start).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })} · ${formatTime(start)}`;
+        const label = e.allDay ? parseDay(start).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }) : dayAndTime(new Date(start).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }), start);
         notify.undo(`Moved “${e.title}” to ${label}`, async () => {
           const back = e.allDay ? (daysOf(e).length > 1 ? write.date(prev.start.slice(0, 10), prev.end.slice(0, 10)) : write.date(prev.start.slice(0, 10))) : write.date(prev.start, prev.end, true);
           patch(e.id, prev);

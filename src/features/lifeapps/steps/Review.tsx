@@ -5,7 +5,8 @@ import { formatCurrency } from "@/lib/format";
 import { Switch } from "@/ui/Switch";
 import { describeRRule } from "../engine/recurrence";
 import { SAMPLE_APPS } from "../identity";
-import { humanValue } from "./fields";
+import { humanize, humanValue } from "./fields";
+import { ritualNames } from "./Recurrence";
 import { formatTime } from "./RecurrencePicker";
 import { choiceKey, isObj } from "./types";
 
@@ -31,7 +32,11 @@ function hoursText(v: Record<string, unknown>): string | null {
   return `${when ? `${when} · ` : ""}${range(formatTime(v.start), formatTime(v.end))}`;
 }
 
-export function summarize(step: Step, value: unknown, currency: string): string {
+/**
+ * `names`: what the app calls each ritual of a recurrence step ("Weekly check-in"), so the recap lists every ritual by
+ * name, one per line, in the step's order.
+ */
+export function summarize(step: Step, value: unknown, currency: string, names?: ReadonlyMap<string, string>): string {
   // A connect step left alone means "not now", which is what happens.
   if ((value === null || value === undefined || value === "") && step.kind === "connect") return "Not now";
   if (value === null || value === undefined || value === "") return "—";
@@ -64,9 +69,17 @@ export function summarize(step: Step, value: unknown, currency: string): string 
     }
     case "recurrence": {
       if (!isObj(value)) return "—";
-      const first = Object.values(value).find((x) => isObj(x) && typeof x.rrule === "string") as { rrule: string; time?: string } | undefined;
+      const rituals = Object.entries(value).filter((e): e is [string, { rrule: string; time?: string }] => isObj(e[1]) && typeof e[1].rrule === "string");
+      if (!rituals.length) return "Custom";
       // The time as the Clock setting shows it, the same as on the step itself ("8:30 AM" or "08:30").
-      return first ? `${describeRRule(first.rrule)}${first.time ? ` · ${keep(formatTime(first.time))}` : ""}` : "Custom";
+      const when = (r: { rrule: string; time?: string }) => `${describeRRule(r.rrule)}${r.time ? ` · ${keep(formatTime(r.time))}` : ""}`;
+      if (rituals.length === 1) return when(rituals[0][1]);
+      const order = [...(names?.keys() ?? [])];
+      const rank = (k: string) => (order.includes(k) ? order.indexOf(k) : order.length);
+      return [...rituals]
+        .sort((a, b) => rank(a[0]) - rank(b[0]))
+        .map(([k, r]) => `${names?.get(k) ?? humanize(k)}: ${when(r)}`)
+        .join("\n");
     }
     case "file_import":
       return isObj(value) ? label(String(value.source ?? "blank")) : "—";
@@ -77,6 +90,16 @@ export function summarize(step: Step, value: unknown, currency: string): string 
       return isObj(value) ? Object.entries(value).filter(([, v]) => v === true).map(([k]) => (k === "hideAmounts" ? "Hide amounts on launch" : humanValue(k))).join(", ") || "Off" : "—";
     case "text":
       return typeof value === "string" ? value : "—";
+    case "number":
+      // Several numbers ({ first: 14, second: 3 }): "First reminder 14 days before · Final reminder 3 days before".
+      if (isObj(value))
+        return (
+          Object.entries(value)
+            .filter((e): e is [string, number] => typeof e[1] === "number")
+            .map(([k, n]) => `${humanize(k)} ${n} ${n === 1 ? "day" : "days"} before`)
+            .join(" · ") || "—"
+        );
+      return typeof value === "number" ? String(value) : "—";
     default:
       return typeof value === "string" || typeof value === "number" ? String(value) : "—";
   }
@@ -93,7 +116,7 @@ export function Review({ manifest, steps, answers, currency, sample, onSample, o
               <dt>{s.title}</dt>
               <dd>
                 {/* Wraps rather than cutting off (working hours and ritual times are longer than a word). */}
-                <span className="min-w-0 break-words">{summarize(s, answers[s.id], currency)}</span>
+                <span className="min-w-0 whitespace-pre-line break-words">{summarize(s, answers[s.id], currency, s.kind === "recurrence" ? ritualNames(manifest, s.id) : undefined)}</span>
                 <button type="button" className="la-review-edit" onClick={() => onJump(s.id)} aria-label={`Change “${s.title}”`}>
                   <PencilLine size={13} aria-hidden />
                 </button>

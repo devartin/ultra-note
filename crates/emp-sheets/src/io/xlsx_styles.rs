@@ -12,7 +12,7 @@ use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 use std::collections::HashMap;
 
-fn attr(e: &BytesStart, key: &[u8]) -> Option<String> {
+pub(crate) fn attr(e: &BytesStart, key: &[u8]) -> Option<String> {
     for a in e.attributes().flatten() {
         let k = a.key.as_ref().as_bytes();
         let local = match k.iter().rposition(|b| *b == b':') {
@@ -28,7 +28,7 @@ fn attr(e: &BytesStart, key: &[u8]) -> Option<String> {
     None
 }
 
-fn local(e: &BytesStart) -> Vec<u8> {
+pub(crate) fn local(e: &BytesStart) -> Vec<u8> {
     e.local_name().as_ref().as_bytes().to_vec()
 }
 
@@ -264,6 +264,9 @@ pub fn parse_styles(xml: &[u8]) -> Vec<CellStyle> {
     xfs
 }
 
+/// One `<filterColumn>` of an autofilter: the absolute column, the values it shows and whether it shows empty cells.
+pub type FilterListColumn = (u32, Vec<String>, bool);
+
 /// Per-sheet extras.
 #[derive(Clone, Debug, Default)]
 pub struct SheetExtras {
@@ -279,6 +282,11 @@ pub struct SheetExtras {
     pub merges: Vec<Rect>,
     /// Tab colour.
     pub tab_color: Option<String>,
+    /// `<autoFilter>`: its range and, per filtered column (absolute index), the values it shows and whether it
+    /// shows empty cells. Columns with other conditions (custom, top 10, colour) are listed with no values.
+    pub autofilter: Option<(Rect, Vec<FilterListColumn>)>,
+    /// Relationship id of the sheet's drawing (its charts).
+    pub drawing: Option<String>,
 }
 
 /// Stored column width (which already includes the 5 px padding) → pixels (Calibri 11).
@@ -292,9 +300,43 @@ pub fn parse_sheet(xml: &[u8], max_cells: usize) -> SheetExtras {
     let mut col_spans: Vec<(u32, u32, f64)> = Vec::new();
     let mut r = Reader::from_reader(xml);
     let mut buf = Vec::new();
+    // Filter column being read: (absolute column, shown values, blanks shown).
+    let mut filter_col: Option<(u32, Vec<String>, bool)> = None;
     loop {
         match r.read_event_into(&mut buf) {
+            Ok(Event::End(e)) if e.local_name().as_ref() == "filterColumn" => {
+                if let (Some(fc), Some((_, cols))) = (filter_col.take(), out.autofilter.as_mut())
+                    && cols.len() < 1_024
+                {
+                    cols.push(fc);
+                }
+            }
             Ok(Event::Start(e)) | Ok(Event::Empty(e)) => match local(&e).as_slice() {
+                b"autoFilter" => {
+                    if let Some(rect) = attr(&e, b"ref").and_then(|rf| parse_rect(&rf)) {
+                        out.autofilter = Some((rect, Vec::new()));
+                    }
+                }
+                b"filterColumn" => {
+                    let c0 = out.autofilter.as_ref().map(|(r, _)| r.c0);
+                    filter_col = c0
+                        .zip(attr(&e, b"colId").and_then(|v| v.parse::<u32>().ok()))
+                        .map(|(c0, id)| (c0.saturating_add(id), Vec::new(), false));
+                }
+                b"filters" => {
+                    if let Some(fc) = filter_col.as_mut() {
+                        fc.2 = matches!(attr(&e, b"blank").as_deref(), Some("1") | Some("true"));
+                    }
+                }
+                b"filter" => {
+                    if let Some(fc) = filter_col.as_mut()
+                        && fc.1.len() < 10_000
+                        && let Some(v) = attr(&e, b"val")
+                    {
+                        fc.1.push(v);
+                    }
+                }
+                b"drawing" => out.drawing = attr(&e, b"r:id"),
                 b"c" => {
                     if out.cell_styles.len() < max_cells
                         && let (Some(rf), Some(s)) = (attr(&e, b"r"), attr(&e, b"s"))
