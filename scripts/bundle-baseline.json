@@ -1,7 +1,7 @@
 {
   "description": "Bundle budget baseline (gzip -9 bytes). Regenerate with `npm run budget:update -- --reason \"…\"` after an intended change; reviewers see the diff and the history.",
   "homeBoot": {
-    "gzip": 362705,
+    "gzip": 363380,
     "files": 97,
     "entryChunks": [
       "Shell.js",
@@ -9,7 +9,7 @@
     ]
   },
   "totals": {
-    "js": 1481199,
+    "js": 1483225,
     "css": 94369
   },
   "chunks": {
@@ -249,12 +249,12 @@
     "TabSlider.js": 804,
     "Tag.js": 525,
     "TaxHub.css": 1252,
-    "TaxHub.js": 13381,
+    "TaxHub.js": 14732,
     "text-align-end.js": 263,
     "text-align-start.js": 219,
     "text-wrap.js": 239,
     "Textarea.js": 660,
-    "toasts.js": 3008,
+    "toasts.js": 3683,
     "Tooltip.js": 111257,
     "TradeDialog.js": 2565,
     "Transactions.js": 8059,
@@ -389,6 +389,26 @@
       "grew": [
         "Transactions.js 7.2 KB → 7.9 KB",
         "ui.css 5.9 KB → 6.7 KB"
+      ]
+    },
+    {
+      "date": "2026-12-02",
+      "reason": "fix 2B shell (hand edit of one entry, nothing else re-snapshotted). toasts.js is the toaster (ui/Toast.tsx with ui/toasterPlacement.ts), preloaded on Home. While there are toasts and a sheet or dialog is open, the stack now moves clear of that overlay's action row (Save / Cancel) instead of covering it (sh-mo#3): it measures the footers when the toasts change, when an overlay opens or closes and settles, and on resize, and does nothing while there are no toasts. Home boot stays within budget (+1.1% against the committed boot set on a fresh dist).",
+      "homeBoot": "+0.7 KB (toasts.js is in the boot set)",
+      "js": "+0.7 KB",
+      "css": "unchanged",
+      "grew": [
+        "toasts.js 2.9 KB → 3.6 KB"
+      ]
+    },
+    {
+      "date": "2026-12-02",
+      "reason": "fix 2C apps (hand edit of one entry, nothing else re-snapshotted). TaxHub.js is the Taxes app (features/taxes/TaxHub.tsx with taxes/data.ts). Taxes set up for a country other than the United States now opens the Generic organizer (documents, deductions and deadlines, no US estimate, r1-apps-r4#2), and an app set up before setup wrote tax profiles takes its country and choices from what setup was told (r1-apps-x-taxbackfill). The organizer itself (TaxOrganizer.js, 2.1 KB) loads only outside the US; 1.1 KB of the growth is Vite's preload list for it (a static import would add 2.1 KB instead), the rest is the profile merge and the organizer switch. Taxes only: not on Home's path.",
+      "homeBoot": "unchanged",
+      "js": "+1.3 KB",
+      "css": "unchanged",
+      "grew": [
+        "TaxHub.js 13.1 KB → 14.4 KB"
       ]
     }
   ]

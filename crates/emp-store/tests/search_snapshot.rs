@@ -212,13 +212,9 @@ fn a_full_build_saves_the_index_without_waiting_for_a_lock() {
     }
 }
 
-/// The post-unlock jobs wait for the first screen to settle; a search (or the palette asking whether the index is
-/// ready) starts them at once instead of postponing them (3c perf P1-5).
-#[test]
-fn a_search_starts_the_deferred_index_build() {
-    let mut e = env(false);
-    let a = e.page(None, "Kitchen remodel");
-    e.save_text(&a, &["Order the walnut countertop"]);
+/// Reopens `e`'s vault with the post-unlock jobs deferred for two minutes (as the app does until its first screen
+/// settles) and unlocks it.
+fn reopen_deferred(e: &mut common::Env) {
     let dir = e.vault_dir();
     e.store.close().unwrap();
     let mut o = e.opts();
@@ -226,10 +222,27 @@ fn a_search_starts_the_deferred_index_build() {
     o.defer_background = Some(std::time::Duration::from_secs(120));
     e.store = emp_store::Store::open(&dir, o).unwrap();
     e.store.unlock_device().unwrap();
-    // Nothing started yet: the jobs wait for `background_go` (two minutes at most).
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    assert!(!e.store.search_status().unwrap().ready);
-    // The first query (the index is not ready: it answers with what it has) starts them.
+}
+
+/// The post-unlock jobs wait for the first screen to settle; a search starts them at once instead of postponing
+/// them (3c perf P1-5).
+#[test]
+fn a_search_starts_the_deferred_index_build() {
+    let mut e = env(false);
+    let a = e.page(None, "Kitchen remodel");
+    e.save_text(&a, &["Order the walnut countertop"]);
+    reopen_deferred(&mut e);
+    // Nothing started yet: the jobs wait for `background_go` (two minutes at most). Watched for 200 ms without
+    // asking `search_status`, which would itself start them (see the palette test below); a one-page build that had
+    // started would be done long before.
+    assert!(
+        !e.store
+            .wait_index_ready(std::time::Duration::from_millis(200))
+            .unwrap(),
+        "the deferred build must not start on its own"
+    );
+    // The first query (the index is not ready: it answers with what it has) starts them. It reads readiness before it
+    // starts the build, and nothing else has started it, so this holds however the threads are scheduled.
     let first = e.store.search_query("walnut", None, 20, 1).unwrap();
     assert!(!first.index_ready);
     assert!(
@@ -237,6 +250,33 @@ fn a_search_starts_the_deferred_index_build() {
             .wait_index_ready(std::time::Duration::from_secs(20))
             .unwrap(),
         "the build started on the search, long before the two-minute fallback"
+    );
+    assert_eq!(hits(&e.store, "walnut"), vec![a]);
+    e.store.lock().unwrap();
+    e.store.wait_background();
+}
+
+/// The palette asks whether the index is ready when it opens; that question starts the deferred build too.
+#[test]
+fn the_palette_status_check_starts_the_deferred_index_build() {
+    let mut e = env(false);
+    let a = e.page(None, "Kitchen remodel");
+    e.save_text(&a, &["Order the walnut countertop"]);
+    reopen_deferred(&mut e);
+    assert!(
+        !e.store
+            .wait_index_ready(std::time::Duration::from_millis(200))
+            .unwrap(),
+        "the deferred build must not start on its own"
+    );
+    // Its answer may already say ready (a one-page build can finish between the start and the answer), so only what
+    // follows is asserted: the build runs now, not after the two-minute fallback.
+    e.store.search_status().unwrap();
+    assert!(
+        e.store
+            .wait_index_ready(std::time::Duration::from_secs(20))
+            .unwrap(),
+        "the build started on the status check, long before the two-minute fallback"
     );
     assert_eq!(hits(&e.store, "walnut"), vec![a]);
     e.store.lock().unwrap();

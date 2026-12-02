@@ -7,7 +7,7 @@ import { AppMenuFor } from "@/features/lifeapps/AppMenuFor";
 import { appName } from "@/features/lifeapps/identity";
 import { AlertTriangle, Check, ChevronRight, FileCheck2, FileText, Plus, ReceiptText, ShieldAlert } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
-import { Suspense, useMemo, useState } from "react";
+import { lazy, Suspense, useMemo, useState } from "react";
 import type { Id, Insight } from "@/backend/types";
 import { navigate } from "@/app/router";
 import { cn } from "@/lib/cn";
@@ -32,6 +32,10 @@ import { figureLabel, itemisedComparison, noPaymentNeeded, safeHarbourKnown, typ
 import Estimator, { Result } from "./Estimator";
 import QuarterlyPlan, { useQuarterly } from "./QuarterlyPlan";
 import "./taxes.css";
+import { RouteSkeleton } from "@/features/shell/RouteSkeleton";
+
+/** Outside the US (r1-apps-r4#2): loaded only for the Generic organizer, so the US hub's chunk does not carry it. */
+const TaxOrganizer = lazy(() => import("@/features/lifeapps/apps/TaxOrganizer"));
 
 
 export interface TaxHubProps {
@@ -44,6 +48,15 @@ const TABS: TTab[] = ["overview", "estimator", "quarterly", "documents", "deduct
 
 export default function TaxHub({ instanceId, tab }: TaxHubProps) {
   const data = useTaxData(instanceId);
+  // Outside the US: the Generic organizer, no US federal screens (r1-apps-r4#2). Which one is known once the profile
+  // is read, so neither shows before then (the app's loading placeholder stays).
+  if (!data.profile) return <RouteSkeleton variant="dashboard" label="Loading app" />;
+  if (data.organizer)
+    return (
+      <Suspense fallback={<RouteSkeleton variant="dashboard" label="Loading app" />}>
+        <TaxOrganizer instanceId={instanceId} data={data} />
+      </Suspense>
+    );
   const current = (TABS.includes(tab as TTab) ? tab : "overview") as TTab;
   const go = (t: TTab) => navigate({ t: "app", instanceId, tab: t === "overview" ? undefined : t });
   const received = data.docs.filter((d) => d.status !== "expected" && d.status !== "n_a").length;

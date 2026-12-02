@@ -591,6 +591,89 @@ fn ticking_done_in_the_database_completes_the_task() {
     assert!(!open.values.contains_key(&k["tasks.prop:completed_at"]));
 }
 
+/// r2a2-x-upkeep: which of `Done` and the status changed is read from the row itself when the in-memory record of the
+/// last pass is gone (a restart, here): unticking a done task in the database after reopening reopens it, where the
+/// status used to win and tick it again.
+#[test]
+fn unticking_done_after_a_restart_reopens_the_task() {
+    let mut e = env(false);
+    let r = install(&e, "life-os", json!({}), None);
+    let k = e.store.lifeapp_key_map(&r.instance_id).unwrap();
+    let db = k["tasks"].clone();
+    let (status, flag, completed) = (
+        k["tasks.prop:status"].clone(),
+        k["tasks.prop:done_flag"].clone(),
+        k["tasks.prop:completed_at"].clone(),
+    );
+    let row = e
+        .store
+        .db_row_create(RowCreate {
+            database_id: db.clone(),
+            values: Some(BTreeMap::from([
+                (
+                    k["tasks.prop:title"].clone(),
+                    CellValue::text("Renew the passport"),
+                ),
+                (
+                    status.clone(),
+                    CellValue::Status {
+                        v: Some("next".into()),
+                    },
+                ),
+            ])),
+            ..RowCreate::default()
+        })
+        .unwrap()
+        .id;
+    let set_flag = |store: &emp_store::Store, v: bool| {
+        store
+            .db_rows_update(vec![RowUpdate {
+                id: row.clone(),
+                values: BTreeMap::from([(flag.clone(), Some(CellValue::Check { v }))]),
+                base_rev: None,
+            }])
+            .unwrap();
+        store
+            .lifeapp_react(&[(db.clone(), Some(vec![row.clone()]))])
+            .unwrap();
+        store.db_row_get(&row).unwrap().row
+    };
+    let done = set_flag(&e.store, true);
+    assert!(done.values.contains_key(&completed));
+    e.reopen();
+    e.store.unlock_device().unwrap();
+    let open = set_flag(&e.store, false);
+    assert_eq!(
+        open.values.get(&status),
+        Some(&CellValue::Status {
+            v: Some("next".into())
+        }),
+        "unticked after a restart: {:?}",
+        open.values
+    );
+    assert_eq!(open.values.get(&flag), Some(&CellValue::Check { v: false }));
+    assert!(!open.values.contains_key(&completed));
+    // And changing the status back to done still wins over a stale checkbox.
+    e.store
+        .db_rows_update(vec![RowUpdate {
+            id: row.clone(),
+            values: BTreeMap::from([(
+                status.clone(),
+                Some(CellValue::Status {
+                    v: Some("done".into()),
+                }),
+            )]),
+            base_rev: None,
+        }])
+        .unwrap();
+    e.store
+        .lifeapp_react(&[(db.clone(), Some(vec![row.clone()]))])
+        .unwrap();
+    let again = e.store.db_row_get(&row).unwrap().row;
+    assert_eq!(again.values.get(&flag), Some(&CellValue::Check { v: true }));
+    assert!(again.values.contains_key(&completed));
+}
+
 #[test]
 fn a_tune_up_brings_back_a_trashed_task_list() {
     let e = env(false);

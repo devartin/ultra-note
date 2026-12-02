@@ -46,7 +46,7 @@ import { PasswordField } from "@/features/vault/PasswordField";
 import { JobProgress, useJob } from "../JobProgress";
 import { Block, Group, MoreOptions, Row, SectionHeader } from "../parts";
 import { closeSettings } from "../close";
-import { withReauth } from "../reauth";
+import { ensureReauth, withReauth } from "../reauth";
 import { useSecurityInfo } from "../security/score";
 
 const emptyReq = <T,>(r: { onEvent: (e: JobEvent) => void }) => r as unknown as T;
@@ -877,13 +877,14 @@ function ExportEverythingDialog({ open, onOpenChange, encrypted }: { open: boole
   const done = job.state.phase === "done";
   const run = async () => {
     try {
-      await withReauth("export everything", async () => {
-        // Rust writes a new folder with this name (Markdown, CSV, Excel and calendar files plus a checksum list).
-        const g = await api.file.saveGrant({ purpose: "export", suggestedName: `Ultranote Export ${isoDay()}`, filters: [] });
-        if (!g) return null;
-        setFile(g.displayName);
-        return job.start((onEvent) => api.export.everything({ grantId: g.grantId, onEvent }));
-      });
+      // The password comes first, then the folder (docs-x-encexport). Rust checks the 5-minute window before it takes
+      // the grant, so a window that runs out while the save dialog is open asks again and keeps the folder chosen.
+      if (!(await ensureReauth("export everything"))) return;
+      // Rust writes a new folder with this name (Markdown, CSV, Excel and calendar files plus a checksum list).
+      const g = await api.file.saveGrant({ purpose: "export", suggestedName: `Ultranote Export ${isoDay()}`, filters: [] });
+      if (!g) return;
+      setFile(g.displayName);
+      await withReauth("export everything", () => job.start((onEvent) => api.export.everything({ grantId: g.grantId, onEvent })));
     } catch (e) {
       if (!hasCode(e, "CANCELLED")) notify.error("The export didn’t finish", { description: errorMessage(e) });
     }

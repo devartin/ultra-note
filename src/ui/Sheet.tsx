@@ -26,6 +26,11 @@ export interface SheetProps {
   /** Show the dimming scrim (side peek can opt out). */
   scrim?: boolean;
   dismissible?: boolean;
+  /**
+   * A pointer press or focus move outside the sheet (Radix `onInteractOutside`); `preventDefault()` keeps it open.
+   * Escape, the close button and a header drag are not outside interactions and always close.
+   */
+  onInteractOutside?: (e: Event) => void;
 }
 
 /**
@@ -33,7 +38,7 @@ export interface SheetProps {
  * over 200ms, out over 140ms ease-in. Content is present at once. Drag the header right to dismiss; released short of
  * the threshold it snaps back over 200ms.
  */
-export function Sheet({ open, onOpenChange, title, description, size = "default", header, footer, children, className, bodyClassName, scrim = true, dismissible = true }: SheetProps) {
+export function Sheet({ open, onOpenChange, title, description, size = "default", header, footer, children, className, bodyClassName, scrim = true, dismissible = true, onInteractOutside }: SheetProps) {
   const panel = useRef<HTMLDivElement | null>(null);
   const drag = useRef<{ x0: number; t0: number; dx: number } | null>(null);
   const onDown = (e: RPointerEvent<HTMLDivElement>) => {
@@ -77,6 +82,7 @@ export function Sheet({ open, onOpenChange, title, description, size = "default"
               forceMount
               onEscapeKeyDown={(e) => !dismissible && e.preventDefault()}
               onPointerDownOutside={(e) => (!dismissible || !scrim) && e.preventDefault()}
+              onInteractOutside={onInteractOutside}
             >
               <OriginPanel kind="sheet" ref={panel} className={cn("emp-sheet", className)} data-size={size === "wizard" ? "wizard" : undefined}>
                 <OverlayLayer.Provider value>

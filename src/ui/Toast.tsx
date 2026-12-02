@@ -1,11 +1,12 @@
 import { AlertCircle, AlertTriangle, Info, X } from "lucide-react";
 import { AnimatePresence, m, type PanInfo } from "motion/react";
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Button } from "./Button";
 import { IconButton } from "./IconButton";
-import { motionSeconds, REGISTER } from "./motion/register";
+import { motionMs, motionSeconds, REGISTER } from "./motion/register";
 import { ease } from "./motion/tokens";
 import { useReducedMotionPref } from "./motion/useReducedEffects";
+import { toasterSpot, type Box, type Footer, type ToasterSpot } from "./toasterPlacement";
 
 /* ───────────────────────── store ───────────────────────── */
 
@@ -154,6 +155,17 @@ const ICONS: Record<ToastType, ReactNode> = {
 const MAX_VISIBLE = 3;
 const GAP = 8;
 
+/** Footers the toaster keeps clear of: an open sheet's or dialog's action row (sh-mo#3). */
+const FOOTERS = ".emp-sheet-footer, .emp-dialog-footer";
+const boxOf = (el: Element): Box => {
+  const r = el.getBoundingClientRect();
+  return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+};
+function footersNow(): Footer[] {
+  return [...document.querySelectorAll(FOOTERS)].map((el) => ({ footer: boxOf(el), panel: boxOf(el.closest(".emp-sheet, .emp-dialog") ?? el) }));
+}
+const sameSpot = (a: ToasterSpot | null, b: ToasterSpot | null) => a === b || (!!a && !!b && Math.abs(a.x - b.x) < 1 && Math.abs(a.bottom - b.bottom) < 1);
+
 /**
  * Toaster (docs/DESIGN.md §5.7): opaque paper toasts (E3) at the bottom-centre dock, in 150ms / out 100ms (C1), max 3 visible;
  * a groove progress bar drains over each toast's lifetime. Cards behind the newest sit at
@@ -207,13 +219,46 @@ export function Toaster() {
     return o;
   });
   const frontHeight = heights.current.get(ordered[0]?.id ?? "") ?? 64;
+  const stackHeight = expanded ? Math.max(offset - GAP, 0) : frontHeight + Math.min(visible.length - 1, 2) * 8;
+
+  // Keep clear of an open sheet's or dialog's footer while there are toasts: measured when the toasts change, when an
+  // overlay opens or closes (and again once its entrance has settled) and when the window resizes. Nothing runs while
+  // there are no toasts.
+  const [spot, setSpot] = useState<ToasterSpot | null>(null);
+  const any = list.length > 0;
+  useLayoutEffect(() => {
+    if (!any) {
+      setSpot(null);
+      return;
+    }
+    const place = () => {
+      const next = toasterSpot(window.innerWidth, window.innerHeight, stackHeight, footersNow());
+      setSpot((prev) => (sameSpot(prev, next) ? prev : next));
+    };
+    place();
+    let settle = 0;
+    const later = () => {
+      place();
+      window.clearTimeout(settle);
+      settle = window.setTimeout(place, motionMs("sheet"));
+    };
+    const mo = new MutationObserver(later);
+    mo.observe(document.body, { childList: true });
+    window.addEventListener("resize", place);
+    return () => {
+      mo.disconnect();
+      window.clearTimeout(settle);
+      window.removeEventListener("resize", place);
+    };
+  }, [any, stackHeight, list]);
 
   return (
     <section aria-label="Notifications" aria-live="polite">
       <ol
         ref={root}
         className="emp-toaster"
-        style={{ height: expanded ? Math.max(offset - GAP, 0) : frontHeight + Math.min(visible.length - 1, 2) * 8, listStyle: "none", margin: 0, padding: 0 }}
+        data-moved={spot ? "" : undefined}
+        style={{ height: stackHeight, listStyle: "none", margin: 0, padding: 0, ...(spot ? { left: spot.x, bottom: spot.bottom } : null) }}
         onMouseEnter={() => setExpanded(true)}
         onMouseLeave={() => setExpanded(false)}
         onFocus={() => setFocusWithin(true)}

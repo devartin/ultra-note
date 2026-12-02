@@ -24,6 +24,12 @@
 //     "Married filing jointly" opens a hub that says so; its preview's "Documents 0 of N" matches "Document
 //     checklist ×N" and no warning says a date is both due and passed. The palette finds "taxs" → Taxes and
 //     "mony" → Money.
+//   - fix2c: with no apps, the empty palette suggests no "Hide numbers" or security shortcut and a short Modes list;
+//     Home captures fill Focus's blank to-dos and put a note under Notes (nothing below "End of day"); a day and month
+//     typed without a year that passed yesterday stays this year, one long past says its year; "New project" does not
+//     tick "Write a document"; Investments' key note is true for the workspace and its Review says "Free prices, no key
+//     needed" and "Hybrid" (no "Keyless", no "(default)"); Tasks' Google step has no "Google Cloud client" jargon; a
+//     tune-up's done screen names what it added; the palette hints a spreadsheet as "Spreadsheet".
 //   - An encrypted first run quit on the recovery-key screen resumes on Home after unlocking, and Home holds still once
 //     it has settled: To do and the habits line are there from the first settled frame and Recent does not move
 //     (fix1 e2e-a#6).
@@ -291,6 +297,122 @@ export default async function run({ shots }) {
     await onboardPlain(s, u, { name: 'Robin', apps: [], tasks: false, waitApps: false });
     await u.shot('00-home');
 
+    // ── fix2c fv-ee#3: the empty palette suggests what fits a workspace with no apps: no "Hide numbers" (nothing shows
+    // money), no security shortcut for a newcomer, and a short Modes list (no quotes, no keyboard shortcuts entry).
+    {
+      await s.exec(`document.activeElement?.blur?.()`);
+      await s.chord([''], 'k');
+      await waitFor(async () => ((await s.exec(`return !!document.querySelector('.cmdk-input')`)) ? true : null), 5000, 'the palette');
+      const groups = await waitFor(
+        async () => {
+          const g = await s.exec(
+            `const o={};for(const gr of document.querySelectorAll('[cmdk-group]')){const h=gr.querySelector('[cmdk-group-heading]')?.textContent.trim()||'';o[h]=[...gr.querySelectorAll('.cmdk-item')].map(i=>(i.querySelector('.cmdk-title')?.innerText||i.innerText).trim())}return o`,
+          );
+          return g.Suggested?.length && g.Modes?.length ? g : null;
+        },
+        5000,
+        'the palette suggestions',
+      ).catch(() => ({}));
+      const sugg = groups.Suggested ?? [];
+      const modes = groups.Modes ?? [];
+      check(sugg.length > 0 && !sugg.some((t) => /Hide numbers|Hide amounts|Privacy & security/.test(t)), `Palette with no apps suggests: ${JSON.stringify(sugg)}`);
+      check(modes.length > 0 && !modes.some((t) => /Look up a quote|Keyboard shortcuts/.test(t)) && modes.some((t) => /Jump to a date/.test(t)), `Palette with no apps lists the modes: ${JSON.stringify(modes)}`);
+      await u.shot('fix2c-palette-empty');
+      for (let i = 0; i < 2 && (await s.exec(`return !!document.querySelector('.cmdk-input')`)); i++) {
+        await s.keys('');
+        await sleep(300);
+      }
+    }
+
+    // ── fix2c fv-ee#2 / fv-ee#5: Home captures land where a person expects them in today's note (to-dos fill Focus's
+    // blank to-dos, a note goes under Notes, nothing below "End of day"), and a day and month typed without a year
+    // keeps a date that passed yesterday in this year while one long past says its year.
+    {
+      const now = new Date();
+      const atNoon = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12);
+      const back = (n) => atNoon(new Date(now.getFullYear(), now.getMonth(), now.getDate() - n));
+      // What a typed "Dec 1" stands for: this year's when it is ahead or passed at most 31 days ago, else next year's.
+      const settle = (d) => {
+        const today = atNoon(now);
+        const thisYear = new Date(now.getFullYear(), d.getMonth(), d.getDate(), 12);
+        return Math.round((today - thisYear) / 864e5) <= 31 ? thisYear : new Date(now.getFullYear() + 1, d.getMonth(), d.getDate(), 12);
+      };
+      const typed = (d) => `${d.toLocaleString('en-US', { month: 'short' })} ${d.getDate()}`;
+      const label = (d) => s.exec(`const d=new Date(arguments[0]);return d.toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric',...(d.getFullYear()!==new Date().getFullYear()?{year:'numeric'}:{})})`, [d.getTime()]);
+      const recent = settle(back(1));
+      const old = settle(back(70));
+      const [recentLabel, oldLabel] = [await label(recent), await label(old)];
+      await u.route('#/home');
+      await waitHome(s);
+      const clear = () => s.exec(`const i=document.querySelector('.hm-capture-input');const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;set.call(i,'');i.dispatchEvent(new Event('input',{bubbles:true}))`);
+      const preview = () => s.exec(`return document.querySelector('.hm-capture-preview')?.innerText ?? ''`);
+      const capture = async (text, expectPreview) => {
+        await clear();
+        await sleep(200);
+        await s.click(await s.find('.hm-capture-input'));
+        await s.keys(text);
+        let seen = null;
+        if (expectPreview) seen = await waitFor(async () => ((await preview()).includes(expectPreview) ? preview() : null), 5000, `the preview of "${text}"`).catch(preview);
+        await sleep(400);
+        await s.keys('');
+        await sleep(900);
+        return seen;
+      };
+      await capture('buy milk');
+      await capture('n remember the umbrella');
+      await capture('call the plumber');
+      const pv1 = await capture(`t water plants ${typed(back(1))}`, recentLabel);
+      check(pv1?.includes(recentLabel) && (recent.getFullYear() !== now.getFullYear() || !/\b\d{4}\b/.test(pv1)), `fv-ee#5: the preview of yesterday's date: ${JSON.stringify(pv1)} (want ${recentLabel})`);
+      const pv2 = await capture(`t renew card ${typed(back(70))}`, oldLabel);
+      check(pv2?.includes(oldLabel) && (old.getFullYear() === now.getFullYear() || pv2.includes(String(old.getFullYear()))), `fv-ee#5: the preview of a date 70 days back: ${JSON.stringify(pv2)} (want ${oldLabel})`);
+      const iso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      const blocks = async () => {
+        const meta = await call(s, 'daily_note_open', { date: iso });
+        const page = await call(s, 'page_get', { id: meta.id });
+        const text = (n) => (n ? (n.text ?? '') + (n.content ?? []).map(text).join('') : '');
+        const group = (page.doc?.content ?? []).find((n) => n.type === 'blockGroup');
+        return (group?.content ?? []).map((b) => ({ type: b.content?.[0]?.type, text: text(b.content?.[0]).trim(), all: text(b).trim() }));
+      };
+      const want = ['buy milk', 'remember the umbrella', 'call the plumber', `water plants (${recentLabel})`, `renew card (${oldLabel})`];
+      const list = await waitFor(async () => {
+        const b = await blocks();
+        return want.every((w) => b.some((x) => x.text === w)) ? b : null;
+      }, 15000, 'the captured items in today\'s note').catch(async () => blocks().catch(() => []));
+      const at = (t) => list.findIndex((x) => x.text === t);
+      const focus = list.findIndex((x) => x.type === 'heading' && x.text === 'Focus');
+      const notes = list.findIndex((x) => x.type === 'heading' && x.text === 'Notes');
+      const end = list.findIndex((x) => x.type === 'heading' && x.text === 'End of day');
+      const todos = ['buy milk', 'call the plumber', `water plants (${recentLabel})`, `renew card (${oldLabel})`].map(at);
+      const order = list.map((x) => `${x.type}:${x.text}`).join(' | ');
+      check(focus >= 0 && notes > focus && end > notes, `fv-ee#2: today's note lost its sections: ${order}`);
+      check(todos.every((i) => i > focus && i < notes) && todos.every((i, k) => k === 0 || i > todos[k - 1]) && todos.every((i) => list[i]?.type === 'todoItem'), `fv-ee#2: captured to-dos are not under Focus, in order: ${order}`);
+      check(at('remember the umbrella') > notes && at('remember the umbrella') < end && list[at('remember the umbrella')]?.type === 'paragraph', `fv-ee#2: the captured note is not under Notes: ${order}`);
+      check(!list.slice(end + 1).some((x) => want.some((w) => x.all.includes(w))), `fv-ee#2: something landed below "End of day": ${order}`);
+      // Focus's three blank to-dos were filled first: none is left above the captured ones.
+      check(!list.slice(focus + 1, todos[0]).some((x) => x.type === 'todoItem' && !x.text), `fv-ee#2: a blank to-do stays above the captured ones: ${order}`);
+      await clear();
+      await u.shot('fix2c-capture-home');
+
+      // ── fix2c r1-shell-x-apps: "New project" does not tick "Write a document" (only a document does).
+      const row = () =>
+        s.exec(`const r=[...document.querySelectorAll('.hm-checklist .hm-check')].map(li=>({t:li.querySelector('.hm-row-title')?.textContent.trim(),done:li.classList.contains('is-done')}));return r`);
+      const captured = await waitFor(async () => ((await row()).some((r) => /^Add a task or a note/.test(r.t) && r.done) ? row() : null), 8000, 'the capture tick').catch(row);
+      check(captured.some((r) => /^Add a task or a note/.test(r.t) && r.done), `Getting started did not tick the capture: ${JSON.stringify(captured)}`);
+      const tiled = await s.exec(`const b=[...document.querySelectorAll('.hm-start .hm-start-tile')].find(e=>/New project|^Project$/.test(e.textContent.trim()));if(!b)return false;b.click();return true`);
+      check(tiled, 'Home: no "New project" in Start here');
+      if (tiled) {
+        await waitFor(async () => ((await u.hash()).startsWith('#/page/') ? true : null), 10000, 'the new project').catch(() => undefined);
+        await sleep(1500);
+        await u.route('#/home');
+        await waitHome(s);
+        await sleep(1200);
+        const rows = await row();
+        const doc = rows.find((r) => r.t === 'Write a document');
+        check(!!doc && !doc.done, `fix2c: "Write a document" after only "New project": ${JSON.stringify(rows)}`);
+        await u.shot('fix2c-project-no-tick');
+      }
+    }
+
     // fix1 walk-plain#15: the app gallery draws Markets with the sidebar's line chart, not Investments' candlesticks.
     await u.route('#/lifeapps');
     const glyphs = await waitFor(
@@ -344,19 +466,51 @@ export default async function run({ shots }) {
 
       const cards = {};
       let ticker = null;
+      let keyNote = null;
       const inv = await walkGuided(s, u, { id: 'portfolio', name: 'Investments' }, async (t) => {
         if (['Pick a target allocation', 'How do you want to rebalance?', 'Market data', 'Benchmark'].includes(t)) cards[t] = await pickedCards(s);
         if (t === 'Watchlist') ticker = await s.exec(`return [...document.querySelectorAll('.la-wiz button')].some(b=>b.textContent.trim()==='Add a ticker')`);
+        if (t === 'Market data') {
+          // fix2c r1-shell-r4#1: "Add my own keys" says how keys are kept in this workspace (never "stored encrypted" in a
+          // plain one), then back to the free prices.
+          await clickCard(s, 'Add my own keys');
+          keyNote = await waitFor(async () => s.exec(`return document.querySelector('.la-wiz [data-key-note]')?.textContent.trim()||null`), 5000, 'the key note').catch(() => null);
+          await u.shot('fix2c-inv-keys');
+          await clickCard(s, 'Free prices, no key needed');
+          await sleep(300);
+        }
       });
+      check(
+        /^(Obfuscated on this computer, not protected\.|Protected by this computer’s keychain\.) Each key is only ever sent to its own source\.$/.test(keyNote ?? '') && !/stored encrypted/i.test(keyNote ?? ''),
+        `Investments: the key note in a plain workspace reads ${JSON.stringify(keyNote)}`,
+      );
+      // fix2c r1-apps-r4#3: the Review uses the step's words, never "Keyless" or a "(default)" suffix.
+      check(/Market data\nFree prices, no key needed\n/.test(inv) && /How do you want to rebalance\?\nHybrid\n/.test(inv) && !/Keyless|\(default\)/.test(inv), `Investments: the Review's market data and rebalance answers: ${(/Market data\n[^\n]*/.exec(inv) ?? [''])[0]} / ${(/rebalance\?\n[^\n]*/.exec(inv) ?? [''])[0]}`);
       const want = { 'Pick a target allocation': 'Three-fund style', 'How do you want to rebalance?': 'Hybrid', 'Market data': 'Free prices', Benchmark: 'Blend of my targets' };
       for (const [t, w] of Object.entries(want)) check((cards[t] ?? []).some((x) => x.includes(w)), `Investments: "${t}" does not start on "${w}": ${JSON.stringify(cards[t])}`);
       check(ticker === true, 'Investments: the watchlist is not named by ticker (no "Add a ticker")');
       check(/Pick a target allocation\nThree-fund style\n/.test(inv) && /Regular contributions\n\$0 · Monthly on the 1st\n/.test(inv) && /How do you want to rebalance\?\nHybrid/.test(inv), `Investments: the Review does not name the answers: ${inv.slice(0, 600)}`);
 
       let hours = null;
+      let google = null;
       const tasks = await walkGuided(s, u, { id: 'life-os', name: 'Tasks' }, async (t) => {
         if (t === 'Your working hours') hours = await s.exec(`return [...document.querySelectorAll('.la-wiz input')].map(e=>(e.getAttribute('aria-label')||e.labels?.[0]?.textContent||'').trim()+'='+e.value)`);
+        if (t === 'Show your Google Calendar?') {
+          // fix2c r1-shell-r4#2: with no sign-in client yet, the step says what connecting takes in plain words.
+          await clickCard(s, 'Show my Google Calendar');
+          google = await waitFor(async () => {
+            const w = await s.exec(`return document.querySelector('.la-wiz')?.innerText||''`);
+            return /sign-in client|Google opens in your browser/.test(w) ? w : null;
+          }, 8000, 'the Google note').catch(() => s.exec(`return document.querySelector('.la-wiz')?.innerText||''`));
+          await u.shot('fix2c-tasks-google');
+          await clickCard(s, 'Not now');
+          await sleep(300);
+        }
       });
+      check(
+        (/To connect, you first create a sign-in client in your own Google account\. The next screen shows how\./.test(google ?? '') || /Google opens in your browser/.test(google ?? '')) && !/Google Cloud client|two sentences/.test(google ?? ''),
+        `Tasks: the Google Calendar step reads: ${(google ?? '').replace(/\s+/g, ' ').slice(0, 300)}`,
+      );
       check(!!hours && hours.some((x) => /^Start=09:00/.test(x)) && hours.some((x) => /^End=17:30/.test(x)), `Tasks: the working hours step does not show its times: ${JSON.stringify(hours)}`);
       check(/Your working hours\n[^\n—]+\n/.test(tasks), `Tasks: the Review does not name the working hours: ${(/Your working hours\n[^\n]*/.exec(tasks) ?? [''])[0]}`);
     }
@@ -562,6 +716,18 @@ export default async function run({ shots }) {
           10000,
           '"t call mum tomorrow" as a task due tomorrow',
         ).catch((e) => failures.push(`Home: ${e.message}`));
+        // fix2c fv-ee#5: a day and month that passed yesterday is yesterday (overdue), never the same day next year.
+        const yest = new Date();
+        yest.setDate(yest.getDate() - 1);
+        const want = yest.getFullYear() === new Date().getFullYear() ? localDay(yest) : `${new Date().getFullYear()}-${localDay(yest).slice(5)}`;
+        await u.fill('Add a task', `t water the ferns ${yest.toLocaleString('en-US', { month: 'short' })} ${yest.getDate()}`);
+        await s.keys('');
+        const ferns = await waitFor(
+          async () => (await rowsOf(s, tdb.database.id)).find((x) => /water the ferns/i.test(textOf(x.values[R['task.title']])))?.values[R['task.due']]?.v?.start?.slice(0, 10) ?? null,
+          10000,
+          '"t water the ferns <yesterday>"',
+        ).catch((e) => e.message);
+        check(ferns === want, `Home: "t water the ferns <yesterday>" is due ${ferns} (want ${want})`);
       }
       await u.shot('12-home-tasks');
       // Tune-up: a new area becomes a row of Areas.
@@ -595,6 +761,13 @@ export default async function run({ shots }) {
           }
           check(applied, 'Tasks: the tune-up never offered "Apply tune-up"');
           await u.waitText('Tasks is tuned up', 30000).catch(() => failures.push('Tasks: the tune-up did not finish'));
+          // fix2c fv-ee#8: the done screen says what the tune-up did, one row each, all ticked (no bare "Comparing").
+          const rows = await s.exec(`return [...document.querySelectorAll('.la-wiz .la-build-row')].map(r=>({t:r.innerText.replace(/\\s+/g,' ').trim(),live:r.classList.contains('is-live')}))`);
+          const labels = rows.map((r) => r.t);
+          check(
+            labels.some((t) => /^Added .*\bTasks\b/.test(t)) && !labels.includes('Comparing') && new Set(labels).size === labels.length && !rows.some((r) => r.live),
+            `Tasks: the "Bring it back" done screen rows: ${JSON.stringify(rows)}`,
+          );
           await clickExact(s, 'Close', '.la-wiz');
           const [meta] = await call(s, 'page_get_meta', { ids: [tdb2.database.id] });
           check(meta && !meta.deletedAt, 'Tasks: the task list is still in the Trash after the tune-up');
@@ -692,6 +865,27 @@ export default async function run({ shots }) {
       // A second click makes a second spreadsheet.
       const again = await call(s, 'lifeapp_add_workbook', { instanceId: id, intent: 'loan' });
       check(/Loan calculator \d/.test(again.title), `Studio: a second loan calculator is called "${again.title}"`);
+      // fix2c r1-shell-x-apps: the palette calls a spreadsheet a "Spreadsheet" (the 1.0 word), not "Sheet".
+      {
+        await s.exec(`document.activeElement?.blur?.()`);
+        await s.chord([''], 'k');
+        await waitFor(async () => ((await s.exec(`return !!document.querySelector('.cmdk-input')`)) ? true : null), 5000, 'the palette');
+        await s.type(await s.find('.cmdk-input'), again.title);
+        const hit = await waitFor(
+          async () =>
+            s.exec(
+              `const i=[...document.querySelectorAll('.cmdk-item')].find(i=>(i.querySelector('.cmdk-title')?.innerText||'').trim()===arguments[0]);return i?{hint:i.querySelector('.cmdk-hint')?.textContent.trim()??null}:null`,
+              [again.title],
+            ),
+          6000,
+          `"${again.title}" in the palette`,
+        ).catch(() => null);
+        check(hit?.hint === 'Spreadsheet', `Palette: "${again.title}" is hinted ${JSON.stringify(hit?.hint)} (want "Spreadsheet")`);
+        for (let i = 0; i < 2 && (await s.exec(`return !!document.querySelector('.cmdk-input')`)); i++) {
+          await s.keys('');
+          await sleep(300);
+        }
+      }
       const wc = await call(s, 'lifeapp_metrics', { instanceId: id, names: ['workbook_count'] });
       check(Number(wc.workbook_count?.value) >= templates.length + 1, `Studio: workbook_count is ${wc.workbook_count?.value}`);
       await u.route(`#/app/${id}`);

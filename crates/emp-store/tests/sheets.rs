@@ -254,8 +254,9 @@ fn purging_a_workbook_drops_its_cached_engine() {
     );
 }
 
-/// Round 2A-2 review r6 #1: a chart moved over rows the filter hides pushes the ones under it along; the webview writes
-/// all of them with `sheet_chart_move`, one undo step, kept across a lock.
+/// `sheet_chart_move` writes new cells for one or more charts in one undo step, kept across a lock, and refuses a
+/// chart that is gone (fix round 2B: every move in the webview goes through it, so a move never brings back a chart
+/// deleted in another window).
 #[test]
 fn charts_move_together_in_one_undo_step() {
     let e = env(true);

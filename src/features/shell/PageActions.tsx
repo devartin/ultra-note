@@ -14,6 +14,7 @@ import { useWorkspace } from "@/stores/workspace";
 import { IconButton } from "@/ui/IconButton";
 import { Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger } from "@/ui/Menu";
 import { googleTarget } from "@/features/integrations/googleTarget";
+import { ensureReauth, withReauth } from "@/features/settings/reauthStore";
 import { PageMenuItems, pageActions } from "./PageMenu";
 
 export function FavoriteButton({ meta }: { meta: PageMeta }) {
@@ -33,6 +34,14 @@ const ZIP: FileFilter = { name: "Zip archive", extensions: ["zip"] };
 
 const safeName = (s: string) => (s || "Untitled").replace(/[\\/:*?"<>|]+/g, " ").trim().slice(0, 120) || "Untitled";
 
+/** What the re-auth dialog asks for ("Enter your password to save an unencrypted copy of this page."). */
+const reauthReason = (meta: PageMeta) => `save an unencrypted copy of this ${meta.kind === "database" ? "database" : meta.kind === "sheet" ? "spreadsheet" : "page"}`;
+
+/**
+ * Every export from the Export menu. In an encrypted workspace the files written are not encrypted, so the password
+ * is asked first ("Confirm it’s you", once per 5 minutes), then the save dialog opens and the file is written; should
+ * the 5 minutes run out while the save dialog is up, it is asked again and the same file is written (docs-x-encexport).
+ */
 async function exportWith(
   meta: PageMeta,
   ext: string,
@@ -41,11 +50,16 @@ async function exportWith(
   describe: (res: unknown) => string,
 ) {
   try {
+    if (!(await ensureReauth(reauthReason(meta)))) return;
     const grant = await api.file.saveGrant({ purpose: "export", suggestedName: `${safeName(meta.title)}.${ext}`, filters: [filter] });
     if (!grant) return;
     const id = notify.info(`Exporting “${meta.title || "Untitled"}”…`, { duration: Infinity });
     try {
-      const job = await run(grant.grantId);
+      const job = await withReauth(reauthReason(meta), () => run(grant.grantId));
+      if (!job) {
+        notify.dismiss(id);
+        return;
+      }
       const res = await job.result;
       notify.dismiss(id);
       notify.success("Export complete", { description: `${describe(res)} saved to ${grant.displayName}.` });
@@ -55,10 +69,10 @@ async function exportWith(
     }
   } catch (e) {
     if (hasCode(e, "REAUTH_REQUIRED")) {
-      notify.warning("Confirm your password to export", { description: "Exported files aren't encrypted. Enter your password in Settings, Privacy & security, then try again." });
+      notify.warning("Confirm your password to export", { description: "Exported files aren’t encrypted, so Ultranote asks for your password first. Try the export again." });
       return;
     }
-    notify.fromError(e, "Couldn't export");
+    notify.fromError(e, "Couldn’t export");
   }
 }
 

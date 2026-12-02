@@ -3127,16 +3127,35 @@ the used cells, below the frozen rows and right of the frozen columns, 17 rows a
 the sheet. A chart whose top-left cell is in the frozen rows or columns stays in that frozen pane and is drawn whole
 (the pane reaches the grid's edge), as in Google Sheets; new charts are placed outside the frozen panes.
 
-**Sheet charts moved together (1.0, fix round 2A-2).** While the filter hides rows, charts that share a column are drawn
-stacked (each below the ones above it). A chart moved or resized there pushes the ones under it along, and the webview
-stores that too: a chart whose cells the move made reach into another's goes down to the row under the upper one's
-cells, so clearing the filter never leaves charts on each other. `sheet_chart_move` writes the new anchors of every
-chart that moved in one undo step; each id must be a chart of the sheet, once, and each anchor fits the sheet as in
-`sheet_chart_set` (`INVALID` / `NOT_FOUND` otherwise; nothing is written).
+**Sheet charts move and size with cells (1.0, fix round 2B; replaces the 2A-2 "moved together" note and the 2A
+"keeps its size" sentence above).** A chart is anchored to whole cells and is drawn over them, as Excel's default
+("move and size with cells"): rows the filter hides take no space, so a filter shrinks a chart whose rows it hides, and
+a chart drawn less than 48 px tall or wide (or wholly hidden) is not drawn at all (no outline, no focus target, its
+selection dropped) until the filter shows its rows again. Charts are never stacked or pushed: two charts whose cells
+don't meet never meet on screen. A drag, a resize handle or an arrow key changes only that chart's anchor, snapping to
+the edges of rows and columns that show and counting shown rows (an arrow press moves it one shown row or column;
+Shift + arrow grows or shrinks its bottom or right edge by one, keeping at least 2 × 3 shown cells and 48 px). A chart
+inserted while the filter is on is anchored over shown rows so it has its normal size (it grows when the filter is
+turned off). Every move goes through `sheet_chart_move` (one undo step, "Move chart"; "Move charts" for several):
+each id must be a chart of the sheet, once, and each anchor fits the sheet as in `sheet_chart_set` (`INVALID` /
+`NOT_FOUND` "chart not found" otherwise; nothing is written), so moving a chart deleted in another window never brings
+it back. Deleting a chart that is already gone counts as deleted. xlsx export writes each chart as a two-cell anchor
+that moves and sizes with cells, sized over the anchor's stored row heights (hidden rows included), so import gives
+back the same anchor cells.
 
 ```ts
 sheet_chart_move({ sheetId:Id; moves:{ id:Id; anchor:Rect }[] }) → void   // ≤ 64 moves, one undo step
 ```
+
+<!-- shell 2B (append-only) -->
+**Lock triggers and zipped folders (1.0, fix round 2B, shell).** `VaultStatus` gains an optional
+`lockTriggers:{ sleep:TriggerSupport; screenLock:TriggerSupport }` with `TriggerSupport = 'checking'|'available'|'unavailable'`,
+filled in by the app from its native signal watchers (absent: treat as available). A trigger whose watcher could not
+start is `unavailable`; Settings then shows its switch off and disabled with "Not available on this computer". For a
+`.zip` with no Notion ids, `import_detect` returns `markdown_folder` with `details.zip:true` and
+`details.markdownFiles` (the Markdown files inside) when it holds any, else `unknown` with `details.zip:true,
+markdownFiles:0`, so the dialog can say the zip has no Markdown and point to "Choose a folder…".
+<!-- /shell 2B -->
 
 **Normative list.** The commands named above are the complete `ALL_COMMANDS` list. `build.rs` and the isolation hook read it from `src-tauri/src/commands/mod.rs::ALL_COMMANDS`. A unit test checks that this list, the capability file and `contract.ts` all match.
 

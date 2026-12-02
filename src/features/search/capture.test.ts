@@ -1,6 +1,7 @@
 /** Capture grammar (Flow r2 §2.7 table): prefix-only, reference date Thu 2026-11-26. */
 import { describe, expect, test } from "vitest";
-import { matchName, parseAmount, parseCapture, resolveTaskTag, toRrule } from "./capture";
+import type { TipTapNode } from "@/backend/types";
+import { matchName, parseAmount, parseCapture, placeInDailyNote, resolveTaskTag, shortDay, toRrule } from "./capture";
 import { parseTypedDate } from "./dayFirst";
 
 const REF = new Date(2026, 10, 26, 15, 30);
@@ -229,5 +230,67 @@ describe("tags and categories", () => {
   test("the '@' date mode reads the day first where the region does", () => {
     expect(day(parseTypedDate("3/12", REF, { dayFirst: true }) ?? undefined)).toBe("2026-12-03");
     expect(day(parseTypedDate("3/12", REF, { dayFirst: false }) ?? undefined)).toBe("2027-03-12");
+  });
+});
+
+describe("fv-ee#5: a day and month without a year", () => {
+  const DEC2 = new Date(2026, 11, 2, 10, 0);
+  test("one that just passed stays in this year (overdue), not a year away", () => {
+    const dm = parseCapture("t i 1/12", DEC2, { dayFirst: true });
+    if (dm?.kind !== "task") throw new Error(String(dm?.kind));
+    expect(day(dm.due)).toBe("2026-12-01");
+    const words = parseCapture("t pay rent Nov 10", DEC2);
+    if (words?.kind !== "task") throw new Error(String(words?.kind));
+    expect(day(words.due)).toBe("2026-11-10");
+    const dotted = parseCapture("t call 1.12.", DEC2);
+    if (dotted?.kind !== "task") throw new Error(String(dotted?.kind));
+    expect(day(dotted.due)).toBe("2026-12-01");
+    expect(day(parseTypedDate("1/12", DEC2, { dayFirst: true }) ?? undefined)).toBe("2026-12-01");
+  });
+  test("one that passed more than a month ago is next year's, and its label says the year", () => {
+    const old = parseCapture("t renew passport 15/10", DEC2, { dayFirst: true });
+    if (old?.kind !== "task") throw new Error(String(old?.kind));
+    expect(day(old.due)).toBe("2027-10-15");
+    expect(shortDay(old.due!, DEC2)).toMatch(/2027/);
+    expect(shortDay(new Date(2026, 11, 1, 12), DEC2)).not.toMatch(/2026/);
+  });
+});
+
+describe("fv-ee#2: captures land in today's note where a person expects them", () => {
+  const h3 = (t: string): TipTapNode => ({ type: "blockContainer", attrs: { id: t }, content: [{ type: "heading", attrs: { level: 3 }, content: [{ type: "text", text: t }] }] });
+  const todo = (id: string, t = ""): TipTapNode => ({ type: "blockContainer", attrs: { id }, content: [{ type: "todoItem", attrs: { checked: false }, ...(t ? { content: [{ type: "text", text: t }] } : {}) }] });
+  const para = (id: string, t = ""): TipTapNode => ({ type: "blockContainer", attrs: { id }, content: [{ type: "paragraph", ...(t ? { content: [{ type: "text", text: t }] } : {}) }] });
+  const toggle: TipTapNode = { type: "blockContainer", attrs: { id: "eod-q" }, content: [{ type: "toggle", content: [{ type: "text", text: "What went well?" }] }, { type: "blockGroup", content: [para("inner")] }] };
+  const template = () => [h3("Focus"), todo("f1"), todo("f2"), todo("f3"), h3("Notes"), para("n1"), h3("End of day"), toggle];
+  const text = (n: TipTapNode): string => (n.text ?? "") + (n.content ?? []).map(text).join("");
+  const shape = (list: TipTapNode[]) => list.map((b) => `${b.content?.[0]?.type}:${text(b.content![0])}`);
+
+  test("to-dos fill the blank Focus to-dos, then go after the last one; notes go under Notes", () => {
+    const list = template();
+    placeInDailyNote(list, todo("a", "buy milk"));
+    placeInDailyNote(list, para("b", "remember the umbrella"));
+    placeInDailyNote(list, todo("c", "call the plumber"));
+    placeInDailyNote(list, todo("d", "post the letter"));
+    placeInDailyNote(list, todo("e", "book the vet"));
+    placeInDailyNote(list, para("f", "the blue door"));
+    expect(shape(list)).toEqual([
+      "heading:Focus",
+      "todoItem:buy milk",
+      "todoItem:call the plumber",
+      "todoItem:post the letter",
+      "todoItem:book the vet",
+      "heading:Notes",
+      "paragraph:remember the umbrella",
+      "paragraph:the blue door",
+      "heading:End of day",
+      "toggle:What went well?",
+    ]);
+  });
+  test("a note without its headings takes an empty last line, else goes at the end", () => {
+    const list = [para("x", "my own text"), para("y")];
+    placeInDailyNote(list, todo("a", "buy milk"));
+    expect(shape(list)).toEqual(["paragraph:my own text", "todoItem:buy milk"]);
+    placeInDailyNote(list, para("b", "later"));
+    expect(shape(list)).toEqual(["paragraph:my own text", "todoItem:buy milk", "paragraph:later"]);
   });
 });

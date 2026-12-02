@@ -201,7 +201,8 @@ export const handlers: MockHandlers = {
       afterId: req.afterId,
       doc,
     });
-    if (!ctx.seeding) ctx.events.internal('gettingStarted:tick', { item: 'create_page' });
+    // As in Rust: "Write a document" ticks for a document, not a project or a dashboard (r1-shell-x-apps).
+    if (!ctx.seeding && req.kind === 'doc' && req.flags?.project !== true) ctx.events.internal('gettingStarted:tick', { item: 'create_page' });
     return { meta: ctx.pages.toMeta(rec), docRev: ctx.docs.get(rec.id)?.rev ?? 0 };
   },
 

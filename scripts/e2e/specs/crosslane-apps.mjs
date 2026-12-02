@@ -21,6 +21,10 @@
 //   applying it creates an "Urgent and important" board and plain priority names (no "Eisenhower", no P1–P4); uninstalling with "keep" says
 //   where the pages are, lands on the hub, which lists what the app made (not "This app isn't set up"), and the hub
 //   really is there (not in Trash) with its pages under it in the sidebar.
+// - fix2c: the tune-up's done screen names what it added and updated (no bare "Comparing"); Taxes set up for Canada
+//   asks no US questions, counts "3 databases · 1 dashboard" and opens the Generic organizer (Canada, "Last year's tax
+//   return", no US figures or pages), still so without its hub profile (read from the setup answers); "Your apps are
+//   ready" no longer names Habits (uninstalled) or Tasks (detached).
 // Ports: E2E_PORT (default 6300) + 10 and + 11.
 import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
@@ -362,6 +366,19 @@ export default async function run({ shots }) {
     const applied = await s.exec(`const b=[...document.querySelectorAll('.la-wiz button, [role=dialog] button')].find(b=>/^Apply tune-up/.test(b.textContent.trim())&&!b.disabled);if(!b)return false;b.click();return true`);
     if (check(applied, 'no "Apply tune-up" on the review')) {
       await u.waitText('Tasks is tuned up', 30000).catch(() => check(false, 'the tune-up did not finish'));
+      // fix2c fv-ee#8: one row per thing the tune-up did, naming what it added and updated, all ticked: never
+      // "Comparing with what you have" followed by a bare "Comparing".
+      const doneRows = await s.exec(`return [...document.querySelectorAll('.la-wiz .la-build-row')].map(r=>({t:r.innerText.replace(/\\s+/g,' ').trim(),live:r.classList.contains('is-live')}))`);
+      const doneLabels = doneRows.map((r) => r.t);
+      check(
+        doneLabels.some((t) => /^Added\b.*\bResources\b/.test(t)) &&
+          doneLabels.some((t) => /^Updated\b.*\bHow Tasks works\b/.test(t)) &&
+          !doneLabels.includes('Comparing') &&
+          new Set(doneLabels).size === doneLabels.length &&
+          !doneRows.some((r) => r.live),
+        `tune-up done screen rows: ${JSON.stringify(doneRows)}`,
+      );
+      await u.shot('fix2c-tune-up-done');
       const pages = (await call(s, 'workspace_open', { id: ws })).pages;
       const tasksDb = pages.find((p) => p.kind === 'database' && p.appInstanceId === tasks.id && p.title === 'Tasks');
       if (check(!!tasksDb, 'no Tasks database')) {
@@ -444,19 +461,70 @@ export default async function run({ shots }) {
           `const b=[...document.querySelectorAll('.la-wiz button')].find(e=>!e.disabled&&own(e)===arguments[0]);if(!b)return false;b.click();return true`,
         [label],
       );
+    // fix2c r1-apps-r4#2: Taxes set up for Canada builds and opens the Generic organizer the wizard promises (no US
+    // pages, forms, deadlines or estimate).
+    await sleep(600);
+    await s.exec(`const b=document.querySelector('.la-wiz button[aria-haspopup=listbox]');b&&b.click()`);
+    const picked = await waitFor(
+      async () => s.exec(`const o=[...document.querySelectorAll('[role=listbox] [role=option]')].find(e=>e.textContent.trim()==='Canada');if(!o)return null;o.click();return true`),
+      5000,
+      'the Canada option',
+    ).catch(() => false);
+    check(picked, 'Taxes: no "Canada" in the country list');
+    const generic = await waitFor(async () => {
+      const t = await s.exec(`return document.querySelector('.la-wiz')?.innerText ?? ''`);
+      return /Generic organizer: documents, deductions and deadlines you add\. No tax estimate\./.test(t) ? t : null;
+    }, 5000, 'the Generic organizer note').catch(() => '');
+    check(!!generic, 'Taxes: picking Canada does not say "Generic organizer"');
+    await u.shot('fix2c-tax-canada-step');
     let made = false;
+    let counts = '';
+    const titles = [];
     for (let i = 0; i < 20 && !made; i++) {
       await sleep(450);
+      const t = await s.exec(`return document.querySelector('.la-wiz .la-q-title')?.textContent.trim()||null`);
+      if (t && !titles.includes(t)) titles.push(t);
+      counts = (await s.exec(`return document.querySelector('.la-wiz .la-preview-counts')?.textContent.trim()||''`)) || counts;
       made = await wizButton('Create Taxes');
       if (!made) await wizButton('Continue');
     }
     check(made, 'the Taxes wizard never offered "Create Taxes"');
+    check(!titles.some((t) => /Filing status|income|deductions|Payments so far|prepare the return|Deadline reminders/i.test(t)), `Taxes for Canada asks US questions: ${JSON.stringify(titles)}`);
+    check(counts === '3 databases · 1 dashboard', `Taxes for Canada: "What gets created" reads ${JSON.stringify(counts)} (want "3 databases · 1 dashboard")`);
     await waitFor(async () => ((await call(s, 'lifeapp_instances', { workspaceId: ws })).some((i) => i.appId === 'tax-organizer') ? true : null), 60000, 'Taxes to be set up');
     await waitFor(async () => ((await u.hash()).startsWith('#/app/') ? true : null), 30000, 'the Taxes hub').catch(() => undefined);
+    const taxes = (await call(s, 'lifeapp_instances', { workspaceId: ws })).find((i) => i.appId === 'tax-organizer');
+    const organizer = async () => {
+      await u.route(`#/app/${taxes.id}`);
+      return waitFor(async () => {
+        const t = await s.exec(`return document.querySelector('[data-tax-organizer]') ? document.querySelector('main').innerText : ''`);
+        return t && /Last year.s tax return/.test(t) ? t : null;
+      }, 15000, 'the Taxes organizer').catch(async () => s.exec(`return document.querySelector('main')?.innerText ?? ''`));
+    };
+    const US = /US Federal|Estimated balance|Marginal rate|Standard deduction|Quarterly payments|estimated payment|W-2|1099|\bIRS\b/;
+    const hubText = await organizer();
+    check(/Organizer, no tax estimate/.test(hubText) && /Canada/.test(hubText) && /Last year.s tax return/.test(hubText) && !US.test(hubText), `Taxes for Canada opens: ${hubText.replace(/\s+/g, ' ').slice(0, 400)}`);
+    await u.shot('fix2c-tax-canada-hub');
+    // The setup's hand-off (veil and app tile) lifts off the hub: nothing is left covering it.
+    const handoff = await waitFor(async () => ((await s.exec(`return document.querySelectorAll('.la-handoff, .la-handoff-tile').length`)) === 0 ? true : null), 5000, 'the hand-off to lift').catch(
+      async () => s.exec(`return [...document.querySelectorAll('.la-handoff, .la-handoff-tile')].map(e=>e.className+' '+getComputedStyle(e).opacity)`),
+    );
+    check(handoff === true, `the setup hand-off still covers the Taxes hub: ${JSON.stringify(handoff)}`);
+    const made1 = (await call(s, 'workspace_open', { id: ws })).pages.filter((p) => p.appInstanceId === taxes.id && !p.deletedAt).map((p) => p.title);
+    check(!made1.some((t) => /Estimator|Quarterly payments|Preparer packet|Year-end planning|Record retention|Estimated payments/.test(t)), `Taxes for Canada made US pages: ${JSON.stringify(made1)}`);
+    // r1-apps-x-taxbackfill: an instance whose hub profile was never written (set up before profiles) still reads its
+    // country from what setup was told.
+    await call(s, 'kv_set', { ns: 'ui.tax', key: `profile:${taxes.id}`, value: null });
+    await u.route('#/home');
+    await waitHome(s);
+    const backfilled = await organizer();
+    check(/Organizer, no tax estimate/.test(backfilled) && /Canada/.test(backfilled) && !US.test(backfilled), `Taxes without its hub profile opens: ${backfilled.replace(/\s+/g, ' ').slice(0, 300)}`);
     await u.route('#/home');
     await waitHome(s);
     const gs1 = await waitFor(async () => (/\bTaxes\b/.test((await started())?.ready ?? '') ? started() : null), 10000, 'Taxes in "Your apps are ready"').catch(async () => started());
     check(/\bTaxes\b/.test(gs1?.ready ?? '') && gs1.meta === `${gs1.ticked} of ${gs1.rows}`, `Getting started after adding Taxes: ${JSON.stringify(gs1)}`);
+    // fix2c r1-apps-r4#1: the line names only the apps the workspace has: not Habits (uninstalled) or Tasks (detached).
+    check(!/\bHabits\b|\bTasks\b/.test(gs1?.ready ?? '') && ['Money', 'Investments', 'Spreadsheet Studio'].every((n) => (gs1?.ready ?? '').includes(n)), `"Your apps are ready" after removing Habits and detaching Tasks: ${gs1?.ready}`);
     await u.shot('home-apps-ready-later');
 
     const errs = (await u.errors()).filter((e) => !/ResizeObserver/.test(e));

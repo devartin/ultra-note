@@ -33,12 +33,29 @@ import { waitBoot, onboardPlain, endSession, waitHome } from '../lib/flows.mjs';
 
 export const name = 'visual';
 
-/** Imports an app module from the dev server exactly as the page loaded it (same instance), or from the build. */
-const MOD = `const M=n=>{const e=performance.getEntriesByType('resource').map(e=>e.name).find(x=>x.includes('/src/'+n+'.ts'));return import(e||('/src/'+n+'.ts'))};`;
+/**
+ * In-page stand-ins (`M(name)`) for the app modules the checks read, built on Tauri's IPC so they work the same on the
+ * dev-server binary and on a release build (where /src/… is not served): `backend/index` gives `api`, whose
+ * `api.db.getSchema(req)` is `invoke('db_get_schema', { req })`; `stores/workspace` the open workspace and its apps;
+ * `stores/tree` its pages and `createPage` (a new untitled document). The app's own stores pick up what these create
+ * from the backend's change events, as they do for any other write.
+ */
+const MOD =
+  `const inv=(c,r)=>window.__TAURI_INTERNALS__.invoke(c,{req:r||{}});` +
+  `const api=new Proxy({},{get:(_,ns)=>new Proxy({},{get:(_,m)=>r=>inv(String(ns)+'_'+String(m).replace(/[A-Z]/g,c=>'_'+c.toLowerCase()),r)})});` +
+  `const M=async n=>{if(n==='backend/index')return {api};const ws=(await inv('workspace_list'))[0];const o=await inv('workspace_open',{id:ws.id});` +
+  `if(n==='stores/workspace')return {useWorkspace:{getState:()=>({workspace:o.workspace,lifeapps:o.lifeapps})}};` +
+  `if(n==='stores/tree'){const byId=new Map(o.pages.map(p=>[p.id,p]));return {useTree:{getState:()=>({byId,upsert:()=>{},createPage:async({parentId})=>(await inv('page_create',{workspaceId:ws.id,parentId,kind:'doc',title:''})).meta})}}}` +
+  `throw new Error('no stand-in for '+n)};`;
 
-/** rAF counter: how many frames the spreadsheet canvas asked for, and over how long. */
-const RAF_START = `const P=window.__vr={grid:0,t:[]};P.o=window.requestAnimationFrame;window.requestAnimationFrame=function(cb){const k=(new Error().stack||'');if(/GridCanvas/.test(k)){P.grid++;P.t.push(performance.now())}return P.o.call(window,cb)};return true`;
-const RAF_STOP = `const P=window.__vr;if(!P)return null;window.requestAnimationFrame=P.o;window.__vr=null;return {grid:P.grid,spanMs:P.t.length?Math.round(P.t[P.t.length-1]-P.t[0]):0}`;
+/**
+ * rAF counter: how many frames the spreadsheet canvas asked for, and over how long. A frame is the canvas's when the
+ * call stack runs through its code: src/features/sheets/GridCanvas.ts on the dev server, the grid-<hash>.js chunk it is
+ * bundled into on a release build. `all` counts every frame, so a check can tell "no canvas frames" from "frames the
+ * counter could not attribute".
+ */
+const RAF_START = `const P=window.__vr={grid:0,all:0,t:[]};P.o=window.requestAnimationFrame;window.requestAnimationFrame=function(cb){const k=(new Error().stack||'');P.all++;if(/\\/GridCanvas\\.ts|\\/assets\\/grid-[A-Za-z0-9_-]{8}\\.js/.test(k)){P.grid++;P.t.push(performance.now())}return P.o.call(window,cb)};return true`;
+const RAF_STOP = `const P=window.__vr;if(!P)return null;window.requestAnimationFrame=P.o;window.__vr=null;return {grid:P.grid,all:P.all,spanMs:P.t.length?Math.round(P.t[P.t.length-1]-P.t[0]):0}`;
 
 export default async function run({ shots }) {
   const port = Number(process.env.E2E_PORT || 6100);
@@ -278,14 +295,14 @@ export default async function run({ shots }) {
     await s.chord([KEY.ctrl], '\\');
     await sleep(800);
     const hidden = {};
-    for (const [k, h, sel] of [['db', `#/db/${ids.db}`, '.edb-page-title'], ['calendar', '#/calendar', '.cal-title'], ['money', `#/app/${ids.money}`, '.fh-title'], ['tasks', tasksApp ? `#/app/${tasksApp}` : null, '.la-hero-glyph']]) {
+    for (const [k, h, sel] of [['db', `#/db/${ids.db}`, '.edb-page-title'], ['calendar', '#/calendar', '.cal-title'], ['money', `#/app/${ids.money}`, '.fh-title'], ['tasks', tasksApp ? `#/app/${tasksApp}` : null, '.la-hero h1']]) {
       if (!h) continue;
       await go(h, k === 'calendar' || k === 'money' ? 2200 : 1600);
       hidden[k] = (await title(sel))?.x ?? null;
     }
     const cw = await s.exec(`return Math.round(document.querySelector('.emp-content').getBoundingClientRect().width)`);
     const xs = Object.values(hidden).filter((v) => v !== null);
-    check(cw >= 1400 && xs.length >= 3 && Math.max(...xs) - Math.min(...xs) <= 1, `sidebar hidden (content ${cw}px): wide and full pages should share the gutter: ${JSON.stringify(hidden)}`);
+    check(cw >= 1400 && !!tasksApp && xs.length === 4 && Math.max(...xs) - Math.min(...xs) <= 1, `sidebar hidden (content ${cw}px): a database, Calendar, Money and Tasks should all show their title at one gutter: ${JSON.stringify(hidden)}`);
     await u.shot('03c-money-sidebar-hidden');
     await s.chord([KEY.ctrl], '\\');
     await sleep(600);

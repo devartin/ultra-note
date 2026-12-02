@@ -7,6 +7,7 @@
 // Each desktop session gets its own data directory (XDG_DATA_HOME) because tauri-driver is spawned per session.
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -51,6 +52,43 @@ function nearbyGoodPort(n) {
     if (ok(n - d)) return n - d;
   }
   return 6300;
+}
+
+/** Offsets from E2E_PORT that specs use: +0..+3 for most, +10..+13 (firstrun-encrypted, crosslane-apps) and +20..+23
+ *  (firstrun-resume). Two lanes whose bases are less than 30 apart reach each other's drivers. */
+export const PORT_OFFSETS = [0, 1, 2, 3, 10, 11, 12, 13, 20, 21, 22, 23];
+
+/** Resolves true when nothing listens on 127.0.0.1:`port` (where tauri-driver and WebKitWebDriver listen). */
+export const portFree = (port) =>
+  new Promise((res) => {
+    const srv = createServer();
+    srv.once('error', () => res(false));
+    srv.listen({ port, host: '127.0.0.1', exclusive: true }, () => srv.close(() => res(true)));
+  });
+
+/** The ports of `base` + PORT_OFFSETS that something already listens on. */
+export async function busyPorts(base) {
+  const out = [];
+  for (const d of PORT_OFFSETS) if (!(await portFree(base + d))) out.push(base + d);
+  return out;
+}
+
+// A port someone else listens on would answer our /status and take our POST /session (another lane's driver:
+// "Maximum number of active sessions"). A driver of our own that is still shutting down frees its port within a
+// moment, so wait a little before refusing.
+async function claimPorts(pairs, ms = 3000) {
+  const t0 = Date.now();
+  for (;;) {
+    const busy = [];
+    for (const [p, what] of pairs) if (!(await portFree(p))) busy.push(`${what} ${p}`);
+    if (!busy.length) return;
+    if (Date.now() - t0 > ms) {
+      throw new Error(
+        `${busy.join(' and ')} already in use (another lane's driver, or one left behind?). Lane E2E_PORT bases must be at least 30 apart: specs use base ${PORT_OFFSETS.map((d) => `+${d}`).join(' ')}.`,
+      );
+    }
+    await sleep(200);
+  }
 }
 
 async function waitForPort(base, ms = 15000) {
@@ -136,6 +174,10 @@ process.on('exit', () => {
 export async function desktopSession({ app = process.env.ULTRANOTE_BIN || '/usr/bin/ultranote', dataHome, port = 4444, nativePort = 4445, compositing = process.env.E2E_COMPOSITING === '1' } = {}) {
   checkPort(port);
   checkPort(nativePort, 'WebDriver native port');
+  await claimPorts([
+    [port, 'WebDriver port'],
+    [nativePort, 'WebDriver native port'],
+  ]);
   let home = dataHome;
   if (!home) {
     home = mkdtempSync(join(tmpdir(), 'ultranote-e2e-'));
@@ -152,9 +194,15 @@ export async function desktopSession({ app = process.env.ULTRANOTE_BIN || '/usr/
     })(),
     stdio: 'ignore',
   });
+  let exited = false;
+  driver.once('exit', () => {
+    exited = true;
+  });
   const base = `http://127.0.0.1:${port}`;
   try {
     await waitForPort(base);
+    // Our driver gone while /status answered: whatever answered is not ours.
+    if (exited) throw new Error(`tauri-driver on port ${port} exited at start, and something else answers there (another lane's driver?)`);
   } catch (e) {
     // Don't leave a driver behind holding the port (the next session would meet it).
     driver.kill('SIGTERM');

@@ -10,7 +10,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
-import { cssFiles, read, tsFiles } from "../../test/guards/files";
+import { cssFiles, read as readFile, tsFiles } from "../../test/guards/files";
 import { chordOf, eventChord, specChord } from "./keycaps";
 import { hoverInFindings, literalsInStylesheet, literalsInTs, ms, scanStylesheet, scanTs } from "./__tests__/motionScan";
 import { ratchet } from "../../test/guards/ratchet";
@@ -18,6 +18,14 @@ import { CELEBRATE_TOTAL_MS, celebrateTimeline } from "./Celebrate";
 import { CLASSES, motionSeconds, PRESS_SCALE, REDUCED_FADE_MS, REGISTER, SIGNATURE_MOMENTS, type MotionName } from "./register";
 import { RollingNumber } from "./RollingNumber";
 import { duration, spring } from "./tokens";
+
+// The scans below go over every src/ file several times: each file is read once (r1-shell-r4#3).
+const sources = new Map<string, string>();
+const read = (rel: string): string => {
+  let text = sources.get(rel);
+  if (text === undefined) sources.set(rel, (text = readFile(rel)));
+  return text;
+};
 
 describe("motion register", () => {
   test("every entry is inside its tier (no longer than its ceiling, no shorter than its floor)", () => {
@@ -160,7 +168,8 @@ describe("every duration in src/ is registered and inside its budget", () => {
     const pendingNow = [...new Set(bad.map(key).filter((k) => PENDING.includes(k)))].sort();
     expect(bad.filter((b) => !PENDING.includes(key(b)))).toEqual([]);
     expect(pendingNow, "a pending entry was fixed: remove it from PENDING").toEqual([...PENDING].sort());
-  });
+    // Scanning every TS / TSX file can pass 5 s on a loaded machine (r1-shell-r4#3).
+  }, 30_000);
 
   test("every literal duration comes from the register (ratchet: new code adds none, the baseline only goes down)", () => {
     // A literal is a number of ms / s in a transition, animation, motion transition, WAAPI call, inline style or a
@@ -184,7 +193,8 @@ describe("every duration in src/ is registered and inside its budget", () => {
     );
     expect(r.increases, "a literal duration was added: use a --dur-* token, motionMs()/motionSeconds(), or a `motion: <name>` marker").toEqual([]);
     expect(r.decreases.length && !r.wrote ? r.decreases : [], "literals were registered: lower the baseline (GUARDS_UPDATE=1)").toEqual([]);
-  });
+    // Every stylesheet and TS / TSX file again: the same 30 s allowance (r1-shell-r4#3).
+  }, 30_000);
 
   test("the scanners catch what they should (self-check)", () => {
     const css = scanStylesheet(

@@ -5,6 +5,7 @@
 import { readdirSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { busyPorts, PORT_OFFSETS } from './lib/wd.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const shots = resolve(process.env.E2E_SHOTS || join(here, '..', '..', 'test-results', 'e2e'));
@@ -14,6 +15,15 @@ let failed = 0;
 for (const f of files) {
   const mod = await import(join(here, 'specs', f));
   if (wanted.length && !wanted.includes(mod.name)) continue;
+  // Ports the spec may use that are taken already: a session there would reach someone else's driver (each session
+  // also refuses a busy port itself, see desktopSession).
+  const base = Number(process.env.E2E_PORT || 0);
+  if (base) {
+    const busy = await busyPorts(base);
+    if (busy.length) {
+      console.log(`warn ${mod.name}: port(s) ${busy.join(', ')} already in use (E2E_PORT ${base} ${PORT_OFFSETS.map((d) => `+${d}`).join(' ')}); another lane's driver? Lane bases must be at least 30 apart.`);
+    }
+  }
   const t0 = Date.now();
   let problems;
   try {

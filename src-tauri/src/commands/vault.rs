@@ -100,8 +100,10 @@ fn current_kdf(state: &AppState, store: &Store) -> KdfParams {
         .unwrap_or_else(|| standard_kdf(state))
 }
 
+/// The app-level fields of a status the store made: `keychainAvailable` and `lockTriggers` (as [`AppState::status`]).
 fn with_keychain(state: &AppState, mut s: VaultStatus) -> VaultStatus {
     s.keychain_available = state.device_keys.keychain_available();
+    s.lock_triggers = Some(crate::system_events::lock_triggers());
     s
 }
 

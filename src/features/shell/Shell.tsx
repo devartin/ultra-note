@@ -6,6 +6,7 @@
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { routeKey, routePageId, useRoute, type AppRoute } from "@/app/router";
 import { CommandPaletteEntry, RouteOutlet } from "@/app/routes";
+import { useReauthStore } from "@/features/settings/reauthStore";
 import { writeLockIdentity } from "@/features/vault/identity";
 import { usePrivacy } from "@/stores/privacy";
 import { useTree } from "@/stores/tree";
@@ -30,6 +31,23 @@ const CommandPalette = CommandPaletteEntry.C;
 // The Import dialog is loaded the first time it is wanted (opened, or a file dropped on the window), not with Home's
 // first render (3c perf P1-8). Once mounted it stays mounted, so its close animation and state work as before.
 const ImportDialog = lazy(() => import("./ImportDialog").then((m) => ({ default: m.ImportDialog })));
+
+// The "Confirm it’s you" dialog for re-auth asked outside Settings (a page export in an encrypted workspace), loaded
+// the first time it is wanted. Settings mounts its own host; the most recent host shows the dialog.
+const ReauthHost = lazy(() => import("@/features/settings/reauth").then((m) => ({ default: m.ReauthHost })));
+
+function LazyReauthHost() {
+  const wanted = useReauthStore((s) => !!s.pending);
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => {
+    if (wanted) setMounted(true);
+  }, [wanted]);
+  return mounted || wanted ? (
+    <Suspense fallback={null}>
+      <ReauthHost />
+    </Suspense>
+  ) : null;
+}
 
 function LazyImportDialog() {
   const wanted = useUi((s) => s.importOpen || !!s.droppedFiles?.grants.length);
@@ -152,6 +170,7 @@ export default function Shell() {
       <ShortcutsDialog />
       <TemplatesDialog />
       <LazyImportDialog />
+      <LazyReauthHost />
       <OpenExternalPrompt />
       <ProjectDialogs />
       <Suspense fallback={null}>

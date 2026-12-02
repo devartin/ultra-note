@@ -40,8 +40,9 @@ function PeekTitle({ route }: { route: AppRoute }) {
 
 /**
  * A peek opened from a menu ("Open in side peek") would close at once: the closing menu hands focus back to the row it
- * came from, which is outside the (non-modal) sheet. A dismissal in the first moments after opening is that hand-back,
- * not the user, so it is ignored.
+ * came from, which is outside the (non-modal) sheet. A focus move or press outside in the first moments after opening
+ * is that hand-back, not the user, so it is ignored. Escape, the close button and a drag always close at once: a new
+ * row's title typed and dismissed within the window is saved as the peek unmounts (e2e-a#3).
  */
 const SETTLE_MS = 400;
 
@@ -56,7 +57,10 @@ export function SidePeek() {
     <Sheet
       open={!!peek}
       onOpenChange={(o) => {
-        if (!o && performance.now() - openedAt.current > SETTLE_MS) close();
+        if (!o) close();
+      }}
+      onInteractOutside={(e) => {
+        if (performance.now() - openedAt.current <= SETTLE_MS) e.preventDefault();
       }}
       size="wizard"
       scrim={false}

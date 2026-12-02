@@ -1105,8 +1105,8 @@ pub struct ChartMoveReq {
     moves: Vec<ChartMove>,
 }
 
-/// `sheet_chart_move({ sheetId, moves: { id, anchor }[] }) → void`: new cells for several charts at once, one undo
-/// step (a chart moved over rows the filter hides and the ones it pushes along).
+/// `sheet_chart_move({ sheetId, moves: { id, anchor }[] }) → void`: new cells for one or more charts, one undo step
+/// (a chart moved or resized; a chart that is gone is refused with `NOT_FOUND`, not brought back).
 #[tauri::command]
 pub async fn sheet_chart_move(app: AppHandle, req: ChartMoveReq) -> ApiResult<()> {
     validate::id("sheetId", &req.sheet_id)?;

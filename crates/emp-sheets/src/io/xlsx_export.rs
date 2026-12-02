@@ -12,7 +12,8 @@ use crate::workbook::{SheetError, Workbook};
 use rust_xlsxwriter::{
     Chart, ChartLegendPosition, ChartType, Color, ConditionalFormatCell, ConditionalFormatCellRule,
     ConditionalFormatDataBar, ConditionalFormatFormula, FilterCondition, Format, FormatAlign,
-    FormatBorder, FormatUnderline, Formula, Workbook as XlsxBook, Worksheet, XlsxError,
+    FormatBorder, FormatUnderline, Formula, ObjectMovement, Workbook as XlsxBook, Worksheet,
+    XlsxError,
 };
 use std::collections::HashMap;
 
@@ -128,6 +129,9 @@ fn write_charts(
             .sum();
         chart.set_width(width.clamp(64.0, 8_000.0) as u32);
         chart.set_height(height.clamp(40.0, 8_000.0) as u32);
+        // Move and size with cells (as the app draws it), sized over the anchor's rows as stored: rows the filter hides
+        // count their height, so the chart's cells in the file are its anchor (Excel then shrinks it as the app does).
+        chart.set_object_movement(ObjectMovement::MoveAndSizeWithCellsAfter);
         ws.insert_chart(a.r0, a.c0 as u16, &chart).map_err(xe)?;
     }
     Ok(())

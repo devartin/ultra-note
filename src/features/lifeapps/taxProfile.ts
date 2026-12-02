@@ -26,10 +26,14 @@ export function taxProfileFromAnswers(answers: Answers, only?: ReadonlySet<strin
   if (take("jurisdiction")) {
     const j = obj(answers.jurisdiction);
     const year = count(j.year);
+    const country = typeof j.country === "string" && j.country ? j.country.toUpperCase() : undefined;
+    // The United States has the federal pack for that year; any other country is the Generic organizer (documents,
+    // deductions and deadlines, no estimate), as the wizard says and Rust builds it (r1-apps-r4#2).
+    if (country) out.country = country;
+    if (country && country !== "US") out.packId = "generic";
     if (year && year > 1900) {
       out.year = year;
-      // The United States has the federal pack for that year; other countries keep the Generic organizer (no estimate).
-      if (j.country === undefined || j.country === "US") out.packId = `us-federal-${year}`;
+      if (!country || country === "US") out.packId = `us-federal-${year}`;
     }
   }
   if (take("household")) {

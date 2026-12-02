@@ -497,13 +497,14 @@ impl AppState {
         Ok(UnlockGuard(&self.unlock_busy))
     }
 
-    /// `vault_status`, with the app-level `keychainAvailable` flag.
+    /// `vault_status`, with the app-level `keychainAvailable` and `lockTriggers` fields.
     pub fn status(&self) -> ApiResult<VaultStatus> {
         let mut s = match self.store_opt() {
             Some(store) => store.status()?,
             None => Store::uninitialized_status(),
         };
         s.keychain_available = self.device_keys.keychain_available();
+        s.lock_triggers = Some(crate::system_events::lock_triggers());
         Ok(s)
     }
 

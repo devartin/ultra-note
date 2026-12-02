@@ -18,7 +18,8 @@
 //               has "Recalculate cost basis"), no "Example starting points" footer (e2e-b#8, walk-plain#14); the first
 //               trade shows at once (walk-plain#11) and, unpriced, claims no change today (fix1 review); tile ink
 //               reads at ≥ 4.5:1 in Dark (walk-enc#11); after a
-//               relaunch the positions show without waiting for prices (walk-enc#12).
+//               relaunch the positions show without waiting for prices (walk-enc#12). With a holding, at 900, 1000
+//               and 1100 px with the side panel, the hero's six ranges and its figures stay in view (fix1 r4 review).
 //   Markets     a first visit reads the watchlists and the Investments summary once each (K2).
 //   Debt plan   a card added while the Debt planner is open shows up in it (K3).
 //
@@ -385,10 +386,11 @@ export default async function run({ shots }) {
       expect(light.length === 0, `treemap tile text below 4.5:1 in Light: ${JSON.stringify(light)}`);
     });
 
-    await step('investments with a holding at 900 and 1000 px with the side panel', async () => {
-      // The hero's Range control (six ranges) and its figures stay in view in a 224/324 px column: the range control
-      // takes its own row and shares it (fix1 r4 review: only 1M, or no range at all, could be reached at 900 px).
-      for (const w of [900, 1000]) {
+    await step('investments with a holding at 900, 1000 and 1100 px with the side panel', async () => {
+      // The hero's Range control (six ranges) and its figures stay in view in a 224/324/424 px column: the range
+      // control takes its own row and shares it (fix1 r4 review: only 1M, or no range at all, could be reached at 900 px,
+      // and the hero clipped its figures at 1000 and 1100 px).
+      for (const w of [900, 1000, 1100]) {
         await setWindowSize(s, port, w, 860);
         await u.route(`#/app/${pf}`);
         await u.waitText('Holdings by value', 10000);

@@ -704,6 +704,7 @@ impl Store {
             keychain_available: false,
             integrity: IntegrityState::Unchecked,
             reauth_valid_until: None,
+            lock_triggers: None,
         }
     }
 
@@ -982,6 +983,7 @@ impl Store {
                 .as_ref()
                 .and_then(|s| *s.reauth_until.lock())
                 .filter(|t| *t > now),
+            lock_triggers: None,
         })
     }
 

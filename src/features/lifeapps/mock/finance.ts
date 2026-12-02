@@ -3,7 +3,7 @@
  * `acct.*`, `inv.*`, `alloc.*` …) so the finance mocks and dashboards can find them by role; sample rows are tagged
  * `sample`. Finance-specific analytics live with the finance feature — these generators only lay down the content.
  */
-import type { Id } from '@/backend/types';
+import type { CellValue, Id } from '@/backend/types';
 import { FINANCE_DISCLAIMER, MONEY_METHODS } from '../engine/manifests';
 import { nextOccurrence } from '../engine/recurrence';
 import { localDay, taxPack } from '../engine/reminderPlan';
@@ -726,18 +726,21 @@ export async function installTax(env: Env): Promise<void> {
   const estimating = se || payments.expectEstimated === true;
   const disclaimer = '> [!note] Estimates for planning. This is not a filed return; check figures with the IRS or a tax professional.';
 
-  await env.step('Creating the estimator');
-  env.page('estimator', { title: 'Estimator', icon: lucide('calculator'), blocks: md(`Pulls figures from Money HQ and Portfolio when installed; each pulled figure needs your confirmation.\n## How it is calculated\nEvery line of the estimate is listed with its source.\n## Scenarios\n- +$5,000 self-employment income\n- +$X retirement contribution\n${disclaimer}`) });
-  env.page('quarterly', { title: 'Quarterly payments', icon: lucide('calendar'), blocks: md(`Estimated payments for tax year ${year}: April 15 · June 15 · September 15 · January 15.\n- [ ] Q1 paid\n- [ ] Q2 paid\n- [ ] Q3 paid\n- [ ] Q4 paid\n${disclaimer}`) });
+  // Outside the US the app is the Generic organizer (tax-organizer.json `when`): no estimator, quarterly, year-end or
+  // retention pages, no estimated payments (r1-apps-r4#2).
+  await env.step(env.on('estimator') ? 'Creating the estimator' : 'Creating your organizer');
+  if (env.on('estimator')) env.page('estimator', { title: 'Estimator', icon: lucide('calculator'), blocks: md(`Pulls figures from Money HQ and Portfolio when installed; each pulled figure needs your confirmation.\n## How it is calculated\nEvery line of the estimate is listed with its source.\n## Scenarios\n- +$5,000 self-employment income\n- +$X retirement contribution\n${disclaimer}`) });
+  if (env.on('quarterly')) env.page('quarterly', { title: 'Quarterly payments', icon: lucide('calendar'), blocks: md(`Estimated payments for tax year ${year}: April 15 · June 15 · September 15 · January 15.\n- [ ] Q1 paid\n- [ ] Q2 paid\n- [ ] Q3 paid\n- [ ] Q4 paid\n${disclaimer}`) });
   if (env.on('packet')) env.page('packet', { title: 'Preparer packet', icon: lucide('package'), blocks: md('Everything your preparer needs, in one place. Export to PDF from the page menu.\n## Documents received\n## Income summary\n## Deductions & credits\n## Estimated payments\n## Questions for my preparer') });
-  env.page('year_end', { title: 'Year-end planning checklist', icon: lucide('circle-check'), blocks: md(`- [ ] Max out retirement contributions you planned\n- [ ] Use HSA / FSA balances\n- [ ] Bunch charitable gifts if close to itemizing\n- [ ] Review unrealized losses (December)\n- [ ] Confirm Q4 estimated payment\n${disclaimer}`) });
-  env.page('retention', { title: 'Record retention guide', icon: lucide('archive'), blocks: md('| Record | Keep for |\n|---|---|\n| Returns and supporting documents | 3 years after filing |\n| Records for unreported income > 25% | 6 years |\n| Property and investment basis records | Until 3 years after you sell |\n| Employment tax records | 4 years |') });
+  if (env.on('year_end')) env.page('year_end', { title: 'Year-end planning checklist', icon: lucide('circle-check'), blocks: md(`- [ ] Max out retirement contributions you planned\n- [ ] Use HSA / FSA balances\n- [ ] Bunch charitable gifts if close to itemizing\n- [ ] Review unrealized losses (December)\n- [ ] Confirm Q4 estimated payment\n${disclaimer}`) });
+  if (env.on('retention')) env.page('retention', { title: 'Record retention guide', icon: lucide('archive'), blocks: md('| Record | Keep for |\n|---|---|\n| Returns and supporting documents | 3 years after filing |\n| Records for unreported income > 25% | 6 years |\n| Property and investment basis records | Until 3 years after you sell |\n| Employment tax records | 4 years |') });
 
   const delegated = provisioned(env, 'tax.provision', { documents: 'documents', deductions: 'deductions', payments: 'estimates' });
   if (delegated) {
     await env.step('Building your document checklist');
+    if (!env.sample) packDocuments(env);
     await env.step('Setting up deductions and estimated payments');
-    const deadlines = taxDeadlines(env, year);
+    const deadlines = taxDeadlines(env);
     const mileage = env.on('mileage') ? mileageDb(env) : null;
     taxReminders(env);
     for (const h of [deadlines, ...(mileage ? [mileage] : [])]) if (!ctx.seeding) env.db.emitChanged(ctx, h.id);
@@ -770,7 +773,7 @@ export async function installTax(env: Env): Promise<void> {
     props: [P.title('Period'), P.date('Due date', 'est.due'), P.money('Suggested', 'est.suggested'), P.money('Paid amount', 'est.paid'), P.date('Paid date'), P.select('Method', ['IRS Direct Pay', 'EFTPS', 'Check', 'Card']), P.select('Status', [{ name: 'Upcoming', color: 'gray' }, { name: 'Due soon', color: 'orange' }, { name: 'Paid', color: 'green' }, { name: 'Late', color: 'red' }])],
     firstView: { name: 'Schedule', layout: 'table' },
   });
-  const deadlines = taxDeadlines(env, year);
+  const deadlines = taxDeadlines(env);
   const packPeriods = taxPack(answers).periods;
   const periods = packPeriods.length ? packPeriods : [{ id: 'Q1', due: `${year}-04-15` }, { id: 'Q2', due: `${year}-06-15` }, { id: 'Q3', due: `${year}-09-15` }, { id: 'Q4', due: `${year + 1}-01-15` }];
   if (estimating || env.sample)
@@ -790,19 +793,42 @@ export async function installTax(env: Env): Promise<void> {
 
 /**
  * tax-organizer.json `deadlines`: the pack's deadlines (US federal 2026: W-2s, 1099-Bs, the return, IRA and HSA
- * contributions, the extension), or a single "Return due" without a pack.
+ * contributions, the extension); none for the Generic organizer outside the US.
  */
-function taxDeadlines(env: Env, year: number): DbHandle {
+function taxDeadlines(env: Env): DbHandle {
   const deadlines = env.database('deadlines', {
     title: 'Deadlines',
     icon: lucide('alarm-clock'),
     props: [P.title('Deadline', 'deadline.name'), P.date('Date', 'deadline.date'), P.select('Kind', ['Federal', 'State', 'Local', 'Estimated', 'Personal'], 'deadline.kind'), P.check('Done', 'deadline.done'), P.text('Notes', 'deadline.notes')],
     firstView: { name: 'Upcoming', layout: 'table' },
   });
-  const pack = taxPack(env.answers).deadlines;
-  const due = pack.length ? pack : [{ name: 'Return due', date: `${year + 1}-04-15` }];
-  for (const d of due) env.row(deadlines, { Deadline: c.text(d.name), Date: c.date(d.date), Kind: sel('Federal') }, { sample: false });
+  // As in Rust: the pack's deadlines, none for the Generic organizer (the deadlines are the ones you add).
+  for (const d of taxPack(env.answers).deadlines) env.row(deadlines, { Deadline: c.text(d.name), Date: c.date(d.date), Kind: sel('Federal') }, { sample: false });
   return deadlines;
+}
+
+/**
+ * tax-organizer.json `documents` rows on the provisioned Document checklist: the forms the pack selects for the
+ * answers (none for the Generic organizer), then last year's return (r1-apps-x-taxbackfill).
+ */
+function packDocuments(env: Env): void {
+  const id = env.inst.keyMap.documents;
+  if (!id) return;
+  const props = env.db.schema(env.ctx, id).properties;
+  const role = (r: string) => props.find((p) => p.role === r)?.id;
+  // The finance seed's title property carries no role (it renames the default title), so fall back to the title.
+  const name = role('taxdoc.name') ?? props.find((p) => p.type === 'title')?.id;
+  const [expected, status, purpose, notes] = [role('taxdoc.expected'), role('taxdoc.status'), role('taxdoc.for'), role('taxdoc.notes')];
+  if (!name) return;
+  const docs: { name: string; expectedBy?: string; notes?: string }[] = [...taxPack(env.answers).selectedDocuments, { name: "Last year's tax return", notes: 'Handy for comparing years and for anything carried over.' }];
+  for (const d of docs) {
+    const values: Record<Id, CellValue> = { [name]: c.text(d.name)! };
+    if (expected && d.expectedBy) values[expected] = c.date(d.expectedBy)!;
+    if (status) values[status] = { t: 'status', v: 'expected' };
+    if (purpose) values[purpose] = c.text('self')!;
+    if (notes && d.notes) values[notes] = c.text(d.notes)!;
+    env.db.createRow(env.ctx, id, { values, silent: true });
+  }
 }
 
 function mileageDb(env: Env): DbHandle {

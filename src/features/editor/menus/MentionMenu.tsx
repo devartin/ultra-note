@@ -5,7 +5,7 @@
 import type { Editor } from '@tiptap/core';
 import { PageGlyphWith } from '@/ui/icons/glyphCore';
 import { GLYPHS } from '@/ui/icons/glyphs';
-import { Calendar, CornerDownLeft, FileText, Plus } from 'lucide-react';
+import { Calendar, CornerDownLeft, Database, FileText, FolderKanban, Plus, Sheet as SheetIcon } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api } from '@/backend';
 import type { DateValue, Icon, SearchHit } from '@/backend/types';
@@ -13,7 +13,7 @@ import { cn } from '@/lib/cn';
 import { formatDateValue, isoDay } from '@/lib/dates';
 import { parseNatural } from '@/lib/nlp';
 import { regionDayFirst } from '@/features/search/dayOrder';
-import { useTree } from '@/stores/tree';
+import { isProject, useTree } from '@/stores/tree';
 import { useWorkspace } from '@/stores/workspace';
 import { currentBlock, isEmptyParagraph } from '../lib/blocks';
 import { editorContext } from '../lib/context';
@@ -31,8 +31,12 @@ interface Row {
   run: () => void;
 }
 
-function glyph(icon: Icon | undefined): ReactNode {
-  return <PageGlyphWith icon={icon} size={16} fallback="file" kindFallback={FileText} lookup={(n) => GLYPHS[n]} />;
+/** A page without its own icon shows its kind: a database, a spreadsheet, a project or a document (r1-shell-x-mention). */
+function glyph(icon: Icon | undefined, hit?: Pick<SearchHit, 'id' | 'kind'>): ReactNode {
+  const meta = hit ? useTree.getState().byId.get(hit.id) : undefined;
+  const kind = meta?.kind ?? (hit?.kind === 'database' || hit?.kind === 'sheet' ? hit.kind : 'doc');
+  const Fallback = meta && isProject(meta) ? FolderKanban : kind === 'database' ? Database : kind === 'sheet' ? SheetIcon : FileText;
+  return <PageGlyphWith icon={icon} size={16} fallback="file" kindFallback={Fallback} lookup={(n) => GLYPHS[n]} />;
 }
 
 function toDateValue(d: Date, time: boolean): DateValue {
@@ -54,13 +58,16 @@ export function MentionMenu({ editor, state }: { editor: Editor; state: SuggestS
     const t = setTimeout(
       () => {
         if (!query.trim()) {
-          const recents = useWorkspace.getState().recents.slice(0, 6);
+          // Six recents other than this page (it is left out before counting, so six rows show).
+          const recents = useWorkspace.getState().recents;
           const byId = useTree.getState().byId;
+          const self = editorContext(editor).ownerId;
           setHits(
             recents
               .map((rid) => byId.get(rid))
-              .filter((p): p is NonNullable<typeof p> => !!p && p.id !== useWorkspace.getState().workspace?.id)
-              .map((p) => ({ id: p.id, kind: 'page', title: p.title, icon: p.icon, path: [], score: 1, updatedAt: p.updatedAt })),
+              .filter((p): p is NonNullable<typeof p> => !!p && p.id !== useWorkspace.getState().workspace?.id && p.id !== self)
+              .slice(0, 6)
+              .map((p) => ({ id: p.id, kind: p.kind === 'database' || p.kind === 'sheet' ? p.kind : 'page', title: p.title, icon: p.icon, path: [], score: 1, updatedAt: p.updatedAt })),
           );
           return;
         }
@@ -74,7 +81,7 @@ export function MentionMenu({ editor, state }: { editor: Editor; state: SuggestS
       query ? 70 : 0,
     );
     return () => clearTimeout(t);
-  }, [query]);
+  }, [query, editor]);
 
   const finish = useCallback(
     (fn: () => void) => {
@@ -100,7 +107,7 @@ export function MentionMenu({ editor, state }: { editor: Editor; state: SuggestS
         group: q ? 'Pages' : 'Recent pages',
         title: h.title || 'Untitled',
         subtitle: h.path.length ? h.path.join(' / ') : undefined,
-        icon: glyph(h.icon),
+        icon: glyph(h.icon, h),
         run: () => finish(() => insertPage(h.id)),
       });
     }

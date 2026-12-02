@@ -67,10 +67,11 @@ export default async function run({ shots }) {
   const check = (cond, msg) => {
     if (!cond) failures.push(msg);
   };
-  const keyDir = mkdtempSync(join(tmpdir(), 'ultranote-key-'));
-  const keyFile = join(keyDir, 'my recovery key.txt');
   let s = await desktopSession({ port: PORT, nativePort: PORT + 1 });
   const home = s.dataHome;
+  // Where the recovery key is saved; removed in `finally`, even when the session ends badly.
+  const keyDir = mkdtempSync(join(tmpdir(), 'ultranote-key-'));
+  const keyFile = join(keyDir, 'my recovery key.txt');
   let u = withExactFill(s, ui(s, { shotsDir: shots, prefix: name }));
   try {
     await waitBoot(s, u);
@@ -194,8 +195,11 @@ export default async function run({ shots }) {
     const recent = await s.exec(`const sec=document.querySelector('.hm-page section[aria-label="Recent"]');return sec?[...sec.querySelectorAll('.hm-row')].map(r=>r.querySelector('.hm-row-title')?.textContent.trim()+' | '+r.querySelector('.hm-row-meta')?.textContent.trim()):[]`);
     check(/^Lock test \|/.test(recent[0] ?? '') && recent.some((r) => r.startsWith('Getting Started |')), `Recent after the locks and a relaunch: ${JSON.stringify(recent)} (want the document first, Getting Started below it)`);
   } finally {
-    await endSession(s);
-    rmSync(keyDir, { recursive: true, force: true });
+    try {
+      await endSession(s);
+    } finally {
+      rmSync(keyDir, { recursive: true, force: true });
+    }
   }
   return failures;
 }

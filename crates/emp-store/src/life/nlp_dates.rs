@@ -617,18 +617,20 @@ pub fn parse_with(input: &str, now: NaiveDateTime, opts: ParseOptions) -> Parsed
     out
 }
 
-/// Month/day (with optional year): without a year, the next such date on or after today.
+/// A day and month written without a year that passed at most this many days ago means this year's (the frontend's
+/// `RECENT_PAST_DAYS` in `src/lib/nlp.ts`).
+pub const RECENT_PAST_DAYS: i64 = 31;
+
+/// Month/day (with optional year). Without a year: this year's date when it is today or later, or when it passed at
+/// most [`RECENT_PAST_DAYS`] ago ("1/12" on 2 December is yesterday, overdue, not a year away); otherwise next
+/// year's (fv-ee#5).
 fn resolve_md(today: NaiveDate, year: Option<i32>, m: u32, d: u32) -> Option<NaiveDate> {
     match year {
         Some(y) => NaiveDate::from_ymd_opt(y, m, d),
-        None => {
-            let this = NaiveDate::from_ymd_opt(today.year(), m, d)?;
-            if this >= today {
-                Some(this)
-            } else {
-                NaiveDate::from_ymd_opt(today.year() + 1, m, d)
-            }
-        }
+        None => match NaiveDate::from_ymd_opt(today.year(), m, d) {
+            Some(this) if (today - this).num_days() <= RECENT_PAST_DAYS => Some(this),
+            this => NaiveDate::from_ymd_opt(today.year() + 1, m, d).or(this),
+        },
     }
 }
 
@@ -724,6 +726,12 @@ mod tests {
         );
         assert_eq!(parse("pay 31.02.", now()).date, None);
         assert_eq!(parse("visit 3.2.", now()).date, d("2027-02-03"));
+        // fv-ee#5: a day and month that passed in the last month stay in this year (overdue); older ones are next
+        // year's.
+        assert_eq!(parse("pay 25.11.", now()).date, d("2026-11-25"));
+        assert_eq!(parse("pay Nov 1", now()).date, d("2026-11-01"));
+        assert_eq!(parse_with("pay 26/10", now(), dm).date, d("2026-10-26"));
+        assert_eq!(parse("pay 20.10.", now()).date, d("2027-10-20"));
         let p = parse("stretch tomorrow 30 min", now());
         assert_eq!(
             (p.date, p.duration_minutes, p.text.as_str()),

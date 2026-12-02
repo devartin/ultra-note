@@ -122,7 +122,8 @@
         "filingStatus": "enum",
         "dependents": "number",
         "seniorOrBlind": "number"
-      }
+      },
+      "when": "answers.jurisdiction_country == \"US\""
     },
     {
       "id": "income",
@@ -187,7 +188,8 @@
           "value": "other",
           "label": "Other"
         }
-      ]
+      ],
+      "when": "answers.jurisdiction_country == \"US\""
     },
     {
       "id": "events",
@@ -253,7 +255,8 @@
           "value": "equity_comp",
           "label": "Equity compensation"
         }
-      ]
+      ],
+      "when": "answers.jurisdiction_country == \"US\""
     },
     {
       "id": "deductions",
@@ -277,7 +280,8 @@
           "value": "itemized",
           "label": "Itemized"
         }
-      ]
+      ],
+      "when": "answers.jurisdiction_country == \"US\""
     },
     {
       "id": "payments",
@@ -301,7 +305,8 @@
         "priorTax": "money",
         "priorAgi": "money",
         "expectEstimated": "bool"
-      }
+      },
+      "when": "answers.jurisdiction_country == \"US\""
     },
     {
       "id": "preparer",
@@ -324,7 +329,8 @@
           "value": "not_sure",
           "label": "Not sure"
         }
-      ]
+      ],
+      "when": "answers.jurisdiction_country == \"US\""
     },
     {
       "id": "reminders",
@@ -339,7 +345,8 @@
       "help": "Remind me this many days before each deadline.",
       "min": 1,
       "max": 60,
-      "step": 1
+      "step": 1,
+      "when": "answers.jurisdiction_country == \"US\""
     },
     {
       "id": "finish",
@@ -508,7 +515,8 @@
             "t": "disclaimer"
           }
         ]
-      }
+      },
+      "when": "answers.jurisdiction_country == \"US\""
     },
     {
       "key": "quarterly",
@@ -531,7 +539,8 @@
             "t": "disclaimer"
           }
         ]
-      }
+      },
+      "when": "answers.jurisdiction_country == \"US\""
     },
     {
       "key": "packet",
@@ -572,7 +581,8 @@
             "t": "disclaimer"
           }
         ]
-      }
+      },
+      "when": "answers.jurisdiction_country == \"US\""
     },
     {
       "key": "year_end",
@@ -602,7 +612,8 @@
             "t": "disclaimer"
           }
         ]
-      }
+      },
+      "when": "answers.jurisdiction_country == \"US\""
     },
     {
       "key": "retention",
@@ -620,7 +631,8 @@
             "t": "disclaimer"
           }
         ]
-      }
+      },
+      "when": "answers.jurisdiction_country == \"US\""
     },
     {
       "key": "documents",
@@ -893,7 +905,7 @@
               "name": "Last year's tax return",
               "status": "expected",
               "for": "self",
-              "notes": "Needed for safe-harbor and carryovers."
+              "notes": "Handy for comparing years and for anything carried over."
             }
           }
         ]
@@ -1189,7 +1201,8 @@
             }
           }
         ]
-      }
+      },
+      "when": "answers.jurisdiction_country == \"US\""
     },
     {
       "key": "deadlines",

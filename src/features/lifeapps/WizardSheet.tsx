@@ -56,6 +56,7 @@ import { Recurrence } from "./steps/Recurrence";
 import { Review } from "./steps/Review";
 import { SliderStep } from "./steps/Slider";
 import type { Recommendation, StepProps } from "./steps/types";
+import { tuneupRows } from "./tuneupSummary";
 import { useWizard } from "./wizardStore";
 import "./lifeapps.css";
 
@@ -246,11 +247,14 @@ export function WizardSheet() {
     }
     setPhase("installing");
     setBuild([{ label: tuneup ? "Comparing with what you have" : `Preparing ${appTitle}`, done: false }]);
+    // A tune-up's rows say what it changed (fv-ee#8), from the changes this sheet showed: not the backends' own step
+    // names, which differ between them and repeat the first row.
+    const changes = tuneup ? tuneupRows(diff, plan) : null;
     const onEvent = (e: { kind: string; done?: number; total?: number; label?: string }) => {
       if (e.kind !== "progress" || !e.total) return;
       setProgress(e.done! / e.total);
       if (e.label) setLabel(e.label);
-      if (e.label && e.done !== e.total)
+      if (e.label && e.done !== e.total && !tuneup)
         setBuild((rows) => {
           if (rows.some((r) => r.label === e.label)) return rows;
           return [...rows.map((r) => ({ ...r, done: true })), { label: e.label!, done: e.done === e.total }];
@@ -258,7 +262,8 @@ export function WizardSheet() {
     };
     try {
       if (tuneup) {
-        const job = await api.lifeapp.tuneupApply({ instanceId: tuneup, answers, acceptConflicts: diff?.update.filter((u) => u.conflict).map((u) => u.key) ?? [], onEvent });
+        // Items you edited keep your edits, as the review says (both backends): none are passed as accepted conflicts.
+        const job = await api.lifeapp.tuneupApply({ instanceId: tuneup, answers, acceptConflicts: [], onEvent });
         await job.result;
         // Taxes: the steps changed here reach the hub's profile; what was edited in the Estimator since stays.
         if (manifest.id === "tax-organizer") await import("./taxProfile").then((t) => t.saveTaxProfile(tuneup, answers, t.changedSteps(stored, answers))).catch(() => undefined);
@@ -308,7 +313,7 @@ export function WizardSheet() {
           });
       }
       await useWorkspace.getState().refreshLifeapps();
-      setBuild((rows) => rows.map((r) => ({ ...r, done: true })));
+      setBuild((rows) => [...rows.map((r) => ({ ...r, done: true })), ...(changes ?? []).map((label) => ({ label, done: true }))]);
       setProgress(1);
       setPhase("done");
       if (tuneup) requestAnimationFrame(() => doneRef.current && celebrate(doneRef.current));

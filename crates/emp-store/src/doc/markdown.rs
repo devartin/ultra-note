@@ -107,7 +107,8 @@ fn render_block(
     n_index: u64,
     out: &mut String,
 ) -> bool {
-    let inline = || render_inline(content, r);
+    // Text lines that would start a block (a list item, a rule, a setext underline) say so with a backslash.
+    let inline = || escape_line_starts(&render_inline(content, r));
     match content.kind.as_str() {
         "paragraph" => {
             push_lines(out, indent, "", &inline());
@@ -339,6 +340,45 @@ fn url(href: &str) -> String {
     href.replace(' ', "%20")
         .replace('(', "%28")
         .replace(')', "%29")
+}
+
+/// Escapes what would start a block at the start of each line of rendered text: a bullet (`- `, `+ `, a lone `-`),
+/// an ordered item (`1. `, `2) `), a thematic break (`---`, `- - -`) or a setext underline (`===`, `---`), so a
+/// paragraph such as "Steps:⏎1. first" or "Rule⏎---" reads back as the same text (fix round 2B). `escape` covers
+/// the other block starts (`#`, `>`, fences, tables, HTML) wherever they are.
+fn escape_line_starts(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 4);
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let rest = line.trim_start_matches([' ', '\t']);
+        let (lead, rest) = line.split_at(line.len() - rest.len());
+        out.push_str(lead);
+        let b = rest.as_bytes();
+        let ends_marker = |at: usize| b.get(at).is_none_or(|c| matches!(c, b' ' | b'\t'));
+        let digits = b.iter().take_while(|c| c.is_ascii_digit()).count();
+        let at = match b.first() {
+            Some(b'-' | b'+') if ends_marker(1) => Some(0),
+            Some(b'-') if rest.bytes().all(|c| matches!(c, b'-' | b' ' | b'\t')) => Some(0),
+            Some(b'=') if rest.trim_end().bytes().all(|c| c == b'=') => Some(0),
+            Some(b'0'..=b'9')
+                if matches!(b.get(digits), Some(b'.' | b')')) && ends_marker(digits + 1) =>
+            {
+                Some(digits)
+            }
+            _ => None,
+        };
+        match at {
+            Some(k) => {
+                out.push_str(&rest[..k]);
+                out.push('\\');
+                out.push_str(&rest[k..]);
+            }
+            None => out.push_str(rest),
+        }
+    }
+    out
 }
 
 /// Escapes Markdown punctuation in plain text.
@@ -711,5 +751,56 @@ mod tests {
         assert_eq!(in_list.len(), 1, "the chart in the list comes back in it");
         assert_eq!(in_list[0].children()[0].kind, "chart");
         assert_eq!(in_list[0].children()[0].attrs, chart.attrs);
+    }
+
+    #[test]
+    fn line_starts_that_would_start_a_block_are_escaped_and_round_trip() {
+        // docs-2a2-r3#1: a hard break followed by "- milk", "1. first", "---" or "===", or a paragraph that starts with a
+        // marker, reads back as the same text, not as a list, a rule or a setext heading.
+        let br = TipTapNode::new("hardBreak");
+        let para = |nodes: Vec<TipTapNode>| {
+            container(TipTapNode::new("paragraph").with_content(nodes), None).unwrap()
+        };
+        let texts = [
+            vec![t("Shopping:"), br.clone(), t("- milk")],
+            vec![t("Steps:"), br.clone(), t("1. first")],
+            vec![t("Rule"), br.clone(), t("---")],
+            vec![t("1. literal start")],
+            vec![t("- literal dash start")],
+            vec![t("Underline"), br.clone(), t("===")],
+            vec![
+                t("+ plus"),
+                br.clone(),
+                t("2) paren"),
+                br.clone(),
+                t("- - -"),
+            ],
+            vec![t("Revenue grew in"), br.clone(), t("2024. Next year")],
+        ];
+        let doc = TipTapDoc::from_blocks(texts.iter().cloned().map(para).collect());
+        let md = to_markdown(&doc, &NoResolver);
+        assert!(md.contains("Shopping:  \n\\- milk"), "{md}");
+        assert!(md.contains("Steps:  \n1\\. first"), "{md}");
+        assert!(md.contains("Rule  \n\\---"), "{md}");
+        assert!(md.contains("Underline  \n\\==="), "{md}");
+        let opts = crate::import::markdown::MdOptions::default();
+        let back =
+            crate::import::markdown::convert(&md, opts, &mut crate::import::markdown::NoResolve)
+                .unwrap();
+        let top = back.doc.content[0].children();
+        assert_eq!(top.len(), texts.len(), "{md}");
+        for (c, want) in top.iter().zip(&texts) {
+            let want_text: String = want
+                .iter()
+                .map(|n| n.text.clone().unwrap_or_else(|| "\n".into()))
+                .collect();
+            assert_eq!(c.children()[0].kind, "paragraph", "{md}");
+            assert_eq!(
+                super::super::walk::inline_text(&c.children()[0]),
+                want_text,
+                "{md}"
+            );
+        }
+        assert_eq!(to_markdown(&back.doc, &NoResolver), md);
     }
 }

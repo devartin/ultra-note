@@ -7,6 +7,7 @@ import { mockApi } from '@/test/helpers';
 import type { SheetChartSpec } from '@/backend/types';
 import { unzip } from './engine/xlsx';
 import { BookBuilder } from './engine/templates';
+import { notFoundNote } from './objects/objectActions';
 
 const visible = { r0: 0, c0: 0, r1: 99, c1: 25 };
 
@@ -80,7 +81,7 @@ describe('sheet charts (mock)', () => {
     expect((await meta()).charts).toHaveLength(1);
   });
 
-  it('moves charts together in one undo step and refuses a bad move as a whole (Rust `move_charts`, review r6 #1)', async () => {
+  it('moves one chart or several in one undo step and refuses a bad move as a whole (Rust `move_charts`)', async () => {
     const { api, workbookId, sheetId, meta } = await table();
     const spec: SheetChartSpec = { type: 'bar', range: 'A1:C4' };
     await api.sheet.chartSet({ sheetId, chart: { id: 'top', spec, anchor: { r0: 1, c0: 3, r1: 12, c1: 7 } } });
@@ -104,6 +105,32 @@ describe('sheet charts (mock)', () => {
     await expect(api.sheet.chartMove({ sheetId, moves: [{ id: 'top', anchor: { r0: 0, c0: 0, r1: 3000, c1: 4 } }] })).rejects.toMatchObject({ code: 'INVALID' });
     await expect(api.sheet.chartMove({ sheetId, moves: [] })).rejects.toMatchObject({ code: 'INVALID' });
     expect(await anchors()).toEqual(placed);
+  });
+
+  it('never brings back a chart deleted elsewhere when it is moved; the toast names what is gone (fix round 2B)', async () => {
+    const { api, backend, workbookId, sheetId, meta } = await table();
+    const spec: SheetChartSpec = { type: 'bar', range: 'A1:C4' };
+    await api.sheet.chartSet({ sheetId, chart: { id: 'a', spec, anchor: { r0: 1, c0: 4, r1: 12, c1: 8 } } });
+    await api.sheet.chartSet({ sheetId, chart: { id: 'b', spec, anchor: { r0: 14, c0: 4, r1: 25, c1: 8 } } });
+    // One move is its own undo step; nothing else moves.
+    await api.sheet.chartMove({ sheetId, moves: [{ id: 'a', anchor: { r0: 2, c0: 4, r1: 13, c1: 8 } }] });
+    expect((await meta()).charts!.map((c) => c.anchor.r0)).toEqual([2, 14]);
+    await api.sheet.undo({ workbookId });
+    expect((await meta()).charts!.map((c) => c.anchor.r0)).toEqual([1, 14]);
+    // "Another window" deletes b; this window still shows it and moves it: refused, and b stays gone.
+    await api.sheet.chartSet({ sheetId, chart: { id: 'b', delete: true } });
+    const err = await api.sheet.chartMove({ sheetId, moves: [{ id: 'b', anchor: { r0: 15, c0: 4, r1: 26, c1: 8 } }] }).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: 'NOT_FOUND', message: 'chart not found' });
+    expect((await meta()).charts!.map((c) => c.id)).toEqual(['a']);
+    expect(notFoundNote(err)).toBe('This chart was deleted, maybe in another window.');
+    // Deleting it again is the same refusal (the UI takes it as done).
+    await expect(api.sheet.chartSet({ sheetId, chart: { id: 'b', delete: true } })).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'chart not found' });
+    expect(notFoundNote(await api.sheet.chartMove({ sheetId: 'sh_nope', moves: [{ id: 'a', anchor: { r0: 3, c0: 4, r1: 14, c1: 8 } }] }).catch((e: unknown) => e))).toBe('This sheet was deleted, maybe in another window.');
+    // A spreadsheet in Trash (the mock refuses writes there) is said as such, not as a deleted chart.
+    backend.ctx.pages.trash([workbookId]);
+    const trashed = await api.sheet.chartMove({ sheetId, moves: [{ id: 'a', anchor: { r0: 3, c0: 4, r1: 14, c1: 8 } }] }).catch((e: unknown) => e);
+    expect(notFoundNote(trashed)).toBe('This spreadsheet is in Trash.');
+    expect(notFoundNote(new Error('boom'))).toBeNull();
   });
 
   it('refuses ranges on other sheets, bad ranges and anchors off the grid', async () => {

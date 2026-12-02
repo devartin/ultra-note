@@ -198,6 +198,9 @@ struct Builder<'r> {
     heading: Option<u8>,
     table: Option<Vec<Vec<Vec<TipTapNode>>>>,
     display_math: Vec<String>,
+    /// Inside an HTML block: a line of it was read / the block is a comment.
+    html_lines: bool,
+    html_comment: bool,
     pending: Vec<TipTapNode>,
     front: Option<String>,
     front_done: Option<String>,
@@ -239,6 +242,43 @@ fn strip_chars(nodes: &mut Vec<TipTapNode>, mut n: usize) {
             first.text = Some(t.chars().skip(n).collect());
             n = 0;
         }
+    }
+}
+
+/// A paragraph's text does not start or end with white space or a line break: an image taken out of the paragraph
+/// (it becomes a block of its own) leaves the line end before or after it, which is not text (fix round 2B). Code
+/// keeps its spaces.
+fn trim_edges(nodes: &mut Vec<TipTapNode>) {
+    let is_code = |n: &TipTapNode| {
+        n.marks
+            .as_ref()
+            .is_some_and(|m| m.iter().any(|m| m.kind == "code"))
+    };
+    let blank = |n: &TipTapNode| {
+        n.kind == "hardBreak"
+            || (n.kind == "text"
+                && !is_code(n)
+                && n.text.as_deref().is_none_or(|t| t.trim().is_empty()))
+    };
+    while nodes.first().is_some_and(blank) {
+        nodes.remove(0);
+    }
+    while nodes.last().is_some_and(blank) {
+        nodes.pop();
+    }
+    if let Some(first) = nodes.first_mut()
+        && first.kind == "text"
+        && !is_code(first)
+        && let Some(t) = &first.text
+    {
+        first.text = Some(t.trim_start().to_owned());
+    }
+    if let Some(last) = nodes.last_mut()
+        && last.kind == "text"
+        && !is_code(last)
+        && let Some(t) = &last.text
+    {
+        last.text = Some(t.trim_end().to_owned());
     }
 }
 
@@ -337,7 +377,8 @@ impl Builder<'_> {
             self.inline.clear();
             return self.flush_pending();
         }
-        let nodes = std::mem::take(&mut self.inline);
+        let mut nodes = std::mem::take(&mut self.inline);
+        trim_edges(&mut nodes);
         self.place(TipTapNode::new("paragraph").with_content(nodes))?;
         self.flush_pending()
     }
@@ -357,23 +398,45 @@ impl Builder<'_> {
         if matches!(self.links.last(), Some(LinkState::Image { .. })) {
             return;
         }
-        for w in t.split_whitespace() {
-            if let Some(tag) = w.strip_prefix('#')
-                && tag.chars().next().is_some_and(char::is_alphanumeric)
-                && tag
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '/'))
-                && !self.tags.iter().any(|x| x == tag)
-                && self.tags.len() < 200
-            {
-                self.tags.push(tag.to_owned());
-            }
-        }
         let mut n = TipTapNode::text(t);
         if !self.marks.is_empty() {
             n.marks = Some(self.marks.clone());
         }
         self.inline.push(n);
+    }
+
+    /// Whether a text event is shown as text (not code, front matter or an image's alt text).
+    fn reads_text(&self) -> bool {
+        self.code.is_none()
+            && self.front.is_none()
+            && !matches!(self.links.last(), Some(LinkState::Image { .. }))
+    }
+
+    /// `#tags` in a run of text written as is at `start` in the source (fix round 2B): a `#` that starts a word in the
+    /// source (so not an escaped `\#`, which Ultranote's own export writes) followed by a letter, then letters,
+    /// digits, `_`, `-` or `/`. `#42` is a number, not a tag.
+    fn collect_tags(&mut self, md: &str, start: usize, text: &str) {
+        for (i, c) in text.char_indices() {
+            let at = start + i;
+            if c != '#'
+                || md[..at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|p| !p.is_whitespace())
+            {
+                continue;
+            }
+            let tag: String = md[at + 1..]
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '/'))
+                .collect();
+            if tag.chars().next().is_some_and(char::is_alphabetic)
+                && !self.tags.contains(&tag)
+                && self.tags.len() < 200
+            {
+                self.tags.push(tag);
+            }
+        }
     }
 
     fn push_frame(&mut self, kind: Kind) {
@@ -482,12 +545,27 @@ impl Builder<'_> {
                     );
                 }
             }
-            Event::Html(t) | Event::InlineHtml(t) => {
-                let s = t.to_string();
-                if s.trim_start().starts_with("<!--") {
+            Event::Html(t) => {
+                // One event per line of an HTML block, its line end included: the lines of the block are one
+                // paragraph, broken where the source breaks them, with no trailing line end (fix round 2B). A comment
+                // block is left out whole.
+                let first = !self.html_lines;
+                self.html_lines = true;
+                if (first && t.trim_start().starts_with("<!--")) || self.html_comment {
+                    self.html_comment = true;
                     return Ok(());
                 }
-                self.text(&s);
+                let line = t.trim_end_matches(['\n', '\r']);
+                if !first {
+                    self.inline.push(TipTapNode::new("hardBreak"));
+                }
+                self.text(line);
+            }
+            Event::InlineHtml(t) => {
+                if t.trim_start().starts_with("<!--") {
+                    return Ok(());
+                }
+                self.text(&t);
             }
             Event::FootnoteReference(t) => self.text(&format!("[^{t}]")),
             Event::SoftBreak => self.text(" "),
@@ -538,7 +616,11 @@ impl Builder<'_> {
                 };
                 self.code = Some((lang, String::new()));
             }
-            Tag::HtmlBlock => self.flush_inline()?,
+            Tag::HtmlBlock => {
+                self.flush_inline()?;
+                self.html_lines = false;
+                self.html_comment = false;
+            }
             Tag::List(start) => {
                 self.flush_inline()?;
                 self.push_frame(Kind::List { ordered: start });
@@ -643,8 +725,12 @@ impl Builder<'_> {
             TagEnd::Paragraph => {
                 if !self.display_math.is_empty() && plain(&self.inline).trim().is_empty() {
                     self.inline.clear();
+                    // `$$⏎x^2⏎$$` (as the export writes it) holds `⏎x^2⏎`: the block's formula is `x^2`, or each
+                    // round trip would add a blank line on either side and the next import would read three paragraphs.
                     for m in std::mem::take(&mut self.display_math) {
-                        self.place(TipTapNode::new("mathBlock").with_attr("latex", json!(m)))?;
+                        self.place(
+                            TipTapNode::new("mathBlock").with_attr("latex", json!(m.trim())),
+                        )?;
                     }
                     return self.flush_pending();
                 }
@@ -727,7 +813,11 @@ impl Builder<'_> {
                 }
                 self.place(n)?;
             }
-            TagEnd::HtmlBlock => self.flush_inline()?,
+            TagEnd::HtmlBlock => {
+                self.flush_inline()?;
+                self.html_lines = false;
+                self.html_comment = false;
+            }
             TagEnd::List(_) => {
                 self.flush_inline()?;
                 self.pop_frame()?;
@@ -864,6 +954,8 @@ pub fn convert(md: &str, opts: MdOptions, r: &mut dyn Resolve) -> Result<MdResul
         heading: None,
         table: None,
         display_math: Vec::new(),
+        html_lines: false,
+        html_comment: false,
         pending: Vec::new(),
         front: None,
         front_done: None,
@@ -874,7 +966,13 @@ pub fn convert(md: &str, opts: MdOptions, r: &mut dyn Resolve) -> Result<MdResul
         tags: Vec::new(),
         unresolved: Vec::new(),
     };
-    for ev in Parser::new_ext(md, o) {
+    for (ev, range) in Parser::new_ext(md, o).into_offset_iter() {
+        if let Event::Text(t) = &ev
+            && b.reads_text()
+            && md.get(range.clone()) == Some(t.as_ref())
+        {
+            b.collect_tags(md, range.start, t);
+        }
         b.event(ev)?;
     }
     let front_src = b.front_done.take().or_else(|| b.front.take());
@@ -1182,5 +1280,318 @@ mod tests {
         let md = "```emp-block\n{\"type\":\"text\",\"text\":\"x\"}\n```\n\n```emp-block\nnot json\n```\n";
         let r = convert(md, MdOptions::default(), &mut NoResolve).unwrap();
         assert_eq!(kinds(&r.doc), vec!["codeBlock", "codeBlock"]);
+    }
+
+    fn opts() -> MdOptions {
+        MdOptions {
+            front_matter_callout: true,
+            drop_first_h1: true,
+            tags_line: true,
+        }
+    }
+
+    #[test]
+    fn escaped_and_numeric_hashtags_are_not_tags_and_a_round_trip_adds_no_tags_line() {
+        // docs-2a2-r3#2: Ultranote's export writes `\#project-x` and `\#42`; neither is a tag, so the import adds no
+        // "Tags:" paragraph and a second round trip writes the same file.
+        let md = "Meeting notes for \\#project-x and issue \\#42 today\n\nEnd\n";
+        let r = convert(md, opts(), &mut NoResolve).unwrap();
+        assert!(r.tags.is_empty(), "{:?}", r.tags);
+        assert_eq!(
+            tree_text(&r.doc),
+            vec![
+                "paragraph:Meeting notes for #project-x and issue #42 today",
+                "paragraph:End"
+            ]
+        );
+        let again = crate::doc::markdown::to_markdown(&r.doc, &crate::doc::NoResolver)
+            .replace("\n\n", "\n");
+        assert_eq!(
+            again,
+            "Meeting notes for \\#project-x and issue \\#42 today\nEnd\n"
+        );
+        // A hashtag written as one is a tag; a number, a `#` inside a word, code and alt text are not.
+        let r = convert(
+            "Plan #work and #home/sub, #42, a#b, (#paren) #über `#code` ![#alt](x.png)\n",
+            opts(),
+            &mut NoResolve,
+        )
+        .unwrap();
+        assert_eq!(r.tags, vec!["work", "home/sub", "über"]);
+        assert_eq!(
+            tree_text(&r.doc).last().map(String::as_str),
+            Some("paragraph:Tags: #work #home/sub #über")
+        );
+        // The "Tags:" line an import added is exported escaped, so the next import adds no second one.
+        let first = convert("Body #alpha\n", opts(), &mut NoResolve).unwrap();
+        assert_eq!(
+            tree_text(&first.doc),
+            vec!["paragraph:Body #alpha", "paragraph:Tags: #alpha"]
+        );
+        let md = crate::doc::markdown::to_markdown(&first.doc, &crate::doc::NoResolver);
+        let second = convert(&md, opts(), &mut NoResolve).unwrap();
+        assert!(second.tags.is_empty());
+        assert_eq!(tree_text(&second.doc), tree_text(&first.doc));
+        assert_eq!(
+            crate::doc::markdown::to_markdown(&second.doc, &crate::doc::NoResolver),
+            md
+        );
+    }
+
+    #[test]
+    fn an_html_block_has_no_trailing_line_end_and_text_before_an_image_no_trailing_space() {
+        // docs-2a2-r3#3.
+        let md = "Plain one-liner here\n\n<div>hi</div>\n\n<div>\nline two\n</div>\n\n<!-- a comment\nspanning -->\n\nText before image\n![pic](https://example.com/p.png)\n\nEnd\n";
+        let r = convert(md, MdOptions::default(), &mut NoResolve).unwrap();
+        assert_eq!(
+            tree_text(&r.doc),
+            vec![
+                "paragraph:Plain one-liner here",
+                "paragraph:<div>hi</div>",
+                "paragraph:<div>⏎line two⏎</div>",
+                "paragraph:Text before image",
+                "image",
+                "paragraph:End",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_math_block_keeps_its_formula_through_round_trips() {
+        let r = convert("$$\nx^2\n$$\n", MdOptions::default(), &mut NoResolve).unwrap();
+        let md = crate::doc::markdown::to_markdown(&r.doc, &crate::doc::NoResolver);
+        assert_eq!(md, "$$\nx^2\n$$\n");
+        let back = convert(&md, MdOptions::default(), &mut NoResolve).unwrap();
+        assert_eq!(kinds(&back.doc), vec!["mathBlock"]);
+    }
+
+    // ── Parity with the browser preview (fix round 2B, docs-2a2-r3#4) ──────────────────────────────────────────────
+
+    /// `src/features/editor/lib/markdownParity.json`: Markdown files and what this importer builds from them, and
+    /// documents and the Markdown the exporter writes for them. The browser preview's importer and exporter are checked
+    /// against the same file (`markdownParity.test.ts`).
+    const PARITY: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/features/editor/lib/markdownParity.json"
+    );
+
+    struct ParityResolve;
+    impl Resolve for ParityResolve {
+        fn page(&mut self, t: &str) -> Option<String> {
+            (t == "Known").then(|| "pgknown".to_owned())
+        }
+        fn asset(&mut self, s: &str) -> Option<String> {
+            (s == "img.png").then(|| "asset1".to_owned())
+        }
+    }
+
+    fn mark_names(n: &TipTapNode) -> Vec<String> {
+        let mut m: Vec<String> = n
+            .marks
+            .iter()
+            .flatten()
+            .map(|m| {
+                if m.kind == "link" {
+                    let href = m
+                        .attrs
+                        .as_ref()
+                        .and_then(|a| a.get("href"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    format!("link:{href}")
+                } else {
+                    m.kind.clone()
+                }
+            })
+            .collect();
+        m.sort();
+        m
+    }
+
+    /// Inline content as the parity file writes it: runs of text with the same marks merged.
+    fn proj_inline(nodes: &[TipTapNode]) -> Vec<Value> {
+        fn flush(run: &mut Option<(Vec<String>, String)>, out: &mut Vec<Value>) {
+            if let Some((m, t)) = run.take() {
+                out.push(if m.is_empty() {
+                    json!(t)
+                } else {
+                    json!({ "marks": m, "text": t })
+                });
+            }
+        }
+        let mut out = Vec::new();
+        let mut run: Option<(Vec<String>, String)> = None;
+        for n in nodes {
+            if n.kind == "text" {
+                let t = n.text.clone().unwrap_or_default();
+                if t.is_empty() {
+                    continue;
+                }
+                let marks = mark_names(n);
+                match &mut run {
+                    Some((m, s)) if *m == marks => s.push_str(&t),
+                    _ => {
+                        flush(&mut run, &mut out);
+                        run = Some((marks, t));
+                    }
+                }
+                continue;
+            }
+            flush(&mut run, &mut out);
+            out.push(match n.kind.as_str() {
+                "hardBreak" => json!({ "br": true }),
+                "mention" => json!({ "mention": n.attr_str("pageId") }),
+                "mathInline" => json!({ "math": n.attr_str("latex") }),
+                k => json!({ "node": k }),
+            });
+        }
+        flush(&mut run, &mut out);
+        out
+    }
+
+    fn proj_block(c: &TipTapNode) -> Value {
+        let mut parts = c.children().iter();
+        let Some(content) = parts.next() else {
+            return Value::Null;
+        };
+        let mut o = serde_json::Map::new();
+        o.insert("type".into(), json!(content.kind));
+        let attr = |k: &str| content.attr(k).cloned().unwrap_or(Value::Null);
+        match content.kind.as_str() {
+            "heading" => {
+                o.insert("level".into(), attr("level"));
+            }
+            "numberedItem" => {
+                o.insert("start".into(), attr("start"));
+            }
+            "todoItem" => {
+                o.insert("checked".into(), attr("checked"));
+            }
+            "codeBlock" => {
+                o.insert("language".into(), attr("language"));
+                o.insert("code".into(), json!(crate::doc::walk::inline_text(content)));
+            }
+            "callout" => {
+                let icon = content
+                    .attr("icon")
+                    .and_then(|i| i.get("v"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                o.insert("icon".into(), icon);
+                o.insert("color".into(), attr("color"));
+            }
+            "mathBlock" => {
+                o.insert("latex".into(), attr("latex"));
+            }
+            "image" => {
+                o.insert("assetId".into(), attr("assetId"));
+                o.insert("pendingUrl".into(), attr("pendingUrl"));
+            }
+            "pageLink" => {
+                o.insert("pageId".into(), attr("pageId"));
+            }
+            "table" => {
+                o.insert("headerRow".into(), attr("headerRow"));
+                let rows: Vec<Value> = content
+                    .children()
+                    .iter()
+                    .map(|r| {
+                        json!(
+                            r.children()
+                                .iter()
+                                .map(|cell| json!(proj_inline(cell.children())))
+                                .collect::<Vec<_>>()
+                        )
+                    })
+                    .collect();
+                o.insert("rows".into(), json!(rows));
+            }
+            _ => {}
+        }
+        if matches!(
+            content.kind.as_str(),
+            "paragraph"
+                | "heading"
+                | "bulletItem"
+                | "numberedItem"
+                | "todoItem"
+                | "toggle"
+                | "quote"
+                | "callout"
+        ) {
+            let t = proj_inline(content.children());
+            if !t.is_empty() {
+                o.insert("text".into(), json!(t));
+            }
+        }
+        let kids: Vec<Value> = parts
+            .filter(|p| p.kind == "blockGroup")
+            .flat_map(|g| g.children().iter().map(proj_block))
+            .collect();
+        if !kids.is_empty() {
+            o.insert("children".into(), json!(kids));
+        }
+        Value::Object(o)
+    }
+
+    /// What a Markdown file imports as, as the parity file writes it (options as the folder import uses them).
+    fn proj_import(md: &str) -> Value {
+        let r = convert(md, opts(), &mut ParityResolve).unwrap();
+        let named = r
+            .front_matter
+            .iter()
+            .find(|(k, v)| k.eq_ignore_ascii_case("title") && !v.trim().is_empty())
+            .map(|(_, v)| v.clone())
+            .or_else(|| r.title.clone().filter(|_| r.title_dropped));
+        let blocks: Vec<Value> = r
+            .doc
+            .content
+            .iter()
+            .flat_map(|g| g.children().iter().map(proj_block))
+            .collect();
+        json!({ "blocks": blocks, "tags": r.tags, "title": named, "unresolved": r.unresolved })
+    }
+
+    #[test]
+    fn markdown_parity_fixture() {
+        let text = std::fs::read_to_string(PARITY).unwrap();
+        let mut file: Value = serde_json::from_str(&text).unwrap();
+        let update = std::env::var_os("UPDATE_MD_PARITY").is_some();
+        let mut failures = Vec::new();
+        for case in file["import"].as_array_mut().unwrap() {
+            let md = case["md"].as_str().unwrap().to_owned();
+            let got = proj_import(&md);
+            if update {
+                case["expect"] = got;
+            } else if case["expect"] != got {
+                failures.push(format!(
+                    "import “{}”:\nexpected {}\n     got {}",
+                    case["name"], case["expect"], got
+                ));
+            }
+        }
+        for case in file["export"].as_array_mut().unwrap() {
+            let doc: TipTapDoc = serde_json::from_value(case["doc"].clone()).unwrap();
+            let md = crate::doc::markdown::to_markdown(&doc, &crate::doc::NoResolver);
+            let back = proj_import(&md);
+            if update {
+                case["md"] = json!(md);
+                case["back"] = back;
+            } else if case["md"] != json!(md) || case["back"] != back {
+                failures.push(format!(
+                    "export “{}”:\nexpected {}\n     got {}\nback expected {}\n          got {}",
+                    case["name"],
+                    case["md"],
+                    json!(md),
+                    case["back"],
+                    back
+                ));
+            }
+        }
+        if update {
+            let out = serde_json::to_string_pretty(&file).unwrap() + "\n";
+            std::fs::write(PARITY, out).unwrap();
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n\n"));
     }
 }

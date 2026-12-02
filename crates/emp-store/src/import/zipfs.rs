@@ -221,6 +221,27 @@ pub fn path_looks_like_notion(path: &std::path::Path) -> bool {
     })
 }
 
+/// The file entries of the zip at `path` (at most `max`, folders left out), read from the central directory without
+/// decompressing anything; `None` when it is not a readable zip.
+#[must_use]
+pub fn path_file_names(path: &std::path::Path, max: usize) -> Option<Vec<String>> {
+    let f = std::fs::File::open(path).ok()?;
+    let mut z = zip::ZipArchive::new(std::io::BufReader::new(f)).ok()?;
+    let mut out = Vec::new();
+    for i in 0..z.len().min(max) {
+        let Ok(e) = z.by_index_raw(i) else {
+            continue;
+        };
+        if e.is_dir() {
+            continue;
+        }
+        if let Ok(name) = e.name() {
+            out.push(name.into_owned());
+        }
+    }
+    Some(out)
+}
+
 /// `true` if some path component ends with ` <32 hex>`.
 #[must_use]
 pub fn has_notion_id(path: &str) -> bool {

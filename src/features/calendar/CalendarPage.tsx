@@ -1110,13 +1110,11 @@ function Chip({ e, onOpen, continued, bar, day, mode = "month" }: { e: CalendarE
         <span className="truncate">{e.title}</span>
       ) : (
         <>
-          {/* Title first; the time sits at the right and steps aside (wraps out of sight) when the title needs the room.
-              Both stay in the tooltip. */}
-          <span className="cal-chip-main">
-            <span className="cal-chip-dot" />
-            <span className="truncate">{e.title}</span>
-          </span>
+          {/* The time first, always shown; the title takes the rest of the cell and truncates (fv-ee#9). Both are in the
+              tooltip. */}
+          <span className="cal-chip-dot" />
           <span className="cal-chip-time tabular">{time}</span>
+          <span className="cal-chip-title truncate">{e.title}</span>
         </>
       )}
     </button>

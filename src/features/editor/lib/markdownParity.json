@@ -1,0 +1,5117 @@
+{
+  "export": [
+    {
+      "back": {
+        "blocks": [
+          {
+            "text": [
+              "Shopping:",
+              {
+                "br": true
+              },
+              "- milk"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Steps:",
+              {
+                "br": true
+              },
+              "1. first"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Rule",
+              {
+                "br": true
+              },
+              "---"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "1. literal start"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "- literal dash start"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Underline",
+              {
+                "br": true
+              },
+              "==="
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "+ plus",
+              {
+                "br": true
+              },
+              "2) paren",
+              {
+                "br": true
+              },
+              "- indented dash",
+              {
+                "br": true
+              },
+              "-",
+              {
+                "br": true
+              },
+              "- - -",
+              {
+                "br": true
+              },
+              "-not a marker",
+              {
+                "br": true
+              },
+              "3.5 percent"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "2024. Year"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "doc": {
+        "attrs": {
+          "schemaVersion": 1
+        },
+        "content": [
+          {
+            "content": [
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000001"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Shopping:",
+                        "type": "text"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "text": "- milk",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000002"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Steps:",
+                        "type": "text"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "text": "1. first",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000003"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Rule",
+                        "type": "text"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "text": "---",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000004"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "1. literal start",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000005"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "- literal dash start",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000006"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Underline",
+                        "type": "text"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "text": "===",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000007"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "+ plus",
+                        "type": "text"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "text": "2) paren",
+                        "type": "text"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "text": "  - indented dash",
+                        "type": "text"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "text": "-",
+                        "type": "text"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "text": "- - -",
+                        "type": "text"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "text": "-not a marker",
+                        "type": "text"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "text": "3.5 percent",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000008"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "2024. Year",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              }
+            ],
+            "type": "blockGroup"
+          }
+        ],
+        "type": "doc"
+      },
+      "md": "Shopping:  \n\\- milk\n\nSteps:  \n1\\. first\n\nRule  \n\\---\n\n1\\. literal start\n\n\\- literal dash start\n\nUnderline  \n\\===\n\n\\+ plus  \n2\\) paren  \n  \\- indented dash  \n\\-  \n\\- - -  \n-not a marker  \n3.5 percent\n\n2024\\. Year\n",
+      "name": "line starts that would start a block"
+    },
+    {
+      "back": {
+        "blocks": [
+          {
+            "text": [
+              "Meeting notes for #project-x and issue #42 today"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Cost: $5 * 2 = $10 [draft] a|b <b> under_score ~x~ \\ back"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "End"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "doc": {
+        "attrs": {
+          "schemaVersion": 1
+        },
+        "content": [
+          {
+            "content": [
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000009"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Meeting notes for #project-x and issue #42 today",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000010"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Cost: $5 * 2 = $10 [draft] a|b <b> under_score ~x~ \\ back",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000011"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "End",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              }
+            ],
+            "type": "blockGroup"
+          }
+        ],
+        "type": "doc"
+      },
+      "md": "Meeting notes for \\#project-x and issue \\#42 today\n\nCost: \\$5 \\* 2 = \\$10 \\[draft\\] a\\|b \\<b\\> under\\_score \\~x\\~ \\\\ back\n\nEnd\n",
+      "name": "hashtags and escapes"
+    },
+    {
+      "back": {
+        "blocks": [
+          {
+            "text": [
+              {
+                "marks": [
+                  "bold"
+                ],
+                "text": "bold"
+              },
+              " ",
+              {
+                "marks": [
+                  "italic"
+                ],
+                "text": "it"
+              },
+              " ",
+              {
+                "marks": [
+                  "strike"
+                ],
+                "text": "gone"
+              },
+              " <u>under</u> ``code `x``` ",
+              {
+                "marks": [
+                  "link:https://example.com/a%20b%28c%29"
+                ],
+                "text": "link"
+              },
+              " ",
+              {
+                "marks": [
+                  "bold",
+                  "italic"
+                ],
+                "text": "both"
+              },
+              " Linked page @2027-03-08 ",
+              {
+                "math": "x^2"
+              },
+              " 🎉"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "latex": "a^2 + b^2",
+            "type": "mathBlock"
+          },
+          {
+            "level": 1,
+            "text": [
+              "One"
+            ],
+            "type": "heading"
+          },
+          {
+            "level": 2,
+            "text": [
+              "Two"
+            ],
+            "type": "heading"
+          },
+          {
+            "level": 3,
+            "text": [
+              "Three #3"
+            ],
+            "type": "heading"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "doc": {
+        "attrs": {
+          "schemaVersion": 1
+        },
+        "content": [
+          {
+            "content": [
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000012"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "marks": [
+                          {
+                            "type": "bold"
+                          }
+                        ],
+                        "text": "bold",
+                        "type": "text"
+                      },
+                      {
+                        "text": " ",
+                        "type": "text"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "type": "italic"
+                          }
+                        ],
+                        "text": "it",
+                        "type": "text"
+                      },
+                      {
+                        "text": " ",
+                        "type": "text"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "type": "strike"
+                          }
+                        ],
+                        "text": "gone",
+                        "type": "text"
+                      },
+                      {
+                        "text": " ",
+                        "type": "text"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "type": "underline"
+                          }
+                        ],
+                        "text": "under",
+                        "type": "text"
+                      },
+                      {
+                        "text": " ",
+                        "type": "text"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "type": "code"
+                          }
+                        ],
+                        "text": "code `x`",
+                        "type": "text"
+                      },
+                      {
+                        "text": " ",
+                        "type": "text"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "attrs": {
+                              "href": "https://example.com/a b(c)"
+                            },
+                            "type": "link"
+                          }
+                        ],
+                        "text": "link",
+                        "type": "text"
+                      },
+                      {
+                        "text": " ",
+                        "type": "text"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "type": "bold"
+                          },
+                          {
+                            "type": "italic"
+                          }
+                        ],
+                        "text": "both",
+                        "type": "text"
+                      },
+                      {
+                        "text": " ",
+                        "type": "text"
+                      },
+                      {
+                        "attrs": {
+                          "kind": "page",
+                          "pageId": "p1"
+                        },
+                        "type": "mention"
+                      },
+                      {
+                        "text": " ",
+                        "type": "text"
+                      },
+                      {
+                        "attrs": {
+                          "date": {
+                            "start": "2027-03-08"
+                          },
+                          "kind": "date"
+                        },
+                        "type": "mention"
+                      },
+                      {
+                        "text": " ",
+                        "type": "text"
+                      },
+                      {
+                        "attrs": {
+                          "latex": "x^2"
+                        },
+                        "type": "mathInline"
+                      },
+                      {
+                        "text": " ",
+                        "type": "text"
+                      },
+                      {
+                        "attrs": {
+                          "native": "🎉",
+                          "shortcode": "tada"
+                        },
+                        "type": "emoji"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000013"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "latex": "a^2 + b^2"
+                    },
+                    "type": "mathBlock"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000014"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "level": 1
+                    },
+                    "content": [
+                      {
+                        "text": "One",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "heading"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000015"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "level": 2
+                    },
+                    "content": [
+                      {
+                        "text": "Two",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "heading"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000016"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "level": 3
+                    },
+                    "content": [
+                      {
+                        "text": "Three #3",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "heading"
+                  }
+                ],
+                "type": "blockContainer"
+              }
+            ],
+            "type": "blockGroup"
+          }
+        ],
+        "type": "doc"
+      },
+      "md": "**bold** *it* ~~gone~~ <u>under</u> ``code `x``` [link](https://example.com/a%20b%28c%29) ***both*** [Linked page](emp://page/p1) @2027-03-08 $x^2$ 🎉\n\n$$\na^2 + b^2\n$$\n\n# One\n\n## Two\n\n### Three \\#3\n",
+      "name": "marks, mentions and math"
+    },
+    {
+      "back": {
+        "blocks": [
+          {
+            "children": [
+              {
+                "text": [
+                  "a1"
+                ],
+                "type": "bulletItem"
+              },
+              {
+                "text": [
+                  "para under a1"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "text": [
+              "a"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "checked": true,
+            "text": [
+              "done"
+            ],
+            "type": "todoItem"
+          },
+          {
+            "checked": false,
+            "text": [
+              "todo"
+            ],
+            "type": "todoItem"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "Hidden"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "text": [
+              "Toggle"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "under 1"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "start": 1,
+            "text": [
+              "n1"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 1,
+            "text": [
+              "n2"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 1,
+            "text": [
+              "n3"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 1,
+            "text": [
+              "n4"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 1,
+            "text": [
+              "n5"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 1,
+            "text": [
+              "n6"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 1,
+            "text": [
+              "n7"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 1,
+            "text": [
+              "n8"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 1,
+            "text": [
+              "n9"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "under 10"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "start": 1,
+            "text": [
+              "n10"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "color": "blue",
+            "icon": "info",
+            "text": [
+              "Call",
+              {
+                "br": true
+              },
+              "out"
+            ],
+            "type": "callout"
+          },
+          {
+            "text": [
+              "inside callout"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Quote",
+              {
+                "br": true
+              },
+              "more"
+            ],
+            "type": "quote"
+          },
+          {
+            "text": [
+              "After"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "doc": {
+        "attrs": {
+          "schemaVersion": 1
+        },
+        "content": [
+          {
+            "content": [
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000019"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "a",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "bulletItem"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000000017"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "a1",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "bulletItem"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      },
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000000018"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "para under a1",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000020"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "checked": true
+                    },
+                    "content": [
+                      {
+                        "text": "done",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "todoItem"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000021"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "checked": false
+                    },
+                    "content": [
+                      {
+                        "text": "todo",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "todoItem"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000023"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Toggle",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "toggle"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000000022"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "Hidden",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000025"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "start": null
+                    },
+                    "content": [
+                      {
+                        "text": "n1",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "numberedItem"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000000024"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "under 1",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000026"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "start": null
+                    },
+                    "content": [
+                      {
+                        "text": "n2",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "numberedItem"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000027"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "start": null
+                    },
+                    "content": [
+                      {
+                        "text": "n3",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "numberedItem"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000028"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "start": null
+                    },
+                    "content": [
+                      {
+                        "text": "n4",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "numberedItem"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000029"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "start": null
+                    },
+                    "content": [
+                      {
+                        "text": "n5",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "numberedItem"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000030"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "start": null
+                    },
+                    "content": [
+                      {
+                        "text": "n6",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "numberedItem"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000031"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "start": null
+                    },
+                    "content": [
+                      {
+                        "text": "n7",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "numberedItem"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000032"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "start": null
+                    },
+                    "content": [
+                      {
+                        "text": "n8",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "numberedItem"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000033"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "start": null
+                    },
+                    "content": [
+                      {
+                        "text": "n9",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "numberedItem"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000035"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "start": null
+                    },
+                    "content": [
+                      {
+                        "text": "n10",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "numberedItem"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000000034"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "under 10",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000037"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "color": "gray",
+                      "icon": {
+                        "t": "lucide",
+                        "v": "lightbulb"
+                      }
+                    },
+                    "content": [
+                      {
+                        "text": "Call",
+                        "type": "text"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "text": "out",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "callout"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000000036"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "inside callout",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000038"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Quote",
+                        "type": "text"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "text": "more",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "quote"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000039"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "After",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              }
+            ],
+            "type": "blockGroup"
+          }
+        ],
+        "type": "doc"
+      },
+      "md": "- a\n  - a1\n\n  para under a1\n\n- [x] done\n- [ ] todo\n- Toggle\n\n  Hidden\n\n1. n1\n\n   under 1\n\n2. n2\n3. n3\n4. n4\n5. n5\n6. n6\n7. n7\n8. n8\n9. n9\n10. n10\n\n    under 10\n\n> [!note]\n> Call  \n  > out\n\n  inside callout\n\n> Quote  \n  > more\n\nAfter\n",
+      "name": "lists, toggles, callouts and quotes"
+    },
+    {
+      "back": {
+        "blocks": [
+          {
+            "code": "fn main() {\n    let s = \"```\";\n}",
+            "language": "rust",
+            "type": "codeBlock"
+          },
+          {
+            "code": "plain code",
+            "language": null,
+            "type": "codeBlock"
+          },
+          {
+            "headerRow": true,
+            "rows": [
+              [
+                [
+                  "h|1"
+                ],
+                [
+                  {
+                    "marks": [
+                      "bold"
+                    ],
+                    "text": "h2"
+                  }
+                ]
+              ],
+              [
+                [
+                  "line  <br>two"
+                ],
+                [
+                  {
+                    "marks": [
+                      "code"
+                    ],
+                    "text": "a|b"
+                  }
+                ]
+              ],
+              [
+                [],
+                []
+              ]
+            ],
+            "type": "table"
+          },
+          {
+            "text": [
+              "[assets/img1]"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "f1"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Linked page"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "type": "divider"
+          },
+          {
+            "type": "chart"
+          },
+          {
+            "text": [
+              "under chart"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "children": [
+              {
+                "type": "toc"
+              }
+            ],
+            "text": [
+              "item with toc"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "level": 2,
+            "text": [
+              "Toggle heading"
+            ],
+            "type": "heading"
+          },
+          {
+            "text": [
+              "kid"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "End"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": [
+          "assets/img1",
+          "assets/f1"
+        ]
+      },
+      "doc": {
+        "attrs": {
+          "schemaVersion": 1
+        },
+        "content": [
+          {
+            "content": [
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000040"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "language": "rust"
+                    },
+                    "content": [
+                      {
+                        "text": "fn main() {\n    let s = \"```\";\n}",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "codeBlock"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000041"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "language": "plain"
+                    },
+                    "content": [
+                      {
+                        "text": "plain code",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "codeBlock"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000042"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "headerRow": true
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "h|1",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "tableCell"
+                          },
+                          {
+                            "content": [
+                              {
+                                "marks": [
+                                  {
+                                    "type": "bold"
+                                  }
+                                ],
+                                "text": "h2",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "tableCell"
+                          }
+                        ],
+                        "type": "tableRow"
+                      },
+                      {
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "line",
+                                "type": "text"
+                              },
+                              {
+                                "type": "hardBreak"
+                              },
+                              {
+                                "text": "two",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "tableCell"
+                          },
+                          {
+                            "content": [
+                              {
+                                "marks": [
+                                  {
+                                    "type": "code"
+                                  }
+                                ],
+                                "text": "a|b",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "tableCell"
+                          }
+                        ],
+                        "type": "tableRow"
+                      },
+                      {
+                        "content": [
+                          {
+                            "content": [],
+                            "type": "tableCell"
+                          }
+                        ],
+                        "type": "tableRow"
+                      }
+                    ],
+                    "type": "table"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000043"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "assetId": "img1",
+                      "caption": "A [pic]"
+                    },
+                    "type": "image"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000044"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "assetId": "f1"
+                    },
+                    "type": "file"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000045"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "pageId": "p2"
+                    },
+                    "type": "pageLink"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000046"
+                },
+                "content": [
+                  {
+                    "type": "divider"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000048"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "source": null,
+                      "spec": {
+                        "type": "bar",
+                        "x": {
+                          "prop": "$created"
+                        },
+                        "y": [
+                          {
+                            "agg": "sum"
+                          }
+                        ]
+                      }
+                    },
+                    "type": "chart"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000000047"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "under chart",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000050"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "item with toc",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "bulletItem"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000000049"
+                        },
+                        "content": [
+                          {
+                            "attrs": {},
+                            "type": "toc"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000052"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "collapsed": false,
+                      "level": 2,
+                      "toggle": true
+                    },
+                    "content": [
+                      {
+                        "text": "Toggle heading",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "heading"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000000051"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "kid",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000053"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "End",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              }
+            ],
+            "type": "blockGroup"
+          }
+        ],
+        "type": "doc"
+      },
+      "md": "````rust\nfn main() {\n    let s = \"```\";\n}\n````\n\n```\nplain code\n```\n\n| h\\|1 | **h2** |\n| --- | --- |\n| line  <br>two | `a\\|b` |\n|  |  |\n\n![A \\[pic\\]](assets/img1)\n\n[f1](assets/f1)\n\n[Linked page](emp://page/p2)\n\n---\n\n```emp-block\n{\"type\":\"blockContainer\",\"attrs\":{\"bg\":null,\"color\":null,\"dir\":\"auto\",\"id\":\"b00000000048\"},\"content\":[{\"type\":\"chart\",\"attrs\":{\"source\":null,\"spec\":{\"type\":\"bar\",\"x\":{\"prop\":\"$created\"},\"y\":[{\"agg\":\"sum\"}]}}},{\"type\":\"blockGroup\",\"content\":[{\"type\":\"blockContainer\",\"attrs\":{\"bg\":null,\"color\":null,\"dir\":\"auto\",\"id\":\"b00000000047\"},\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"under chart\"}]}]}]}]}\n```\n\n- item with toc\n\n  ```emp-block\n  {\"type\":\"blockContainer\",\"attrs\":{\"bg\":null,\"color\":null,\"dir\":\"auto\",\"id\":\"b00000000049\"},\"content\":[{\"type\":\"toc\",\"attrs\":{}}]}\n  ```\n\n## Toggle heading\n\n  kid\n\nEnd\n",
+      "name": "code, tables, media and EMP blocks"
+    }
+  ],
+  "import": [
+    {
+      "expect": {
+        "blocks": [
+          {
+            "level": 2,
+            "text": [
+              "C1 setext"
+            ],
+            "type": "heading"
+          },
+          {
+            "level": 1,
+            "text": [
+              "Setext title"
+            ],
+            "type": "heading"
+          },
+          {
+            "level": 2,
+            "text": [
+              "Setext sub"
+            ],
+            "type": "heading"
+          },
+          {
+            "level": 2,
+            "text": [
+              "C2 numbered cannot interrupt"
+            ],
+            "type": "heading"
+          },
+          {
+            "text": [
+              "Revenue grew in 2024. Next year too."
+            ],
+            "type": "paragraph"
+          },
+          {
+            "level": 2,
+            "text": [
+              "C3 item lazy numbered"
+            ],
+            "type": "heading"
+          },
+          {
+            "text": [
+              "Item text"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "start": 2,
+            "text": [
+              "not a new list"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "level": 2,
+            "text": [
+              "C4 image after text"
+            ],
+            "type": "heading"
+          },
+          {
+            "text": [
+              "Text before image"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "assetId": null,
+            "pendingUrl": "https://example.com/p.png",
+            "type": "image"
+          },
+          {
+            "level": 2,
+            "text": [
+              "C5 quote with list"
+            ],
+            "type": "heading"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "quoted a"
+                ],
+                "type": "bulletItem"
+              },
+              {
+                "text": [
+                  "quoted b"
+                ],
+                "type": "bulletItem"
+              }
+            ],
+            "type": "quote"
+          },
+          {
+            "level": 2,
+            "text": [
+              "C6 nested quote"
+            ],
+            "type": "heading"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "inner"
+                ],
+                "type": "quote"
+              }
+            ],
+            "text": [
+              "outer"
+            ],
+            "type": "quote"
+          },
+          {
+            "level": 2,
+            "text": [
+              "C7 quote lazy"
+            ],
+            "type": "heading"
+          },
+          {
+            "text": [
+              "quote start lazy quote line"
+            ],
+            "type": "quote"
+          },
+          {
+            "level": 2,
+            "text": [
+              "C8 indented code"
+            ],
+            "type": "heading"
+          },
+          {
+            "text": [
+              "Para before."
+            ],
+            "type": "paragraph"
+          },
+          {
+            "code": "indented code\nmore code",
+            "language": null,
+            "type": "codeBlock"
+          },
+          {
+            "text": [
+              "After code."
+            ],
+            "type": "paragraph"
+          },
+          {
+            "level": 2,
+            "text": [
+              "C9 four relative"
+            ],
+            "type": "heading"
+          },
+          {
+            "text": [
+              "a - b deeper"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "level": 2,
+            "text": [
+              "C10 empty bullet"
+            ],
+            "type": "heading"
+          },
+          {
+            "text": [
+              "text under empty"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "level": 2,
+            "text": [
+              "C11 nested lazy"
+            ],
+            "type": "heading"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "nested back in nested"
+                ],
+                "type": "bulletItem"
+              }
+            ],
+            "text": [
+              "one"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "level": 2,
+            "text": [
+              "C12 code in item"
+            ],
+            "type": "heading"
+          },
+          {
+            "children": [
+              {
+                "code": "code in item",
+                "language": null,
+                "type": "codeBlock"
+              }
+            ],
+            "text": [
+              "item"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "level": 2,
+            "text": [
+              "C13 backslash break"
+            ],
+            "type": "heading"
+          },
+          {
+            "text": [
+              "Back",
+              {
+                "br": true
+              },
+              "slash"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "level": 2,
+            "text": [
+              "C14 heading in item"
+            ],
+            "type": "heading"
+          },
+          {
+            "children": [
+              {
+                "level": 2,
+                "text": [
+                  "inner heading"
+                ],
+                "type": "heading"
+              }
+            ],
+            "text": [
+              "holder"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "level": 2,
+            "text": [
+              "C15 four-space marker after para"
+            ],
+            "type": "heading"
+          },
+          {
+            "text": [
+              "Words here - not a list"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "level": 2,
+            "text": [
+              "C16 callout two paras"
+            ],
+            "type": "heading"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "second para"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "color": "yellow",
+            "icon": "triangle-alert",
+            "text": [
+              "Careful line two"
+            ],
+            "type": "callout"
+          },
+          {
+            "level": 2,
+            "text": [
+              "C17 emphasis across lines"
+            ],
+            "type": "heading"
+          },
+          {
+            "text": [
+              "Some ",
+              {
+                "marks": [
+                  "italic"
+                ],
+                "text": "emph across"
+              },
+              " lines"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "level": 2,
+            "text": [
+              "C18 html"
+            ],
+            "type": "heading"
+          },
+          {
+            "text": [
+              "<div>hi</div>"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "level": 2,
+            "text": [
+              "C19 sub-bullet after para under item"
+            ],
+            "type": "heading"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "para under top"
+                ],
+                "type": "paragraph"
+              },
+              {
+                "text": [
+                  "sub under top"
+                ],
+                "type": "bulletItem"
+              }
+            ],
+            "text": [
+              "top"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "level": 2,
+            "text": [
+              "C20 wide gap"
+            ],
+            "type": "heading"
+          },
+          {
+            "children": [
+              {
+                "code": " wide gap item",
+                "language": null,
+                "type": "codeBlock"
+              }
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "level": 2,
+            "text": [
+              "C21 quote under item then lazy"
+            ],
+            "type": "heading"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "quoted lazy after quote"
+                ],
+                "type": "quote"
+              }
+            ],
+            "text": [
+              "item q"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "level": 2,
+            "text": [
+              "C22 todo continuation"
+            ],
+            "type": "heading"
+          },
+          {
+            "checked": false,
+            "text": [
+              "task one more task text"
+            ],
+            "type": "todoItem"
+          },
+          {
+            "checked": true,
+            "text": [
+              "done task"
+            ],
+            "type": "todoItem"
+          },
+          {
+            "level": 2,
+            "text": [
+              "C23 ordered start"
+            ],
+            "type": "heading"
+          },
+          {
+            "start": 3,
+            "text": [
+              "three"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 3,
+            "text": [
+              "four"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "level": 2,
+            "text": [
+              "C24 tab sub"
+            ],
+            "type": "heading"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "tab child"
+                ],
+                "type": "bulletItem"
+              }
+            ],
+            "text": [
+              "tab parent"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "End of file"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": "Edge three",
+        "unresolved": []
+      },
+      "md": "# Edge three\n\n## C1 setext\n\nSetext title\n============\n\nSetext sub\n----------\n\n## C2 numbered cannot interrupt\n\nRevenue grew in\n2024. Next year too.\n\n## C3 item lazy numbered\n\n- Item text\n2. not a new list\n\n## C4 image after text\n\nText before image\n![pic](https://example.com/p.png)\n\n## C5 quote with list\n\n> - quoted a\n> - quoted b\n\n## C6 nested quote\n\n> outer\n> > inner\n\n## C7 quote lazy\n\n> quote start\nlazy quote line\n\n## C8 indented code\n\nPara before.\n\n    indented code\n    more code\n\nAfter code.\n\n## C9 four relative\n\n- a\n      - b deeper\n\n## C10 empty bullet\n\n-\n  text under empty\n\n## C11 nested lazy\n\n- one\n  - nested\n  back in nested\n\n## C12 code in item\n\n- item\n\n      code in item\n\n## C13 backslash break\n\nBack\\\nslash\n\n## C14 heading in item\n\n- holder\n  ## inner heading\n\n## C15 four-space marker after para\n\nWords here\n    - not a list\n\n## C16 callout two paras\n\n> [!warning] Careful\n> line two\n>\n> second para\n\n## C17 emphasis across lines\n\nSome *emph\nacross* lines\n\n## C18 html\n\n<div>hi</div>\n\n## C19 sub-bullet after para under item\n\n- top\n\n  para under top\n  - sub under top\n\n## C20 wide gap\n\n-      wide gap item\n\n## C21 quote under item then lazy\n\n- item q\n  > quoted\nlazy after quote\n\n## C22 todo continuation\n\n- [ ] task one\n  more task text\n- [x] done task\n\n## C23 ordered start\n\n3. three\n4. four\n\n## C24 tab sub\n\n- tab parent\n\t- tab child\n\nEnd of file\n",
+      "name": "review edge file (C1-C24)"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "text": [
+              "Cost: $5 * 2 = $10 [draft] #tag <b> under_score a|b"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Title",
+              {
+                "br": true
+              },
+              "# not a heading"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "md": "Cost: \\$5 \\* 2 = \\$10 \\[draft\\] \\#tag \\<b\\> under\\_score a\\|b\n\nTitle  \n\\# not a heading\n",
+      "name": "escapes"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "level": 2,
+            "text": [
+              "I1 dollars"
+            ],
+            "type": "heading"
+          },
+          {
+            "text": [
+              "Rent was $900 and food $300 this month."
+            ],
+            "type": "paragraph"
+          },
+          {
+            "level": 2,
+            "text": [
+              "I2 escapes"
+            ],
+            "type": "heading"
+          },
+          {
+            "text": [
+              "Cost: $5 * 2 = $10 [draft] #tag <b> under_score a|b"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "level": 2,
+            "text": [
+              "I3 code with dollars"
+            ],
+            "type": "heading"
+          },
+          {
+            "text": [
+              "Run ",
+              {
+                "marks": [
+                  "code"
+                ],
+                "text": "echo $HOME and $PATH"
+              },
+              " now."
+            ],
+            "type": "paragraph"
+          },
+          {
+            "level": 2,
+            "text": [
+              "I4 autolink"
+            ],
+            "type": "heading"
+          },
+          {
+            "text": [
+              "See ",
+              {
+                "marks": [
+                  "link:https://example.com/x"
+                ],
+                "text": "https://example.com/x"
+              },
+              " for more."
+            ],
+            "type": "paragraph"
+          },
+          {
+            "level": 2,
+            "text": [
+              "I5 strike and emphasis"
+            ],
+            "type": "heading"
+          },
+          {
+            "text": [
+              "This is ",
+              {
+                "marks": [
+                  "strike"
+                ],
+                "text": "gone"
+              },
+              " and ",
+              {
+                "marks": [
+                  "bold"
+                ],
+                "text": "bold"
+              },
+              " and ",
+              {
+                "marks": [
+                  "italic"
+                ],
+                "text": "it"
+              },
+              "."
+            ],
+            "type": "paragraph"
+          },
+          {
+            "level": 2,
+            "text": [
+              "I6 real math"
+            ],
+            "type": "heading"
+          },
+          {
+            "text": [
+              "Energy ",
+              {
+                "math": "E=mc^2"
+              },
+              " here."
+            ],
+            "type": "paragraph"
+          },
+          {
+            "level": 2,
+            "text": [
+              "I7 escaped break line"
+            ],
+            "type": "heading"
+          },
+          {
+            "text": [
+              "Title",
+              {
+                "br": true
+              },
+              "# not a heading"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": "Inline five",
+        "unresolved": []
+      },
+      "md": "# Inline five\n\n## I1 dollars\n\nRent was $900 and food $300 this month.\n\n## I2 escapes\n\nCost: \\$5 \\* 2 = \\$10 \\[draft\\] \\#tag \\<b\\> under\\_score a\\|b\n\n## I3 code with dollars\n\nRun `echo $HOME and $PATH` now.\n\n## I4 autolink\n\nSee <https://example.com/x> for more.\n\n## I5 strike and emphasis\n\nThis is ~~gone~~ and **bold** and _it_.\n\n## I6 real math\n\nEnergy $E=mc^2$ here.\n\n## I7 escaped break line\n\nTitle  \n\\# not a heading\n",
+      "name": "inline: dollars, escapes, code, autolink, strike, math"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "level": 2,
+            "text": [
+              "N1 wide numbered gap"
+            ],
+            "type": "heading"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "sub at four"
+                ],
+                "type": "bulletItem"
+              }
+            ],
+            "start": 1,
+            "text": [
+              "wide one"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "text": [
+              "sub at three"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "level": 2,
+            "text": [
+              "N2 wide bullet gap"
+            ],
+            "type": "heading"
+          },
+          {
+            "text": [
+              "wide bullet"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "two-space after wide"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "level": 2,
+            "text": [
+              "N3 lazy after para in item"
+            ],
+            "type": "heading"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "para in a lazy of para"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "text": [
+              "a"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "level": 2,
+            "text": [
+              "N4 under-indented para after blank"
+            ],
+            "type": "heading"
+          },
+          {
+            "text": [
+              "a"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "one-space para"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "level": 2,
+            "text": [
+              "N5 outdent to middle level"
+            ],
+            "type": "heading"
+          },
+          {
+            "children": [
+              {
+                "children": [
+                  {
+                    "text": [
+                      "c"
+                    ],
+                    "type": "bulletItem"
+                  }
+                ],
+                "text": [
+                  "b"
+                ],
+                "type": "bulletItem"
+              },
+              {
+                "text": [
+                  "d"
+                ],
+                "type": "bulletItem"
+              }
+            ],
+            "text": [
+              "a"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "level": 2,
+            "text": [
+              "N6 ragged siblings"
+            ],
+            "type": "heading"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "b"
+                ],
+                "type": "bulletItem"
+              },
+              {
+                "text": [
+                  "c"
+                ],
+                "type": "bulletItem"
+              }
+            ],
+            "text": [
+              "a"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "level": 2,
+            "text": [
+              "N7 fence then top para"
+            ],
+            "type": "heading"
+          },
+          {
+            "children": [
+              {
+                "code": "code",
+                "language": null,
+                "type": "codeBlock"
+              }
+            ],
+            "text": [
+              "a"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "top para"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "level": 2,
+            "text": [
+              "N8 trailing spaces before blank"
+            ],
+            "type": "heading"
+          },
+          {
+            "text": [
+              "item with trailing"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "after"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "level": 2,
+            "text": [
+              "N9 todo lazy"
+            ],
+            "type": "heading"
+          },
+          {
+            "checked": false,
+            "text": [
+              "task lazy of task"
+            ],
+            "type": "todoItem"
+          },
+          {
+            "level": 2,
+            "text": [
+              "N10 paren continuation"
+            ],
+            "type": "heading"
+          },
+          {
+            "start": 1,
+            "text": [
+              "first continued"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "level": 2,
+            "text": [
+              "N11 empty item blank text"
+            ],
+            "type": "heading"
+          },
+          {
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "text after empty"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "level": 2,
+            "text": [
+              "N12 numbered para then next"
+            ],
+            "type": "heading"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "para of one"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "start": 1,
+            "text": [
+              "one"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 1,
+            "text": [
+              "two"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "level": 2,
+            "text": [
+              "N13 table in item"
+            ],
+            "type": "heading"
+          },
+          {
+            "children": [
+              {
+                "headerRow": true,
+                "rows": [
+                  [
+                    [
+                      "a"
+                    ],
+                    [
+                      "b"
+                    ]
+                  ],
+                  [
+                    [
+                      "1"
+                    ],
+                    [
+                      "2"
+                    ]
+                  ]
+                ],
+                "type": "table"
+              }
+            ],
+            "text": [
+              "holder"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "level": 2,
+            "text": [
+              "N14 heading after item"
+            ],
+            "type": "heading"
+          },
+          {
+            "text": [
+              "a"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "level": 1,
+            "text": [
+              "Top heading"
+            ],
+            "type": "heading"
+          },
+          {
+            "level": 2,
+            "text": [
+              "N15 dash line in item"
+            ],
+            "type": "heading"
+          },
+          {
+            "children": [
+              {
+                "level": 2,
+                "text": [
+                  "a"
+                ],
+                "type": "heading"
+              }
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "level": 2,
+            "text": [
+              "N16 lazy then sub"
+            ],
+            "type": "heading"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "b"
+                ],
+                "type": "bulletItem"
+              }
+            ],
+            "text": [
+              "a lazy a"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "level": 2,
+            "text": [
+              "N17 mixed bullets"
+            ],
+            "type": "heading"
+          },
+          {
+            "text": [
+              "star"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "plus"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "level": 2,
+            "text": [
+              "N21 quote in item then outdented quote line"
+            ],
+            "type": "heading"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "q1"
+                ],
+                "type": "quote"
+              }
+            ],
+            "text": [
+              "a"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "q2"
+            ],
+            "type": "quote"
+          },
+          {
+            "level": 2,
+            "text": [
+              "N22 item then numbered sub at content"
+            ],
+            "type": "heading"
+          },
+          {
+            "children": [
+              {
+                "start": 1,
+                "text": [
+                  "num child"
+                ],
+                "type": "numberedItem"
+              },
+              {
+                "start": 1,
+                "text": [
+                  "num child two"
+                ],
+                "type": "numberedItem"
+              }
+            ],
+            "text": [
+              "parent"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "level": 2,
+            "text": [
+              "N23 numbered then deeper para"
+            ],
+            "type": "heading"
+          },
+          {
+            "start": 1,
+            "text": [
+              "one five-space line"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "text": [
+              "End"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": "Nest seven",
+        "unresolved": []
+      },
+      "md": "# Nest seven\n\n## N1 wide numbered gap\n\n1.  wide one\n    - sub at four\n   - sub at three\n\n## N2 wide bullet gap\n\n-  wide bullet\n  - two-space after wide\n\n## N3 lazy after para in item\n\n- a\n\n  para in a\nlazy of para\n\n## N4 under-indented para after blank\n\n- a\n\n one-space para\n\n## N5 outdent to middle level\n\n- a\n  - b\n    - c\n\n  - d\n\n## N6 ragged siblings\n\n- a\n    - b\n   - c\n\n## N7 fence then top para\n\n- a\n  ```\n  code\n  ```\n\ntop para\n\n## N8 trailing spaces before blank\n\n- item with trailing  \n\nafter\n\n## N9 todo lazy\n\n- [ ] task\nlazy of task\n\n## N10 paren continuation\n\n1) first\n   continued\n\n## N11 empty item blank text\n\n- \n\n  text after empty\n\n## N12 numbered para then next\n\n1. one\n\n   para of one\n2. two\n\n## N13 table in item\n\n- holder\n  | a | b |\n  |---|---|\n  | 1 | 2 |\n\n## N14 heading after item\n\n- a\n# Top heading\n\n## N15 dash line in item\n\n- a\n  ---\n\n## N16 lazy then sub\n\n- a\nlazy a\n  - b\n\n## N17 mixed bullets\n\n* star\n+ plus\n\n## N21 quote in item then outdented quote line\n\n- a\n  > q1\n> q2\n\n## N22 item then numbered sub at content\n\n- parent\n  1. num child\n  2. num child two\n\n## N23 numbered then deeper para\n\n1. one\n     five-space line\n\nEnd\n",
+      "name": "nesting by content column"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "text": [
+              "Plain one-liner here"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "<div>hi</div>"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Text before image"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "assetId": null,
+            "pendingUrl": "https://example.com/p.png",
+            "type": "image"
+          },
+          {
+            "text": [
+              "End"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": "Html render",
+        "unresolved": []
+      },
+      "md": "# Html render\n\nPlain one-liner here\n\n<div>hi</div>\n\nText before image\n![pic](https://example.com/p.png)\n\nEnd\n",
+      "name": "HTML block and text before an image"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "start": 1,
+            "text": [
+              "Step one"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "text": [
+              "two-space sub under numbered"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "start": 2,
+            "text": [
+              "Step two"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "code": "two-space fence under numbered",
+            "language": "js",
+            "type": "codeBlock"
+          },
+          {
+            "start": 3,
+            "text": [
+              "Step three"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "text": [
+              "two-space quote under numbered"
+            ],
+            "type": "quote"
+          },
+          {
+            "text": [
+              "Bullet"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "code": "one-space fence under bullet",
+            "language": "js",
+            "type": "codeBlock"
+          },
+          {
+            "text": [
+              "End"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": "Edge numbered",
+        "unresolved": []
+      },
+      "md": "# Edge numbered\n\n1. Step one\n  - two-space sub under numbered\n2. Step two\n  ```js\n  two-space fence under numbered\n  ```\n3. Step three\n  > two-space quote under numbered\n\n- Bullet\n ```js\n one-space fence under bullet\n ```\n\nEnd\n",
+      "name": "under-indented children"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "text": [
+              "Top"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "children": [
+              {
+                "type": "chart"
+              },
+              {
+                "text": [
+                  "Sub after chart"
+                ],
+                "type": "bulletItem"
+              }
+            ],
+            "text": [
+              "Item A"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "Item B"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "checked": false,
+            "children": [
+              {
+                "type": "kpi"
+              }
+            ],
+            "text": [
+              "Task"
+            ],
+            "type": "todoItem"
+          },
+          {
+            "text": [
+              "Between"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "start": 1,
+            "text": [
+              "Step 1"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 1,
+            "text": [
+              "Step 2"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 1,
+            "text": [
+              "Step 3"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 1,
+            "text": [
+              "Step 4"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 1,
+            "text": [
+              "Step 5"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 1,
+            "text": [
+              "Step 6"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 1,
+            "text": [
+              "Step 7"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 1,
+            "text": [
+              "Step 8"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 1,
+            "text": [
+              "Step 9 Note under nine"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "children": [
+              {
+                "type": "watchlist"
+              }
+            ],
+            "start": 1,
+            "text": [
+              "Step 10"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "text": [
+              "Deep"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "children": [
+              {
+                "children": [
+                  {
+                    "type": "chart"
+                  }
+                ],
+                "text": [
+                  "Level 2"
+                ],
+                "type": "bulletItem"
+              }
+            ],
+            "text": [
+              "Level 1"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "children": [
+              {
+                "code": "let x = 1;",
+                "language": "js",
+                "type": "codeBlock"
+              }
+            ],
+            "text": [
+              "Code holder"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "End"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": "Tricky nesting",
+        "unresolved": []
+      },
+      "md": "---\ntitle: \"Tricky nesting\"\nid: 01a2370a-415c-7362-a19c-009453400130\ncreated: 2026-12-02T13:55:48.700+00:00\nupdated: 2026-12-02T13:55:48.700+00:00\n---\n\n# Tricky nesting\n\nTop\n\n- Item A\n  ```emp-block\n  {\"type\":\"blockContainer\",\"attrs\":{\"bg\":null,\"color\":null,\"dir\":\"auto\",\"id\":\"rv0000000013\"},\"content\":[{\"type\":\"chart\",\"attrs\":{\"source\":{\"kind\":\"sheet\",\"range\":\"A1:B3\",\"sheetId\":\"01a2370a-4126-72b1-b211-379a91119120\",\"workbookId\":\"01a2370a-4126-72b1-b211-379932682299\"},\"spec\":{\"type\":\"bar\",\"x\":{\"prop\":\"$created\"},\"y\":[{\"agg\":\"sum\"}]}}}]}\n  ```\n\n  - Sub after chart\n- Item B\n- [ ] Task\n  ```emp-block\n  {\"type\":\"blockContainer\",\"attrs\":{\"bg\":null,\"color\":null,\"dir\":\"auto\",\"id\":\"rv0000000017\"},\"content\":[{\"type\":\"kpi\",\"attrs\":{\"agg\":\"sum\",\"format\":\"number\",\"label\":\"Total\",\"source\":{\"kind\":\"sheet\",\"range\":\"A1:B3\",\"sheetId\":\"01a2370a-4126-72b1-b211-379a91119120\",\"workbookId\":\"01a2370a-4126-72b1-b211-379932682299\"}}}]}\n  ```\n\nBetween\n\n1. Step 1\n2. Step 2\n3. Step 3\n4. Step 4\n5. Step 5\n6. Step 6\n7. Step 7\n8. Step 8\n9. Step 9\n   Note under nine\n\n10. Step 10\n    ```emp-block\n    {\"type\":\"blockContainer\",\"attrs\":{\"bg\":null,\"color\":null,\"dir\":\"auto\",\"id\":\"rv0000000010\"},\"content\":[{\"type\":\"watchlist\",\"attrs\":{\"watchlistId\":null}}]}\n    ```\n\nDeep\n\n- Level 1\n  - Level 2\n    ```emp-block\n    {\"type\":\"blockContainer\",\"attrs\":{\"bg\":null,\"color\":null,\"dir\":\"auto\",\"id\":\"rv0000000021\"},\"content\":[{\"type\":\"chart\",\"attrs\":{\"source\":{\"kind\":\"sheet\",\"range\":\"A1:B3\",\"sheetId\":\"01a2370a-4126-72b1-b211-379a91119120\",\"workbookId\":\"01a2370a-4126-72b1-b211-379932682299\"},\"spec\":{\"type\":\"bar\",\"x\":{\"prop\":\"$created\"},\"y\":[{\"agg\":\"sum\"}]}}}]}\n    ```\n\n- Code holder\n  ```js\n  let x = 1;\n  ```\n\nEnd\n\n",
+      "name": "tricky nesting"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "text": [
+              "Shopping:"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "milk"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "Steps:"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "start": 1,
+            "text": [
+              "first"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "text": [
+              "Title",
+              {
+                "br": true
+              },
+              "# not a heading"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Said",
+              {
+                "br": true
+              },
+              "> not a quote"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "level": 2,
+            "text": [
+              "Rule"
+            ],
+            "type": "heading"
+          },
+          {
+            "start": 1,
+            "text": [
+              "literal start"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "text": [
+              "literal dash start"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "# literal hash start"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "level": 1,
+            "text": [
+              "Underline"
+            ],
+            "type": "heading"
+          },
+          {
+            "text": [
+              "End"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": "Break test",
+        "unresolved": []
+      },
+      "md": "---\ntitle: \"Break test\"\nid: 01a23798-cb00-7250-a88d-cc6f1810952e\ncreated: 2026-12-02T16:31:30.047+00:00\nupdated: 2026-12-02T16:31:30.047+00:00\n---\n\n# Break test\n\nShopping:  \n- milk\n\nSteps:  \n1. first\n\nTitle  \n\\# not a heading\n\nSaid  \n\\> not a quote\n\nRule  \n---\n\n1. literal start\n\n- literal dash start\n\n\\# literal hash start\n\nUnderline  \n===\n\nEnd\n\n",
+      "name": "export torture"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "text": [
+              "Plain para"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Line one",
+              {
+                "br": true
+              },
+              "line two"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Revenue grew in",
+              {
+                "br": true
+              },
+              "2024. Next year"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Quote one",
+              {
+                "br": true
+              },
+              "quote two"
+            ],
+            "type": "quote"
+          },
+          {
+            "text": [
+              "Bullet one",
+              {
+                "br": true
+              },
+              "bullet two"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "checked": false,
+            "text": [
+              "Todo one",
+              {
+                "br": true
+              },
+              "todo two"
+            ],
+            "type": "todoItem"
+          },
+          {
+            "start": 1,
+            "text": [
+              "Step 1"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 1,
+            "text": [
+              "Step 2"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 1,
+            "text": [
+              "Step 3"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 1,
+            "text": [
+              "Step 4"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 1,
+            "text": [
+              "Step 5"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 1,
+            "text": [
+              "Step 6"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 1,
+            "text": [
+              "Step 7"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 1,
+            "text": [
+              "Step 8"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 1,
+            "text": [
+              "Step 9"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "Under ten"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "start": 1,
+            "text": [
+              "Step 10"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "Sub of eleven"
+                ],
+                "type": "bulletItem"
+              }
+            ],
+            "start": 1,
+            "text": [
+              "Step 11"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "text": [
+              "After list"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "Quote under bullet",
+                  {
+                    "br": true
+                  },
+                  "second line"
+                ],
+                "type": "quote"
+              },
+              {
+                "text": [
+                  "Para under holder",
+                  {
+                    "br": true
+                  },
+                  "broken"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "text": [
+              "Holder"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "End"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": "Break test",
+        "unresolved": []
+      },
+      "md": "---\ntitle: \"Break test\"\nid: 01a23797-d531-756c-8db5-21529325761e\ncreated: 2026-12-02T16:30:27.120+00:00\nupdated: 2026-12-02T16:30:27.120+00:00\n---\n\n# Break test\n\nPlain para\n\nLine one  \nline two\n\nRevenue grew in  \n2024. Next year\n\n> Quote one  \n  > quote two\n\n- Bullet one  \n  bullet two\n- [ ] Todo one  \n      todo two\n1. Step 1\n2. Step 2\n3. Step 3\n4. Step 4\n5. Step 5\n6. Step 6\n7. Step 7\n8. Step 8\n9. Step 9\n10. Step 10\n\n    Under ten\n\n11. Step 11\n    - Sub of eleven\n\nAfter list\n\n- Holder\n\n  > Quote under bullet  \n    > second line\n\n  Para under holder  \n  broken\n\nEnd\n\n",
+      "name": "export torture 2"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "text": [
+              "Lazy item continues lazily"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "children": [
+              {
+                "children": [
+                  {
+                    "text": [
+                      "inner para"
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "start": 1,
+                "text": [
+                  "inner one"
+                ],
+                "type": "numberedItem"
+              },
+              {
+                "start": 1,
+                "text": [
+                  "inner two"
+                ],
+                "type": "numberedItem"
+              }
+            ],
+            "start": 1,
+            "text": [
+              "Ten-wide"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "text": [
+              "Two-space para after numbered (not in item)"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Bullet"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "code": "one space fence",
+            "language": "js",
+            "type": "codeBlock"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "Para under star"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "text": [
+              "Star item"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "Plus item"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "start": 2,
+            "text": [
+              "Paren one"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "Para under paren two"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "start": 2,
+            "text": [
+              "Paren two"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "text": [
+              "A"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "B after two blanks"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "C six-space line after C (code in CommonMark)"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "Para four-space continuation"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": "Extra",
+        "unresolved": []
+      },
+      "md": "# Extra\n\n- Lazy item\ncontinues lazily\n\n1. Ten-wide\n   1. inner one\n\n      inner para\n   2. inner two\n\n  Two-space para after numbered (not in item)\n\n- Bullet\n ```js\n one space fence\n ```\n\n* Star item\n\n  Para under star\n+ Plus item\n\n2) Paren one\n3) Paren two\n\n   Para under paren two\n\n- A\n\n\n- B after two blanks\n\n- C\n      six-space line after C (code in CommonMark)\n\nPara\n    four-space continuation\n",
+      "name": "extra"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "text": [
+              "Meeting notes for #project-x and issue #42 today"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Tags here: #work #home/sub #42 #_x a#b (#paren) #über"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              {
+                "marks": [
+                  "code"
+                ],
+                "text": "#code"
+              },
+              " and ",
+              {
+                "marks": [
+                  "link:https://x.io"
+                ],
+                "text": "#link"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "assetId": "asset1",
+            "pendingUrl": null,
+            "type": "image"
+          },
+          {
+            "text": [
+              "Tags: #work #home/sub #über"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [
+          "work",
+          "home/sub",
+          "über"
+        ],
+        "title": null,
+        "unresolved": []
+      },
+      "md": "Meeting notes for \\#project-x and issue \\#42 today\n\nTags here: #work #home/sub #42 #_x a#b (#paren) #über\n\n`#code` and [#link](https://x.io) ![#alt](img.png)\n",
+      "name": "tags: escaped and numeric are not tags"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "text": [
+              "Body #alpha"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Tags: #alpha"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Tags: #alpha"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [
+          "alpha"
+        ],
+        "title": null,
+        "unresolved": []
+      },
+      "md": "Body #alpha\n\nTags: \\#alpha\n",
+      "name": "tags line after a round trip is not added twice"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "color": "gray",
+            "icon": "clipboard-list",
+            "text": [
+              "author: Sam",
+              {
+                "br": true
+              },
+              "tags: a, b",
+              {
+                "br": true
+              },
+              "list: one, two"
+            ],
+            "type": "callout"
+          },
+          {
+            "text": [
+              "Body"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": "Trip",
+        "unresolved": []
+      },
+      "md": "---\ntitle: \"Trip\"\nid: 01a2\nauthor: Sam\ntags: [a, b]\nlist:\n  - one\n  - two\n---\n\n# Trip\n\nBody\n",
+      "name": "front matter and title"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "level": 1,
+            "text": [
+              "Heading stays"
+            ],
+            "type": "heading"
+          },
+          {
+            "text": [
+              "Text"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": "Other name",
+        "unresolved": []
+      },
+      "md": "---\ntitle: Other name\n---\n# Heading stays\n\nText\n",
+      "name": "front matter title differs from heading"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "level": 2,
+            "text": [
+              "Second"
+            ],
+            "type": "heading"
+          },
+          {
+            "level": 3,
+            "text": [
+              "Deep"
+            ],
+            "type": "heading"
+          },
+          {
+            "text": [
+              "Text"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": "Named",
+        "unresolved": []
+      },
+      "md": "# Named\n\n## Second\n\n#### Deep\n\nText\n",
+      "name": "heading names the page"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "color": "blue",
+            "icon": "info",
+            "text": [
+              "Alert body"
+            ],
+            "type": "callout"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "item in tip"
+                ],
+                "type": "bulletItem"
+              }
+            ],
+            "color": "green",
+            "icon": "lightbulb",
+            "type": "callout"
+          },
+          {
+            "color": "yellow",
+            "icon": "triangle-alert",
+            "text": [
+              "Careful now line two"
+            ],
+            "type": "callout"
+          },
+          {
+            "color": "red",
+            "icon": "octagon-x",
+            "text": [
+              "Folded body"
+            ],
+            "type": "callout"
+          },
+          {
+            "color": "blue",
+            "icon": "info",
+            "type": "callout"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "second para"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "text": [
+              "plain quote",
+              {
+                "br": true
+              },
+              "broken line"
+            ],
+            "type": "quote"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "inner back"
+                ],
+                "type": "quote"
+              }
+            ],
+            "text": [
+              "outer"
+            ],
+            "type": "quote"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "md": "> [!NOTE]\n> Alert body\n\n> [!tip]\n> - item in tip\n\n> [!warning] Careful now\n> line two\n\n> [!danger]- Folded\n> body\n\n> [!info]\n\n> plain quote  \n> broken line\n>\n> second para\n\n> outer\n> > inner\n> back\n",
+      "name": "callouts: GitHub alert, Obsidian marker, plain quote"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "text": [
+              "a"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "para in b"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "text": [
+              "b"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "checked": false,
+            "text": [
+              "task"
+            ],
+            "type": "todoItem"
+          },
+          {
+            "checked": true,
+            "children": [
+              {
+                "checked": true,
+                "text": [
+                  "nested done"
+                ],
+                "type": "todoItem"
+              }
+            ],
+            "text": [
+              "done"
+            ],
+            "type": "todoItem"
+          },
+          {
+            "start": 3,
+            "text": [
+              "three"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 3,
+            "text": [
+              "four"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 1,
+            "text": [
+              "paren"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 1,
+            "text": [
+              "paren two"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "text": [
+              "star"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "plus"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "empty above"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "checked": false,
+            "text": [
+              "spaced"
+            ],
+            "type": "todoItem"
+          },
+          {
+            "text": [
+              "[ ]no space"
+            ],
+            "type": "bulletItem"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "md": "- a\n- b\n\n  para in b\n- [ ] task\n- [x] done\n  - [X] nested done\n\n3. three\n4. four\n\n1) paren\n2) paren two\n\n* star\n+ plus\n\n- \n- empty above\n\n-  [ ] spaced\n- [ ]no space\n",
+      "name": "lists: tight, loose, tasks, starts"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "text": [
+              {
+                "marks": [
+                  "link:https://example.com/a(b)c"
+                ],
+                "text": "ext"
+              },
+              " ",
+              {
+                "marks": [
+                  "link:mailto:x@y.z"
+                ],
+                "text": "mail"
+              },
+              " js anchor rel ",
+              {
+                "mention": "pgknown"
+              },
+              " alias em ",
+              {
+                "mention": "pgknown"
+              },
+              " ",
+              {
+                "marks": [
+                  "link:https://auto.link/x"
+                ],
+                "text": "https://auto.link/x"
+              },
+              " mail@example.com"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "[nope.png]"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "assetId": null,
+            "pendingUrl": "https://img.example.com/a.png",
+            "type": "image"
+          },
+          {
+            "assetId": "asset1",
+            "pendingUrl": null,
+            "type": "image"
+          },
+          {
+            "assetId": "asset1",
+            "pendingUrl": null,
+            "type": "image"
+          },
+          {
+            "pageId": "pgknown",
+            "type": "pageLink"
+          },
+          {
+            "text": [
+              "Text  after"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "assetId": "asset1",
+            "pendingUrl": null,
+            "type": "image"
+          },
+          {
+            "text": [
+              {
+                "marks": [
+                  "link:https://ref.example.com"
+                ],
+                "text": "ref link"
+              },
+              " and ",
+              {
+                "marks": [
+                  "link:https://ref.example.com"
+                ],
+                "text": "r1"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": [
+          "javascript:alert(1)",
+          "Known.md",
+          "Missing",
+          "mail@example.com",
+          "nope.png"
+        ]
+      },
+      "md": "[ext](https://example.com/a(b)c) [mail](mailto:x@y.z) [js](javascript:alert(1)) [anchor](#sec) [rel](Known.md) [[Known]] [[Missing|alias *em*]] [[Known#Heading]] <https://auto.link/x> <mail@example.com>\n\n![remote](https://img.example.com/a.png)\n![local](img.png)\n![[img.png]]\n![missing](nope.png)\n![page](Known)\n\nText ![inline](img.png) after\n\n[ref link][r1] and [r1]\n\n[r1]: https://ref.example.com \"Title\"\n",
+      "name": "links and images"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "text": [
+              {
+                "marks": [
+                  "italic"
+                ],
+                "text": "a"
+              },
+              " ",
+              {
+                "marks": [
+                  "italic"
+                ],
+                "text": "b"
+              },
+              " ",
+              {
+                "marks": [
+                  "bold"
+                ],
+                "text": "c"
+              },
+              " ",
+              {
+                "marks": [
+                  "bold"
+                ],
+                "text": "d"
+              },
+              " ",
+              {
+                "marks": [
+                  "bold",
+                  "italic"
+                ],
+                "text": "e"
+              },
+              " ",
+              {
+                "marks": [
+                  "strike"
+                ],
+                "text": "f"
+              },
+              " ",
+              {
+                "marks": [
+                  "strike"
+                ],
+                "text": "g"
+              },
+              " ~~~h~~~ snake_case_word 2",
+              {
+                "marks": [
+                  "italic"
+                ],
+                "text": "3"
+              },
+              "4 ",
+              {
+                "marks": [
+                  "italic"
+                ],
+                "text": "open close"
+              },
+              " ",
+              {
+                "marks": [
+                  "bold"
+                ],
+                "text": "bold "
+              },
+              {
+                "marks": [
+                  "bold",
+                  "italic"
+                ],
+                "text": "nested"
+              },
+              {
+                "marks": [
+                  "bold"
+                ],
+                "text": " text"
+              },
+              " ",
+              {
+                "marks": [
+                  "italic"
+                ],
+                "text": "a "
+              },
+              {
+                "marks": [
+                  "bold",
+                  "italic"
+                ],
+                "text": "b"
+              },
+              {
+                "marks": [
+                  "italic"
+                ],
+                "text": " c"
+              },
+              " ",
+              {
+                "marks": [
+                  "italic"
+                ],
+                "text": "not_intraword"
+              },
+              " x",
+              {
+                "marks": [
+                  "italic"
+                ],
+                "text": "y"
+              },
+              "z"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "foo",
+              {
+                "marks": [
+                  "bold"
+                ],
+                "text": "bar"
+              },
+              "baz ",
+              {
+                "marks": [
+                  "bold"
+                ],
+                "text": "a_b"
+              },
+              " ",
+              {
+                "marks": [
+                  "italic"
+                ],
+                "text": "("
+              },
+              {
+                "marks": [
+                  "italic",
+                  "italic"
+                ],
+                "text": "paren"
+              },
+              {
+                "marks": [
+                  "italic"
+                ],
+                "text": ")"
+              },
+              " ",
+              {
+                "marks": [
+                  "bold"
+                ],
+                "text": "x"
+              },
+              "y"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "md": "*a* _b_ **c** __d__ ***e*** ~~f~~ ~g~ ~~~h~~~ snake_case_word 2*3*4 *open\nclose* **bold *nested* text** *a **b** c* _not_intraword_ x*y*z\n\nfoo**bar**baz __a_b__ *(*paren*)* **x**y\n",
+      "name": "emphasis rules"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "text": [
+              "Use ",
+              {
+                "marks": [
+                  "code"
+                ],
+                "text": "a"
+              },
+              ", ",
+              {
+                "marks": [
+                  "code"
+                ],
+                "text": "b ` c"
+              },
+              ", ",
+              {
+                "marks": [
+                  "code"
+                ],
+                "text": "`d`"
+              },
+              ", ",
+              {
+                "marks": [
+                  "code"
+                ],
+                "text": "e"
+              },
+              ", ",
+              {
+                "marks": [
+                  "code"
+                ],
+                "text": "f g"
+              },
+              " and `not code`."
+            ],
+            "type": "paragraph"
+          },
+          {
+            "code": "fn main() {}",
+            "language": "rust",
+            "type": "codeBlock"
+          },
+          {
+            "code": "tilde fence",
+            "language": null,
+            "type": "codeBlock"
+          },
+          {
+            "code": "```\ninner\n```",
+            "language": "md",
+            "type": "codeBlock"
+          },
+          {
+            "code": "unclosed fence",
+            "language": null,
+            "type": "codeBlock"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "md": "Use `a`, ``b ` c``, `` `d` ``, ` e `, `f\ng` and \\`not code`.\n\n```rust title\nfn main() {}\n```\n\n~~~\ntilde fence\n~~~\n\n````md\n```\ninner\n```\n````\n\n```\nunclosed fence\n",
+      "name": "code spans and fences"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "text": [
+              "Inline ",
+              {
+                "math": "x^2"
+              },
+              " and  in text, $5 and $10, $ a$ $b ",
+              {
+                "math": ", \\$c"
+              },
+              ", ",
+              {
+                "math": "d"
+              },
+              "e, ",
+              {
+                "math": "{a}"
+              },
+              "b}$",
+              {
+                "math": "display"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "latex": "x^2",
+            "type": "mathBlock"
+          },
+          {
+            "latex": "y",
+            "type": "mathBlock"
+          },
+          {
+            "text": [
+              "Text  more",
+              {
+                "math": "\nz\n"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "level": 1,
+            "text": [
+              "Head ",
+              {
+                "math": "h"
+              }
+            ],
+            "type": "heading"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "md": "Inline $x^2$ and $$display$$ in text, $5 and $10, $ a$ $b $, \\$c$, $d$e, ${a}$b}$\n\n$$\nx^2\n$$\n\n$$y$$\n\nText $$\nz\n$$ more\n\n# Head $$h$$\n",
+      "name": "math"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "headerRow": true,
+            "rows": [
+              [
+                [
+                  "a"
+                ],
+                [
+                  "b"
+                ]
+              ],
+              [
+                [
+                  "1"
+                ],
+                [
+                  "2 | x"
+                ]
+              ],
+              [
+                [
+                  "only"
+                ],
+                []
+              ],
+              [
+                [
+                  "x"
+                ],
+                [
+                  "y"
+                ]
+              ]
+            ],
+            "type": "table"
+          },
+          {
+            "headerRow": true,
+            "rows": [
+              [
+                [
+                  "Not"
+                ],
+                [
+                  "a table"
+                ]
+              ]
+            ],
+            "type": "table"
+          },
+          {
+            "text": [
+              "Para line"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "headerRow": true,
+            "rows": [
+              [
+                [
+                  "h1"
+                ],
+                [
+                  "h2"
+                ]
+              ],
+              [
+                [
+                  "c1"
+                ],
+                [
+                  "c2"
+                ]
+              ]
+            ],
+            "type": "table"
+          },
+          {
+            "text": [
+              "| ",
+              {
+                "marks": [
+                  "code"
+                ],
+                "text": "a|b"
+              },
+              " | ",
+              {
+                "math": "x|y"
+              },
+              " | |---|---|"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "md": "| a | b |\n|---|:-:|\n| 1 | 2 \\| x |\n| only |\n| x | y | z |\n\nNot | a table\n---|---\n\nPara line\n| h1 | h2 |\n| -- | -- |\n| c1 | c2 |\n\n| `a|b` | $x|y$ |\n|---|---|\n",
+      "name": "tables"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "text": [
+              "<div>",
+              {
+                "br": true
+              },
+              "line one",
+              {
+                "br": true
+              },
+              "line two",
+              {
+                "br": true
+              },
+              "</div>"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Text <b>bold</b> and  end"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "<script>alert(1)</script>"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "<span>inline start</span> text"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "md": "<div>\nline one\nline two\n</div>\n\n<!-- a comment\nspanning lines -->\n\nText <b>bold</b> and <!-- inline comment --> end\n\n<script>alert(1)</script>\n\n<span>inline start</span> text\n",
+      "name": "html blocks and inline html"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "text": [
+              "Hard",
+              {
+                "br": true
+              },
+              "break",
+              {
+                "br": true
+              },
+              "backslash soft"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "quote lazy"
+            ],
+            "type": "quote"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "Indented three"
+                ],
+                "type": "paragraph"
+              },
+              {
+                "text": [
+                  "indented code"
+                ],
+                "type": "paragraph"
+              },
+              {
+                "text": [
+                  "tab code"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "text": [
+              "item lazy item"
+            ],
+            "type": "bulletItem"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "md": "Hard  \nbreak\\\nbackslash\nsoft\n\n> quote\nlazy\n\n- item\nlazy item\n\n   Indented three\n\n    indented code\n\n\ttab code\n",
+      "name": "breaks and lazy lines"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "level": 2,
+            "text": [
+              "Sub"
+            ],
+            "type": "heading"
+          },
+          {
+            "text": [
+              "Para"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "type": "divider"
+          },
+          {
+            "type": "divider"
+          },
+          {
+            "start": 2024,
+            "text": [
+              "Year line Revenue grew in"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 2024,
+            "text": [
+              "Next year"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 2024,
+            "text": [
+              "one"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 2024,
+            "text": [
+              "ten"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "text": [
+              "Text"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "start": 1,
+            "text": [
+              "interrupts"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "text": [
+              "Text 2. does not"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": "Title",
+        "unresolved": []
+      },
+      "md": "Title\n===\n\nSub\n---\n\nPara\n***\n\n- - -\n\n2024. Year line\nRevenue grew in\n2024. Next year\n\n1. one\n10. ten\n\nText\n1. interrupts\n\nText\n2. does not\n",
+      "name": "setext, rules and numbers"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "text": [
+              "Note[^1] and [^missing] and & © © A  x &bogus;"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "The footnote text."
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "md": "Note[^1] and [^missing] and &amp; &copy; &#169; &#x41; &nbsp;x &bogus;\n\n[^1]: The footnote text.\n",
+      "name": "footnotes and entities"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "text": [
+              "Before"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "type": "chart"
+          },
+          {
+            "type": "toc"
+          },
+          {
+            "code": "not json",
+            "language": "emp-block",
+            "type": "codeBlock"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "md": "Before\n\n```emp-block\n{\"type\":\"blockContainer\",\"attrs\":{\"id\":\"aaaaaaaaaaaa\"},\"content\":[{\"type\":\"chart\",\"attrs\":{\"spec\":null}}]}\n```\n\n```emp-block\n{\"type\":\"toc\"}\n```\n\n```emp-block\nnot json\n```\n",
+      "name": "emp-block fences"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "children": [
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "text": [
+                          "d"
+                        ],
+                        "type": "bulletItem"
+                      }
+                    ],
+                    "text": [
+                      "c"
+                    ],
+                    "type": "bulletItem"
+                  }
+                ],
+                "text": [
+                  "b"
+                ],
+                "type": "bulletItem"
+              }
+            ],
+            "text": [
+              "a"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "children": [
+              {
+                "code": "code after wide gap",
+                "language": null,
+                "type": "codeBlock"
+              }
+            ],
+            "start": null,
+            "type": "numberedItem"
+          },
+          {
+            "text": [
+              "text under empty"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "after two blanks"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "text": [
+              "x"
+            ],
+            "type": "bulletItem"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "md": "- a\n  - b\n    - c\n      - d\n\n1.     code after wide gap\n\n-\n  text under empty\n\n- x\n\n\n  after two blanks\n",
+      "name": "nesting depth and wide gaps"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "text": [
+              "Line one line two",
+              {
+                "br": true
+              },
+              "broken"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "a"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "b"
+            ],
+            "type": "bulletItem"
+          }
+        ],
+        "tags": [],
+        "title": "Title",
+        "unresolved": []
+      },
+      "md": "﻿# Title\r\n\r\nLine one\r\nline two  \r\nbroken\r\n\r\n- a\r\n- b\r\n",
+      "name": "crlf and bom"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "text": [
+              "Ünïcödé #tågs and émoji 🎉 ",
+              {
+                "marks": [
+                  "italic"
+                ],
+                "text": "ẞtrong"
+              },
+              " — “quotes” #日本語"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Tags: #tågs #日本語"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [
+          "tågs",
+          "日本語"
+        ],
+        "title": null,
+        "unresolved": []
+      },
+      "md": "Ünïcödé #tågs and émoji 🎉 *ẞtrong* — “quotes” #日本語\n",
+      "name": "unicode"
+    }
+  ],
+  "note": "Markdown parity between the desktop importer/exporter (Rust) and the browser preview (fix round 2B). Inputs are hand-written; every `expect` is written by the Rust test `markdown_parity_fixture` (UPDATE_MD_PARITY=1 cargo test -p emp-store markdown_parity) and checked by markdownParity.test.ts."
+}
