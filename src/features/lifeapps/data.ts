@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { api, listen } from "@/backend";
-import type { DbSchema, Id, Insight, LifeAppInstance, LifeAppManifest, LifeAppMetric, Property, RowDTO } from "@/backend/types";
+import type { DbSchema, Id, Insight, LifeAppInstance, LifeAppManifest, LifeAppMetric, Property } from "@/backend/types";
 import { zonedDay } from "@/lib/dates";
 import { useTree } from "@/stores/tree";
 import { useWorkspace } from "@/stores/workspace";
@@ -220,53 +220,6 @@ export function useAppDatabases(instanceId: Id | null | undefined): { dbs: AppDb
   }, [key, load]);
   const byRole = useCallback((role: string) => dbs?.find((d) => d.schema.properties.some((p) => p.role === role) || role in (d.schema.database.roles ?? {})), [dbs]);
   return { dbs, byRole, refresh: load };
-}
-
-/**
- * Every row of a database (paged 500 at a time, up to 50,000), refetched on `db:changed` for it. Costs O(rows) over
- * IPC per change: the Tasks and Habits screens use the windowed query and the Rust views (views.ts) instead, and Home
- * reads `lifeos_today` / `habits_view`. Its only caller left is the unused habitData.ts; both are dead code (3c perf
- * cross-lane request: delete them).
- */
-export function useRows(databaseId: Id | null | undefined): { rows: RowDTO[] | null; refresh: () => void; setRows: (fn: (rows: RowDTO[]) => RowDTO[]) => void } {
-  const [rows, setRowsState] = useState<RowDTO[] | null>(null);
-  const seq = useRef(0);
-  const refresh = useCallback(() => {
-    if (!databaseId) return;
-    const n = ++seq.current;
-    // Page through the whole database: hubs compute streaks and totals from every row (a habit log easily passes 500).
-    const PAGE = 500;
-    const load = async () => {
-      const all: RowDTO[] = [];
-      for (let page = 0; page < 100; page++) {
-        const res = await api.db.query({ databaseId, window: { offset: all.length, limit: PAGE }, reqId: n });
-        if (n !== seq.current || "notModified" in res) return;
-        all.push(...res.rows);
-        if (!res.rows.length || all.length >= res.total) break;
-      }
-      if (n === seq.current) setRowsState(all);
-    };
-    load().catch(() => n === seq.current && setRowsState((p) => p ?? []));
-  }, [databaseId]);
-  useEffect(() => {
-    setRowsState(null);
-    refresh();
-  }, [refresh]);
-  useEffect(() => {
-    if (!databaseId) return;
-    let t: ReturnType<typeof setTimeout> | null = null;
-    const off = listen("db:changed", (e) => {
-      if (e.databaseId !== databaseId) return;
-      if (t) clearTimeout(t);
-      t = setTimeout(refresh, 60);
-    });
-    return () => {
-      off();
-      if (t) clearTimeout(t);
-    };
-  }, [databaseId, refresh]);
-  const setRows = useCallback((fn: (rows: RowDTO[]) => RowDTO[]) => setRowsState((r) => (r ? fn(r) : r)), []);
-  return { rows, refresh, setRows };
 }
 
 /** Root + child pages of an instance (for "Pages" lists and dashboard routing). */

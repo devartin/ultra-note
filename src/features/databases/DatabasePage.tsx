@@ -11,6 +11,7 @@ import { useNav } from '@/stores/nav';
 import { notify } from '@/stores/toasts';
 import { useTree } from '@/stores/tree';
 import { glyphName, PageGlyph } from '@/ui/icons/Icon';
+import { PageIcon } from '@/features/shell/PageIcon';
 import { IconPicker } from '@/ui/IconPicker';
 import { DatabaseView } from './DatabaseView';
 import { plainText, rt } from './engine/values';
@@ -164,7 +165,7 @@ export default function DatabasePage({ pageId, viewId }: DatabasePageProps) {
                 onRemove={icon ? () => void useTree.getState().updateMeta(pageId, { icon: null }) : undefined}
               >
                 <button type="button" className="edb-page-icon" aria-label="Change icon">
-                  {glyphName(icon) ? <PageGlyph icon={icon} context="header" size={28} /> : <Database size={28} strokeWidth={1.75} absoluteStrokeWidth className="text-tertiary" aria-hidden />}
+                  {icon?.t === 'asset' ? <PageIcon icon={icon} kind="database" size={44} /> : glyphName(icon) ? <PageGlyph icon={icon} context="header" size={28} /> : <Database size={28} strokeWidth={1.75} absoluteStrokeWidth className="text-tertiary" aria-hidden />}
                 </button>
               </IconPicker>
               <TitleInput id={pageId} title={title} />

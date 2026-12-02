@@ -103,6 +103,8 @@ function wrap(base, id, cleanup) {
           },
         ],
       }).then(() => q('DELETE', '/actions')),
+    /** W3C input actions (pointer and key input sources, run together tick by tick), released afterwards. */
+    actions: (actions) => q('POST', '/actions', { actions }).then(() => q('DELETE', '/actions')),
     source: () => q('GET', '/source'),
     end: async () => {
       await request(base, 'DELETE', `/session/${id}`).catch(() => undefined);

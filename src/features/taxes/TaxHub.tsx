@@ -380,7 +380,7 @@ function Deductions() {
             </tbody>
           </table>
         ) : (
-          <Quiet icon={ReceiptText} title="No deductions yet" body="Log gifts, medical bills and business costs as they happen." action={<Button variant="primary" icon={Plus} onClick={() => setAdding(true)}>Log deduction</Button>} />
+          <Quiet icon={ReceiptText} title="No deductions yet" body="Log gifts, medical bills and business costs as they happen." action={<Button variant="secondary" icon={Plus} onClick={() => setAdding(true)}>Log deduction</Button>} />
         )}
       </Section>
       {adding ? <AddDeduction onClose={() => setAdding(false)} /> : null}

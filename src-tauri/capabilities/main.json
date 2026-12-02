@@ -287,7 +287,9 @@
     "allow-job-list",
     "allow-job-cancel",
     "allow-finance-glance",
-    "allow-app-settled"
+    "allow-app-settled",
+    "allow-market-symbols",
+    "allow-market-bars-batch"
   ],
   "windows": [
     "main"

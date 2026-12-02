@@ -18,6 +18,9 @@
 //      DB-24); a date-time cell follows the 24-hour clock from Settings;
 //   8. a database made from Ctrl+K while another is open gets its title focused and named (DB-20); (in 7) a formula
 //      dividing numbers reads rounded (0.0491, not 0.04906976744186046);
+//   7b. after dragging a table column and after moving an event in the calendar view, the next real click works the
+//      first time (the drag's click guard never stays armed when WebKit sends no click); 7c. an uploaded image as a
+//      database's icon shows in its header;
 //   9. words typed just before the window closes (Alt+F4, the app running on its own) are kept (ED-04).
 // Port: E2E_PORT (default 5100; the native port is E2E_PORT + 1).
 import { execFileSync, spawn } from 'node:child_process';
@@ -28,6 +31,7 @@ import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
 import { waitBoot, onboardPlain, endSession, waitHome, holdDevReloads } from '../lib/flows.mjs';
 import { nativeClick } from '../lib/shell.mjs';
+import { setImageIcon } from './sheets-grid.mjs';
 
 export const name = 'docs-db';
 
@@ -377,6 +381,78 @@ export default async function run({ shots }) {
     const ratioCell = (await invoke(s, 'db_query', { databaseId: dbc.page.id, window: { offset: 0, limit: 5 }, reqId: 7 })).rows[0]?.values[ratio.id];
     check(ratioCell?.v?.display === '0.0491', `a formula dividing numbers reads “${ratioCell?.v?.display}”`);
     await invoke(s, 'db_view_update', { id: sc.views[0].id, patch: { visibleProps: [title, P.Notes.id, P.Token.id, P.Price.id, fx.id, P.When.id] } });
+    // ── 7b. A drag never eats the next click. WebKit sends no click when a drag ends over another element than the one
+    // it started on, so the guard that swallows a drag's own click must not stay armed and eat the person's next real
+    // click: after dragging a table column and after moving an event in the calendar view, one real click on the
+    // sidebar's Home opens Home. (Before step 7's reload: after a `location.reload()` WebKitWebDriver's pointer actions
+    // stop producing pointerdown, and no drag would start.) A database of its own, so step 7's cells stay as they are.
+    {
+      const centreOf = (css, text = '') =>
+        s.exec(
+          `const e=[...document.querySelectorAll(arguments[0])].find(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&(!arguments[1]||(e.innerText||'').trim().split('\\n')[0].trim()===arguments[1])});if(!e)return null;const r=e.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}`,
+          [css, text],
+        );
+      const drag = (from, to) =>
+        pointer(s, [
+          { type: 'pointerMove', origin: 'viewport', x: from.x, y: from.y, duration: 0 },
+          { type: 'pointerDown', button: 0 },
+          { type: 'pointerMove', origin: 'viewport', x: from.x + (to.x >= from.x ? 12 : -12), y: from.y + (to.y > from.y ? 8 : to.y < from.y ? -8 : 0), duration: 60 },
+          { type: 'pointerMove', origin: 'viewport', x: to.x, y: to.y, duration: 240 },
+          { type: 'pause', duration: 120 },
+          { type: 'pointerUp', button: 0 },
+        ]);
+      const nextClickOpensHome = async (what) => {
+        await sleep(700);
+        const home = await centreOf('aside.emp-sidebar button', 'Home');
+        if (!home) return check(false, `no Home row in the sidebar after ${what}`);
+        await pointer(s, [{ type: 'pointerMove', origin: 'viewport', x: home.x, y: home.y, duration: 20 }, { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }]);
+        const ok = await waitFor(async () => (await s.exec('return location.hash')) === '#/home', 2500, 'Home').then(() => true, () => false);
+        check(ok, `after ${what}, the next click on Home did nothing (the drag's click guard ate it)`);
+      };
+      // Today as the app sees it, so the event is in the month the calendar opens on, whatever the date.
+      const today = await s.exec(`const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')`);
+      const trips = await invoke(s, 'db_create', { workspaceId: ws, parentId: null, title: 'Trips', inline: false, properties: [{ name: 'Notes', type: 'text' }, { name: 'Price', type: 'number' }, { name: 'When', type: 'date' }] });
+      const ts = await invoke(s, 'db_get_schema', { id: trips.page.id });
+      const T = Object.fromEntries(ts.properties.map((p) => [p.name, p]));
+      await invoke(s, 'db_row_create', { databaseId: trips.page.id, values: { [ts.database.primaryPropId]: ROW('Lisbon'), [T.When.id]: { t: 'date', v: { start: today, time: false } } } });
+      await invoke(s, 'db_view_update', { id: ts.views[0].id, patch: { visibleProps: [ts.database.primaryPropId, T.Notes.id, T.Price.id, T.When.id] } });
+      await u.route(`#/page/${trips.page.id}`);
+      await waitFor(() => s.exec(`return !!document.querySelector('.edb-table [role=columnheader]')`), 15000, 'the table opens');
+      await sleep(600);
+      const from = await centreOf('.edb-table [role=columnheader]', 'Notes');
+      const to = await centreOf('.edb-table [role=columnheader]', 'Price');
+      if (!from || !to) check(false, 'the Notes and Price columns are not on screen');
+      else {
+        await drag(from, to);
+        // The drag really happened (else the click below proves nothing): Notes now comes after Price.
+        const order = async () => (await invoke(s, 'db_get_schema', { id: trips.page.id })).views[0].visibleProps;
+        await waitFor(async () => {
+          const o = await order();
+          return o.indexOf(T.Notes.id) > o.indexOf(T.Price.id);
+        }, 4000, 'dragging Notes past Price reorders the columns').catch((e) => problems.push(e.message));
+        await nextClickOpensHome('dragging a table column');
+      }
+      const cal = await invoke(s, 'db_view_create', { databaseId: trips.page.id, name: 'Calendar', layout: 'calendar' });
+      await invoke(s, 'db_view_update', { id: cal.id, patch: { calendar: { dateProp: T.When.id, showWeekends: true } } });
+      await u.route(`#/db/${trips.page.id}/v/${cal.id}`);
+      await waitFor(() => s.exec(`return !!document.querySelector('.edb-cal .edb-ev')`), 15000, 'the event shows in the calendar view').catch((e) => problems.push(e.message));
+      await sleep(600);
+      const ev = await centreOf('.edb-cal .edb-ev');
+      // The next day in the same week row (or the day before on the row's last day).
+      const target = await s.exec(
+        `const t=arguments[0];const days=[...document.querySelectorAll('.edb-cal [data-day]')].map(e=>e.dataset.day);const i=days.indexOf(t);if(i<0)return null;const k=days[i+1]&&i%7<6?days[i+1]:days[i-1];const e=document.querySelector('.edb-cal [data-day="'+k+'"]');const r=e.getBoundingClientRect();return {key:k,x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height-10)}`,
+        [today],
+      );
+      if (!ev || !target) check(false, 'no event or no neighbouring day in the calendar view');
+      else {
+        await drag(ev, target);
+        const when = async () => JSON.stringify((await invoke(s, 'db_query', { databaseId: trips.page.id, window: { offset: 0, limit: 5 }, reqId: Math.floor(Math.random() * 1e6) })).rows[0]?.values[T.When.id] ?? null);
+        await waitFor(async () => (await when()).includes(target.key), 4000, `the event moves to ${target.key}`).catch((e) => problems.push(e.message));
+        await nextClickOpensHome('moving an event in the calendar view');
+      }
+      await u.shot('7b-drag-then-click');
+    }
+
     await invoke(s, 'settings_set_vault', { patch: { clock: 24 } });
     await s.exec('location.hash = arguments[0]; location.reload()', [`#/page/${dbc.page.id}`]);
     await sleep(2500);
@@ -424,6 +500,15 @@ export default async function run({ shots }) {
     await waitFor(async () => (await invoke(s, 'db_get_schema', { id: dbc.page.id })).views.some((v) => v.name === 'People'), 5000, 'the view renames from its tab menu').catch((e) => problems.push(e.message));
     await u.shot('7-database');
     await invoke(s, 'settings_set_vault', { patch: { clock: 12 } });
+
+    // ── 7c. A database whose icon is an uploaded image shows that image in its header (not the database glyph).
+    {
+      await setImageIcon(s, dbc.page.id);
+      await u.route(`#/db/${dbc.page.id}`);
+      const img = await waitFor(() => s.exec(`const i=document.querySelector('.edb-page-icon img');return !!(i&&i.complete&&i.naturalWidth>0)`), 10000, 'the image icon').then(() => true, () => false);
+      check(img, `the database header shows ${await s.exec(`return document.querySelector('.edb-page-icon')?.innerHTML.slice(0,80)||'nothing'`)} instead of its image icon`);
+      await u.shot('7c-image-icon');
+    }
 
     // ── 8. Ctrl+K → New database while a database is open: its title takes the name
     await s.chord([KEY.ctrl], 'k');

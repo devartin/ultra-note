@@ -93,9 +93,8 @@ export function grantedLabel(account: Pick<GoogleAccount, "scopes">): string {
   return parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
 }
 
-/** Plain messages shared with Rust's `plain_google_error`. */
+/** Plain message shared with Rust's `plain_google_error` (the mock's offline answer). */
 export const GOOGLE_OFFLINE = "Offline mode is on, so Ultranote can’t reach Google. You can turn it off in Settings, Privacy & security.";
-export const GOOGLE_UNREACHABLE = "Couldn’t reach Google. Check your internet connection and try again.";
 
 /**
  * Rust `OPEN_LINK_LABEL`: when no browser opens, `google_connect` reports this label followed by the sign-in link, and

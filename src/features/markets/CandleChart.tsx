@@ -31,14 +31,19 @@ export interface PriceChartProps {
   onRangeChange?: (r: ChartRange, bars: Ohlcv[]) => void;
   /** No prices can be loaded (the page's availability check): say so instead of waiting on the request. */
   unavailable?: "offline" | "unavailable";
+  /**
+   * The page has waited a moment for prices without any (`useMarketAvailability().waiting`): while the bars are still
+   * on their way, say so plainly instead of showing a loading placeholder for the backend's whole deadline.
+   */
+  waiting?: boolean;
 }
 
-export default function PriceChart({ symbol, currency = baseCurrency(), height = 340, defaultRange = "6m", defaultMode = "line", indicators = true, unavailable }: PriceChartProps) {
+export default function PriceChart({ symbol, currency = baseCurrency(), height = 340, defaultRange = "6m", defaultMode = "line", indicators = true, unavailable, waiting }: PriceChartProps) {
   const [range, setRange] = useState<ChartRange>(defaultRange);
   const [mode, setMode] = useState<CandleMode>(defaultMode);
   const [smas, setSmas] = useState<number[]>([20, 50]);
   const [hover, setHover] = useState<Ohlcv | null>(null);
-  const { bars, stale, loading, error } = useBars(symbol, range);
+  const { bars, stale, loading, error, failure } = useBars(symbol, range);
   const first = bars[0];
   const shown = hover ?? bars[bars.length - 1];
   const change = shown && first ? shown.close - first.open : 0;
@@ -89,14 +94,31 @@ export default function PriceChart({ symbol, currency = baseCurrency(), height =
   );
   const sma = useMemo(() => (indicators && mode !== "line" ? smas : []), [indicators, mode, smas]);
   // No cached bars and none can be fetched (or the fetch failed): a plain explanation, not a loading block or
-  // "not enough history".
-  if (!bars.length && (unavailable || (error && !loading))) {
+  // "not enough history". Only a failed connection asks to check it (the Markets page then says prices aren't
+  // available as well, `useMarketNet`); providers paused after failing several times say so (on Markets the page then
+  // says prices aren't available, the same words as a failed connection); a provider without this symbol's history
+  // says just that.
+  const note =
+    !bars.length && (unavailable || (error && !loading))
+      ? {
+          title: "No price history to show",
+          body:
+            (unavailable ?? failure) === "offline"
+              ? "Offline mode is on, so no prices are loaded. Turn it off in Settings, Privacy & security."
+              : unavailable || failure === "network"
+                ? "Prices couldn’t be loaded. Check your connection and try again."
+                : failure === "paused"
+                  ? "The price providers failed several times in a row, so Ultranote is waiting a few minutes before asking them again."
+                  : "The price providers didn’t send a history for this symbol. Try again in a few minutes.",
+        }
+      : !bars.length && loading && waiting
+        ? { title: "No prices yet", body: "Still waiting for the price providers. A slow connection can take a few seconds." }
+        : null;
+  if (note) {
     return (
       <div className="mk-chart-empty well flex flex-col items-center justify-center gap-1 rounded-[12px] px-6 text-center" style={{ height }} role="status" data-static="">
-        <span className="text-body font-medium text-primary">No price history to show</span>
-        <span className="max-w-[420px] text-body-sm text-secondary">
-          {unavailable === "offline" ? "Offline mode is on, so no prices are loaded. Turn it off in Settings, Privacy & security." : "Prices couldn’t be loaded. Check your connection and try again."}
-        </span>
+        <span className="text-body font-medium text-primary">{note.title}</span>
+        <span className="max-w-[420px] text-body-sm text-secondary">{note.body}</span>
       </div>
     );
   }

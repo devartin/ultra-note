@@ -2,6 +2,7 @@
  * Life-app landing header (§6.5, PROGRAMME-v3): a monochrome glyph (no coloured tile), the h1 and a one-line
  * subtitle, underline tabs, and the app menu — Tune up, sample data, detach and uninstall (with typed confirmation
  * for removing content). `kpis` stays for hubs that still pass a row; Life OS and Habits lead with their work instead.
+ * Only live apps render it: AppPage shows a detached app's hub as an ordinary page (1.0 brief §2.1).
  */
 import { Settings2 } from "lucide-react";
 import type { ReactNode } from "react";
@@ -40,18 +41,15 @@ export function AppHeader<V extends string>({ instance, title, subtitle, kpis, t
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
               <h1 className="truncate">{title}</h1>
-              {instance.detached ? <Badge tone="outline">Detached</Badge> : null}
               {instance.upgradeAvailable ? <Badge tone="accent" dot>Update available</Badge> : null}
             </div>
             {subtitle !== undefined && subtitle !== false && subtitle !== "" ? <div className="mt-0.5 truncate text-body-sm text-secondary">{subtitle ?? "\u00a0"}</div> : null}
           </div>
           <div className="flex items-center gap-1">
             {actions}
-            {!instance.detached ? (
-              <Button variant="secondary" size="sm" icon={Settings2} onClick={() => openWizard(instance.appId, { tuneup: instance.id })}>
-                Tune up
-              </Button>
-            ) : null}
+            <Button variant="secondary" size="sm" icon={Settings2} onClick={() => openWizard(instance.appId, { tuneup: instance.id })}>
+              Tune up
+            </Button>
             <AppMenuFor instanceId={instance.id} title={title} />
           </div>
         </div>

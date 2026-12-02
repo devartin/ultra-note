@@ -298,6 +298,19 @@ export function useMoneyGlance(today: string): MoneyGlance | null | undefined {
   );
   useEffect(() => void load(false), [load, today]);
   const stale = state?.id === instanceId && !!state.g?.stale;
+  // Money's code as soon as Home shows its glance, before Home settles: `emp:route-ready` comes 100–170 ms after
+  // Home's last paint and the hub's chunks take ~35 ms more, so a visit right after Home met them still loading, showed
+  // the route skeleton and had React hold the reveal for its ~300 ms Suspense throttle (3d M1). Then the reads behind
+  // the Overview's first frame (cheap: Rust answers them from stored views or the ledger in memory), so that visit
+  // renders its numbers on its first frame. A read already remembered is not asked again (finance shared/hooks).
+  const glanced = state?.id === instanceId && !!state.g;
+  useEffect(() => {
+    if (!glanced || !instanceId) return;
+    preloadRoute({ t: "app", instanceId });
+    void import("@/features/finance/MoneyHQ/Overview")
+      .then((m) => m.primeOverview(instanceId))
+      .catch(() => undefined);
+  }, [glanced, instanceId]);
   useEffect(() => {
     if (!instanceId || (ledgerWarmed && !stale)) return;
     const first = !ledgerWarmed;

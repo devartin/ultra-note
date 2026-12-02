@@ -513,19 +513,83 @@ pub async fn quotes_for(r: &Arc<MarketRouter>, keys: &[String]) -> Vec<Quote> {
             note_quote_arrival(&arrived_keys(&stale, &fetched));
         });
     }
-    if !missing.is_empty()
-        && let Ok(fetched) =
-            tokio::time::timeout(FIRST_FETCH_DEADLINE, r.quotes(&missing, &HashMap::new())).await
-    {
-        note_quote_arrival(&arrived_keys(&missing, &fetched));
-        let mut it = fetched.into_iter();
-        for slot in &mut out {
+    if !missing.is_empty() {
+        let (guard, joined) = claim_fetches(&missing);
+        let fetch = async {
+            if !guard.keys.is_empty() {
+                let fetched = r.quotes(&guard.keys, &HashMap::new()).await;
+                note_quote_arrival(&arrived_keys(&guard.keys, &fetched));
+            }
+            // Ends this fetch's claim (waking anyone who joined it) before waiting on the others.
+            drop(guard);
+            for mut rx in joined {
+                // Closed when that fetch ends: its quotes are in the router's cache then.
+                let _ = rx.changed().await;
+            }
+        };
+        let _ = tokio::time::timeout(FIRST_FETCH_DEADLINE, fetch).await;
+        for (slot, k) in out.iter_mut().zip(keys) {
             if slot.is_none() {
-                *slot = it.next().and_then(Result::ok);
+                *slot = r.cached_quote(k).map(|(q, _)| q);
             }
         }
     }
     out.into_iter().flatten().collect()
+}
+
+/// Uncached symbols being fetched right now, each with a channel that closes when that fetch ends (3d M3): a request
+/// for the same symbols meanwhile (a screen's fetch beside its live subscription's first push, a resubscribe after a
+/// tile mounted) waits for that fetch instead of sending another, still within its own deadline.
+static FETCHING: LazyLock<Mutex<HashMap<String, tokio::sync::watch::Receiver<()>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// A fetch's claim on its symbols in [`FETCHING`]: dropped when the fetch ends (finished, past its deadline or
+/// cancelled), it releases them and its sender closes, which wakes every request that joined it.
+struct FetchClaim {
+    keys: Vec<String>,
+    rx: tokio::sync::watch::Receiver<()>,
+    _tx: tokio::sync::watch::Sender<()>,
+}
+
+impl Drop for FetchClaim {
+    fn drop(&mut self) {
+        let mut m = FETCHING.lock();
+        for k in &self.keys {
+            if m.get(k).is_some_and(|rx| rx.same_channel(&self.rx)) {
+                m.remove(k);
+            }
+        }
+    }
+}
+
+/// Claims the symbols of `missing` that no other request is fetching; returns the claim and one receiver per other
+/// fetch this request has to wait for.
+fn claim_fetches(missing: &[String]) -> (FetchClaim, Vec<tokio::sync::watch::Receiver<()>>) {
+    let (tx, rx) = tokio::sync::watch::channel(());
+    let mut mine = Vec::new();
+    let mut joined: Vec<tokio::sync::watch::Receiver<()>> = Vec::new();
+    let mut m = FETCHING.lock();
+    for k in missing {
+        match m.get(k) {
+            Some(other) => {
+                if !joined.iter().any(|j| j.same_channel(other)) {
+                    joined.push(other.clone());
+                }
+            }
+            None => {
+                m.insert(k.clone(), rx.clone());
+                mine.push(k.clone());
+            }
+        }
+    }
+    (
+        FetchClaim {
+            keys: mine,
+            rx,
+            _tx: tx,
+        },
+        joined,
+    )
 }
 
 /// `market_quotes({ symbols }) → Quote[]` (served from cache; stale entries refresh in the background).
@@ -558,10 +622,153 @@ pub async fn market_bars(app: AppHandle, req: BarsReq) -> ApiResult<Bars> {
         return Err(ApiError::invalid("to", "must not be before from"));
     }
     let r = blocking(move || router(&app.state::<AppState>())).await?;
-    let s = r
-        .bars(&key, req.interval, from, to, req.adjusted, &BTreeMap::new())
-        .await?;
+    // Within the first-fetch deadline, as quotes are: with no provider answering, the chart says so after 8 s
+    // instead of waiting for every transport timeout in the chain.
+    let s = tokio::time::timeout(
+        FIRST_FETCH_DEADLINE,
+        r.bars(&key, req.interval, from, to, req.adjusted, &BTreeMap::new()),
+    )
+    .await
+    .map_err(|_| ApiError::from(emp_integrations::IntegrationError::Timeout))??;
     Ok(s.to_ipc())
+}
+
+/// `market_bars_batch` request: one range for several symbols.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BarsBatchReq {
+    symbols: Vec<String>,
+    interval: BarInterval,
+    from: String,
+    to: String,
+    adjusted: bool,
+}
+
+/// `market_bars_batch({ symbols, interval, from, to, adjusted }) → (Bars | null)[]`: `market_bars` for several symbols
+/// over one range (the Markets page's sparklines, 3d M3: one request instead of one per tile). The fetches run
+/// together, each within the first-fetch deadline; one entry per symbol, in order, `null` where none could be loaded.
+#[tauri::command]
+pub async fn market_bars_batch(app: AppHandle, req: BarsBatchReq) -> ApiResult<Vec<Option<Bars>>> {
+    validate::list_len("symbols", req.symbols.len(), MAX_SYMBOLS)?;
+    let keys = req
+        .symbols
+        .iter()
+        .map(|s| symbol_key("symbols", s))
+        .collect::<ApiResult<Vec<_>>>()?;
+    let from = validate::ymd("from", &req.from)?;
+    let to = validate::ymd("to", &req.to)?;
+    if to < from {
+        return Err(ApiError::invalid("to", "must not be before from"));
+    }
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let r = blocking(move || router(&app.state::<AppState>())).await?;
+    let (interval, adjusted) = (req.interval, req.adjusted);
+    let mut set = tokio::task::JoinSet::new();
+    for (i, k) in keys.iter().cloned().enumerate() {
+        let r = Arc::clone(&r);
+        set.spawn(async move {
+            let got = tokio::time::timeout(
+                FIRST_FETCH_DEADLINE,
+                r.bars(&k, interval, from, to, adjusted, &BTreeMap::new()),
+            )
+            .await;
+            (i, got.ok().and_then(Result::ok).map(|s| s.to_ipc()))
+        });
+    }
+    let mut out: Vec<Option<Bars>> = vec![None; keys.len()];
+    while let Some(done) = set.join_next().await {
+        if let Ok((i, bars)) = done {
+            out[i] = bars;
+        }
+    }
+    Ok(out)
+}
+
+/// `market_symbols` request.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SymbolsReq {
+    symbols: Vec<String>,
+}
+
+/// The ticker of a symbol key (`"AAPL:XNAS"` → `"AAPL"`).
+fn ticker_of(key: &str) -> &str {
+    key.split_once(':').map_or(key, |(t, _)| t)
+}
+
+/// The search hit that names `key`: the symbol itself, else the same ticker on another exchange. Answered under the
+/// key that was asked for.
+fn pick_symbol(key: &str, hits: &[SearchResult]) -> Option<SearchResult> {
+    let ticker = ticker_of(key);
+    hits.iter()
+        .find(|h| h.symbol == key)
+        .or_else(|| {
+            hits.iter()
+                .find(|h| ticker_of(&h.symbol).eq_ignore_ascii_case(ticker))
+        })
+        .map(|h| SearchResult {
+            symbol: key.to_owned(),
+            ..h.clone()
+        })
+}
+
+/// `market_symbols({ symbols }) → MarketSearchResult[]`: name, exchange and type of known symbol keys, many at once
+/// (3d M3: every tile and watchlist row used to search on its own). One search per ticker, all together, each within
+/// the first-fetch deadline (the router's built-in list answers offline); symbols still unknown are looked up among
+/// the securities in Investments. Unknown keys are left out.
+#[tauri::command]
+pub async fn market_symbols(app: AppHandle, req: SymbolsReq) -> ApiResult<Vec<SearchResult>> {
+    let keys = check_symbols("symbols", &req.symbols)?;
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let app2 = app.clone();
+    let r = blocking(move || router(&app2.state::<AppState>())).await?;
+    let mut set = tokio::task::JoinSet::new();
+    for (i, k) in keys.iter().cloned().enumerate() {
+        let r = Arc::clone(&r);
+        set.spawn(async move {
+            let hits =
+                tokio::time::timeout(FIRST_FETCH_DEADLINE, r.search(ticker_of(&k), 10)).await;
+            let hit = hits
+                .ok()
+                .and_then(Result::ok)
+                .and_then(|h| pick_symbol(&k, &h));
+            (i, hit)
+        });
+    }
+    let mut found: Vec<Option<SearchResult>> = vec![None; keys.len()];
+    while let Some(done) = set.join_next().await {
+        if let Ok((i, hit)) = done {
+            found[i] = hit;
+        }
+    }
+    let unknown: Vec<(usize, String)> = found
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.is_none())
+        .map(|(i, _)| (i, keys[i].clone()))
+        .collect();
+    if !unknown.is_empty() {
+        let own = blocking(move || {
+            let store = app.state::<AppState>().session()?;
+            let mut out = Vec::new();
+            for (i, k) in unknown {
+                if let Some(hit) = pick_symbol(&k, &owned_securities(&store, ticker_of(&k), 10)?) {
+                    out.push((i, hit));
+                }
+            }
+            Ok(out)
+        })
+        .await
+        .unwrap_or_default();
+        for (i, hit) in own {
+            found[i] = Some(hit);
+        }
+    }
+    Ok(found.into_iter().flatten().collect())
 }
 
 /// One requested indicator.
@@ -1382,6 +1589,81 @@ mod tests {
             assert!(symbol_key("key", &s.key).is_ok(), "{}", s.key);
             assert!(!s.key.starts_with("EMP"), "no demo tickers on desktop");
         }
+    }
+
+    fn hit(symbol: &str, name: &str) -> SearchResult {
+        SearchResult {
+            symbol: symbol.into(),
+            name: name.into(),
+            exchange: symbol.split_once(':').map_or("", |(_, m)| m).into(),
+            kind: emp_integrations::market::InstrumentType::Equity,
+            currency: "USD".into(),
+        }
+    }
+
+    #[test]
+    fn a_symbol_is_named_by_itself_or_its_ticker_never_by_another_instrument() {
+        let hits = vec![
+            hit("SPYG:ARCX", "Growth ETF"),
+            hit("SPY:BATS", "S&P 500 ETF (Cboe)"),
+            hit("SPY:ARCX", "S&P 500 ETF"),
+        ];
+        let exact = pick_symbol("SPY:ARCX", &hits).unwrap();
+        assert_eq!(
+            (exact.symbol.as_str(), exact.name.as_str()),
+            ("SPY:ARCX", "S&P 500 ETF")
+        );
+        // The same ticker elsewhere names it, under the key that was asked for.
+        let other = pick_symbol("SPY:XNYS", &hits).unwrap();
+        assert_eq!(
+            (other.symbol.as_str(), other.name.as_str()),
+            ("SPY:XNYS", "S&P 500 ETF (Cboe)")
+        );
+        // A different ticker never does (the old first-result fallback named QQQ after whatever came first).
+        assert!(pick_symbol("QQQ:XNAS", &hits).is_none());
+        assert_eq!(ticker_of("EURUSD:FX"), "EURUSD");
+        assert_eq!(ticker_of("AAPL"), "AAPL");
+    }
+
+    #[test]
+    fn batched_requests_reject_unknown_fields() {
+        let ok: Result<BarsBatchReq, _> = serde_json::from_value(
+            json!({ "symbols": ["SPY:ARCX"], "interval": "1d", "from": "2026-11-01", "to": "2026-12-01", "adjusted": true }),
+        );
+        assert!(ok.is_ok());
+        let bad: Result<BarsBatchReq, _> = serde_json::from_value(
+            json!({ "symbols": [], "interval": "1d", "from": "2026-11-01", "to": "2026-12-01", "adjusted": true, "x": 1 }),
+        );
+        assert!(bad.is_err());
+        assert!(serde_json::from_value::<SymbolsReq>(json!({ "symbols": ["SPY:ARCX"] })).is_ok());
+        assert!(
+            serde_json::from_value::<SymbolsReq>(json!({ "symbols": [], "limit": 3 })).is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fetch_already_under_way_is_joined_not_repeated() {
+        let keys = vec!["ZZTEST1:XNAS".to_owned(), "ZZTEST2:XNAS".to_owned()];
+        let (first, joined) = claim_fetches(&keys);
+        assert_eq!(first.keys, keys);
+        assert!(joined.is_empty());
+        // A second request for one of them (and a new one) joins the first fetch and claims only the new symbol.
+        let (second, mut waits) =
+            claim_fetches(&["ZZTEST2:XNAS".to_owned(), "ZZTEST3:XNAS".to_owned()]);
+        assert_eq!(second.keys, vec!["ZZTEST3:XNAS".to_owned()]);
+        assert_eq!(waits.len(), 1);
+        // The first fetch ends: its symbols are released and the joined request wakes.
+        drop(first);
+        let woke = tokio::time::timeout(Duration::from_secs(1), waits[0].changed()).await;
+        assert!(
+            matches!(woke, Ok(Err(_))),
+            "the joined request is woken when the fetch ends"
+        );
+        let (third, again) = claim_fetches(&keys);
+        assert_eq!(third.keys, keys, "released symbols can be fetched again");
+        assert!(again.is_empty());
+        drop((second, third));
+        assert!(!FETCHING.lock().keys().any(|k| k.starts_with("ZZTEST")));
     }
 
     #[test]

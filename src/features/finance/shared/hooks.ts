@@ -35,6 +35,13 @@ const inflight = new Map<string, { gen: number; p: Promise<unknown> }>();
 const READ_TTL_MS = 30 * 60_000;
 /** A screen shown from remembered reads asks again this long after it mounted. */
 const REVALIDATE_AFTER_MS = 300;
+/**
+ * A read answered this recently is not asked again by a screen that shows it: anything that moves a finance figure in
+ * the meantime empties the cache (a change to an app's database) or reloads the screen itself (`useDbChanged`). Home
+ * asks the Overview's first-frame reads moments before a visit right after it; asking them again 300 ms into that visit
+ * only repeated them (3d M1 review: no duplicate reads).
+ */
+const FRESH_READ_MS = 5_000;
 let readGen = 0;
 let readsWired = false;
 
@@ -66,6 +73,12 @@ export function cachedRead<T>(key: string): T | undefined {
   return e.v as T;
 }
 
+/** Whether the remembered answer of `key` was read moments ago (`FRESH_READ_MS`): a screen shows it without asking again. */
+export function justRead(key: string): boolean {
+  const e = reads.get(key);
+  return !!e && Date.now() - e.at < FRESH_READ_MS && cachedRead(key) !== undefined;
+}
+
 function rememberRead(key: string, v: unknown, gen: number): void {
   wireReads();
   // Asked before a change that emptied the cache: the answer may already be out of date.
@@ -74,15 +87,37 @@ function rememberRead(key: string, v: unknown, gen: number): void {
   reads.set(key, { at: Date.now(), v });
 }
 
+/** Prefetches timed so far (see `timeRead`). */
+let timedReads = 0;
+/** At most this many are timed per page load: the first visits' reads, without an ever-growing timeline. */
+const MAX_TIMED_READS = 64;
+
+/**
+ * Records a prefetched read as an `emp:read` user-timing entry (`detail.key`, from the ask to the answer): the perf
+ * spec reads Rust's part of Money's first frame from these, since Home asks those reads before the visit starts.
+ */
+function timeRead(key: string, start: number): void {
+  if (timedReads >= MAX_TIMED_READS || typeof performance === "undefined") return;
+  timedReads += 1;
+  try {
+    performance.measure("emp:read", { start, end: performance.now(), detail: { key } });
+  } catch {
+    /* no user timing here */
+  }
+}
+
 /** Asks `fn` now and remembers its answer under `key` (a screen prefetched so it opens with its figures). */
 export async function prefetchRead<T>(key: string, fn: () => Promise<T>): Promise<void> {
   wireReads();
   if (cachedRead(key) !== undefined || inflight.has(key)) return;
   const gen = readGen;
+  const start = typeof performance === "undefined" ? 0 : performance.now();
   const p = fn();
   inflight.set(key, { gen, p });
   try {
-    rememberRead(key, await p, gen);
+    const v = await p;
+    timeRead(key, start);
+    rememberRead(key, v, gen);
   } catch {
     /* the screen asks again itself */
   } finally {
@@ -159,6 +194,11 @@ export function useAsync<T>(
     // Shown from memory: ask again once the screen has painted, not while its first frames are being laid out.
     if (hit === undefined || tick > 0) {
       void run(tick === 0);
+      return;
+    }
+    // Read moments ago (Home's prefetch for a visit right after it): the answer on screen is the current one.
+    if (key && justRead(key)) {
+      setLoading(false);
       return;
     }
     const t = window.setTimeout(() => void run(false), REVALIDATE_AFTER_MS);

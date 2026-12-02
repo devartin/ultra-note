@@ -42,7 +42,9 @@ export default function MarketsPage({ symbol }: MarketsPageProps) {
   const selected = symbol ?? fallback;
   const bench = useQuote(DEFAULT_STRIP[0]);
   const offlineMode = useSettings((s) => s.vault?.offline ?? false);
-  const { status, retry } = useMarketAvailability(DEFAULT_STRIP, offlineMode);
+  const { status, retry, waiting } = useMarketAvailability(DEFAULT_STRIP, offlineMode);
+  // No price yet after a short wait (or none can come): plain dashes and notes, not loading placeholders.
+  const noPrices = status === "offline" || status === "unavailable" || waiting;
   const select = (s: SymbolKey) => navigate({ t: "markets", symbol: s }, { replace: true });
   return (
     <HubPage
@@ -63,16 +65,16 @@ export default function MarketsPage({ symbol }: MarketsPageProps) {
       <div className="mk-indices">
         {DEFAULT_STRIP.map((s) => (
           <div key={s}>
-            <QuoteTile symbol={s} onClick={() => select(s)} selected={s === selected} unavailable={status === "offline" || status === "unavailable"} />
+            <QuoteTile symbol={s} onClick={() => select(s)} selected={s === selected} unavailable={noPrices} />
           </div>
         ))}
       </div>
       <div className="fh-grid">
         <div className="fh-span-4">
-          <WatchlistPanel selected={selected} onSelect={select} unavailable={status === "offline" || status === "unavailable"} />
+          <WatchlistPanel selected={selected} onSelect={select} unavailable={noPrices} />
         </div>
         <div className="fh-span-8">
-          <SymbolDetail key={selected} symbol={selected} status={status} />
+          <SymbolDetail key={selected} symbol={selected} status={status} waiting={waiting} />
         </div>
       </div>
     </HubPage>
@@ -105,7 +107,7 @@ function Unavailable({ status, onRetry }: { status: MarketAvailability; onRetry:
   );
 }
 
-function SymbolDetail({ symbol, status }: { symbol: SymbolKey; status: MarketAvailability }) {
+function SymbolDetail({ symbol, status, waiting }: { symbol: SymbolKey; status: MarketAvailability; waiting: boolean }) {
   const down = status === "offline" || status === "unavailable";
   const q = useQuote(symbol);
   const info = useSymbolInfo(symbol);
@@ -144,6 +146,8 @@ function SymbolDetail({ symbol, status }: { symbol: SymbolKey; status: MarketAva
               </>
             ) : down ? (
               <span className="text-body text-tertiary">No price available</span>
+            ) : waiting ? (
+              <span className="text-body text-tertiary">No price yet</span>
             ) : (
               <Skeleton width={200} height={34} />
             )}
@@ -178,7 +182,7 @@ function SymbolDetail({ symbol, status }: { symbol: SymbolKey; status: MarketAva
       </div>
 
       <div className="mt-4">
-        <PriceChart symbol={symbol} currency={q?.currency ?? baseCurrency()} height={330} unavailable={down ? (status as "offline" | "unavailable") : undefined} />
+        <PriceChart symbol={symbol} currency={q?.currency ?? baseCurrency()} height={330} unavailable={down ? (status as "offline" | "unavailable") : undefined} waiting={waiting} />
       </div>
 
       <div className="mk-stats">

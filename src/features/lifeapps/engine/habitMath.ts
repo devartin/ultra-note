@@ -302,17 +302,3 @@ export function habitColumns(h: HabitColumnsInput, entries: readonly { date: str
   }
   return { current, best, rate30 };
 }
-
-/** The 12×12 heatmap grid (144 days ending today), oldest first, Monday-aligned columns are left to the renderer. */
-export function heatCells(def: HabitDef, entries: HabitLogEntry[], today: string, days = 144): { date: string; level: number; expected: boolean; status?: HabitLogEntry['status'] }[] {
-  const byDay = new Map(entries.map((e) => [e.date, e] as const));
-  const out: { date: string; level: number; expected: boolean; status?: HabitLogEntry['status'] }[] = [];
-  for (let i = days - 1; i >= 0; i--) {
-    const d = addDays(today, -i);
-    const e = byDay.get(d);
-    const expected = isExpected(def, d);
-    const level = !e ? 0 : e.status === 'done' ? 1 : e.status === 'partial' ? 0.55 : e.status === 'frozen' || e.status === 'skipped' ? 0.18 : 0;
-    out.push({ date: d, level, expected, status: e?.status });
-  }
-  return out;
-}

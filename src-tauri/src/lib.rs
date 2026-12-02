@@ -671,6 +671,9 @@ pub fn run() {
             commands::finance::finance_glance,
             // ── Performance (3c): the first screen settled; the vault's post-unlock jobs may start
             commands::app::app_settled,
+            // ── Markets, batched (3d): names and sparkline bars for many symbols at once
+            commands::market::market_symbols,
+            commands::market::market_bars_batch,
             // ── END DOMAIN COMMANDS ───────────────────────────────────────────────────────────────────────────
         ]);
 

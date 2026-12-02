@@ -4,6 +4,9 @@
 // controller, since the cells are drawn on a canvas):
 //   entry        dates show as dates (=DATE, =EDATE), times as 15:30 in the formula bar, =1/3 and an 18-digit number
 //                fit a default column instead of #########, "Plain text" keeps numbers visible
+//   toolbar      at 1280 px the Number, Text and Σ Functions groups stay on the toolbar; at 1280, 1024 and 900 px the
+//                least-used groups collapse into More first, nothing spills, and the page has no 1px scroll
+//   icon         an uploaded image as the spreadsheet's icon shows in its header
 //   formulas     Σ Functions → Sum commits with Enter; a named cell (TaxRate) used in =B1*TaxRate commits on Enter and
 //                =B4 is never turned into a name; an unfinished formula and a circular one explain themselves in words
 //   editing      Tab, Tab, Enter returns to the first column; one copied value pasted over three cells fills all three;
@@ -28,6 +31,7 @@ import { fileURLToPath } from 'node:url';
 import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
 import { endSession, onboardPlain, waitBoot } from '../lib/flows.mjs';
+import { setWindowSize } from '../lib/shell.mjs';
 
 export const name = 'sheets-grid';
 const here = dirname(fileURLToPath(import.meta.url));
@@ -180,6 +184,48 @@ export async function headerMenu(s, port, button, item) {
 }
 export const toasts = (s) => s.exec(`return [...document.querySelectorAll('.emp-toast')].map(t=>t.textContent.replace(/\\s+/g,' ').trim())`);
 
+/** Which toolbar groups are on the bar (not collapsed into "More"), and whether anything spills past it. */
+export const toolbarGroups = (s) =>
+  s.exec(
+    `const bar=document.querySelector('.emp-sheet-toolbar');if(!bar)return null;const g=[...bar.querySelectorAll('.emp-tb-group[data-group]')];` +
+      `return {shown:g.filter(e=>!e.hasAttribute('data-collapsed')).map(e=>e.dataset.group),collapsed:g.filter(e=>e.hasAttribute('data-collapsed')).map(e=>e.dataset.group),` +
+      `spill:Math.max(0,...g.filter(e=>!e.hasAttribute('data-collapsed')).map(e=>Math.ceil(e.getBoundingClientRect().right-bar.getBoundingClientRect().right)))}`,
+  );
+
+/**
+ * Open Σ Functions with real clicks: from the toolbar, or, when the window is too narrow for the Functions group,
+ * from More tools → Insert function. Returns where it was found.
+ */
+export async function openFunctions(s) {
+  const g = await toolbarGroups(s);
+  if (g?.shown.includes('fx')) {
+    await s.click(await s.find('.emp-sheet-toolbar [data-group="fx"] button[aria-label="Functions"]'));
+    await sleep(700);
+    return 'toolbar';
+  }
+  await s.click(await s.find('.emp-sheet-toolbar button[aria-label="More tools"]'));
+  await sleep(700);
+  await s.exec(`const t=[...document.querySelectorAll('[role=menuitem]')].find(e=>e.textContent.trim()==='Insert function');t&&t.focus()`);
+  await s.keys(KEY.right);
+  await sleep(600);
+  return 'more';
+}
+
+/**
+ * Give page `pageId` an uploaded image as its icon (the app's PNG icon), through the real backend. Returns the asset id.
+ */
+export async function setImageIcon(s, pageId) {
+  const png = readFileSync(resolve(here, '..', '..', '..', 'src-tauri', 'icons', '32x32.png')).toString('base64');
+  const r = await s.execAsync(
+    `const done=arguments[arguments.length-1];const T=window.__TAURI_INTERNALS__;const b=Uint8Array.from(atob(arguments[0]),c=>c.charCodeAt(0));` +
+      `T.invoke('workspace_list',{req:{}}).then(ws=>T.invoke('asset_import_bytes',b,{headers:{'x-emp-workspace':String(ws[0].id),'x-emp-name':'icon.png','x-emp-mime':'image/png'}}))` +
+      `.then(a=>T.invoke('page_update_meta',{req:{id:arguments[1],patch:{icon:{t:'asset',assetId:a.id}}}}).then(()=>done({ok:true,id:a.id})),e=>done({ok:false,e:String(e&&e.message||JSON.stringify(e))}))`,
+    [png, pageId],
+  );
+  if (!r.ok) throw new Error(`could not set an image icon: ${r.e}`);
+  return r.id;
+}
+
 export async function newSpreadsheet(s) {
   await s.chord([KEY.ctrl], 'k');
   await sleep(800);
@@ -221,6 +267,51 @@ export default async function run({ shots }) {
       sheetHash = await u.hash();
     });
 
+    await step('toolbar and page at common widths', async () => {
+      // 1280 px is a common laptop width (and the window's default): the formatting basics and Σ Functions stay on the
+      // toolbar, and the least-used groups (freeze / sort / conditional formatting, then alignment) go to More first.
+      // Narrower windows keep the order; nothing spills past the bar. The page itself never scrolls (a 1px overflow
+      // showed a page scrollbar on every spreadsheet).
+      for (const [w, h] of [[1280, 820], [1024, 768], [900, 768]]) {
+        await setWindowSize(s, port, w, h);
+        await sleep(900);
+        const g = await toolbarGroups(s);
+        const inner = await s.exec('return innerWidth');
+        await u.shot(`toolbar-${w}`);
+        if (!g) {
+          expect(false, `${w}px: no spreadsheet toolbar`);
+          continue;
+        }
+        expect(g.spill === 0, `${w}px: a toolbar group spills ${g.spill}px past the bar`);
+        if (inner >= 1280) expect(['num', 'font', 'fx'].every((k) => g.shown.includes(k)), `${w}px: the toolbar shows ${g.shown.join(', ')}; Number, Text and Functions should stay on it`);
+        // Collapsing follows the priority: data first, then align, then num, fx, font.
+        const order = ['data', 'align', 'num', 'fx', 'font'];
+        const k = g.collapsed.length;
+        expect(order.slice(0, k).every((x) => g.collapsed.includes(x)), `${w}px: collapsed ${g.collapsed.join(', ') || 'nothing'}, expected the first ${k} of ${order.join(', ')}`);
+        const page = await s.exec(`const c=document.querySelector('.emp-content');return {sh:c.scrollHeight,ch:c.clientHeight,sw:c.scrollWidth,cw:c.clientWidth}`);
+        expect(page.sh <= page.ch && page.sw <= page.cw, `${w}px: the spreadsheet page scrolls (${page.sw}×${page.sh} in ${page.cw}×${page.ch})`);
+      }
+      await setWindowSize(s, port, 1280, 820);
+      await sleep(900);
+    });
+
+    await step('image icon', async () => {
+      // A spreadsheet whose icon is an uploaded image shows that image in its header (not the sheet glyph).
+      const pageId = sheetHash.split('/')[2];
+      await setImageIcon(s, pageId);
+      const t0 = Date.now();
+      let img = null;
+      while (Date.now() - t0 < 8000 && !img) {
+        img = await s.exec(`const i=document.querySelector('.emp-wb-icon img');return i&&i.complete&&i.naturalWidth>0?{w:Math.round(i.getBoundingClientRect().width)}:null`);
+        if (!img) await sleep(250);
+      }
+      expect(!!img, `the spreadsheet header shows ${await s.exec(`return document.querySelector('.emp-wb-icon')?.innerHTML.slice(0,80)||'nothing'`)} instead of its image icon`);
+      await u.shot('image-icon');
+      // Back to the sheet glyph, so the rest of the run looks as before.
+      await s.exec(`return window.__TAURI_INTERNALS__.invoke('page_update_meta',{req:{id:arguments[0],patch:{icon:null}}})`, [pageId]);
+      await sleep(500);
+    });
+
     await step('budget sheet', async () => {
       // A small household budget, typed in.
       await type(s, 'A1', 'Item');
@@ -235,8 +326,7 @@ export default async function run({ shots }) {
       // Σ → Sum, then Enter commits it (SH-08).
       await sel(s, 'B6');
       // A real click: the menu opens on pointer events.
-      await s.click(await s.find('button[aria-label="Functions"]'));
-      await sleep(700);
+      await openFunctions(s);
       await s.exec(`const m=[...document.querySelectorAll('[role=menuitem]')].find(e=>e.textContent.trim()==='Sum');m&&m.click()`);
       await sleep(700);
       await s.keys(KEY.enter);
@@ -436,8 +526,8 @@ export default async function run({ shots }) {
       await sleep(500);
       // The toolbar's menus open on pointerdown; WebKitGTK can stop sending it after a context menu. A click still
       // opens Σ Functions.
-      await s.click(await s.find('button[aria-label="Functions"]'));
-      await sleep(800);
+      await openFunctions(s);
+      await sleep(100);
       const fns = await s.exec(`return [...document.querySelectorAll('[role=menuitem]')].map(e=>e.textContent.trim())`);
       expect(fns.includes('Sum'), `Σ Functions after context menus: ${fns.slice(0, 6).join(' | ') || 'nothing opened'}`);
       await s.keys(KEY.escape);

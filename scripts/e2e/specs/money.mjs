@@ -37,7 +37,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
-import { waitBoot } from '../lib/flows.mjs';
+import { endSession, waitBoot } from '../lib/flows.mjs';
 
 export const name = 'money';
 const here = dirname(fileURLToPath(import.meta.url));
@@ -725,7 +725,9 @@ export default async function run({ shots }) {
     const errs = await u.errors();
     problems.push(...errs.map((e) => `console: ${e}`));
   } finally {
-    await s.end();
+    // Ends the session and the app with it: an instance that outlived its window would keep the single-instance lock,
+    // and the next spec's launch on this D-Bus would hand over to it and fail.
+    await endSession(s);
     process.env.DBUS_SESSION_BUS_ADDRESS = env.DBUS_SESSION_BUS_ADDRESS;
   }
   return problems;

@@ -6,6 +6,7 @@
 //     with the apps built, the line's own close button is not a second "Hide" and its tick is the round check
 //   - Tasks board (VIS-05/10): the round check on a card completes the task (the Rust template's first checkbox is
 //     "Top 3", which must never be drawn as the task check): ticking it moves the card to Done, opens nothing
+//   - pages that fit the window (a short document, a database, Calendar, a spreadsheet) have no scroll range of their own
 //   - page anatomy (VIS-04): one title size and weight (≤ 600) on Home, a document, a database and Calendar; Home, a
 //     short document, a long one and Trash share the reading column's left edge (the scrollbar never shifts it); a
 //     database, Calendar, Money and Tasks start at the same gutter with the sidebar shown AND hidden; titles without
@@ -202,15 +203,24 @@ export default async function run({ shots }) {
         `const e=document.querySelector(arguments[0]);const c=document.querySelector('.emp-content');if(!e||!c)return null;const cs=getComputedStyle(e);const r=e.getBoundingClientRect(),cr=c.getBoundingClientRect();return {x:Math.round(r.left-cr.left),top:Math.round(r.top-cr.top),fs:parseFloat(cs.fontSize),fw:Number(cs.fontWeight)}`,
         [sel],
       );
+    // A page that fits the window has no scroll range of its own (a spreadsheet's tab strip once stuck out by half a
+    // pixel, and every spreadsheet showed a page scrollbar): a short document, a database, Calendar and a spreadsheet.
+    const pageScroll = async (what) => {
+      const d = await s.exec(`const c=document.querySelector('.emp-content');return c?{dy:c.scrollHeight-c.clientHeight,dx:c.scrollWidth-c.clientWidth}:null`);
+      check(!!d && d.dy <= 0 && d.dx <= 0, `${what}: the page scrolls by ${JSON.stringify(d)} although it fits the window`);
+    };
     await go('#/home');
     await waitHome(s);
     const tHome = await title('.hm-date');
     await go(`#/page/${ids.doc}`);
     const tDoc = await title('.emp-title');
+    await pageScroll('a short document');
     await go(`#/db/${ids.db}`);
     const tDb = await title('.edb-page-title');
+    await pageScroll('a database');
     await go('#/calendar', 2000);
     const tCal = await title('.cal-title');
+    await pageScroll('Calendar');
     await go(`#/app/${ids.money}`, 2500);
     const tMoney = await title('.fh-title');
     const all = { tHome, tDoc, tDb, tCal, tMoney };
@@ -235,6 +245,7 @@ export default async function run({ shots }) {
     // a spreadsheet: the gutter and the title of a database, at the same height
     await go(`#/sheet/${ids.sheet}`, 2500);
     const tSheet = await title('.emp-wb-title');
+    await pageScroll('a spreadsheet');
     check(!!tSheet && tSheet.fs === 30 && tSheet.fw <= 600, `a spreadsheet title should be the one page title: ${JSON.stringify(tSheet)}`);
     if (tSheet && tDb) check(Math.abs(tSheet.x - tDb.x) <= 1 && Math.abs(tSheet.top - tDb.top) <= 2, `a spreadsheet title (${JSON.stringify(tSheet)}) should sit where a database's does (${JSON.stringify(tDb)})`);
     // ink keys: one flat face in every theme (brief §4: no gradients)

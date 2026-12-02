@@ -8,16 +8,25 @@
 //   - database warm query (50 rows) and a window at row 5,000 of 10,000 (IPC)          ≤ 25 ms / ≤ 8 ms
 //     and that scroll rendered: the table scrolled to rows 2,500 / 5,000 / 7,500 →
 //     those rows painted (median of the three)                                         ≤ 100 ms
-//   - Money Overview with 20,000 transactions (route change → `emp:route-ready`):
+//   - Money Overview with 20,000 transactions (route change → `emp:route-ready`, which marks the Overview's
+//     primary content on screen with its real numbers: the net worth figure, the side metrics, the budget, recent
+//     transactions and upcoming bills; the charts, spending by category and insights follow it, 3d M1):
 //       once Home's warm-up finished, a repeat visit, and after an unrelated edit in
 //       an ordinary table (first launch)                                                ≤ 300 ms each
-//       opened ~150 ms after Home settled, while Rust is still building the cold
-//       ledger it started then (every launch after the first; medians): every finance
-//       read answered (Rust's part)                                                     ≤ 300 ms
-//       and the screen settled (its own mount and first render on top: ~150 ms to
-//       mount the hub and its Overview tab, ~170-300 ms to paint once the data is in) ≤ 500 ms
+//       opened 150 ms after Home settled (scheduled in the page; every launch after the
+//       first; medians), while the cold ledger build may still be running: Rust's part,
+//       the slowest of the first frame's reads (the ledger, the overview, the net worth
+//       series) from its ask to its answer — Home asks them as it shows Money's glance,
+//       before the visit, and the app records each as an `emp:read` user-timing entry   ≤ 300 ms
+//       and the screen settled                                                          ≤ 300 ms
+//       and the visit does not ask those reads again (no duplicate reads, brief M1: seen on the IPC transport from
+//       the route change until a second after it settled)
+//       The first frame's reads come from Rust's stored first-frame views when Money's data has not changed since
+//       they were stored; the last launch follows a Money edit made with Money closed, so its visit cannot use them
+//       and meets the cold ledger build (started at Home's first render) instead: it is in the medians and
+//       checked on its own                                                              ≤ 300 ms
 //   - the cold ledger build (the app log's `money ledger built … total_ms`, the build
-//     Rust starts when Home settled; launches after the first, median)                ≤ 300 ms
+//     Rust starts at Home's first render; launches after the first, median)           ≤ 300 ms
 //   - the ledger after one transaction edit (updated in place)                         ≤ 80 ms
 //   - Tasks and Habits, first visit after a launch (route change → `emp:route-ready`) with
 //     2,000 tasks and a 10,000-row habit log (no brief number: a regression guard; paging
@@ -59,8 +68,8 @@ const N = {
 };
 /** Brief §5 targets (release) and the debug allowances. Milliseconds; CPU in percent of one core. */
 const LIMIT = RELEASE
-  ? { window: 1000, home: 1500, unlockHome: 1500, query: 25, scroll: 8, scrollPaint: 100, money: 300, moneyPrompt: 500, ledgerEdit: 80, route: 500, cpuApp: 1, cpuWeb: 2 }
-  : { window: 3000, home: 4500, unlockHome: 4500, query: 80, scroll: 40, scrollPaint: 400, money: 1200, moneyPrompt: 2000, ledgerEdit: 300, route: 1500, cpuApp: 2, cpuWeb: 4 };
+  ? { window: 1000, home: 1500, unlockHome: 1500, query: 25, scroll: 8, scrollPaint: 100, money: 300, moneyPrompt: 300, ledgerEdit: 80, route: 500, cpuApp: 1, cpuWeb: 2 }
+  : { window: 3000, home: 4500, unlockHome: 4500, query: 80, scroll: 40, scrollPaint: 400, money: 1200, moneyPrompt: 1200, ledgerEdit: 300, route: 1500, cpuApp: 2, cpuWeb: 4 };
 const PASSWORD = 'plinth-ocelot-marzipan-quaver-87';
 
 /** The median (the mean of the two middle values for an even count); NaN without finite values. */
@@ -329,19 +338,47 @@ async function routeTime(s, hash) {
   );
 }
 
+/** The reads of the Overview's first frame (their `emp:read` keys): the ledger, the month's overview, net worth. */
+const FIRST_FRAME_READS = ['finance_ledger', 'finance_overview', 'finance_networth_series'];
+
 /**
- * Like `routeTime`, and how long the slowest `finance_*` read asked during the visit took to answer (the backend's
- * part of opening a Money screen).
+ * Money opened `after` ms after Home settled (its `emp:route-ready`, the first one after `since`), scheduled in the
+ * page so that WebDriver round trips do not add to the delay, then timed like `routeTime`. Rust's part is read from
+ * the app's `emp:read` entries (each prefetched read, from its ask to its answer): Home asks the first frame's reads
+ * as it shows Money's glance, before the visit, so a hook installed at the route change sees none of them.
+ * `readMs`: the slowest of them; `readsAt`: when the last was answered, from the route change (negative: before it);
+ * `reads`: how many of the three were found (each is asked once per launch, by Home or else by the visit).
+ * `promptAfter` is the delay that really passed (Home's `emp:route-ready` event fires 100–200 ms after the moment it
+ * marks, so the visit often follows the event at once). Rust starts the cold ledger build at Home's first render, so
+ * the reads and the visit may meet that build under way.
+ * `askedAgain`: first-frame reads the visit sent to Rust again (seen on the IPC transport from the route change until
+ * a second after route-ready) although Home had already asked them, or sent twice (brief M1: no duplicate reads);
+ * `ipc`: every command the visit sent meanwhile, so a transport the hook cannot see is noticed rather than read as 0.
  */
-async function routeTimeWithReads(s, hash) {
+async function promptVisit(s, hash, after, since) {
   return s.execAsync(
-    `const [hash,done]=arguments;const of=window.fetch;const reads=[];const t0=performance.now();
-     window.fetch=function(x,o){const st=performance.now();const p=of.apply(this,arguments);const c=decodeURIComponent(String(x&&x.url||x).split('/').pop());
-       if(/^finance_/.test(c))p.then(()=>reads.push([c,Math.round(st-t0),Math.round(performance.now()-st)]),()=>undefined);return p};
-     const end=(ms)=>{window.fetch=of;const slowest=reads.reduce((a,r)=>Math.max(a,r[2]),0);const lastAnswer=reads.reduce((a,r)=>Math.max(a,r[1]+r[2]),0);done({ms,slowest,lastAnswer,reads:reads.length})};
-     const on=(e)=>{window.removeEventListener('emp:route-ready',on);const at=e.detail&&typeof e.detail.at==='number'?e.detail.at:performance.now();end(Math.round(at-t0))};
-     window.addEventListener('emp:route-ready',on);setTimeout(()=>end(NaN),15000);location.hash=hash;`,
-    [hash],
+    `const [hash,after,since,firstFrame,done]=arguments;let started=false;
+     const visit=(homeAt)=>{const t0=performance.now();const promptAfter=Math.round(t0-homeAt);
+       const of=window.fetch;const sent=[];
+       window.fetch=function(x){const c=decodeURIComponent(String(x&&x.url||x).split('?')[0].split('/').pop()||'');if(c&&!/^plugin:/.test(c))sent.push(c);return of.apply(this,arguments)};
+       let ended=false;
+       const end=(ms)=>{if(ended)return;ended=true;
+         const reads=performance.getEntriesByName('emp:read').filter(e=>e.startTime>since&&firstFrame.some(c=>String(e.detail&&e.detail.key||'').startsWith(c+':')));
+         const readMs=reads.length?Math.round(Math.max(...reads.map(e=>e.duration))):NaN;
+         const readsAt=reads.length?Math.round(Math.max(...reads.map(e=>e.startTime+e.duration))-t0):NaN;
+         const primed=new Set(reads.map(e=>String(e.detail.key).split(':')[0]));
+         setTimeout(()=>{window.fetch=of;
+           const asked=sent.filter(c=>firstFrame.includes(c));
+           const askedAgain=asked.filter((c,i)=>primed.has(c)||asked.indexOf(c)!==i);
+           done({ms,promptAfter,readMs,readsAt,reads:primed.size,askedAgain,ipc:sent.length})},1000)};
+       const on=(e)=>{if(e.detail&&e.detail.route==='home')return;window.removeEventListener('emp:route-ready',on);const at=e.detail&&typeof e.detail.at==='number'?e.detail.at:performance.now();end(Math.round(at-t0))};
+       window.addEventListener('emp:route-ready',on);setTimeout(()=>end(NaN),15000);location.hash=hash};
+     const start=(homeAt)=>{if(started)return;started=true;setTimeout(()=>visit(homeAt),Math.max(0,homeAt+after-performance.now()))};
+     const home=performance.getEntriesByName('emp:route-ready').find(e=>e.startTime>since&&(!e.detail||e.detail.route==='home'));
+     if(home)start(home.startTime);
+     else{const on=(e)=>{if(e.detail&&e.detail.route!=='home')return;window.removeEventListener('emp:route-ready',on);start(e.detail&&typeof e.detail.at==='number'?e.detail.at:performance.now())};window.addEventListener('emp:route-ready',on)}
+     setTimeout(()=>{if(!started)done({ms:NaN,promptAfter:NaN,readMs:NaN,readsAt:NaN,reads:0,err:'Home did not settle'})},60000);`,
+    [hash, after, since, FIRST_FRAME_READS],
   );
 }
 
@@ -443,38 +480,48 @@ async function measureLaunches(dataHome, shots, log, { encrypted = false, seeded
     try {
       await waitBoot(s, u);
       const row = { launch: i };
+      // Every launch after the first opens Money 150 ms after Home settled (scheduled in the page, below), so Home is
+      // not waited for over WebDriver first: its timings are read from the page's marks afterwards.
+      const prompting = !!moneyId && i > 0;
+      let unlockAt = 0;
       if (encrypted) {
         await u.waitText('Enter your password to unlock', 20000);
         const w = await marks(s, dataHome);
         row.window = w.window;
         await u.fill('Password', PASSWORD);
-        const t0 = await s.exec('return performance.now()');
+        unlockAt = await s.exec('return performance.now()');
         await s.keys('\uE007');
-        await waitHome(s, 60000);
-        const home = await s.exec(
-          `const e=performance.getEntriesByName('emp:route-ready').filter(x=>x.startTime>arguments[0]);return e.length?e[0].startTime:performance.now()`,
-          [t0],
-        );
-        row.unlockToHome = Math.round(home - t0);
-      } else {
-        await waitHome(s, 60000);
-        Object.assign(row, await marks(s, dataHome));
       }
-      if (moneyId && i > 0) {
-        // Money opened right after Home settled (~150 ms after its route-ready), while Rust is still building the
-        // cold ledger it started then: the visit pays the rest of that build, its eight reads and the render.
-        const since = await s.exec(
-          `const e=performance.getEntriesByName('emp:route-ready');return e.length?performance.now()-e[e.length-1].startTime:0`,
-        );
-        if (since < 150) await sleep(150 - since);
-        // How long after Home's settle the visit really started (the WebDriver round trips add to the 150 ms).
-        row.promptAfter = Math.round(
-          await s.exec(`const e=performance.getEntriesByName('emp:route-ready');return e.length?performance.now()-e[e.length-1].startTime:NaN`),
-        );
-        const prompt = await routeTimeWithReads(s, `#/app/${moneyId}`);
+      let prompt = null;
+      if (prompting) {
+        // Money opened 150 ms after Home settled, while Rust is still building the cold ledger it started then:
+        // the visit pays the rest of that build, the first frame's reads and the render.
+        prompt = await promptVisit(s, `#/app/${moneyId}`, 150, unlockAt);
+      } else await waitHome(s, 60000);
+      if (encrypted) {
+        // Home's `emp:route-ready` comes a little after its settle (`waitHome`): wait for the mark. A missing mark is
+        // NaN (and fails the check); WebDriver would turn a NaN returned by the page into null, which reads as 0.
+        let home = null;
+        for (let k = 0; k < 50 && !Number.isFinite(home); k++) {
+          home = await s.exec(
+            `const e=performance.getEntriesByName('emp:route-ready').filter(x=>x.startTime>arguments[0]);return e.length?e[0].startTime:null`,
+            [unlockAt],
+          );
+          if (!Number.isFinite(home)) await sleep(100);
+        }
+        row.unlockToHome = Number.isFinite(home) ? Math.round(home - unlockAt) : NaN;
+      } else Object.assign(row, await marks(s, dataHome));
+      if (prompting) {
+        // How long after Home's settle the visit really started (scheduled in the page: ~150 ms).
+        row.promptAfter = prompt.promptAfter;
         row.moneyPrompt = prompt.ms;
-        // The backend's part: the last of the Overview's finance reads answered, from the route change.
-        row.promptReads = prompt.lastAnswer;
+        // Rust's part: the slowest of the first frame's reads, from its ask (by Home, at its glance) to its answer;
+        // and when the last of them was answered, from the route change (negative: before the visit started).
+        row.promptReads = prompt.reads === FIRST_FRAME_READS.length ? prompt.readMs : NaN;
+        row.promptReadsAt = prompt.readsAt;
+        row.promptAskedAgain = prompt.askedAgain ?? [];
+        row.promptIpc = prompt.ipc ?? 0;
+        if (prompt.err) row.promptErr = prompt.err;
         // The cold build itself, from the app log (Rust's own timing, a wait for another build included).
         await sleep(300);
         row.coldBuild = coldBuildMs(dataHome, logAt);
@@ -532,6 +579,21 @@ async function measureLaunches(dataHome, shots, log, { encrypted = false, seeded
           row.idle.table = await idleOn(s, dataHome, null);
         }
       }
+      if (moneyId && LAUNCHES > 2 && i === LAUNCHES - 2) {
+        // The last launch meets Money data that changed after its first frame was stored (as on a new day, or after
+        // an edit with Money closed): its visit cannot use the stored first-frame views and pays the cold ledger
+        // build instead (started at Home's first render). An edit on Home, with no Money screen open to refresh them.
+        await open(s, '#/home');
+        await inPage(
+          s,
+          `const L=await inv('finance_ledger',{instanceId:arg});const t=L.recent.find(x=>!x.splits||!x.splits.length);
+           await inv('finance_txns_update',{instanceId:arg,updates:[{id:t.id,memo:'Changed at '+Date.now()}]});return true;`,
+          moneyId,
+        );
+        // App upkeep settles its calculated columns after the edit.
+        await sleep(2000);
+        row.changedAfter = true;
+      }
       rows.push(row);
       log(JSON.stringify(row));
     } finally {
@@ -556,15 +618,18 @@ export default async function run({ shots }) {
     const p = (k) => med(rows.map((r) => r[k]));
     const first = rows[0] ?? {};
     const later = rows.slice(1);
+    // The launch after the one that changed Money data (see measureLaunches): in the medians, and checked on its own.
+    const stale = rows.find((r, k) => k > 0 && rows[k - 1].changedAfter);
     const list = (k) => later.map((r) => r[k]).join('/') || '—';
     log(
       `${label} (${RELEASE ? 'release' : 'debug'} limits, median of ${rows.length}): window ${p('window')} ms, ` +
         (enc ? `unlock→Home ${p('unlockToHome')} ms` : `Home ${p('home')} ms`) +
         `, warm query ${first.queryWarm} ms, scroll window ${first.scrollWindow} ms (painted ${first.scrollPaint} ms), ` +
-        `Money Overview right after Home ${p('moneyPrompt')} ms (${list('moneyPrompt')}; opened ${list('promptAfter')} ms after Home settled; its reads answered by ${list('promptReads')} ms; cold ledger build ${p('coldBuild')} ms: ${list('coldBuild')}), ` +
+        `Money Overview right after Home ${p('moneyPrompt')} ms (${list('moneyPrompt')}; opened ${list('promptAfter')} ms after Home settled; its first-frame reads took ${list('promptReads')} ms in Rust, the last answered at ${list('promptReadsAt')} ms from the route change, asked again by the visit ${later.map((r) => r.promptAskedAgain?.length ?? '—').join('/') || '—'} of ${later.map((r) => r.promptIpc ?? '—').join('/') || '—'} calls; cold ledger build ${p('coldBuild')} ms: ${list('coldBuild')}), ` +
         `after Home's warm-up ${first.moneyOverview} ms, repeat ${first.moneyOverviewAgain} ms, after an edit elsewhere ${first.moneyAfterOtherEdit} ms ` +
         `(finance_overview ${first.overviewIpc} ms, finance_ledger ${first.ledgerIpc} ms), Tasks ${first.tasksRoute} ms, Habits ${first.habitsRoute} ms, ` +
         `idle ${JSON.stringify(first.idle)}` +
+        (stale ? `, Money Overview right after Home when its data changed since the last session ${stale.moneyPrompt} ms (reads ${stale.promptReads} ms in Rust, answered at ${stale.promptReadsAt} ms, cold build ${stale.coldBuild} ms)` : '') +
         (first.editEvents ? `, one Money edit → ${JSON.stringify(first.editEvents)}` : '') +
         `, next ledger load ${first.ledgerAfterEdit} ms`,
     );
@@ -574,6 +639,8 @@ export default async function run({ shots }) {
     }
     check(p('window') <= LIMIT.window, `${label}: window visible after ${p('window')} ms (limit ${LIMIT.window})`);
     if (enc) check(p('unlockToHome') <= LIMIT.unlockHome, `${label}: unlock → Home took ${p('unlockToHome')} ms, the password check included (limit ${LIMIT.unlockHome})`);
+    // The medians skip what is not a number: a launch without one is a failure of its own, not a missing sample.
+    if (enc) check(rows.every((r) => Number.isFinite(r.unlockToHome)), `${label}: no unlock → Home time in launch ${rows.filter((r) => !Number.isFinite(r.unlockToHome)).map((r) => r.launch).join(', ')}`);
     else check(p('home') <= LIMIT.home, `${label}: Home interactive after ${p('home')} ms (limit ${LIMIT.home})`);
     if (first.queryWarm !== undefined) check(first.queryWarm <= LIMIT.query, `${label}: warm database query ${first.queryWarm} ms (limit ${LIMIT.query})`);
     if (first.scrollWindow !== undefined) check(first.scrollWindow <= LIMIT.scroll, `${label}: scroll window ${first.scrollWindow} ms (limit ${LIMIT.scroll})`);
@@ -585,11 +652,21 @@ export default async function run({ shots }) {
       check(Number.isFinite(first.ledgerAfterEdit) && first.ledgerAfterEdit <= LIMIT.ledgerEdit, `${label}: the ledger after one transaction edit took ${first.ledgerAfterEdit} ms (limit ${LIMIT.ledgerEdit})`);
     }
     if (later.some((r) => r.moneyPrompt !== undefined)) {
-      // Rust's part right after Home (the rest of the cold build and every finance read) gets the Overview's 300 ms;
-      // the screen's own mount and first render come on top (see the header).
-      check(p('promptReads') <= LIMIT.money, `${label}: right after Home, the Overview's finance reads were all answered ${p('promptReads')} ms after the route change (median of ${list('promptReads')}; limit ${LIMIT.money})`);
+      // Rust's part right after Home (the first frame's reads, from their ask to their answer, a cold build they
+      // waited for included) and the whole visit, its mount and first render included, each get the brief's 300 ms
+      // (see the header). A launch without all three reads timed is a failure of its own (NaN), not a missing sample.
+      const untimed = later.filter((r) => r.moneyPrompt !== undefined && !Number.isFinite(r.promptReads));
+      check(!untimed.length, `${label}: the first frame's reads (${FIRST_FRAME_READS.join(', ')}) were not all timed in launch ${untimed.map((r) => r.launch).join(', ')}`);
+      check(p('promptReads') <= LIMIT.money, `${label}: right after Home, the slowest of the Overview's first-frame reads took ${p('promptReads')} ms in Rust (median of ${list('promptReads')}; limit ${LIMIT.money})`);
       check(p('moneyPrompt') <= LIMIT.moneyPrompt, `${label}: Money Overview opened right after Home ${p('moneyPrompt')} ms (median of ${list('moneyPrompt')}; limit ${LIMIT.moneyPrompt})`);
+      const unsettled = later.filter((r) => !Number.isFinite(r.moneyPrompt));
+      check(!unsettled.length, `${label}: Money Overview right after Home did not settle in launch ${unsettled.map((r) => `${r.launch}${r.promptErr ? ` (${r.promptErr})` : ''}`).join(', ')}`);
       check(p('coldBuild') <= LIMIT.money, `${label}: cold ledger build ${p('coldBuild')} ms (median of ${list('coldBuild')}; limit ${LIMIT.money})`);
+      if (stale) check(stale.moneyPrompt <= LIMIT.moneyPrompt, `${label}: Money Overview opened right after Home with data changed since the last session ${stale.moneyPrompt} ms (limit ${LIMIT.moneyPrompt})`);
+      // No duplicate reads (brief M1): what Home asked for the first frame is not asked again by the visit.
+      const again = later.filter((r) => r.promptAskedAgain?.length);
+      check(!again.length, `${label}: right after Home, the visit asked its first-frame reads again: ${again.map((r) => `launch ${r.launch}: ${r.promptAskedAgain.join(', ')}`).join('; ')}`);
+      check(later.some((r) => r.promptIpc > 0), `${label}: the visit's IPC calls could not be seen, so duplicate reads were not checked`);
     }
     if (first.tasksRoute !== undefined) check(first.tasksRoute <= LIMIT.route, `${label}: Tasks opened in ${first.tasksRoute} ms with ${N.tasks} tasks (limit ${LIMIT.route})`);
     if (first.habitsRoute !== undefined) check(first.habitsRoute <= LIMIT.route, `${label}: Habits opened in ${first.habitsRoute} ms with a ${N.habitLog}-row log (limit ${LIMIT.route})`);

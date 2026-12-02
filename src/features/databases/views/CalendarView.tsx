@@ -22,6 +22,7 @@ import { defaultConfig, isDateLike } from '../engine/schema';
 import { reloadSchema } from '../store';
 import { cellDateRange, isoDayOf, optionById, plainText } from '../engine/values';
 import { RowIcon } from '../properties/CellView';
+import { swallowDragClick } from '@/lib/swallowClick';
 
 const LANE_H = 22;
 const MAX_LANES = 5;
@@ -164,7 +165,7 @@ export function CalendarView() {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
       if (!started) return;
-      window.addEventListener('click', (c) => c.stopPropagation(), { capture: true, once: true });
+      swallowDragClick();
       const to = dayAt(pe.clientX, pe.clientY);
       setDrag(null);
       if (!to) return;

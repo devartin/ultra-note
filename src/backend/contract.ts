@@ -599,6 +599,16 @@ export interface Commands {
   finance_glance: C<{ instanceId: Id; fresh?: boolean }, T.FinanceGlance>;
   /** The first screen after an unlock has its data and painted: the vault's post-unlock jobs may start. */
   app_settled: C<Empty, void>;
+  // ── Markets, batched (3d)
+  /** Name, exchange and type of known symbol keys, many at once (each tile used to search on its own); unknown keys
+   *  are left out. Works offline for the built-in list and the securities in Investments. */
+  market_symbols: C<{ symbols: T.SymbolKey[] }, T.MarketSearchResult[]>;
+  /** `market_bars` for several symbols over one range (the sparklines): one entry per symbol, in order; `null` where
+   *  no bars could be loaded within the first-fetch deadline. */
+  market_bars_batch: C<
+    { symbols: T.SymbolKey[]; interval: T.BarInterval; from: string; to: string; adjusted: boolean },
+    (T.Bars | null)[]
+  >;
 }
 
 export type CommandName = keyof Commands;
@@ -913,6 +923,8 @@ export const COMMAND_FLAGS: { readonly [K in CommandName]: CommandFlags & (Comma
   job_cancel: none,
   finance_glance: none,
   app_settled: pre,
+  market_symbols: none,
+  market_bars_batch: none,
 };
 
 /** SPEC §11.3 normative list (must match `src-tauri/src/commands/mod.rs::ALL_COMMANDS`). */

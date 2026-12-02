@@ -333,6 +333,9 @@ pub const ALL_COMMANDS: &[&str] = &[
     // ── Performance (3c)
     "finance_glance",
     "app_settled",
+    // ── Markets, batched (3d)
+    "market_symbols",
+    "market_bars_batch",
 ];
 
 /// The request of commands that take `{}`.
@@ -361,7 +364,7 @@ mod tests {
                 "{c}"
             );
         }
-        assert_eq!(ALL_COMMANDS.len(), 272);
+        assert_eq!(ALL_COMMANDS.len(), 274);
     }
 
     /// The command names in SPEC §11.3 code blocks (`name(` at the start of a line).

@@ -7,8 +7,8 @@
 //   ledger       a payee is never shown twice on a row; Mark uncleared / Mark cleared from the row menu sticks
 //   a quarter    three months of pay, rent, bills and groceries (dated from today), pay and rent categorised:
 //                "Where the money went" draws income → spending (not "nothing to chart"), the forecast's line sits
-//                inside its own p10–p90 band, the spending change compares like with like; a low-cash insight
-//                names its day in words
+//                inside its own p10–p90 band, the spending change compares like with like (on the 1st of a month the
+//                latest whole month against the one before it); a low-cash insight names its day in words
 //   recurring    "Add recurring" adds a subscription by hand (tiles and list update, "Review subscriptions" ticks);
 //                "Not recurring" hides a detected payment for good
 //   debt         a card whose minimum doesn't cover its interest: "At minimum payments: Never", no 8-digit "interest
@@ -148,6 +148,8 @@ export default async function run({ shots }) {
     // A quarter of realistic data, dated from today, through the backend.
     const today = new Date(`${iso(new Date())}T12:00:00Z`);
     const day = (n) => iso(new Date(today.getTime() - n * 86400000));
+    /** The quarter's rows ([date, payee, amount, categoryId]), for the date-aware checks below. */
+    const seededRows = [];
     await step('a quarter of data', async () => {
       const l = await inv('finance_ledger', { instanceId: money });
       const checking = l.accounts.find((a) => a.name === 'Checking').id;
@@ -164,6 +166,7 @@ export default async function run({ shots }) {
         if (d % 30 === 10) rows.push([day(d), 'NETFLIX.COM', '-15.49', undefined]);
       }
       for (const [date, payee, amount, categoryId] of rows) await inv('finance_txn_create', { instanceId: money, date, payee, amount, accountId: checking, ...(categoryId ? { categoryId } : {}) });
+      seededRows.push(...rows);
     });
 
     await step('where the money went', async () => {
@@ -175,7 +178,21 @@ export default async function run({ shots }) {
       const links = await s.exec(`return document.querySelectorAll('#fh-cashflow svg path').length`);
       expect(links >= 3, `the cash-flow chart draws ${links} flows`);
       const spend = norm(await s.exec(`return [...document.querySelectorAll('main section')].find(x=>/Spending by category/.test(x.textContent))?.innerText||''`));
-      if (/vs /.test(spend)) expect(/vs this point last month/.test(spend), `this month is compared with a whole month: ${spend.slice(0, 160)}`);
+      // The spending change compares like with like, whatever today's date. The quarter is dated up to yesterday, so
+      // on the 1st of a month nothing is spent yet this month: the card then shows the latest month with spending (a
+      // whole month) against the whole month before it. On any other day it shows this month so far against the same
+      // days of last month.
+      const fallback = await s.exec(`return !!document.querySelector('[data-spending-fallback]')`);
+      const thisMonth = await s.exec(`const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')`);
+      const spentThisMonth = seededRows.some(([date, , amount]) => date.startsWith(thisMonth) && amount.startsWith('-'));
+      if (spentThisMonth) {
+        expect(!fallback, `this month has spending, yet the card shows an earlier month: ${spend.slice(0, 200)}`);
+        // (Shown when last month had spending by this day.)
+        if (/vs /.test(spend)) expect(/vs this point last month/.test(spend), `this month is compared with a whole month: ${spend.slice(0, 200)}`);
+      } else {
+        expect(fallback && /your latest month with spending \(nothing spent in \w+ yet\)/.test(spend), `with nothing spent yet this month the card does not fall back to the latest month with spending: ${spend.slice(0, 200)}`);
+        expect(/vs last month/.test(spend) && !/vs this point last month/.test(spend), `a whole earlier month is not compared with the whole month before it: ${spend.slice(0, 200)}`);
+      }
       await u.shot('overview');
     });
 

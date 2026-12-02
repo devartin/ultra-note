@@ -17,7 +17,10 @@
 //                (no "pack v1.1.0"); "Confirm filing status" ticks from its Confirm button (the default status
 //                needs no change), "Review quarterly plan" when the plan is opened; a quarterly note writes money
 //                as money ("$1,000"); the tune-up's country list offers countries
-//   markets      offline: a plain message, SPY by default (no placeholder symbol)
+//   markets      offline: settles within 1.5 s on plain dashes and notes (no page of skeletons while the first quote
+//                fetch waits out its 8 s deadline), then a plain message; SPY by default (no placeholder symbol)
+//   dividends    payouts of 10.10, 20.20 and 0.70 add up to 31.00 exactly (per month and for the year) and the
+//                "Paid in" tile shows $31; every dividend figure uses tabular numbers
 //
 // Port from E2E_PORT (default 5200).
 import { dirname, resolve } from 'node:path';
@@ -240,11 +243,31 @@ export default async function run({ shots }) {
     });
 
     await step('markets offline', async () => {
+      // A first visit with no provider answering (this machine has no market network) settles at once on plain dashes
+      // and notes: no page of skeletons for the backend's 8 s first-fetch deadline (3d M3).
+      await s.exec(`window.__mkReady=null;const on=(e)=>{window.removeEventListener('emp:route-ready',on);window.__mkReady={ms:e.detail&&e.detail.ms,timedOut:!!(e.detail&&e.detail.timedOut)}};window.addEventListener('emp:route-ready',on)`);
       await openApp(u, ['Markets']);
-      await sleep(9000);
+      await sleep(1500);
+      const early = await s.exec(`return {ready:window.__mkReady,busy:document.querySelectorAll('main .emp-skeleton, main .emp-route-skeleton, main [aria-busy="true"], main [data-route-busy]').length,text:(document.querySelector('main')||document.body).innerText}`);
+      expect(early.ready && !early.ready.timedOut && early.ready.ms < 1500, `Markets did not settle within 1.5 s offline: ${JSON.stringify(early.ready)}`);
+      expect(early.busy === 0, `Markets still shows ${early.busy} loading placeholders 1.5 s into a visit with no prices`);
+      expect(/No price yet|No prices yet|No price available|Prices aren.t available/.test(early.text), `Markets says nothing about prices while it waits: ${early.text.slice(0, 200)}`);
+      await sleep(7500);
       const t = await main();
       expect(/SPY/.test(t) && !/EMPX/.test(t), 'Markets opens on a placeholder symbol');
       expect(/couldn.t be loaded|offline|connection/i.test(t), `offline Markets explains nothing: ${t.slice(0, 200)}`);
+      // Try again, twice: after a few failures Rust pauses the providers and answers at once (PROVIDER with a retry
+      // hint). The price header, the chart and the banner still say the same thing within moments, and the chart never
+      // blames the symbol (3d M3 review: it said "didn't send a history for this symbol" beside "No price yet" for 8 s).
+      for (const round of [1, 2]) {
+        const clicked = await s.exec(`const b=[...document.querySelectorAll('main button')].find(x=>/Try again/.test(x.textContent));if(!b)return false;b.click();return true`);
+        expect(clicked, `round ${round}: no Try again button on offline Markets`);
+        await sleep(2500);
+        const st = await s.exec(`const m=document.querySelector('main');const d=m.querySelector('.mk-detail')||m;
+          return {price:(d.innerText.match(/No price (yet|available)/)||[''])[0],note:[...d.querySelectorAll('.mk-chart-empty span')].map(e=>e.innerText.trim()).join(' · '),banner:/Prices aren.t available right now/.test(m.innerText)}`);
+        expect(!/send a history/.test(st.note), `round ${round}: the chart blames the symbol while the network is down: ${st.note}`);
+        expect(st.banner && st.price === 'No price available' && /couldn.t be loaded/.test(st.note), `round ${round}: header, chart and banner disagree after Try again: ${JSON.stringify(st)}`);
+      }
       // Offline, search still finds what you own.
       await u.fill('Search symbols', 'BN');
       await sleep(2500);
@@ -252,6 +275,31 @@ export default async function run({ shots }) {
       expect(found.some((x) => /^BND/.test(x)), `offline search for "BN": ${found.join(' | ') || norm(await u.text('.mk-search-list').catch(() => ''))}`);
       await s.keys(KEY.escape);
       await u.shot('markets');
+    });
+
+    await step('dividends', async () => {
+      // Three payouts today that add up to whole dollars only when cents are added exactly: the month and the year
+      // read $31.00 to the cent from Rust, the "Paid in" tile shows $31, and every figure is set in tabular numbers.
+      const book = await inv('portfolio_book', { instanceId: pf });
+      const acct = book.accounts.find((a) => a.name === 'Brokerage')?.id;
+      const now = new Date();
+      const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      for (const amount of ['10.10', '20.20', '0.70']) await inv('portfolio_trade', { instanceId: pf, date: today, type: 'dividend', symbol: 'BND', accountId: acct, amount });
+      const months = await inv('portfolio_dividends', { instanceId: pf, year: now.getFullYear() });
+      const cents = months.reduce((a, m) => a + Math.round(Number(m.paid) * 100), 0);
+      const month = months.find((m) => m.month.startsWith(today.slice(0, 7)));
+      expect(cents === 3100 && month && Math.round(Number(month.paid) * 100) === 3100, `dividends paid this year: ${cents} cents, this month ${month?.paid}`);
+      await openApp(u, ['Investments']);
+      await sleep(1500);
+      await press(s, 'Dividends', { selector: '[role=tab]' });
+      await u.waitText(`Paid in ${now.getFullYear()}`, 10000);
+      await sleep(1500);
+      const tiles = await s.exec(`return [...document.querySelectorAll('main .fh-stat')].map(x=>({label:x.querySelector('.fh-stat-label')?.textContent.trim(),value:x.querySelector('.fh-stat-value')?.textContent.trim(),nums:getComputedStyle(x.querySelector('.fh-stat-value')).fontVariantNumeric}))`);
+      const paid = tiles.find((x) => x.label === `Paid in ${now.getFullYear()}`);
+      expect(paid && paid.value === '$31', `"Paid in" tile: ${JSON.stringify(paid)}`);
+      const plain = tiles.filter((x) => !/tabular-nums/.test(x.nums));
+      expect(tiles.length >= 4 && plain.length === 0, `dividend figures without tabular numbers: ${JSON.stringify(plain)}`);
+      await u.shot('dividends');
     });
 
     const errs = await u.errors();

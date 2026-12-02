@@ -1,8 +1,10 @@
 /**
  * The race: avalanche vs snowball, month by month. Two runners (the icon's mini-slab) cross recessed tracks on one
  * shared clock; each notch lights as that lane clears a debt, the lit fill follows the runner and the interest ticker
- * counts what each lane has paid so far. At the line the lane with less interest takes the trophy (pop + gain glow).
- * Click or any key skips to the end; reduced motion shows the finished race.
+ * counts what each lane has paid so far. At the line the lane with less interest is named in words (with the same
+ * interest, the one that finishes sooner; with both the same, neither).
+ * Replay is one sweep of at most 600 ms (register `debtRace`); a click or any key skips to the end, and reduced motion
+ * shows the finished race.
  */
 import { RotateCcw } from "lucide-react";
 import { animate, m, useMotionValue, useMotionValueEvent, useTransform, type MotionValue } from "motion/react";
@@ -10,6 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DebtPlan } from "@/backend/types";
 import { Button } from "@/ui/Button";
 import { isReducedMotion, usePrivacy } from "@/ui/motion/useReducedEffects";
+import { PLAYBACKS } from "@/ui/motion/register";
 import { monthLabel, num, fmtWhole } from "./shared/format";
 
 interface DebtIn {
@@ -78,9 +81,9 @@ export function DebtRace({ plans, debts, minimumLabel }: { plans: Record<string,
     played.current = run;
     setDone(false);
     clock.set(0);
-    // the race runs on one clock: ~2.6s for the full field, eased so the start and the finish read
+    // One eased sweep across the whole field on one clock, the register's length whatever the number of months.
     // motion: debtRace (a playback: only on Replay, a click or any key finishes it, reduced motion shows it finished)
-    ctl.current = animate(clock, maxMonths, { duration: Math.min(3.2, 1.6 + maxMonths / 40), ease: [0.45, 0, 0.25, 1], delay: 0.25 });
+    ctl.current = animate(clock, maxMonths, { duration: PLAYBACKS.debtRace.maxMs / 1000, ease: [0.45, 0, 0.25, 1] });
     ctl.current.then(() => setDone(true));
     return () => ctl.current?.stop();
   }, [key, run, clock, maxMonths]);
@@ -93,27 +96,45 @@ export function DebtRace({ plans, debts, minimumLabel }: { plans: Record<string,
   }, [done, finish]);
 
   const totals = lanes.map((l) => l.interest[l.interest.length - 1] ?? 0);
-  const winner = totals[0] === totals[1] ? (lanes[0].months <= lanes[1].months ? 0 : 1) : totals[0] < totals[1] ? 0 : 1;
   const diff = Math.abs(totals[0] - totals[1]);
+  // In whole dollars, as the footer shows it: under 50 cents apart is the same interest, not a "$0" saving.
+  const sameInterest = diff < 0.5;
+  const gap = Math.abs(lanes[0].months - lanes[1].months);
+  // Less interest wins; with the same interest, finishing sooner; with both the same, neither lane is named.
+  const winner: 0 | 1 | null = !sameInterest ? (totals[0] < totals[1] ? 0 : 1) : gap ? (lanes[0].months < lanes[1].months ? 0 : 1) : null;
+  const months = (n: number) => `${n} ${n === 1 ? "month" : "months"}`;
+  const strong = (text: string) => (
+    <b className="text-primary" style={{ fontWeight: 600 }}>
+      {text}
+    </b>
+  );
 
   return (
     <div className="fh-race" onClick={done ? undefined : finish} data-done={done ? "" : undefined}>
       <div className="fh-race-scale" aria-hidden>
         <span>Today</span>
-        <span>{monthLabel(lanes[winner].payoff)}</span>
+        {/* The track's right end: the later finish. */}
+        <span>{monthLabel(lanes[lanes[0].months >= lanes[1].months ? 0 : 1].payoff)}</span>
       </div>
       {lanes.map((l, i) => (
-        <RaceLane key={l.id} lane={l} clock={clock} maxMonths={maxMonths} won={done && i === winner} lost={done && i !== winner} />
+        <RaceLane key={l.id} lane={l} clock={clock} maxMonths={maxMonths} won={done && i === winner ? (sameInterest ? "sooner" : "interest") : null} lost={done && winner !== null && i !== winner} />
       ))}
       <div className="fh-race-foot">
         <span className="text-caption text-tertiary" style={{ fontWeight: 400 }}>
           {done ? (
             <>
-              <b className="text-primary" style={{ fontWeight: 600 }}>
-                {lanes[winner].title}
-              </b>{" "}
-              saves <span data-sensitive="">{fmtWhole(diff)}</span> in interest
-              {lanes[0].months !== lanes[1].months ? ` and finishes ${Math.abs(lanes[0].months - lanes[1].months)} months ${lanes[winner].months < lanes[1 - winner].months ? "sooner" : "later"}` : ", same finish month"}
+              {winner === null ? (
+                <>Both orders cost the same in interest and finish the same month</>
+              ) : sameInterest ? (
+                <>
+                  {strong(lanes[winner].title)} finishes {months(gap)} sooner, for the same interest
+                </>
+              ) : (
+                <>
+                  {strong(lanes[winner].title)} saves <span data-sensitive="">{fmtWhole(diff)}</span> in interest
+                  {gap ? ` and finishes ${months(gap)} ${lanes[winner].months < lanes[1 - winner].months ? "sooner" : "later"}` : " and finishes the same month"}
+                </>
+              )}
               {minimumLabel ? ` · minimums alone: ${minimumLabel}` : ""}
             </>
           ) : (
@@ -137,7 +158,7 @@ export function DebtRace({ plans, debts, minimumLabel }: { plans: Record<string,
   );
 }
 
-function RaceLane({ lane, clock, maxMonths, won, lost }: { lane: Lane; clock: MotionValue<number>; maxMonths: number; won: boolean; lost: boolean }) {
+function RaceLane({ lane, clock, maxMonths, won, lost }: { lane: Lane; clock: MotionValue<number>; maxMonths: number; won: "interest" | "sooner" | null; lost: boolean }) {
   const privacy = usePrivacy();
   const end = lane.months / maxMonths;
   const t = useTransform(clock, (c) => Math.min(c, lane.months));
@@ -184,7 +205,7 @@ function RaceLane({ lane, clock, maxMonths, won, lost }: { lane: Lane; clock: Mo
       <div className="fh-race-result tabular">
         <span>{monthLabel(lane.payoff)}</span>
         {/* The winner is named in words, not a trophy: routine results get no celebration (DESIGN §7). */}
-        {won ? <span className="text-caption text-secondary font-normal">least interest</span> : null}
+        {won ? <span className="text-caption text-secondary font-normal">{won === "interest" ? "least interest" : "finishes first"}</span> : null}
       </div>
     </div>
   );

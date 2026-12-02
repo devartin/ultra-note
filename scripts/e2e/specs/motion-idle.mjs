@@ -48,6 +48,16 @@ export default async function run({ shots }) {
       const empty = await s.exec(`return [...document.querySelectorAll('aside.emp-sidebar *')].filter(e=>e.children.length===0&&/^Add a (project|spreadsheet)/.test(e.textContent.trim())).length`);
       if (empty < 1) problems.push('Home: no empty sidebar section on screen (the idle check needs one: MOT-01)');
       await check(s, 'Home');
+      // Nothing on Home keeps changing the page: a second idle window has no DOM mutations at all. (The first may see
+      // one reload of Home's data after the session's first upkeep pass fills an app's calculated columns; that
+      // happens once, and the capture field no longer rewrites itself when Home re-renders.)
+      {
+        const again = await idleWindow(s, { ms: 3000, settleMs: 300 });
+        const line = formatIdle('Home (again)', again);
+        report.push(line);
+        if (verbose) console.log(`  ${line}`);
+        if (again.muts > 0) problems.push(`Home: ${again.muts} DOM mutations in a second 3s idle window (something keeps changing the page)\n${line}`);
+      }
       // A document.
       await u.click('Getting Started', { within: 'aside.emp-sidebar' });
       await u.waitText('Getting Started');

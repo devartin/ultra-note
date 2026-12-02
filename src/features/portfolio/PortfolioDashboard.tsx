@@ -118,7 +118,7 @@ export default function PortfolioDashboard({ instanceId, tab }: PortfolioDashboa
       <Suspense fallback={<Skeleton height={420} radius={10} />}>
         {current !== "ips" && summary.data && !summary.data.holdings.length && !book.txns.length ? (
           // Nothing held yet: one clear next step instead of empty charts and drift alarms.
-          <Quiet icon={CandlestickChart} title="No investments yet" body="Add your first buy to see holdings, allocation and returns. Only ticker symbols leave this device." action={<Button variant="primary" icon={Plus} onClick={() => setTrading(true)}>Add trade</Button>} />
+          <Quiet icon={CandlestickChart} title="No investments yet" body="Add your first buy to see holdings, allocation and returns. Only ticker symbols leave this device." action={<Button variant="secondary" icon={Plus} onClick={() => setTrading(true)}>Add trade</Button>} />
         ) : (
           <>
             {current === "overview" ? <Overview instanceId={instanceId} summary={summary.data} go={go} /> : null}
@@ -352,7 +352,7 @@ function Allocation({ summary: s, onRebalance }: { summary?: PortfolioSummary; o
       title="Allocation vs target"
       subtitle={s ? (outside ? `Outside the band: ${outsideRows.map((r) => r.cls).join(", ")}` : "Every class is within its band") : "\u00a0"}
       actions={
-        <Button size="xs" variant={outside ? "primary" : "ghost"} iconRight={ChevronRight} onClick={onRebalance}>
+        <Button size="xs" variant={outside ? "secondary" : "ghost"} iconRight={ChevronRight} onClick={onRebalance}>
           Rebalance
         </Button>
       }

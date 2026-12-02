@@ -19,20 +19,20 @@
   },
   "totals": {
     "color_literal": 142,
-    "shadow_literal": 68,
-    "gradient": 9,
+    "shadow_literal": 67,
+    "gradient": 7,
     "backdrop_filter": 0,
-    "keyframes": 26,
+    "keyframes": 25,
     "infinite_animation": 5,
     "transition_all": 0,
     "font_weight_off_scale": 1,
     "radius_off_scale": 26,
     "uppercase": 1,
-    "inline_style": 341,
+    "inline_style": 340,
     "usd_literal": 58,
     "sparkles_import": 1,
     "deltapill_import": 1,
-    "tofixed_finance": 39
+    "tofixed_finance": 37
   },
   "files": {
     "src/app/App.tsx": {
@@ -198,7 +198,7 @@
     },
     "src/features/finance/MoneyHQ/Budget.tsx": {
       "inline_style": 4,
-      "tofixed_finance": 6
+      "tofixed_finance": 4
     },
     "src/features/finance/MoneyHQ/Goals.tsx": {
       "inline_style": 1,
@@ -349,7 +349,7 @@
       "inline_style": 3
     },
     "src/features/sheets/FormulaAssist.tsx": {
-      "inline_style": 2
+      "inline_style": 1
     },
     "src/features/sheets/GridView.tsx": {
       "inline_style": 1
@@ -375,7 +375,7 @@
     },
     "src/features/sheets/sheets.css": {
       "radius_off_scale": 3,
-      "shadow_literal": 10
+      "shadow_literal": 9
     },
     "src/features/shell/ImportDialog.tsx": {
       "inline_style": 2
@@ -479,14 +479,13 @@
       "shadow_literal": 21
     },
     "src/styles/material.css": {
-      "gradient": 2,
       "shadow_literal": 8
     },
     "src/styles/print.css": {
       "color_literal": 9
     },
     "src/styles/theme.css": {
-      "keyframes": 15
+      "keyframes": 14
     },
     "src/ui/Avatar.tsx": {
       "inline_style": 2

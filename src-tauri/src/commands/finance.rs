@@ -936,6 +936,7 @@ pub fn clear_ledger_cache() {
     ROWS.lock().clear();
     LAYOUTS.lock().clear();
     VIEWS.lock().clear();
+    FRAME_STORED.lock().clear();
 }
 
 /// Per-instance build gates (single flight): after a write, the 6–8 views Money refetches at once wait for one
@@ -2540,19 +2541,44 @@ pub fn register_metric_provider(store: &Store) {
 /// Local only: Portfolio is valued from the market caches ([`marks_now`]); missing prices are fetched in the
 /// background for the next call.
 #[tauri::command]
-pub async fn finance_overview(app: AppHandle, req: MonthReq) -> ApiResult<Overview> {
+pub async fn finance_overview(app: AppHandle, req: MonthReq) -> ApiResult<FrameRead<Overview>> {
     validate::id("instanceId", &req.instance_id)?;
     let m = month("month", &req.month)?;
     blocking(move || {
         let state = app.state::<AppState>();
         let store = state.session()?;
         ensure_metric_provider(&app, &store);
-        // 30 days of history for the 30-day delta.
-        let from = local_today(&store) - chrono::Duration::days(31);
-        let marks = marks_now(&store, Some(&state), &req.instance_id, Some(from))?;
-        overview(&store, &req.instance_id, m, marks.as_ref())
+        overview_read(&store, Some(&state), &req.instance_id, m)
     })
     .await
+}
+
+/// [`finance_overview`] over `store`: from the stored first-frame view while the ledger is not built yet and nothing
+/// it was computed from has changed, else computed (and stored for the next start).
+fn overview_read(
+    store: &Store,
+    state: Option<&AppState>,
+    instance_id: &str,
+    m: YearMonth,
+) -> ApiResult<FrameRead<Overview>> {
+    // Only this month's overview is stored: it is the one a Money visit opens on (Home primes it). Another month the
+    // user browses to is computed, and neither read nor written here, so it never replaces this month's view.
+    let today = local_today(store);
+    let current = m == YearMonth::of(today);
+    // Beside the ledger, the overview reads the budget configuration (method, month start).
+    let inputs = json!({ "month": m.to_string(), "budget": budget_config(store, instance_id) });
+    if current && let Some(v) = frame_view(store, instance_id, FRAME_OVERVIEW, &inputs) {
+        return Ok(FrameRead::Stored(v));
+    }
+    let rev = frame_rev(store, instance_id).filter(|_| current);
+    // 30 days of history for the 30-day delta.
+    let from = today - chrono::Duration::days(31);
+    let marks = marks_now(store, state, instance_id, Some(from))?;
+    let ov = overview(store, instance_id, m, marks.as_ref())?;
+    if let (Some(rev), None) = (rev, &marks) {
+        keep_frame_view(store, instance_id, FRAME_OVERVIEW, &rev, inputs, &ov);
+    }
+    Ok(FrameRead::Computed(ov))
 }
 
 // ───────────────────────────────────────────────────────────────────────────── Home glance (3c perf M2)
@@ -2601,6 +2627,10 @@ struct GlanceBill {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct GlanceSnapshot {
+    /// [`FRAME_BUILD`] of the build that computed it (empty in snapshots from before it was recorded): another
+    /// build's snapshot still answers Home's first render, marked stale so Home asks again with `fresh`.
+    #[serde(default)]
+    build: String,
     /// [`Ledger::rev`] the figures came from.
     rev: String,
     /// The day (Settings time zone) they were computed on.
@@ -2712,6 +2742,7 @@ fn glance_snapshot(
             .max();
     }
     Ok(GlanceSnapshot {
+        build: FRAME_BUILD.clone(),
         rev: l.rev.clone(),
         day: today.to_string(),
         month: m.to_string(),
@@ -2726,7 +2757,8 @@ fn glance_snapshot(
 }
 
 /// The glance a snapshot gives on `today`: the budget figures only for their own month, the bill alert from the
-/// stored due dates. `stale` when `rev` (the current ledger fingerprint) or the day moved on.
+/// stored due dates. `stale` when `rev` (the current ledger fingerprint) or the day moved on, or another build of the
+/// app computed it.
 fn glance_of(snap: &GlanceSnapshot, today: NaiveDate, rev: &str) -> GlanceDto {
     let month = YearMonth::of(today).to_string();
     let same_month = snap.month == month;
@@ -2761,7 +2793,7 @@ fn glance_of(snap: &GlanceSnapshot, today: NaiveDate, rev: &str) -> GlanceDto {
         review_kind: snap.review_kind.clone(),
         last_import_at: snap.last_import_at,
         alert,
-        stale: snap.rev != rev || snap.day != day,
+        stale: snap.rev != rev || snap.day != day || snap.build != *FRAME_BUILD,
     }
 }
 
@@ -2782,6 +2814,10 @@ pub fn glance(store: &Store, instance_id: &str, fresh: bool) -> ApiResult<Glance
         && !fresh
         && let Some(snap) = &stored
     {
+        // Home's first render reads the snapshot; the cold ledger build starts now, beside it, so a Money screen
+        // opened right after Home finds the ledger built (3d M1) even when its stored first-frame views are out of
+        // date (a new day, data changed since the last session).
+        prebuild_ledger(store, instance_id);
         return Ok(glance_of(snap, today, &rev));
     }
     let l = match cached {
@@ -2810,6 +2846,38 @@ pub async fn finance_glance(app: AppHandle, req: GlanceReq) -> ApiResult<GlanceD
         glance(&store, &req.instance_id, req.fresh)
     })
     .await
+}
+
+/// Instances whose ledger [`prebuild_ledger`] is building.
+static PREBUILDING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Builds the ledger of `instance_id` on a background thread (at most one per instance; a screen that asks meanwhile
+/// waits for that build instead of starting its own: [`Ledger::load`] is single flight). Best effort.
+fn prebuild_ledger(store: &Store, instance_id: &str) {
+    // Unit tests check the snapshot path on its own (no thread racing their assertions on the ledger cache).
+    if cfg!(test) || !PREBUILDING.lock().insert(instance_id.to_owned()) {
+        return;
+    }
+    let (store, id) = (store.clone(), instance_id.to_owned());
+    let spawned = std::thread::Builder::new()
+        .name("money-prebuild".into())
+        .spawn(move || {
+            let t = Instant::now();
+            match Ledger::load(&store, &id) {
+                Ok(l) => {
+                    let _ = ledger_view_cached(&id, &l, local_today(&store));
+                    tracing::info!(
+                        ms = u64::try_from(t.elapsed().as_millis()).unwrap_or(u64::MAX),
+                        "money ledger prebuilt"
+                    );
+                }
+                Err(e) => tracing::debug!(code = e.code.as_str(), "money ledger not prebuilt"),
+            }
+            PREBUILDING.lock().remove(&id);
+        });
+    if spawned.is_err() {
+        PREBUILDING.lock().remove(instance_id);
+    }
 }
 
 /// Builds the ledger (and its view for today) of every Money HQ instance that has none cached, so the Money screens
@@ -2844,6 +2912,63 @@ pub fn prewarm(store: &Store) {
     }
 }
 
+/// How long data commands must have been quiet before Money's insights are warmed: longer than the post-unlock jobs'
+/// wait, so a Money screen opened meanwhile asks for its own after its first frame and the warm-up then finds them
+/// cached instead of running beside that screen's first reads.
+const INSIGHTS_QUIET: Duration = Duration::from_millis(1500);
+/// The longest the warm-up waits for that quiet spell after the first screen settled.
+const INSIGHTS_QUIET_MAX: Duration = Duration::from_secs(15);
+
+/// [`prewarm_insights`] once data commands have been quiet for [`INSIGHTS_QUIET`] (at most [`INSIGHTS_QUIET_MAX`]
+/// after it is called): low priority, never beside a screen's first reads. Called by `app_settled` last.
+pub async fn prewarm_insights_when_quiet(app: AppHandle) {
+    let deadline = Instant::now() + INSIGHTS_QUIET_MAX;
+    loop {
+        let quiet = app.state::<AppState>().activity.last_activity().elapsed();
+        if quiet >= INSIGHTS_QUIET || Instant::now() >= deadline {
+            break;
+        }
+        // Until the quiet spell could be over (a command meanwhile pushes it further), not on a fixed tick.
+        tokio::time::sleep((INSIGHTS_QUIET - quiet).max(Duration::from_millis(50))).await;
+    }
+    let _ = tauri::async_runtime::spawn_blocking(move || prewarm_insights(&app)).await;
+}
+
+/// Computes Money's insights for every Money HQ instance, so the life-app metric cache (and the metric data behind it)
+/// is warm when Money's Overview asks for them (3d M2: a cold pass takes 250–470 ms of CPU at 20k transactions and
+/// used to run beside the Overview's first reads). Nothing is computed twice (the engine's cache is keyed by the data
+/// it read). Best effort; nothing is announced (`insight:new` belongs to the screens that show them).
+pub fn prewarm_insights(app: &AppHandle) {
+    let Ok(store) = app.state::<AppState>().session_quiet() else {
+        return;
+    };
+    // The same provider as the commands: Money's figures from its ledger (the engine's cache key includes it).
+    ensure_metric_provider(app, &store);
+    let Ok(workspaces) = store.workspace_list() else {
+        return;
+    };
+    for ws in workspaces {
+        let Ok(instances) = store.lifeapp_instances(&ws.id) else {
+            continue;
+        };
+        for inst in instances
+            .iter()
+            .filter(|i| !i.detached && i.app_id == "money-hq")
+        {
+            let t = Instant::now();
+            match crate::jobs::catch_panics(|| store.lifeapp_insights(Some(&inst.id))) {
+                Ok(Ok(list)) => tracing::info!(
+                    ms = u64::try_from(t.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    insights = list.len(),
+                    "money insights warmed"
+                ),
+                Ok(Err(e)) => tracing::debug!(code = e.code(), "money insights not warmed"),
+                Err(_) => tracing::debug!("money insights warm-up panicked"),
+            }
+        }
+    }
+}
+
 /// `finance_networth_series` request.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -2858,7 +2983,7 @@ pub struct SeriesReq {
 pub async fn finance_networth_series(
     app: AppHandle,
     req: SeriesReq,
-) -> ApiResult<emp_finance::networth::NetWorthSeries> {
+) -> ApiResult<FrameRead<emp_finance::networth::NetWorthSeries>> {
     validate::id("instanceId", &req.instance_id)?;
     let months: Option<i32> = match req.range.as_str() {
         "6m" => Some(6),
@@ -2871,16 +2996,37 @@ pub async fn finance_networth_series(
     blocking(move || {
         let state = app.state::<AppState>();
         let store = state.session()?;
-        let today = local_today(&store);
-        // `all` reaches back to Portfolio's first transaction (`portfolio_marks_cached` clamps to it).
-        let from = match months {
-            Some(n) => YearMonth::of(today).plus_months(-n).first_day(),
-            None => NaiveDate::MIN,
-        };
-        let marks = marks_now(&store, Some(&state), &req.instance_id, Some(from))?;
-        networth_series(&store, &req.instance_id, months, marks.as_ref())
+        networth_read(&store, Some(&state), &req.instance_id, &req.range, months)
     })
     .await
+}
+
+/// [`finance_networth_series`] over `store`, from the stored first-frame view like [`overview_read`].
+fn networth_read(
+    store: &Store,
+    state: Option<&AppState>,
+    instance_id: &str,
+    range: &str,
+    months: Option<i32>,
+) -> ApiResult<FrameRead<emp_finance::networth::NetWorthSeries>> {
+    let inputs = json!({ "range": range });
+    let kind = format!("{FRAME_NETWORTH}.{range}");
+    if let Some(v) = frame_view(store, instance_id, &kind, &inputs) {
+        return Ok(FrameRead::Stored(v));
+    }
+    let rev = frame_rev(store, instance_id);
+    let today = local_today(store);
+    // `all` reaches back to Portfolio's first transaction (`portfolio_marks_cached` clamps to it).
+    let from = match months {
+        Some(n) => YearMonth::of(today).plus_months(-n).first_day(),
+        None => NaiveDate::MIN,
+    };
+    let marks = marks_now(store, state, instance_id, Some(from))?;
+    let series = networth_series(store, instance_id, months, marks.as_ref())?;
+    if let (Some(rev), None) = (rev, &marks) {
+        keep_frame_view(store, instance_id, &kind, &rev, inputs, &series);
+    }
+    Ok(FrameRead::Computed(series))
 }
 
 /// The month a Net worth snapshot row records: its title (`YYYY-MM`), else its Date column.
@@ -5599,19 +5745,182 @@ pub fn ledger_view(l: &Ledger, today: NaiveDate) -> FinanceLedgerDto {
 /// history, categories, recurring items, goals, the latest transactions and the review counts — one cached ledger
 /// build instead of every row of five databases over IPC.
 #[tauri::command]
-pub async fn finance_ledger(app: AppHandle, req: InstanceReq) -> ApiResult<FinanceLedgerDto> {
+pub async fn finance_ledger(
+    app: AppHandle,
+    req: InstanceReq,
+) -> ApiResult<FrameRead<FinanceLedgerDto>> {
     validate::id("instanceId", &req.instance_id)?;
     blocking(move || {
         let state = app.state::<AppState>();
         let store = state.session()?;
-        let l = Ledger::load(&store, &req.instance_id)?;
-        Ok(ledger_view_cached(
-            &req.instance_id,
-            &l,
-            local_today(&store),
-        ))
+        ledger_read(&store, &req.instance_id)
     })
     .await
+}
+
+/// [`finance_ledger`] over `store`, from the stored first-frame view like [`overview_read`].
+fn ledger_read(store: &Store, instance_id: &str) -> ApiResult<FrameRead<FinanceLedgerDto>> {
+    let inputs = json!({});
+    if let Some(v) = frame_view(store, instance_id, FRAME_LEDGER, &inputs) {
+        return Ok(FrameRead::Stored(v));
+    }
+    let l = Ledger::load(store, instance_id)?;
+    let view = ledger_view_cached(instance_id, &l, local_today(store));
+    if portfolio_instance_for(store, instance_id)
+        .ok()
+        .flatten()
+        .is_none()
+    {
+        keep_frame_view(store, instance_id, FRAME_LEDGER, &l.rev, inputs, &view);
+    }
+    Ok(FrameRead::Computed(view))
+}
+
+// ───────────────────────────────────────────────────────────────────────────── first-frame views (3d M1)
+
+/// kv namespace of the stored first-frame views (key: `<kind>:<instance id>`): what Money's Overview shows first
+/// — the ledger view, the month's overview and the net worth series — each with what it was computed from. A Money
+/// visit right after a start no longer waits for the cold ledger build (~250–300 ms at 20k transactions, 1.0 brief
+/// §5: Overview ≤ 300 ms): while the ledger is not built yet, a stored view computed from exactly the same data (the
+/// same ledger revision: every Money database's data and schema revision and the base currency), on the same day,
+/// from the same inputs, is the answer. Nothing is served when an Investments app feeds net worth (prices move without
+/// a database change), nor a view stored by another build of the app ([`FRAME_BUILD`]). Encrypted like every kv value.
+pub const FRAME_NS: &str = "fin.frame";
+const FRAME_LEDGER: &str = "ledger";
+const FRAME_OVERVIEW: &str = "overview";
+const FRAME_NETWORTH: &str = "networth";
+
+/// Format of the stored first-frame views and the Home glance snapshot: bump it when what they hold, or how a figure
+/// in them is computed, changes.
+const FRAME_FORMAT: u32 = 1;
+
+/// The build that computed a stored view: the app version, [`FRAME_FORMAT`] and this executable's size and
+/// modification time. A view stored by any other build (an update, a rebuild with a fixed figure or a new field) is
+/// never served as the first frame: an update's first Money visit computes, and Home's glance counts as stale.
+static FRAME_BUILD: LazyLock<String> = LazyLock::new(|| {
+    let exe = std::env::current_exe()
+        .and_then(std::fs::metadata)
+        .map(|m| {
+            let mtime = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_millis());
+            format!("{}.{mtime}", m.len())
+        })
+        .unwrap_or_default();
+    format!("{}+{FRAME_FORMAT}+{exe}", env!("CARGO_PKG_VERSION"))
+});
+
+/// A read answered from its stored first-frame view or computed now: both serialize to the same JSON.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum FrameRead<T> {
+    /// Computed now.
+    Computed(T),
+    /// The stored view (computed from the same data earlier).
+    Stored(Value),
+}
+
+/// A stored first-frame view.
+#[derive(Debug, Serialize, Deserialize)]
+struct FrameView {
+    /// [`FRAME_BUILD`] of the build that computed it (views from before it was recorded fail to read: not served).
+    build: String,
+    /// [`Ledger::rev`] of the data it was computed from.
+    rev: String,
+    /// The day it was computed for.
+    day: NaiveDate,
+    /// The request and the other inputs it was computed from.
+    inputs: Value,
+    /// The answer as sent.
+    value: Value,
+}
+
+/// What is stored per view in this process (`rev|day|inputs` hashed): an unchanged view is not written again. Holds
+/// no figures.
+static FRAME_STORED: LazyLock<Mutex<HashMap<String, String>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn frame_key(kind: &str, instance_id: &str) -> String {
+    format!("{kind}:{instance_id}")
+}
+
+/// FNV-1a over what a view was computed from (for [`FRAME_STORED`]).
+fn frame_sig(rev: &str, day: NaiveDate, inputs: &Value) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in format!("{rev}|{day}|{inputs}").bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// The ledger revision of the data now, read before computing a view (so a view is never labelled with a revision
+/// newer than its data).
+fn frame_rev(store: &Store, instance_id: &str) -> Option<String> {
+    ledger_fingerprint(store, instance_id)
+        .ok()
+        .map(|k| ledger_rev(&k))
+}
+
+/// The stored view of `kind` when it is exactly what would be computed now (see [`FRAME_NS`]); only while the ledger
+/// is not in memory (once it is, computing takes a few milliseconds).
+fn frame_view(store: &Store, instance_id: &str, kind: &str, inputs: &Value) -> Option<Value> {
+    let key = ledger_fingerprint(store, instance_id).ok()?;
+    if cached_ledger(instance_id, &key).is_some() {
+        return None;
+    }
+    if portfolio_instance_for(store, instance_id).ok()?.is_some() {
+        return None;
+    }
+    let stored: FrameView = serde_json::from_value(
+        store
+            .kv_get_any(FRAME_NS, &frame_key(kind, instance_id))
+            .ok()??,
+    )
+    .ok()?;
+    (stored.build == *FRAME_BUILD
+        && stored.rev == ledger_rev(&key)
+        && stored.day == local_today(store)
+        && &stored.inputs == inputs)
+        .then_some(stored.value)
+}
+
+/// Stores `value` as the first-frame view of `kind`, computed from the data at `rev` (best effort; written only when
+/// what it was computed from changed).
+fn keep_frame_view<T: Serialize>(
+    store: &Store,
+    instance_id: &str,
+    kind: &str,
+    rev: &str,
+    inputs: Value,
+    value: &T,
+) {
+    let day = local_today(store);
+    let key = frame_key(kind, instance_id);
+    let sig = frame_sig(rev, day, &inputs);
+    if FRAME_STORED.lock().get(&key) == Some(&sig) {
+        return;
+    }
+    let Ok(value) = serde_json::to_value(value) else {
+        return;
+    };
+    let view = FrameView {
+        build: FRAME_BUILD.clone(),
+        rev: rev.to_owned(),
+        day,
+        inputs,
+        value,
+    };
+    let stored = serde_json::to_value(&view).map_err(|_| ()).and_then(|v| {
+        store.kv_set_any(FRAME_NS, &key, v, None).map_err(|e| {
+            tracing::debug!(code = e.code(), "first-frame view not stored");
+        })
+    });
+    if stored.is_ok() {
+        FRAME_STORED.lock().insert(key, sig);
+    }
 }
 
 /// Ledger views by instance id, with the ledger revision and day they were made for: the view walks every
@@ -7969,6 +8278,118 @@ mod tests {
         LEDGERS.lock().remove(inst);
     }
 
+    /// The JSON of a read, without the moment it was made (`asOf`).
+    fn frame_json<T: Serialize>(r: &FrameRead<T>) -> Value {
+        let mut v = serde_json::to_value(r).unwrap();
+        if let Some(o) = v.as_object_mut() {
+            o.remove("asOf");
+        }
+        v
+    }
+
+    #[test]
+    fn money_first_frame_reads_come_from_stored_views_until_their_data_changes() {
+        let (_dir, store) = test_support::temp_store();
+        let inst = empty_money(&store);
+        let l = Ledger::load(&store, &inst).unwrap();
+        let acct = l.accounts[0].id.clone();
+        let cat = l
+            .categories
+            .iter()
+            .find(|c| !c.is_income && !c.is_saving)
+            .unwrap()
+            .id
+            .clone();
+        drop(l);
+        let today = local_today(&store);
+        let m = YearMonth::of(today);
+        let req: TxnCreateReq = serde_json::from_value(json!({
+            "instanceId": inst, "date": today.to_string(), "payee": "Corner Grocery", "amount": "-42.10",
+            "accountId": acct, "categoryId": cat,
+        }))
+        .unwrap();
+        let id = txn_create(&store, &req).unwrap();
+        // Computed (and stored) while the ledger is built.
+        let ov = overview_read(&store, None, &inst, m).unwrap();
+        let lv = ledger_read(&store, &inst).unwrap();
+        let nw = networth_read(&store, None, &inst, "1y", Some(12)).unwrap();
+        assert!(matches!(ov, FrameRead::Computed(_)) && matches!(lv, FrameRead::Computed(_)));
+        // A new session (no ledger in memory): the same answers from the stored views, and no ledger is built.
+        forget_ledger(&inst);
+        let ov2 = overview_read(&store, None, &inst, m).unwrap();
+        let lv2 = ledger_read(&store, &inst).unwrap();
+        let nw2 = networth_read(&store, None, &inst, "1y", Some(12)).unwrap();
+        assert!(
+            matches!(ov2, FrameRead::Stored(_))
+                && matches!(lv2, FrameRead::Stored(_))
+                && matches!(nw2, FrameRead::Stored(_))
+        );
+        assert_eq!(frame_json(&ov2), frame_json(&ov));
+        assert_eq!(frame_json(&lv2), frame_json(&lv));
+        assert_eq!(frame_json(&nw2), frame_json(&nw));
+        assert!(
+            LEDGERS.lock().get(&inst).is_none(),
+            "the stored views build no ledger"
+        );
+        // Another month or range is not what was stored: computed.
+        assert!(matches!(
+            overview_read(&store, None, &inst, m.plus_months(-1)).unwrap(),
+            FrameRead::Computed(_)
+        ));
+        // ...and browsing another month leaves this month's stored view in place for the next session.
+        forget_ledger(&inst);
+        let back = overview_read(&store, None, &inst, m).unwrap();
+        assert!(matches!(back, FrameRead::Stored(_)));
+        assert_eq!(frame_json(&back), frame_json(&ov));
+        forget_ledger(&inst);
+        assert!(matches!(
+            networth_read(&store, None, &inst, "6m", Some(6)).unwrap(),
+            FrameRead::Computed(_)
+        ));
+        // The data moved since: never the stored answer, even with no ledger in memory.
+        let patch: Vec<TxnPatch> =
+            serde_json::from_value(json!([{ "id": id, "amount": "-50.00" }])).unwrap();
+        txns_update(&store, &inst, &patch).unwrap();
+        forget_ledger(&inst);
+        let ov3 = overview_read(&store, None, &inst, m).unwrap();
+        assert!(matches!(ov3, FrameRead::Computed(_)));
+        assert_ne!(
+            frame_json(&ov3),
+            frame_json(&ov),
+            "the edit moved the overview"
+        );
+        // ...and the next session reads the view stored after that edit.
+        forget_ledger(&inst);
+        assert_eq!(
+            frame_json(&overview_read(&store, None, &inst, m).unwrap()),
+            frame_json(&ov3)
+        );
+        // A view another build of the app stored (an update that changes a figure or adds a field), or one from
+        // before builds were recorded, is never the first frame: computed, and stored again for this build.
+        let key = frame_key(FRAME_OVERVIEW, &inst);
+        for older in [json!("0.9.0+1+older"), Value::Null] {
+            let mut v = store.kv_get_any(FRAME_NS, &key).unwrap().unwrap();
+            match older {
+                Value::Null => {
+                    v.as_object_mut().unwrap().remove("build");
+                }
+                b => v["build"] = b,
+            }
+            store.kv_set_any(FRAME_NS, &key, v, None).unwrap();
+            FRAME_STORED.lock().remove(&key);
+            forget_ledger(&inst);
+            assert!(matches!(
+                overview_read(&store, None, &inst, m).unwrap(),
+                FrameRead::Computed(_)
+            ));
+            forget_ledger(&inst);
+            assert!(matches!(
+                overview_read(&store, None, &inst, m).unwrap(),
+                FrameRead::Stored(_)
+            ));
+        }
+    }
+
     #[test]
     fn the_glance_answers_from_its_snapshot_until_asked_fresh() {
         let (_dir, store) = test_support::temp_store();
@@ -8013,6 +8434,16 @@ mod tests {
         assert!(glance(&store, &inst, false).unwrap().stale);
         let fresh = glance(&store, &inst, true).unwrap();
         assert!(!fresh.stale);
+        assert!(!glance(&store, &inst, false).unwrap().stale);
+        // A snapshot another build of the app computed (an update): still Home's first answer, but stale, and the
+        // fresh answer stores this build's.
+        let mut v = store.kv_get_any(GLANCE_NS, &inst).unwrap().unwrap();
+        v["build"] = json!("0.9.0+1+older");
+        store.kv_set_any(GLANCE_NS, &inst, v, None).unwrap();
+        forget_ledger(&inst);
+        assert!(glance(&store, &inst, false).unwrap().stale);
+        assert!(!glance(&store, &inst, true).unwrap().stale);
+        forget_ledger(&inst);
         assert!(!glance(&store, &inst, false).unwrap().stale);
     }
 
