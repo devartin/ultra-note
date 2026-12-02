@@ -45,6 +45,21 @@ pub struct BuildCtx {
     pub currency: String,
     /// Pack values (`pack.*`), e.g. the tax pack of the chosen jurisdiction.
     pub pack: Option<Value>,
+    /// The spreadsheet number format for dates in the workspace's date format setting (`mmm d, yyyy`,
+    /// `mm/dd/yyyy`, `dd/mm/yyyy` or `yyyy-mm-dd`): Spreadsheet Studio's date cells use it ([`sheet_date_format`]).
+    pub date_fmt: String,
+}
+
+/// The spreadsheet number format for dates that matches a `dateFormat` setting (`full`, `mdy`, `dmy`, `ymd`), so
+/// generated spreadsheets read dates the way the rest of the app writes them ("Dec 1, 2056", "01/12/2056", …).
+#[must_use]
+pub fn sheet_date_format(date_format: &str) -> &'static str {
+    match date_format {
+        "mdy" => "mm/dd/yyyy",
+        "dmy" => "dd/mm/yyyy",
+        "ymd" => "yyyy-mm-dd",
+        _ => "mmm d, yyyy",
+    }
 }
 
 impl BuildCtx {
@@ -1527,7 +1542,7 @@ pub fn build_with(
         let TemplateSpec::Workbook(w) = spec else {
             continue;
         };
-        let rows = workbook::build(w, &t.key, &ids, &scope, &actx)?;
+        let rows = workbook::build(w, &t.key, &ids, &scope, &actx, &cx.date_fmt)?;
         for (sid, _, sp) in &rows.sheets {
             b.key_map
                 .insert(format!("{}.sheet:{}", t.key, sp.name), sid.clone());

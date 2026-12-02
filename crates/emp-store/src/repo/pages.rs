@@ -441,7 +441,12 @@ fn copy_tree(
 }
 
 impl Store {
-    fn tree_changed(&self, workspace_id: &str, upserted: Vec<PageMeta>, removed: Vec<String>) {
+    pub(crate) fn tree_changed(
+        &self,
+        workspace_id: &str,
+        upserted: Vec<PageMeta>,
+        removed: Vec<String>,
+    ) {
         self.emit(StoreEvent::TreeChanged {
             workspace_id: workspace_id.to_owned(),
             upserted,
@@ -838,6 +843,7 @@ impl Store {
                     let (nf, nr) = (ws.payload.favorites.len(), ws.payload.recents.len());
                     ws.payload.favorites.retain(|f| !gone.contains(f));
                     ws.payload.recents.retain(|r| !gone.contains(r));
+                    ws.payload.recent_at.retain(|r, _| !gone.contains(r));
                     if ws.payload.favorites.len() != nf || ws.payload.recents.len() != nr {
                         ws.rev += 1;
                         crate::repo::workspaces::save_ws(tx, &sess.codec, &ws, now)?;

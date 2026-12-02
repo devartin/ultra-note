@@ -7,6 +7,7 @@
 import { AppMenuFor } from "@/features/lifeapps/AppMenuFor";
 import { appName } from "@/features/lifeapps/identity";
 import { CandlestickChart, ChevronRight, Plus, RefreshCw } from "lucide-react";
+import { MenuItem } from "@/ui/Menu";
 import { lazy, Suspense, useMemo, useState } from "react";
 import { api } from "@/backend";
 import type { Id, Insight, PerfRange, PortfolioSummary } from "@/backend/types";
@@ -62,19 +63,23 @@ export default function PortfolioDashboard({ instanceId, tab }: PortfolioDashboa
   const go = (t: PTab) => navigate({ t: "app", instanceId, tab: t === "overview" ? undefined : t });
   const [trading, setTrading] = useState(false);
   const [rebuilding, setRebuilding] = useState(false);
+  // Maintenance, not a first step: it lives in the app menu (fix1 walk-plain#14), in plain words.
   const rebuild = async () => {
+    if (rebuilding) return;
     setRebuilding(true);
     try {
       const job = await api.portfolio.rebuild({ instanceId });
       const r = await job.result;
-      notify.success("Lots rebuilt", { description: `${r.lots} open lots · ${r.realizedEvents} realised sales` });
+      notify.success("Cost basis recalculated", { description: `${plural(r.lots, "open lot")} · ${plural(r.realizedEvents, "sale")} matched` });
       summary.reload();
     } catch (e) {
-      notify.fromError(e, "Couldn't rebuild lots");
+      notify.fromError(e, "Couldn't recalculate the cost basis");
     } finally {
       setRebuilding(false);
     }
   };
+  const s = summary.data;
+  const empty = !!s && !s.holdings.length && !book.txns.length;
   if (holding) {
     return (
       <Suspense fallback={<div className="fh-page"><Skeleton height={420} radius={10} /></div>}>
@@ -95,13 +100,21 @@ export default function PortfolioDashboard({ instanceId, tab }: PortfolioDashboa
       icon={CandlestickChart}
       tone="ocean"
       title={appName("portfolio")}
-      menu={<AppMenuFor instanceId={instanceId} title={appName("portfolio")} />}
-      subtitle={summary.data ? <>{unpriced(summary.data).all ? "No prices yet, valued at cost" : `Prices as of ${new Date(summary.data.asOf).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`} · {plural(summary.data.holdings.length, "holding")} across your accounts</> : "Loading positions…"}
+      menu={
+        <AppMenuFor
+          instanceId={instanceId}
+          title={appName("portfolio")}
+          extra={
+            <MenuItem icon={RefreshCw} onSelect={() => void rebuild()} disabled={rebuilding || empty}>
+              Recalculate cost basis
+            </MenuItem>
+          }
+        />
+      }
+      // No time is claimed for prices nobody has (fix1 e2e-b#8): no holdings, or none priced yet.
+      subtitle={s ? (!s.holdings.length ? "No holdings yet" : <>{unpriced(s).all ? "No prices yet, valued at cost" : `Prices as of ${new Date(s.asOf).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`} · {plural(s.holdings.length, "holding")} across your accounts</>) : "Loading positions…"}
       actions={
         <>
-          <Button size="sm" variant="ghost" icon={RefreshCw} loading={rebuilding} onClick={rebuild}>
-            Rebuild lots
-          </Button>
           <Button size="sm" variant="primary" icon={Plus} onClick={() => setTrading(true)}>
             Add trade
           </Button>
@@ -113,10 +126,18 @@ export default function PortfolioDashboard({ instanceId, tab }: PortfolioDashboa
       tabs={tabs}
       tab={current}
       onTab={go}
-      footer={<Disclaimer>Example starting points, not recommendations. Ultranote never places trades. Only ticker symbols leave this device, never quantities, cost basis, account names or balances.</Disclaimer>}
+      // The note fits what is on screen (fix1 walk-plain#14): the example allocations only where they are shown, the
+      // privacy line once there is something to price, nothing on the empty page (its own text says it).
+      footer={
+        empty && current !== "ips" ? undefined : (
+          <Disclaimer>
+            {current === "rebalance" || current === "ips" ? "Example starting points, not recommendations. " : ""}Ultranote never places trades. Only ticker symbols leave this device, never quantities, cost basis, account names or balances.
+          </Disclaimer>
+        )
+      }
     >
       <Suspense fallback={<Skeleton height={420} radius={10} />}>
-        {current !== "ips" && summary.data && !summary.data.holdings.length && !book.txns.length ? (
+        {current !== "ips" && empty ? (
           // Nothing held yet: one clear next step instead of empty charts and drift alarms.
           <Quiet icon={CandlestickChart} title="No investments yet" body="Add your first buy to see holdings, allocation and returns. Only ticker symbols leave this device." action={<Button variant="secondary" icon={Plus} onClick={() => setTrading(true)}>Add trade</Button>} />
         ) : (

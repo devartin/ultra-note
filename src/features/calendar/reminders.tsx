@@ -89,15 +89,24 @@ export function reminderPresets(start: string | undefined, allDay: boolean | und
   return out.filter((p) => p.at > now);
 }
 
-/** "Today 13:45", "Tomorrow 9:00", "Fri, Dec 4 9:00" — relative to now, so only for labels drawn now (never stored). */
+/**
+ * "Today · 1:45 PM", "Tomorrow · 9:00 AM", "Fri, Dec 4 · 4:00 PM" (date order and clock from Settings, as
+ * [`absoluteWhen`]; minutes always shown, as on Home) — relative to now, so only for labels drawn now (never stored).
+ */
 export function formatWhen(ms: number, now: Date = new Date()): string {
   const d = new Date(ms);
   const day = isoDay(d);
   const tomorrow = new Date(now);
   tomorrow.setDate(tomorrow.getDate() + 1);
-  const label =
-    day === isoDay(now) ? "Today" : day === isoDay(tomorrow) ? "Tomorrow" : d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", ...(d.getFullYear() !== now.getFullYear() ? { year: "numeric" } : {}) });
-  return `${label} ${formatTime(d)}`;
+  const label = day === isoDay(now) ? "Today" : day === isoDay(tomorrow) ? "Tomorrow" : absoluteWhen(day, true, now);
+  return `${label} · ${clockText(d)}`;
+}
+
+/** "4:00 PM" or "16:00" (Settings' clock): minutes always shown, so a time never runs into the date before it. */
+function clockText(d: Date): string {
+  const h = d.getHours();
+  const m = String(d.getMinutes()).padStart(2, "0");
+  return (useSettings.getState().vault?.clock ?? 12) === 24 ? `${String(h).padStart(2, "0")}:${m}` : `${((h + 11) % 12) + 1}:${m} ${h < 12 ? "AM" : "PM"}`;
 }
 
 const WD = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -110,7 +119,6 @@ const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct
 export function absoluteWhen(start: string, allDay?: boolean, now: Date = new Date()): string {
   const v = useSettings.getState().vault;
   const order = v?.dateFormat ?? "full";
-  const clock = v?.clock ?? 12;
   const timed = !allDay && start.length > 10;
   const d = timed ? new Date(start) : dayOf(start);
   if (Number.isNaN(d.getTime())) return start;
@@ -125,9 +133,7 @@ export function absoluteWhen(start: string, allDay?: boolean, now: Date = new Da
         ? `${wd} ${isoDay(d)}`
         : `${wd}, ${mon} ${d.getDate()}${other ? `, ${y}` : ""}`;
   if (!timed) return date;
-  const h = d.getHours();
-  const m = String(d.getMinutes()).padStart(2, "0");
-  return clock === 24 ? `${date}, ${String(h).padStart(2, "0")}:${m}` : `${date}, ${((h + 11) % 12) + 1}:${m} ${h < 12 ? "AM" : "PM"}`;
+  return `${date}, ${clockText(d)}`;
 }
 
 /** The stored text: the title, plus the absolute date when the reminder is not anchored (Rust adds it otherwise). */

@@ -103,6 +103,9 @@
   --cat-other: #b3b0aa;
   --chart-grid: rgba(var(--text-rgb), 0.06);
   --chart-area-top: 0;
+  /* Label ink on filled chart marks (treemap tiles), every theme: the one that reads better on the fill is used. */
+  --chart-ink-light: #ffffff;
+  --chart-ink-dark: #09090b;
 
   /* ─── Elevation: E0 flat · E1 warm ring · E2 menus · E3 dialogs/palette/toasts · E4 full sheets ─── */
   --ring-warm: rgba(42, 28, 0, 0.07);

@@ -62,10 +62,22 @@ export default function DebtPlanner() {
   const [plans, setPlans] = useState<Record<string, DebtPlan> | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // The plan follows the ledger's loan and card accounts — one added, paid off or changed while this tab is open shows
+  // at once (fix1 K3) — until the list is edited here as a what-if, which then stays as edited.
+  const ledgerList = useMemo(() => debtInputs(l.accounts), [l.accounts]);
+  const ledgerDebts = useMemo(() => JSON.stringify(ledgerList.map((d) => [d.name, d.balance, d.aprPct, d.minPayment])), [ledgerList]);
+  const whatIf = useRef(false);
+  const editDebts = (f: (ds: DebtRow[] | null) => DebtRow[] | null) =>
+    setDebts((ds) => {
+      const next = f(ds);
+      // A blur that commits the value already shown is not an edit.
+      if (JSON.stringify(next) !== JSON.stringify(ds)) whatIf.current = true;
+      return next;
+    });
   useEffect(() => {
-    if (debts || l.loading) return;
-    setDebts(debtInputs(l.accounts));
-  }, [l.loading, l.accounts, debts]);
+    if (l.loading || whatIf.current) return;
+    setDebts((prev) => (prev && JSON.stringify(prev) === JSON.stringify(ledgerList) ? prev : ledgerList));
+  }, [l.loading, ledgerDebts, ledgerList]);
 
   const startMonth = debtPlanStart();
   const reqKey = JSON.stringify({ debts, extra });
@@ -95,7 +107,6 @@ export default function DebtPlanner() {
   // "Your plan" (definitions.ts `debtFree.plan`) is what the user chose here — saved only by a user action (picking a
   // strategy, releasing the slider), never by opening the planner, and only while the debts are the ledger's, not an
   // edited what-if. Until then the Overview keeps `debtFree.minimum`.
-  const ledgerDebts = useMemo(() => JSON.stringify(debtInputs(l.accounts).map((d) => [d.name, d.balance, d.aprPct, d.minPayment])), [l.accounts]);
   const isLedger = !!debts && JSON.stringify(debts.map((d) => [d.name, d.balance, d.aprPct, d.minPayment])) === ledgerDebts;
   const choose = (next: { strategy?: DebtStrategy; extra?: number }) => {
     interacted.current = true;
@@ -155,7 +166,7 @@ export default function DebtPlanner() {
   if (!debts.length)
     return (
       <Section>
-        <Quiet icon={Trophy} title="No debts to plan" body="None of your accounts carries a balance owed. If that changes, the planner will compare payoff strategies for you." action={<Button icon={Plus} onClick={() => setDebts([{ key: "new", name: "New debt", balance: "1000", aprPct: "18", minPayment: "35" }])}>Try a what-if</Button>} />
+        <Quiet icon={Trophy} title="No debts to plan" body="None of your accounts carries a balance owed. If that changes, the planner will compare payoff strategies for you." action={<Button icon={Plus} onClick={() => editDebts(() => [{ key: "new", name: "New debt", balance: "1000", aprPct: "18", minPayment: "35" }])}>Try a what-if</Button>} />
       </Section>
     );
 
@@ -299,15 +310,15 @@ export default function DebtPlanner() {
         </div>
         {debts.map((d, i) => (
           <div key={d.key} className="fh-debt-row">
-            <Input size="sm" value={d.name} onChange={(e) => setDebts((ds) => ds!.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} wrapperClassName="flex-1" aria-label="Debt name" />
-            <MoneyField size="sm" value={d.balance} onChange={noop} onCommit={(v) => setDebts((ds) => ds!.map((x, j) => (j === i ? { ...x, balance: v ?? "0" } : x)))} wrapperClassName="w-[150px]" aria-label="Balance" />
-            <NumberField size="sm" value={num(d.aprPct)} onChange={noop} onCommit={(v) => setDebts((ds) => ds!.map((x, j) => (j === i ? { ...x, aprPct: String(v ?? 0) } : x)))} step={0.1} min={0} max={99} suffix="%" wrapperClassName="w-[110px]" aria-label="APR" />
-            <MoneyField size="sm" value={d.minPayment} onChange={noop} onCommit={(v) => setDebts((ds) => ds!.map((x, j) => (j === i ? { ...x, minPayment: v ?? "0" } : x)))} wrapperClassName="w-[140px]" aria-label="Minimum payment" />
-            <IconButton icon={X} size="sm" label="Remove from plan" disabled={debts.length <= 1} onClick={() => setDebts((ds) => ds!.filter((_, j) => j !== i))} />
+            <Input size="sm" value={d.name} onChange={(e) => editDebts((ds) => ds!.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} wrapperClassName="flex-1" aria-label="Debt name" />
+            <MoneyField size="sm" value={d.balance} onChange={noop} onCommit={(v) => editDebts((ds) => ds!.map((x, j) => (j === i ? { ...x, balance: v ?? "0" } : x)))} wrapperClassName="w-[150px]" aria-label="Balance" />
+            <NumberField size="sm" value={num(d.aprPct)} onChange={noop} onCommit={(v) => editDebts((ds) => ds!.map((x, j) => (j === i ? { ...x, aprPct: String(v ?? 0) } : x)))} step={0.1} min={0} max={99} suffix="%" wrapperClassName="w-[110px]" aria-label="APR" />
+            <MoneyField size="sm" value={d.minPayment} onChange={noop} onCommit={(v) => editDebts((ds) => ds!.map((x, j) => (j === i ? { ...x, minPayment: v ?? "0" } : x)))} wrapperClassName="w-[140px]" aria-label="Minimum payment" />
+            <IconButton icon={X} size="sm" label="Remove from plan" disabled={debts.length <= 1} onClick={() => editDebts((ds) => ds!.filter((_, j) => j !== i))} />
           </div>
         ))}
         <div className="px-4 py-3">
-          <Button size="sm" variant="ghost" icon={Plus} onClick={() => setDebts((ds) => [...ds!, { key: `w${Date.now()}`, name: "What-if debt", balance: "2500", aprPct: "19.9", minPayment: "50" }])}>
+          <Button size="sm" variant="ghost" icon={Plus} onClick={() => editDebts((ds) => [...ds!, { key: `w${Date.now()}`, name: "What-if debt", balance: "2500", aprPct: "19.9", minPayment: "50" }])}>
             Add a what-if debt
           </Button>
         </div>

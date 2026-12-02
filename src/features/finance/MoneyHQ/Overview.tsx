@@ -8,7 +8,8 @@
  * ledger): the hub asks for the primary reads while it renders (`primeOverview`), and the primary content — the net
  * worth figure, the side metrics, the budget, recent transactions and upcoming bills — paints first. The secondary
  * cards (the net worth chart, spending by category, where the money went, insights) mount once that frame is on
- * screen (`useSecondaryReady`): their reads and their heavier rendering never hold it back, and their placeholders
+ * screen, one per painted frame (`useSecondaryStage`): their reads and their heavier rendering never hold it back,
+ * no single task freezes the page after it appears, and their placeholders
  * (`Pending`) do not count as loading for `emp:route-ready`, which therefore marks the primary content with its real
  * numbers.
  */
@@ -36,7 +37,7 @@ import { debtFreeKind, loadDebtPlanChoice, STRATEGY_LABEL, useDebtPlanChoice } f
 import { prefetchRead, readKey, useAsync, useDbChanged, useScrubIdx, useScrubStore, type ScrubStore } from "../shared/hooks";
 import { InsightCard, Pending, Quiet, Section } from "../shared/ui";
 import { localInsights } from "./insights";
-import { debtInputs, debtPlanStart, ledgerRead, useLedgerCtx } from "./ledger";
+import { debtInputs, debtPlanStart, ledgerRead, overdrawnAccounts, useLedgerCtx } from "./ledger";
 import { useMoney, type MoneyDest } from "./MoneyHQ";
 import { navigate } from "@/app/router";
 import { Envelope, HeroMoney, MetricCard, TxnLine, type EnvelopeData } from "./widgets";
@@ -118,7 +119,7 @@ export function prefetchOverview(instanceId: Id): Promise<void> {
 }
 
 export function Overview() {
-  const later = useSecondaryReady();
+  const stage = useSecondaryStage();
   useEffect(() => {
     openOverviews += 1;
     return () => {
@@ -128,7 +129,7 @@ export function Overview() {
   return (
     <div className="fh-grid">
       <div className="fh-span-8">
-        <NetWorthHero chart={later} />
+        <NetWorthHero chart={stage >= 1} />
       </div>
       <div className="fh-span-4">
         <SideMetrics />
@@ -136,15 +137,15 @@ export function Overview() {
       <div className="fh-span-7">
         <Envelopes />
       </div>
-      <div className="fh-span-5">{later ? <SpendingDonut /> : <SpendingPending />}</div>
-      <div className="fh-span-12">{later ? <CashFlow /> : <CashFlowPending />}</div>
+      <div className="fh-span-5">{stage >= 2 ? <SpendingDonut /> : <SpendingPending />}</div>
+      <div className="fh-span-12">{stage >= 3 ? <CashFlow /> : <CashFlowPending />}</div>
       <div className="fh-span-7">
         <Recent />
       </div>
       <div className="fh-span-5">
         <Upcoming />
       </div>
-      <div className="fh-span-12">{later ? <Insights /> : <InsightsPending />}</div>
+      <div className="fh-span-12">{stage >= 4 ? <Insights /> : <InsightsPending />}</div>
     </div>
   );
 }
@@ -189,34 +190,45 @@ function useCharts(enabled: boolean): Charts | null {
   return c;
 }
 
+/** The secondary cards, in the order they mount: the net worth chart, spending, cash flow, insights. */
+const SECONDARY_STAGES = 4;
+
 /**
- * True one painted frame after the primary content has its data (the ledger and `finance_overview`): the secondary
- * cards mount then, so their reads and rendering start after the first frame with real numbers, never before it.
+ * How many secondary cards may be mounted: none until the primary content has its data (the ledger and
+ * `finance_overview`) and its first frames are on screen, then one more per painted frame. Mounted all at once they
+ * were one 150–215 ms task (charts, Sankey, insights) landing between the first frame and the next, so the screen sat
+ * frozen right after it appeared (fix1 P1, e2e-a#2); one card per frame keeps every task short and the page responsive.
  */
-function useSecondaryReady(): boolean {
+function useSecondaryStage(): number {
   const { overview } = useMoney();
   const l = useLedgerCtx();
   const primary = !!overview && !l.loading;
-  const [open, setOpen] = useState(false);
+  const [stage, setStage] = useState(0);
   useEffect(() => {
-    if (!primary || open) return;
-    return afterPaint(() => setOpen(true));
-  }, [primary, open]);
-  return open;
+    if (!primary || stage >= SECONDARY_STAGES) return;
+    // The first card waits for the primary content's second frame (it is painted, and settled), each next one a frame.
+    return afterPaint(() => setStage((n) => n + 1), stage === 0 ? 2 : 1);
+  }, [primary, stage]);
+  return stage;
 }
 
 /**
- * Runs `fn` once the frame being prepared has been painted: the next animation frame, then a task after it. A hidden
+ * Runs `fn` once `frames` frames have been painted: that many animation frames, then a task after the last. A hidden
  * window runs no frames (the desktop window before it is shown, a minimised one): a short timer instead.
  */
-function afterPaint(fn: () => void): () => void {
+function afterPaint(fn: () => void, frames = 1): () => void {
   let raf = 0;
   let timer = 0;
   if (document.visibilityState !== "visible") timer = window.setTimeout(fn, 32);
-  else
-    raf = requestAnimationFrame(() => {
-      timer = window.setTimeout(fn, 0);
-    });
+  else {
+    let left = frames;
+    const step = () => {
+      left -= 1;
+      if (left > 0) raf = requestAnimationFrame(step);
+      else timer = window.setTimeout(fn, 0);
+    };
+    raf = requestAnimationFrame(step);
+  }
   return () => {
     cancelAnimationFrame(raf);
     window.clearTimeout(timer);
@@ -356,6 +368,8 @@ function NetWorthHero({ chart }: { chart: boolean }) {
             onScrub={scrub.set}
             summaryLabel="Net worth"
             loading={s.loading && !s.data}
+            // One point per month: in your first month there is nothing to compare yet (fix1 e2e-b#5).
+            empty={data.length < 2 ? "Your trend appears once there's a second month to compare" : undefined}
             hero
           />
         ) : (
@@ -388,6 +402,9 @@ function NetWorthReadout({ scrub, data, periodLabel, overview, onAccounts }: { s
   const delta = cur && first ? cur.net - first.net : 0;
   const scrubbing = idx !== null;
   const currency = overview?.netWorth.currency;
+  // With a single month there is no change to report: "$0.00 (0.0%) since Dec" beside the 30-day change would
+  // contradict it (fix1 walk-plain#9). The 30-day figure under the chart is the change until a second month exists.
+  const comparable = data.length >= 2;
   return (
     <div className="min-w-0">
       <div className="text-body-sm text-secondary">Net worth</div>
@@ -401,7 +418,7 @@ function NetWorthReadout({ scrub, data, periodLabel, overview, onAccounts }: { s
         )}
       </div>
       <div className="flex items-center gap-2 h-6 mt-1">
-        {cur ? (
+        {cur && comparable ? (
           <>
             <span className="text-body-sm">
               <Figure id="networth.change" inputs={first ? [{ label: pointLabel(first.t), value: fmtWhole(first.net, { currency }) }, { label: pointLabel(cur.t), value: fmtWhole(cur.net, { currency }) }] : undefined}>
@@ -504,6 +521,11 @@ function SideMetrics() {
   const cur = ov.netWorth.currency;
   // While the scenario is still loading the label names no scenario (it would otherwise guess "at minimum payments").
   const dfLabel = debtFree.month === undefined ? "Debt-free" : figureLabel(debtFree.kind === "plan" ? "debtFree.plan" : "debtFree.minimum");
+  // No card or loan balance, yet net worth counts debts: an account is overdrawn. Say that, with the same amount as the
+  // net-worth "Debts" figure, rather than "Nothing owed" beside it (fix1 e2e-a#7).
+  const owed = num(ov.liabilities.amount);
+  const overdrawn = overdrawnAccounts(l.accounts);
+  const showOverdrawn = debtFree.month === "" && owed > 0.004;
   return (
     <div className="fh-metrics flex flex-col -mt-3">
       {tba !== null ? (
@@ -563,21 +585,34 @@ function SideMetrics() {
         // Months need a monthly figure: with no spending in categories marked essential, say so instead of "0.0".
         sub={num(ov.essentialMonthly?.amount) > 0 ? (ov.efMonths >= 6 ? "of essentials · goal reached" : "of essentials · goal 6 months") : `${fmtWhole(ov.efBalance?.amount ?? 0, { currency: ov.efBalance?.currency })} saved · mark essential categories to count months`}
       />
-      <MetricCard
-        label={dfLabel}
-        value={
-          debtFree.month === undefined ? (
-            <span className="flex items-center h-[28px]">
-              <Skeleton width={110} height={20} radius={6} />
-            </span>
-          ) : (
-            <Figure id={debtFree.kind === "plan" ? "debtFree.plan" : "debtFree.minimum"} inputs={debtFree.detail ? [{ label: "Plan", value: debtFree.detail, sensitive: false }] : undefined} action={{ label: "Open the debt planner", onSelect: () => go("debt") }}>
-              {debtFree.month ? monthLabel(debtFree.month) : debtFree.month === "" ? "Nothing owed" : "Never"}
+      {showOverdrawn ? (
+        <MetricCard
+          label={figureLabel("overdrawn")}
+          tone="warn"
+          value={
+            <Figure id="overdrawn" inputs={overdrawn.map((a) => ({ label: a.name, value: fmtWhole(-a.balance, { currency: a.currency || cur }) }))} action={{ label: "See accounts", onSelect: () => go("accounts") }}>
+              <Amount value={toMoney(owed, ov.liabilities.currency)} noCents />
             </Figure>
-          )
-        }
-        sub={debtFree.month === undefined ? "\u00a0" : debtFree.month === "" ? "No balances owed" : debtFree.month === null ? "Payments never clear the balance" : debtFree.kind === "plan" ? debtFree.detail : "Paying only the minimums"}
-      />
+          }
+          sub={overdrawn.length === 1 ? `${overdrawn[0].name} is below zero` : overdrawn.length > 1 ? `${overdrawn.length} accounts are below zero` : "An account is below zero"}
+        />
+      ) : (
+        <MetricCard
+          label={dfLabel}
+          value={
+            debtFree.month === undefined ? (
+              <span className="flex items-center h-[28px]">
+                <Skeleton width={110} height={20} radius={6} />
+              </span>
+            ) : (
+              <Figure id={debtFree.kind === "plan" ? "debtFree.plan" : "debtFree.minimum"} inputs={debtFree.detail ? [{ label: "Plan", value: debtFree.detail, sensitive: false }] : undefined} action={{ label: "Open the debt planner", onSelect: () => go("debt") }}>
+                {debtFree.month ? monthLabel(debtFree.month) : debtFree.month === "" ? "Nothing owed" : "Never"}
+              </Figure>
+            )
+          }
+          sub={debtFree.month === undefined ? "\u00a0" : debtFree.month === "" ? "No balances owed" : debtFree.month === null ? "Payments never clear the balance" : debtFree.kind === "plan" ? debtFree.detail : "Paying only the minimums"}
+        />
+      )}
     </div>
   );
 }

@@ -90,14 +90,32 @@ const APPS = [
   { id: 'tax-organizer', name: 'Taxes' },
 ];
 
-/** Opens the app's setup wizard, answers Quick mode with the defaults and creates the app. Returns its instance. */
-async function installViaWizard(s, u, app, failures, choose) {
+/**
+ * One wizard screen as the newcomer sees it: its text, the ritual names in order, the descriptions of choice cards,
+ * and whether the picked option of a long option list is in view.
+ */
+function wizardScreen(s) {
+  return s.exec(
+    `const w=document.querySelector('.la-wiz');if(!w)return null;` +
+      `const on=w.querySelector('.la-optrow.is-on'),body=w.querySelector('.la-optlist-body');let vis=null;` +
+      `if(on&&body){const a=on.getBoundingClientRect(),b=body.getBoundingClientRect();vis=a.top>=b.top-1&&a.bottom<=b.bottom+1}` +
+      `return {text:w.innerText,rituals:[...w.querySelectorAll('.la-rec-label')].map(e=>e.textContent.trim()),picked:on?on.textContent.trim():null,pickedVisible:vis}`,
+  );
+}
+
+/**
+ * Opens the app's setup wizard, answers Quick mode with the defaults and creates the app. Returns its instance.
+ * Every screen it passes is pushed onto `screens` (see wizardScreen).
+ */
+async function installViaWizard(s, u, app, failures, choose, screens = []) {
   await u.route(`#/lifeapps/${app.id}`);
   await u.waitText(`Set up ${app.name}`, 20000);
   let created = false;
   let chose = !choose;
   for (let i = 0; i < 25 && !created; i++) {
     await sleep(450);
+    const screen = await wizardScreen(s).catch(() => null);
+    if (screen) screens.push(screen);
     if (!chose) {
       chose = await s.exec(
         `const b=[...document.querySelectorAll('.la-wiz [role=radio]')].find(e=>e.textContent.includes(arguments[0]));if(!b)return false;b.click();return true`,
@@ -110,8 +128,6 @@ async function installViaWizard(s, u, app, failures, choose) {
       created = true;
       break;
     }
-    // Sensitive apps ask about encryption first in an unencrypted workspace.
-    if (await clickExact(s, 'Skip for now', '.la-wiz')) continue;
     await clickExact(s, 'Continue', '.la-wiz');
   }
   if (!created) {
@@ -181,17 +197,58 @@ export default async function run({ shots }) {
     await onboardPlain(s, u, { name: 'Robin', apps: [], tasks: false, waitApps: false });
     await u.shot('00-home');
 
+    // fix1 walk-plain#15: the app gallery draws Markets with the sidebar's line chart, not Investments' candlesticks.
+    await u.route('#/lifeapps');
+    const glyphs = await waitFor(
+      async () => {
+        const g = await s.exec(
+          `const o={};for(const r of document.querySelectorAll('.la-list-row')){const n=r.querySelector('.la-list-name')?.textContent.trim();if(n)o[n]=(r.querySelector('svg.la-list-glyph')?.getAttribute('class')||'').match(/lucide-[\\w-]+/g)?.filter(c=>c!=='lucide-icon')??[]}` +
+            `const side=[...document.querySelectorAll('aside a, aside button')].find(e=>e.textContent.trim()==='Markets');o.sidebar=(side?.querySelector('svg')?.getAttribute('class')||'').match(/lucide-[\\w-]+/g)?.filter(c=>c!=='lucide-icon')??[];return o`,
+        );
+        return g.Markets && g.Investments ? g : null;
+      },
+      15000,
+      'the app gallery',
+    ).catch((e) => ({ err: e.message }));
+    const same = (a, b) => !!a?.length && a.join(' ') === b?.join(' ');
+    check(!same(glyphs.Markets, glyphs.Investments) && glyphs.Markets?.some((c) => /chart-line/.test(c)), `gallery icons: Markets ${JSON.stringify(glyphs.Markets)}, Investments ${JSON.stringify(glyphs.Investments)}`);
+    check(!glyphs.sidebar?.length || same(glyphs.Markets, glyphs.sidebar), `the gallery's Markets icon ${JSON.stringify(glyphs.Markets)} is not the sidebar's ${JSON.stringify(glyphs.sidebar)}`);
+    await u.shot('00-gallery');
+
     const inst = {};
     const ws0 = (await call(s, 'workspace_list', {}))[0].id;
     const sheetsBefore = (await call(s, 'workspace_open', { id: ws0 })).pages.filter((p) => p.kind === 'sheet').length;
     for (const app of APPS) {
+      const screens = [];
       try {
         // Studio is set up with "Import a file": the import dialog opens on its hub and no spreadsheet is made.
-        inst[app.id] = await installViaWizard(s, u, app, failures, app.id === 'spreadsheet-studio' ? 'Import a file' : undefined);
+        inst[app.id] = await installViaWizard(s, u, app, failures, app.id === 'spreadsheet-studio' ? 'Import a file' : undefined, screens);
       } catch (e) {
         failures.push(`${app.name}: install failed: ${e.message}`);
         await u.shot(`install-${app.id}-failed`);
       }
+      // fix1 walk-plain#2: no wizard opens with an encryption upsell or names a cipher; an unencrypted workspace was
+      // the newcomer's choice. Sensitive apps say it once, plainly, on the review step.
+      const all = screens.map((x) => x.text).join('\n');
+      check(screens.length > 0, `${app.name}: no wizard screen was read`);
+      check(!/Turn on encryption\?|XChaCha20|Poly1305|Argon2/.test(all), `${app.name}: the wizard shows an encryption step or a cipher name`);
+      if (['money-hq', 'portfolio', 'tax-organizer'].includes(app.id)) {
+        check(/turn encryption on any time in Settings, Privacy & security\./.test(all), `${app.name}: the review step does not say where encryption can be turned on`);
+      }
+      if (app.id === 'life-os') {
+        // fix1 walk-plain#6: the Simple setup says what it builds (an inbox and the Next/Scheduled/Waiting/Someday lists).
+        check(/One inbox for everything, then a few lists: Next, Scheduled, Waiting and Someday\./.test(all) && !/Today and Upcoming/.test(all), 'Tasks: the Simple setup card does not describe the lists it builds');
+        // fix1 walk-plain#8: the rituals carry Tasks' own names, in the order the preview lists them.
+        const rituals = screens.find((x) => x.rituals.length)?.rituals ?? [];
+        check(rituals.join('|') === 'Daily planning|Shutdown|Weekly review|Monthly reset', `Tasks: ritual names ${JSON.stringify(rituals)}`);
+      }
+      if (app.id === 'spreadsheet-studio') {
+        // fix1 walk-enc#1: the default card is picked and in view when the step opens.
+        const first = screens.find((x) => x.picked);
+        check(!!first && /^Blank/.test(first.picked) && first.pickedVisible === true, `Studio: the default card is not shown picked: ${JSON.stringify(first && { picked: first.picked, visible: first.pickedVisible })}`);
+      }
+      // fix1 walk-enc#20(f): app headers carry no icon beside the title, like Money, Investments and Taxes.
+      check(!(await s.exec(`return !!document.querySelector('.la-hero-glyph, main .la-hero [data-app-tile]')`)), `${app.name}: the hub header shows an icon beside its title`);
       check(!(await u.crashed()), `${app.name}: the hub crashed after setup`);
       const main = await mainText(s);
       check(!/is missing|are missing|not found|Bring it back|Something went wrong/.test(main), `${app.name}: the hub says something is missing: ${main.slice(0, 160)}`);
@@ -216,7 +273,7 @@ export default async function run({ shots }) {
       await u.waitText('Call the bank', 10000).catch(() => failures.push('Tasks: a quick-added task did not appear in the Inbox'));
       await u.fill('Add a task', 'Pay rent today');
       await s.keys('\uE007');
-      await u.waitText('Pay rent', 10000).catch(() => failures.push('Tasks: "Pay rent today" did not appear in Next'));
+      await u.waitText('Pay rent', 10000).catch(() => failures.push('Tasks: "Pay rent today" did not appear in Scheduled'));
       await u.fill('Add a task', 'Renew passport today');
       await s.keys('\uE007');
       await u.waitText('Renew passport', 10000).catch(() => failures.push('Tasks: "Renew passport today" did not appear'));
@@ -608,9 +665,13 @@ export default async function run({ shots }) {
         check(root.parentId === project.meta.id, 'the hub was not created inside the project');
         const sheet = await call(s, 'lifeapp_add_workbook', { instanceId: inside.id, intent: 'budget' });
         check(sheet.parentId === project.meta.id, 'a Studio spreadsheet of a hub in a project does not land in the project');
-        // The spreadsheet picked at setup is an ordinary spreadsheet next to the hub, like a template card's.
-        const pages = (await call(s, 'workspace_open', { id: ws })).pages;
-        const first = pages.find((p) => p.kind === 'sheet' && p.title === 'Loan calculator' && p.parentId === project.meta.id);
+        // The spreadsheet picked at setup is an ordinary spreadsheet next to the hub, like a template card's. The
+        // instance is listed as soon as the app is built; its spreadsheet is the install job's last step, so wait for it.
+        const first = await waitFor(
+          async () => (await call(s, 'workspace_open', { id: ws })).pages.find((p) => p.kind === 'sheet' && p.title === 'Loan calculator' && p.parentId === project.meta.id) ?? null,
+          15000,
+          'the spreadsheet picked at setup',
+        ).catch(() => null);
         check(!!first, 'Studio: the spreadsheet picked at setup is not next to the hub');
         check(first && !first.appInstanceId, 'Studio: the spreadsheet picked at setup belongs to the app (it would not list on its own)');
       }

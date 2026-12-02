@@ -15,7 +15,7 @@
 //   E2E_PORT (default 4800; the native driver uses E2E_PORT+1) and ULTRANOTE_BIN override the defaults. Use a private
 //   D-Bus (dbus-run-session, or your own bus) so another running copy's single-instance lock can't swallow the launch.
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, openSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, openSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
@@ -295,6 +295,41 @@ export default async function run({ shots } = {}) {
     await sleep(600);
     const rail2 = await s.exec(`return document.querySelector('.cal-rail .cal-rems')?.innerText||''`);
     check(rail2.includes(`${mon} ${target2.getDate()}, 14:00`), `the rail still shows the old date: ${rail2}`);
+    // fix1 e2e-a#10: a reminder's time never runs into its day ("Fri, Dec 4 4 PM"): a separator, and minutes always.
+    const whens = await s.exec(`return [...document.querySelectorAll('.cal-rail .cal-rem-when')].map(e=>e.textContent.trim())`);
+    check(whens.length > 0 && whens.every((w) => / · \d{1,2}:\d{2}( [AP]M)?$/.test(w)), `reminder times in the rail: ${JSON.stringify(whens)}`);
+
+    // ── fix1 e2e-b#1: dragging works with the event's details open. A real pointer drag (WebDriver actions) from the
+    // chip, whose path and drop point pass under the details popover: the popover closes as the drag starts and the
+    // event lands on the day under the pointer.
+    await s.exec(`[...document.querySelectorAll('.cal-chip')].find(e=>e.innerText.includes('Dentist visit'))?.click()`);
+    await waitFor(async () => ((await s.exec(`return !!document.querySelector('.cal-details')`)) ? true : null), 5000, 'the details popover').catch(() => check(false, 'the details popover did not open for the popover drag'));
+    await sleep(500);
+    const t3 = new Date(target2.getFullYear(), target2.getMonth(), target2.getDate() + 1);
+    const t3In = await s.exec(`return !!document.querySelector('.cal-cell[data-day="'+arguments[0]+'"]')`, [isoDay(t3)]);
+    const target3 = t3In ? t3 : new Date(target2.getFullYear(), target2.getMonth(), target2.getDate() - 1);
+    const geo = await s.exec(
+      `const b=[...document.querySelectorAll('.cal-chip')].find(e=>e.innerText.includes('Dentist visit'));const cell=document.querySelector('.cal-cell[data-day="'+arguments[0]+'"]');if(!b||!cell)return null;` +
+        `const r=b.getBoundingClientRect();const c=cell.getBoundingClientRect();const pop=document.querySelector('.emp-popover');const x1=Math.round(c.left+c.width/2),y1=Math.round(c.top+c.height/2);` +
+        `const p=pop&&pop.getBoundingClientRect();return {g:[Math.round(r.left+r.width/2),Math.round(r.top+r.height/2),x1,y1],open:!!pop,covered:!!p&&x1>=p.left&&x1<=p.right&&y1>=p.top&&y1<=p.bottom}`,
+      [isoDay(target3)],
+    );
+    check(geo?.open, `the details popover is not open before the drag: ${JSON.stringify(geo)}`);
+    if (geo) {
+      const [x0, y0, x1, y1] = geo.g;
+      const acts = [{ type: 'pointerMove', duration: 0, x: x0, y: y0, origin: 'viewport' }, { type: 'pointerDown', button: 0 }];
+      for (let i = 1; i <= 10; i++) acts.push({ type: 'pointerMove', duration: 50, x: Math.round(x0 + ((x1 - x0) * i) / 10), y: Math.round(y0 + ((y1 - y0) * i) / 10), origin: 'viewport' });
+      acts.push({ type: 'pause', duration: 100 }, { type: 'pointerUp', button: 0 });
+      await s.actions([{ type: 'pointer', id: 'mouse', parameters: { pointerType: 'mouse' }, actions: acts }]);
+      const landed = await waitFor(async () => {
+        const evs = await call(s, 'calendar_events', { from: isoDay(new Date(target3.getTime() - 3 * 864e5)), to: isoDay(new Date(target3.getTime() + 3 * 864e5)) });
+        const d = evs.find((e) => e.title === 'Dentist visit');
+        return d && isoDay(new Date(d.start)) === isoDay(target3) ? d : null;
+      }, 6000, 'the event on the day dropped on').catch(() => null);
+      check(!!landed, `a real drag with the details open did not move the event to ${isoDay(target3)} (drop point under the popover: ${geo.covered})`);
+      check(!(await s.exec(`return !!document.querySelector('.emp-popover .cal-details, .cal-details')`)), 'the details popover stayed open after dragging its event');
+      await u.shot('calendar-drag-with-details-open');
+    }
 
     // ── a reminder due now fires as a toast (Rust scheduler, every 10 s) and a native notification (D-Bus Notify)
     const row = dv[0]?.link?.id;
@@ -489,6 +524,8 @@ export default async function run({ shots } = {}) {
     if (errs.length) problems.push(`console errors: ${JSON.stringify(errs).slice(0, 1500)}`);
   } finally {
     await endSession(s);
+    // Its data and files folders (~40 MB) go with the run; E2E_KEEP=1 keeps them for a look afterwards.
+    if (process.env.E2E_KEEP !== '1') for (const d of [dataHome, work]) rmSync(d, { recursive: true, force: true });
   }
   return problems;
 }

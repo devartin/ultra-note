@@ -16,6 +16,7 @@
 //! Statement imports are staged in memory between `finance_import_start`, `_preview` and `_commit` (bounded, 30 min).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
@@ -487,6 +488,11 @@ static LAYOUTS: LazyLock<Mutex<HashMap<String, LayoutAt>>> =
 
 /// The layout and ledger fingerprint of an instance, from [`LAYOUTS`] when nothing was written since they were read.
 fn layout_at(store: &Store, instance_id: &str) -> ApiResult<LayoutAt> {
+    layout_at_epoch(store, instance_id, cache_epoch())
+}
+
+/// [`layout_at`] for a read that started at `epoch` (stored only while no lock happened since).
+fn layout_at_epoch(store: &Store, instance_id: &str, epoch: u64) -> ApiResult<LayoutAt> {
     // Read before the vault: a write that commits meanwhile leaves a newer stamp (see `Store::write_stamp`).
     let stamp = store.write_stamp();
     if let Some(e) = LAYOUTS.lock().get(instance_id).filter(|e| e.stamp == stamp) {
@@ -515,6 +521,9 @@ fn layout_at(store: &Store, instance_id: &str) -> ApiResult<LayoutAt> {
         key,
     };
     let mut m = LAYOUTS.lock();
+    if !epoch_current(epoch) {
+        return Ok(e);
+    }
     if m.len() >= 64 && !m.contains_key(instance_id) {
         m.clear();
     }
@@ -685,6 +694,7 @@ type RowsChange = Option<(i64, emp_store::repo::rows::RowsDelta, bool)>;
 fn load_rows_tracked(
     store: &Store,
     dbs: Vec<(String, DbSchema, BTreeMap<String, String>)>,
+    epoch: u64,
 ) -> ApiResult<(BTreeMap<String, InstanceDb>, BTreeMap<String, RowsChange>)> {
     let mut out = BTreeMap::new();
     let mut changed = BTreeMap::new();
@@ -730,10 +740,12 @@ fn load_rows_tracked(
         let at = (mark.data_rev(), mark.schema_rev());
         {
             let mut cache = ROWS.lock();
-            if cache.len() >= MAX_CACHED_ROW_SETS && !cache.contains_key(&id) {
-                cache.clear();
+            if epoch_current(epoch) {
+                if cache.len() >= MAX_CACHED_ROW_SETS && !cache.contains_key(&id) {
+                    cache.clear();
+                }
+                cache.insert(id, (at, rows.clone(), Some(mark)));
             }
-            cache.insert(id, (at, rows.clone(), Some(mark)));
         }
         changed.insert(key.clone(), delta);
         out.insert(
@@ -752,7 +764,7 @@ fn load_rows(
     store: &Store,
     dbs: Vec<(String, DbSchema, BTreeMap<String, String>)>,
 ) -> ApiResult<BTreeMap<String, InstanceDb>> {
-    Ok(load_rows_tracked(store, dbs)?.0)
+    Ok(load_rows_tracked(store, dbs, cache_epoch())?.0)
 }
 
 // ───────────────────────────────────────────────────────────────────────────── ledger
@@ -782,6 +794,8 @@ pub struct Ledger {
     pub cat_meta: HashMap<String, CatMeta>,
     /// Revision fingerprint of the databases this ledger was built from (see [`Ledger::load`]).
     pub rev: String,
+    /// [`cache_epoch`] when its data was read: views made from it are cached only while that epoch lasts.
+    pub epoch: u64,
     /// The raw databases.
     pub dbs: BTreeMap<String, InstanceDb>,
 }
@@ -930,8 +944,35 @@ static LEDGERS: LazyLock<Mutex<LedgerCache>> = LazyLock::new(|| Mutex::new(HashM
 /// Instances whose ledger is cached at once.
 const MAX_CACHED_LEDGERS: usize = 8;
 
-/// Drops every cached ledger, row set, layout and ledger view (vault lock, tests).
+/// Lock generation of the session caches ([`LEDGERS`], [`ROWS`], [`LAYOUTS`], [`VIEWS`], [`FRAME_STORED`] and
+/// Portfolio's cache), bumped by every [`clear_ledger_cache`]. Work that fills a cache reads it before it reads any
+/// data and fills the cache only while it is unchanged (checked under the cache's lock): a build that started
+/// before a lock, such as [`prebuild_ledger`] on its own thread, never puts decrypted figures back after the lock
+/// cleared them (fix1 K1).
+static CACHE_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// The current [`CACHE_EPOCH`]: read it before reading the data a cache entry is built from.
+#[must_use]
+pub fn cache_epoch() -> u64 {
+    CACHE_EPOCH.load(Ordering::SeqCst)
+}
+
+/// Whether a cache entry built from data read at `epoch` may still be stored (no lock since). Call it with the
+/// cache's mutex held, so a lock cannot clear the cache between the check and the insert.
+#[must_use]
+pub fn epoch_current(epoch: u64) -> bool {
+    CACHE_EPOCH.load(Ordering::SeqCst) == epoch
+}
+
+/// Ends the current [`CACHE_EPOCH`]: entries built from data read before this call are never stored.
+pub fn bump_cache_epoch() {
+    CACHE_EPOCH.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Drops every cached ledger, row set, layout and ledger view (vault lock, tests). Bumps [`CACHE_EPOCH`] first, so
+/// builds still running from before cannot store their results afterwards.
 pub fn clear_ledger_cache() {
+    bump_cache_epoch();
     LEDGERS.lock().clear();
     ROWS.lock().clear();
     LAYOUTS.lock().clear();
@@ -1111,12 +1152,6 @@ impl TxnCols {
     }
 }
 
-/// The layout, base currency and revision fingerprint of an instance's ledger (schemas only, no rows).
-fn ledger_key(store: &Store, instance_id: &str) -> ApiResult<(InstanceLayout, String, LedgerKey)> {
-    let e = layout_at(store, instance_id)?;
-    Ok(((*e.lay).clone(), e.currency, e.key))
-}
-
 /// The ledger fingerprint alone (no layout copy): what a cached ledger is checked against.
 fn ledger_fingerprint(store: &Store, instance_id: &str) -> ApiResult<LedgerKey> {
     Ok(layout_at(store, instance_id)?.key)
@@ -1155,15 +1190,23 @@ impl Ledger {
     /// The ledger of `instance_id`, from the session cache while none of the instance's databases changed (one
     /// schema read per database to check), else freshly loaded.
     pub fn load(store: &Store, instance_id: &str) -> ApiResult<Arc<Self>> {
+        Self::load_since(store, instance_id, cache_epoch())
+    }
+
+    /// [`Ledger::load`] for work that started at `epoch` (read with [`cache_epoch`] before any of its data): the
+    /// ledger and what it read are cached only while no lock has happened since. A background build that outlives a
+    /// lock returns its ledger to its caller and caches nothing.
+    pub fn load_since(store: &Store, instance_id: &str, epoch: u64) -> ApiResult<Arc<Self>> {
         let started = Instant::now();
-        let key = ledger_fingerprint(store, instance_id)?;
+        let key = layout_at_epoch(store, instance_id, epoch)?.key;
         if let Some(l) = cached_ledger(instance_id, &key) {
             return Ok(l);
         }
         // Single flight: whoever holds the gate builds; the others wait, then find the fresh ledger in the cache.
         let gate = build_gate(&LEDGER_GATES, instance_id);
         let _building = gate.lock();
-        let (lay, currency, key) = ledger_key(store, instance_id)?;
+        let lay_at = layout_at_epoch(store, instance_id, epoch)?;
+        let (lay, currency, key) = ((*lay_at.lay).clone(), lay_at.currency, lay_at.key);
         if let Some(l) = cached_ledger(instance_id, &key) {
             return Ok(l);
         }
@@ -1194,7 +1237,7 @@ impl Ledger {
                 (l, built_from)
             });
         let t0 = Instant::now();
-        let (dbs, changed) = load_rows_tracked(store, lay.dbs)?;
+        let (dbs, changed) = load_rows_tracked(store, lay.dbs, epoch)?;
         let rows_ms = t0.elapsed();
         let changed_keys: Vec<&str> = changed.keys().map(String::as_str).collect();
         let base = Currency::new(&currency).map_err(fin_err)?;
@@ -1231,8 +1274,13 @@ impl Ledger {
             }
         };
         l.rev = ledger_rev(&key);
+        l.epoch = epoch;
         let l = Arc::new(l);
         let mut cache = LEDGERS.lock();
+        if !epoch_current(epoch) {
+            // A lock cleared the caches while this ledger was being built: its caller gets it, the cache does not.
+            return Ok(l);
+        }
         if cache.len() >= MAX_CACHED_LEDGERS && !cache.contains_key(instance_id) {
             cache.clear();
         }
@@ -2748,7 +2796,11 @@ fn glance_snapshot(
         month: m.to_string(),
         currency: l.currency.clone(),
         left: (assigned > Decimal::ZERO).then(|| s(assigned - spent)),
-        over: over.map(|(n, a)| (n.to_owned(), s(-a))),
+        // "Over budget" needs a budget: with nothing assigned this month Home suggests setting one instead, and no
+        // category is called over (walk-enc#7).
+        over: over
+            .filter(|_| assigned > Decimal::ZERO)
+            .map(|(n, a)| (n.to_owned(), s(-a))),
         bills,
         to_review,
         review_kind: review_kind.to_owned(),
@@ -2764,10 +2816,11 @@ fn glance_of(snap: &GlanceSnapshot, today: NaiveDate, rev: &str) -> GlanceDto {
     let same_month = snap.month == month;
     let day = today.to_string();
     let until = (today + chrono::Duration::days(GLANCE_BILL_DAYS)).to_string();
+    // Without a budget this month (`left` is None) nothing is over it, whatever an older snapshot recorded.
     let over = snap
         .over
         .as_ref()
-        .filter(|_| same_month)
+        .filter(|_| same_month && snap.left.is_some())
         .map(|(n, a)| GlanceAlert {
             kind: "over",
             name: n.clone(),
@@ -2858,12 +2911,15 @@ fn prebuild_ledger(store: &Store, instance_id: &str) {
     if cfg!(test) || !PREBUILDING.lock().insert(instance_id.to_owned()) {
         return;
     }
+    // Read on the caller's thread, before the build reads anything: a lock while it runs ends this epoch, and
+    // nothing it built is cached afterwards (K1).
+    let epoch = cache_epoch();
     let (store, id) = (store.clone(), instance_id.to_owned());
     let spawned = std::thread::Builder::new()
         .name("money-prebuild".into())
         .spawn(move || {
             let t = Instant::now();
-            match Ledger::load(&store, &id) {
+            match Ledger::load_since(&store, &id, epoch) {
                 Ok(l) => {
                     let _ = ledger_view_cached(&id, &l, local_today(&store));
                     tracing::info!(
@@ -2939,11 +2995,22 @@ pub async fn prewarm_insights_when_quiet(app: AppHandle) {
 /// used to run beside the Overview's first reads). Nothing is computed twice (the engine's cache is keyed by the data
 /// it read). Best effort; nothing is announced (`insight:new` belongs to the screens that show them).
 pub fn prewarm_insights(app: &AppHandle) {
+    // Read before anything is computed: when a lock happens while this runs, what it put in the lifeapps cache is
+    // dropped again at the end (K1: decrypted figures never outlive a lock).
+    let epoch = cache_epoch();
     let Ok(store) = app.state::<AppState>().session_quiet() else {
         return;
     };
+    prewarm_insights_of(&store, app, epoch);
+    if !epoch_current(epoch) {
+        store.lifeapps_drop_cache();
+    }
+}
+
+/// The body of [`prewarm_insights`].
+fn prewarm_insights_of(store: &Store, app: &AppHandle, epoch: u64) {
     // The same provider as the commands: Money's figures from its ledger (the engine's cache key includes it).
-    ensure_metric_provider(app, &store);
+    ensure_metric_provider(app, store);
     let Ok(workspaces) = store.workspace_list() else {
         return;
     };
@@ -2955,6 +3022,9 @@ pub fn prewarm_insights(app: &AppHandle) {
             .iter()
             .filter(|i| !i.detached && i.app_id == "money-hq")
         {
+            if !epoch_current(epoch) {
+                return;
+            }
             let t = Instant::now();
             match crate::jobs::catch_panics(|| store.lifeapp_insights(Some(&inst.id))) {
                 Ok(Ok(list)) => tracing::info!(
@@ -5897,6 +5967,7 @@ fn keep_frame_view<T: Serialize>(
     inputs: Value,
     value: &T,
 ) {
+    let epoch = cache_epoch();
     let day = local_today(store);
     let key = frame_key(kind, instance_id);
     let sig = frame_sig(rev, day, &inputs);
@@ -5919,7 +5990,10 @@ fn keep_frame_view<T: Serialize>(
         })
     });
     if stored.is_ok() {
-        FRAME_STORED.lock().insert(key, sig);
+        let mut m = FRAME_STORED.lock();
+        if epoch_current(epoch) {
+            m.insert(key, sig);
+        }
     }
 }
 
@@ -5942,6 +6016,10 @@ pub fn ledger_view_cached(instance_id: &str, l: &Ledger, today: NaiveDate) -> Fi
     }
     let v = ledger_view(l, today);
     let mut m = VIEWS.lock();
+    // A view of a ledger read before a lock is not kept after it (`Ledger::epoch`).
+    if !epoch_current(l.epoch) {
+        return v;
+    }
     if m.len() >= MAX_CACHED_LEDGERS && !m.contains_key(instance_id) {
         m.clear();
     }
@@ -6124,6 +6202,12 @@ pub struct TxnPatch {
     cleared: Option<String>,
     #[serde(default)]
     reviewed: Option<bool>,
+    /// A new payee name (found or added in *Payees*, like `finance_txn_create`).
+    #[serde(default)]
+    payee: Option<String>,
+    /// Moves the transaction (with its split parts) to another account. Not for a transfer.
+    #[serde(default)]
+    account_id: Option<String>,
 }
 
 /// `finance_txns_update` request.
@@ -6194,21 +6278,113 @@ pub fn txns_update(store: &Store, instance_id: &str, updates: &[TxnPatch]) -> Ap
     let l = Ledger::load(store, instance_id)?;
     let d = l.db("transactions")?;
     let c = |role: &str, n: &str| d.col_id(role, &[n]);
-    let (cat, memo, dt, am, rev) = (
+    let (cat, memo, dt, am, rev, acct_col, payee_col) = (
         c("txn.category", "Category"),
         c("txn.memo", "Memo"),
         c("txn.date", "Date"),
         c("txn.amount", "Amount"),
         c("txn.reviewed", "Reviewed"),
+        c("txn.account", "Account"),
+        c("txn.payee", "Payee"),
     );
+    let raw_col = d
+        .col_id("txn.raw", &[])
+        .unwrap_or_else(|| d.title_id().to_owned());
     let cats: HashSet<&str> = l.categories.iter().map(|c| c.id.as_str()).collect();
     let (parts, _) = l.txn_index();
     let mut out = Vec::new();
+    // Payee rows added by this batch, by lower-case name (two edits naming the same new payee share one row).
+    let mut new_payees: HashMap<String, String> = HashMap::new();
     for u in updates {
         let Some(t) = l.txns.iter().find(|t| t.id == u.id) else {
             return Err(ApiError::not_found("transaction"));
         };
         let mut values: BTreeMap<String, Option<CellValue>> = BTreeMap::new();
+        let my_parts = parts.get(t.id.as_str());
+        // The account the transaction ends up in, and its currency (the amount cell is written in it).
+        let account = match &u.account_id {
+            Some(a) if a != &t.account_id => {
+                if !l.accounts.iter().any(|x| &x.id == a) {
+                    return Err(ApiError::invalid("accountId", "unknown account"));
+                }
+                if t.is_transfer() {
+                    return Err(ApiError::invalid(
+                        "accountId",
+                        "a transfer stays between its two accounts: delete it and add it again to move it",
+                    ));
+                }
+                if t.split_parent.is_some() {
+                    return Err(ApiError::invalid(
+                        "accountId",
+                        "this is part of a split: move the transaction instead",
+                    ));
+                }
+                a.as_str()
+            }
+            _ => t.account_id.as_str(),
+        };
+        let moved = account != t.account_id;
+        let cur = l.currency_of(account);
+        if moved {
+            let p = acct_col
+                .clone()
+                .ok_or_else(|| ApiError::invalid("accountId", "no Account column"))?;
+            values.insert(p.clone(), Some(rel_cell(Some(account))));
+            // A split's parts are the same money: they move with it, in the new account's currency.
+            let recur = cur != l.currency_of(&t.account_id);
+            for part in my_parts.into_iter().flatten() {
+                out.push(RowUpdate::one(&part.id, &p, Some(rel_cell(Some(account)))));
+                if recur && let Some(a) = &am {
+                    out.push(RowUpdate::one(
+                        &part.id,
+                        a,
+                        Some(money_cell(part.amount, &cur)),
+                    ));
+                }
+            }
+        }
+        if let Some(name) = &u.payee {
+            let name = name.trim();
+            validate::non_empty("payee", name, 500)?;
+            if name != t.payee {
+                // The Payees row it names (found, or added once per batch), when transactions link to one.
+                let pid = match new_payees.get(&name.to_lowercase()) {
+                    Some(id) => Some(id.clone()),
+                    None if payee_col.is_some() => {
+                        let id = payee_row(store, &l, name)?;
+                        if let Some(id) = &id {
+                            new_payees.insert(name.to_lowercase(), id.clone());
+                        }
+                        id
+                    }
+                    None => None,
+                };
+                let linked = match (&payee_col, pid) {
+                    (Some(p), Some(pid)) => {
+                        values.insert(p.clone(), Some(rel_cell(Some(&pid))));
+                        true
+                    }
+                    _ => false,
+                };
+                // An imported row keeps the bank's own text (shown under the payee); a row entered by hand, or one
+                // whose payee lives only in that text, takes the new name there too.
+                let source = l
+                    .txn_meta
+                    .get(&t.id)
+                    .map(|m| m.source.as_str())
+                    .unwrap_or_default();
+                if !linked || source != "import" {
+                    values.insert(raw_col.clone(), Some(CellValue::text(name)));
+                    for part in my_parts.into_iter().flatten() {
+                        out.push(RowUpdate::one(
+                            &part.id,
+                            &raw_col,
+                            Some(CellValue::text(name)),
+                        ));
+                    }
+                }
+            }
+        }
         if let Some(cid) = &u.category_id {
             if let Some(id) = cid
                 && !cats.contains(id.as_str())
@@ -6226,7 +6402,6 @@ pub fn txns_update(store: &Store, instance_id: &str, updates: &[TxnPatch]) -> Ap
                 values.insert(p.clone(), Some(CellValue::text(m)));
             }
         }
-        let my_parts = parts.get(t.id.as_str());
         if let Some(s) = &u.date {
             let day = validate::ymd("date", s)?;
             if t.split_parent.is_some() && day != t.date {
@@ -6240,6 +6415,16 @@ pub fn txns_update(store: &Store, instance_id: &str, updates: &[TxnPatch]) -> Ap
                 // A split's parts are the same transaction: they move with it.
                 for part in my_parts.into_iter().flatten() {
                     out.push(RowUpdate::one(&part.id, p, Some(date_cell(day))));
+                }
+                // So does the other side of a transfer that was on the same day.
+                if day != t.date
+                    && let Some(twin) = t
+                        .transfer_id
+                        .as_deref()
+                        .and_then(|id| l.txns.iter().find(|x| x.id == id))
+                    && twin.date == t.date
+                {
+                    out.push(RowUpdate::one(&twin.id, p, Some(date_cell(day))));
                 }
             }
         }
@@ -6258,11 +6443,26 @@ pub fn txns_update(store: &Store, instance_id: &str, updates: &[TxnPatch]) -> Ap
                 ));
             }
             if let Some(p) = &am {
-                values.insert(
-                    p.clone(),
-                    Some(money_cell(v, &l.currency_of(&t.account_id))),
-                );
+                values.insert(p.clone(), Some(money_cell(v, &cur)));
+                // The other side of a transfer that mirrors this one follows it (same currency, opposite sign), so
+                // the money stays in one place or the other, never in both or neither.
+                if v != t.amount
+                    && let Some(twin) = t
+                        .transfer_id
+                        .as_deref()
+                        .and_then(|id| l.txns.iter().find(|x| x.id == id))
+                    && twin.amount == -t.amount
+                    && l.currency_of(&twin.account_id) == cur
+                {
+                    out.push(RowUpdate::one(&twin.id, p, Some(money_cell(-v, &cur))));
+                }
             }
+        } else if moved
+            && cur != l.currency_of(&t.account_id)
+            && let Some(p) = &am
+        {
+            // The same amount, now in the new account's currency.
+            values.insert(p.clone(), Some(money_cell(t.amount, &cur)));
         }
         if let Some(r) = u.reviewed
             && let Some(p) = &rev
@@ -6304,8 +6504,10 @@ pub fn txns_update(store: &Store, instance_id: &str, updates: &[TxnPatch]) -> Ap
     Ok(n)
 }
 
-/// `finance_txns_update({ instanceId, updates: [{ id, categoryId?, memo?, date?, amount?, cleared?, reviewed? }] })
-/// → { updated }`: edits transactions by meaning (`cleared` is a key), in one batch.
+/// `finance_txns_update({ instanceId, updates: [{ id, categoryId?, memo?, date?, amount?, cleared?, reviewed?, payee?,
+/// accountId? }] }) → { updated }`: edits transactions by meaning (`cleared` is a key), in one batch. A new payee is
+/// found or added in *Payees*; a move to another account takes the split parts along (transfers cannot move); a new
+/// amount on one side of a mirrored transfer moves the other side with it.
 #[tauri::command]
 pub async fn finance_txns_update(app: AppHandle, req: TxnsUpdateReq) -> ApiResult<UpdatedDto> {
     validate::id("instanceId", &req.instance_id)?;
@@ -6314,6 +6516,10 @@ pub async fn finance_txns_update(app: AppHandle, req: TxnsUpdateReq) -> ApiResul
         validate::id("updates.id", &u.id)?;
         if let Some(Some(c)) = &u.category_id {
             validate::id("updates.categoryId", c)?;
+        }
+        validate::opt_id("updates.accountId", u.account_id.as_deref())?;
+        if let Some(p) = &u.payee {
+            validate::non_empty("updates.payee", p, 500)?;
         }
     }
     blocking(move || {
@@ -8447,6 +8653,55 @@ mod tests {
         assert!(!glance(&store, &inst, false).unwrap().stale);
     }
 
+    /// walk-enc#7: with nothing assigned this month, spending in a category is not "over budget" on Home (Home
+    /// suggests setting a budget instead); once the month has a budget, an overspent category is the alert.
+    #[test]
+    fn the_glance_calls_nothing_over_budget_without_a_budget() {
+        let (_dir, store) = test_support::temp_store();
+        let inst = empty_money(&store);
+        let l = Ledger::load(&store, &inst).unwrap();
+        let acct = checking_of(&l);
+        let cat = l
+            .categories
+            .iter()
+            .find(|c| !c.is_income && !c.is_saving)
+            .unwrap()
+            .id
+            .clone();
+        drop(l);
+        let today = local_today(&store);
+        let req: TxnCreateReq = serde_json::from_value(json!({
+            "instanceId": inst, "date": today.to_string(), "payee": "Pingo Doce", "amount": "-42.80",
+            "accountId": acct, "categoryId": cat,
+        }))
+        .unwrap();
+        txn_create(&store, &req).unwrap();
+        let g = glance(&store, &inst, true).unwrap();
+        assert!(g.left.is_none(), "no budget this month");
+        assert!(
+            g.alert.as_ref().is_none_or(|a| a.kind != "over"),
+            "nothing is over a budget that does not exist: {:?}",
+            g.alert
+        );
+        // An older snapshot that recorded an "over" without a budget is not shown as one either.
+        let mut v = store.kv_get_any(GLANCE_NS, &inst).unwrap().unwrap();
+        v["over"] = json!(["Groceries", "42.80"]);
+        let snap: GlanceSnapshot = serde_json::from_value(v).unwrap();
+        assert!(glance_of(&snap, today, &snap.rev).alert.is_none());
+        // With a budget, the overspent category is the alert.
+        assign_many(
+            &store,
+            &inst,
+            YearMonth::of(today),
+            &[(cat.clone(), Decimal::new(1000, 2))],
+        )
+        .unwrap();
+        let g = glance(&store, &inst, true).unwrap();
+        let a = g.alert.expect("an over-budget alert");
+        assert_eq!(a.kind, "over");
+        assert_eq!(a.amount, "32.8");
+    }
+
     #[test]
     fn a_warm_metrics_pass_reuses_the_money_overrides_until_the_ledger_moves() {
         let (_dir, store) = test_support::temp_store();
@@ -8547,6 +8802,56 @@ mod tests {
         assert!(!Arc::ptr_eq(&a, &c), "a write invalidates the cache");
         assert_eq!(c.txns.len(), a.txns.len() + 1);
         assert_ne!(a.rev, c.rev);
+    }
+
+    /// K1: a ledger build that started before a lock (its epoch read before the lock cleared the caches) hands its
+    /// ledger to its caller but stores nothing in the session caches: no ledger, rows, layout or view of the vault
+    /// outlives the lock.
+    #[test]
+    fn a_build_started_before_a_lock_caches_nothing() {
+        let (_dir, store) = test_support::temp_store();
+        let inst = empty_money(&store);
+        let lay = instance_layout(&store, &inst).unwrap();
+        let db_ids: Vec<String> = lay
+            .dbs
+            .iter()
+            .map(|(_, s, _)| s.database.id.clone())
+            .collect();
+        forget_ledger(&inst);
+        // The build reads its epoch, then the vault locks (`drop_volatile_state` → `clear_ledger_cache`) before it
+        // stores anything.
+        let epoch = cache_epoch();
+        clear_ledger_cache();
+        let l = Ledger::load_since(&store, &inst, epoch).unwrap();
+        assert!(!l.accounts.is_empty(), "the caller still gets its ledger");
+        let _ = ledger_view_cached(&inst, &l, local_today(&store));
+        assert!(
+            LEDGERS.lock().get(&inst).is_none(),
+            "no ledger cached after the lock"
+        );
+        assert!(
+            VIEWS
+                .lock()
+                .get(&inst)
+                .is_none_or(|(rev, _, _)| *rev != l.rev),
+            "no ledger view cached after the lock"
+        );
+        assert!(
+            LAYOUTS.lock().get(&inst).is_none(),
+            "no layout cached after the lock"
+        );
+        let rows = ROWS.lock();
+        for id in &db_ids {
+            assert!(rows.get(id).is_none(), "no row set cached after the lock");
+        }
+        drop(rows);
+        // Portfolio's cache follows the same epoch.
+        let pf_epoch = cache_epoch();
+        super::super::portfolio::clear_portfolio_cache();
+        assert!(
+            !epoch_current(pf_epoch),
+            "clearing Portfolio's cache ends the epoch"
+        );
     }
 
     #[test]
@@ -9042,6 +9347,163 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    /// walk-enc#2: a transaction's payee, amount, date, account, category and note are edited in place through
+    /// `finance_txns_update`, and the inverse patch (what the Undo of the edit sends) puts every field back. Split
+    /// parts move with their transaction; a transfer cannot change accounts, and a new amount on one side moves its
+    /// mirrored other side.
+    #[test]
+    fn a_transaction_is_edited_in_place_and_the_edit_undone() {
+        let (_dir, store) = test_support::temp_store();
+        let inst = empty_money(&store);
+        let l = Ledger::load(&store, &inst).unwrap();
+        let checking = checking_of(&l);
+        let cats: Vec<String> = l
+            .categories
+            .iter()
+            .filter(|c| !c.is_income && !c.is_saving)
+            .take(2)
+            .map(|c| c.id.clone())
+            .collect();
+        drop(l);
+        let savings = account_create(
+            &store,
+            &serde_json::from_value(
+                json!({ "instanceId": inst, "name": "Savings", "type": "savings" }),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let id = add_txn(
+            &store,
+            &inst,
+            &checking,
+            "pingo doce",
+            "-42.80",
+            "2026-03-10",
+        );
+        let update = |v: Value| {
+            let patch: Vec<TxnPatch> = serde_json::from_value(v).unwrap();
+            txns_update(&store, &inst, &patch)
+        };
+        let balance = |l: &Ledger, acct: &str| {
+            let a = l.accounts.iter().find(|a| a.id == acct).unwrap();
+            balance_as_of(a, &l.txns, NaiveDate::from_ymd_opt(2030, 1, 1).unwrap())
+        };
+        update(json!([{ "id": id, "payee": "Pingo Doce Lisboa", "amount": "-24.80", "date": "2026-03-11",
+            "accountId": savings, "categoryId": cats[0], "memo": "Weekly shop" }]))
+        .unwrap();
+        let l = Ledger::load(&store, &inst).unwrap();
+        let t = l.txns.iter().find(|t| t.id == id).unwrap();
+        assert_eq!(t.payee, "Pingo Doce Lisboa");
+        assert_eq!(
+            t.raw, "Pingo Doce Lisboa",
+            "a hand-entered row takes the new name"
+        );
+        assert_eq!(t.amount, Decimal::new(-2480, 2));
+        assert_eq!(t.date, NaiveDate::from_ymd_opt(2026, 3, 11).unwrap());
+        assert_eq!(t.account_id, savings);
+        assert_eq!(t.category_id.as_deref(), Some(cats[0].as_str()));
+        assert_eq!(t.memo, "Weekly shop");
+        assert_eq!(
+            balance(&l, &checking),
+            Decimal::ZERO,
+            "the money left Checking"
+        );
+        assert_eq!(balance(&l, &savings), Decimal::new(-2480, 2));
+        drop(l);
+        // The Undo of that edit: the previous values, as the Transactions tab sends them.
+        update(
+            json!([{ "id": id, "payee": "pingo doce", "amount": "-42.80", "date": "2026-03-10",
+            "accountId": checking, "categoryId": null, "memo": "" }]),
+        )
+        .unwrap();
+        let l = Ledger::load(&store, &inst).unwrap();
+        let t = l.txns.iter().find(|t| t.id == id).unwrap();
+        assert_eq!(
+            (
+                t.payee.as_str(),
+                t.raw.as_str(),
+                t.amount,
+                t.account_id.as_str()
+            ),
+            (
+                "pingo doce",
+                "pingo doce",
+                Decimal::new(-4280, 2),
+                checking.as_str()
+            )
+        );
+        assert_eq!(t.category_id, None);
+        assert_eq!(t.memo, "");
+        assert_eq!(balance(&l, &checking), Decimal::new(-4280, 2));
+        assert_eq!(balance(&l, &savings), Decimal::ZERO);
+        drop(l);
+        // A split moves with its parts.
+        let split: TxnSplitReq = serde_json::from_value(json!({ "instanceId": inst, "parentId": id,
+            "parts": [{ "categoryId": cats[0], "amount": "-40" }, { "categoryId": cats[1], "amount": "-2.80" }] }))
+        .unwrap();
+        txn_split(&store, &split).unwrap();
+        update(json!([{ "id": id, "accountId": savings }])).unwrap();
+        let l = Ledger::load(&store, &inst).unwrap();
+        let parts: Vec<&Txn> = l
+            .txns
+            .iter()
+            .filter(|t| t.split_parent.as_deref() == Some(id.as_str()))
+            .collect();
+        assert_eq!(parts.len(), 2);
+        assert!(
+            parts.iter().all(|p| p.account_id == savings),
+            "the parts moved too"
+        );
+        assert_eq!(balance(&l, &checking), Decimal::ZERO);
+        assert_eq!(balance(&l, &savings), Decimal::new(-4280, 2));
+        drop(l);
+        // A transfer: its accounts stay, its mirrored other side follows a new amount.
+        let out = add_txn(&store, &inst, &checking, "To savings", "-100", "2026-03-12");
+        let inn = add_txn(
+            &store,
+            &inst,
+            &savings,
+            "From checking",
+            "100",
+            "2026-03-12",
+        );
+        let l = Ledger::load(&store, &inst).unwrap();
+        let tr = l
+            .db("transactions")
+            .unwrap()
+            .col_id("txn.transfer", &["Transfer"])
+            .unwrap();
+        drop(l);
+        store
+            .db_rows_update(vec![
+                RowUpdate::one(&out, &tr, Some(rel_cell(Some(&inn)))),
+                RowUpdate::one(&inn, &tr, Some(rel_cell(Some(&out)))),
+            ])
+            .unwrap();
+        let err = update(json!([{ "id": out, "accountId": savings }])).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Invalid);
+        update(json!([{ "id": out, "amount": "-120" }])).unwrap();
+        let l = Ledger::load(&store, &inst).unwrap();
+        let amount = |id: &str| l.txns.iter().find(|t| t.id == id).unwrap().amount;
+        assert_eq!(amount(&out), Decimal::new(-120, 0));
+        assert_eq!(
+            amount(&inn),
+            Decimal::new(120, 0),
+            "the other side followed"
+        );
+        drop(l);
+        // A new day moves both sides of the transfer.
+        update(json!([{ "id": inn, "date": "2026-03-14" }])).unwrap();
+        let l = Ledger::load(&store, &inst).unwrap();
+        let day = |id: &str| l.txns.iter().find(|t| t.id == id).unwrap().date;
+        assert_eq!(day(&out), NaiveDate::from_ymd_opt(2026, 3, 14).unwrap());
+        assert_eq!(day(&inn), NaiveDate::from_ymd_opt(2026, 3, 14).unwrap());
+        // An empty payee is refused.
+        drop(l);
+        assert!(update(json!([{ "id": out, "payee": "  " }])).is_err());
     }
 
     /// 3c perf: the layout and ledger fingerprint are read once per write (no page-tree pass per finance read), and

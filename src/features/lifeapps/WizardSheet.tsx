@@ -45,7 +45,6 @@ import { NumberStep, TextStep, ToggleStep } from "./steps/Basics";
 import { ChoiceCards } from "./steps/ChoiceCards";
 import { Connect } from "./steps/Connect";
 import { DateStep } from "./steps/Date";
-import { EncryptStep } from "./steps/Encrypt";
 import { FileImport } from "./steps/FileImport";
 import { Jurisdiction } from "./steps/Jurisdiction";
 import { ListBuilder } from "./steps/ListBuilder";
@@ -59,7 +58,6 @@ import type { Recommendation, StepProps } from "./steps/types";
 import { useWizard } from "./wizardStore";
 import "./lifeapps.css";
 
-const ENCRYPT: Step = { id: "__encrypt", kind: "toggle", title: "Turn on encryption?", help: "This app holds money, investment or tax data.", quick: true, skippable: true };
 const UNDO_WINDOW = 10 * 60_000;
 
 type Phase = "loading" | "questions" | "installing" | "done" | "error";
@@ -121,7 +119,6 @@ export function WizardSheet() {
   const [plan, setPlan] = useState<GenerationPlan | null>(null);
   const [diff, setDiff] = useState<PlanDiff | null>(null);
   const [sample, setSample] = useState(false);
-  const [encChoice, setEncChoice] = useState<"encrypt" | "later">("encrypt");
   const [build, setBuild] = useState<BuildRow[]>([]);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -158,7 +155,6 @@ export function WizardSheet() {
     setStaged(false);
     setOrigin(null);
     setMode(initialMode);
-    setEncChoice("encrypt");
     (async () => {
       try {
         const m = await loadManifest(appId);
@@ -188,8 +184,10 @@ export function WizardSheet() {
     let list = visibleSteps(manifest, answers, tuneup ? "guided" : mode, today);
     // Studio's first spreadsheet is picked once, at setup; afterwards the hub's template cards make more.
     if (tuneup && manifest.id === "spreadsheet-studio") list = list.filter((s) => s.id !== "intent");
-    return manifest.sensitivity === "high" && !encrypted && !tuneup ? [ENCRYPT, ...list] : list;
-  }, [manifest, answers, mode, tuneup, encrypted, today]);
+    // No encryption step: the workspace's encryption was chosen at first run (1.0 brief §2.4) and lives in Settings,
+    // Security. The review says so in plain words for apps that hold money, investment or tax details.
+    return list;
+  }, [manifest, answers, mode, tuneup, today]);
   const step = steps[Math.min(index, steps.length - 1)];
   const isReview = step?.kind === "review";
 
@@ -333,7 +331,7 @@ export function WizardSheet() {
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key !== "Enter" || e.shiftKey || e.metaKey || e.ctrlKey || phase !== "questions") return;
     const t = e.target as HTMLElement;
-    if (t.closest("textarea, button, [role=combobox], [role=listbox], input[type=time]") || step?.id === ENCRYPT.id) return;
+    if (t.closest("textarea, button, [role=combobox], [role=listbox], input[type=time]")) return;
     e.preventDefault();
     if (isReview) void create();
     else go(1);
@@ -389,7 +387,7 @@ export function WizardSheet() {
         <span className="text-caption text-tertiary tabular">
           Step {Math.min(index + 1, total)} of {total}
         </span>
-        {step.skippable && !isReview && step.id !== ENCRYPT.id ? (
+        {step.skippable && !isReview ? (
           <Button variant="link" size="sm" onClick={() => go(1)}>
             Set up later
           </Button>
@@ -410,10 +408,6 @@ export function WizardSheet() {
               {`Create ${appTitle}`}
             </Button>
           )
-        ) : step.id === ENCRYPT.id && encChoice === "encrypt" ? (
-          <Button variant="ghost" onClick={() => go(1)}>
-            Skip for now
-          </Button>
         ) : (
           <Button variant="primary" onClick={() => go(1)} kbd="↵">
             Continue
@@ -486,14 +480,17 @@ export function WizardSheet() {
                       {why && !isReview ? <WhyChip text={recFor(step)?.why ?? step.why ?? ""} source={recFor(step)?.source} /> : null}
                     </div>
                     {step.help && step.kind !== "connect" ? <p className="text-body-sm text-secondary">{step.help}</p> : null}
-                    {isReview && plan ? <p className="text-body-sm text-secondary">Everything below is created on this device. You can tune it up any time.</p> : null}
+                    {isReview && plan ? (
+                      <p className="text-body-sm text-secondary">
+                        Everything below is created on this device. You can tune it up any time.
+                        {manifest.sensitivity === "high" && !encrypted && !tuneup ? " This workspace isn’t encrypted; you can turn encryption on any time in Settings, Privacy & security." : null}
+                      </p>
+                    ) : null}
                   </div>
-                  {step.id === ENCRYPT.id ? (
-                    <EncryptStep appTitle={appTitle} choice={encChoice} onChoice={setEncChoice} onDone={() => go(1)} />
-                  ) : isReview ? (
+                  {isReview ? (
                     <Review
                       manifest={manifest}
-                      steps={steps.filter((s) => s.id !== ENCRYPT.id)}
+                      steps={steps}
                       answers={Object.fromEntries(steps.map((s) => [s.id, valueFor(s)]))}
                       currency={currency}
                       sample={sample}

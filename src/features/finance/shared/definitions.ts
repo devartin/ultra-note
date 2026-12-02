@@ -23,7 +23,8 @@ export const FIGURES = {
   // ── Money HQ
   networth: { label: "Net worth", definition: "Assets minus debts, as of today. Investment accounts are valued by Portfolio. Closed and foreign-currency accounts are not counted." },
   assets: { label: "Assets", definition: "Everything you own that counts in net worth: cash, savings and investments." },
-  debts: { label: "Debts", definition: "Everything you owe that counts in net worth: cards and loans, shown as a positive amount." },
+  debts: { label: "Debts", definition: "Everything you owe that counts in net worth: cards, loans and any other account below zero (an overdraft), shown as a positive amount." },
+  overdrawn: { label: "Overdrawn", definition: "Accounts other than cards and loans with a balance below zero, shown as a positive amount. They count as debts in net worth; the debt planner covers cards and loans." },
   "networth.change": { label: "Change", definition: "Net worth at the end of the range minus net worth at its start." },
   "networth.30d": { label: "Change · last 30 days", definition: "Net worth today minus net worth 30 days ago." },
   "budget.toAssign": { label: "To be assigned", definition: "Money you have that no category has been given yet this month." },

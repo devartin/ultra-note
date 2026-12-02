@@ -130,3 +130,17 @@ export function fuzzyAny(query: string, title: string, keywords: readonly string
   }
   return best;
 }
+
+/**
+ * A title that matches the query only as a loose subsequence: a weak score, more matched pieces than words typed, and
+ * some piece starting mid-word ("lisbon" → "Last day for 2026 IRA and HSA contributions" picks l·i·s·b·o·n out of
+ * five words). Search results the backend found by title alone (no content snippet) drop these. Initials stay
+ * ("hsa" → Health Savings Account: every piece starts a word), and so does a title that does not hold the query as a
+ * subsequence at all (a stemmed full-text match: "moving costs" → "Moving cost").
+ */
+export function looseTitleMatch(query: string, title: string): boolean {
+  const r = fuzzy(query, title);
+  if (!r || r.match >= 0.45) return false;
+  const words = query.trim().split(/\s+/).filter(Boolean).length;
+  return r.ranges.length > words && !r.ranges.every(([start]) => isWordStart(title, start));
+}

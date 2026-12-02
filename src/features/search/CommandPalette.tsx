@@ -50,7 +50,7 @@ import { motionMs, REGISTER } from "@/ui/motion/register";
 import { steadyFade } from "@/ui/motion/steadyFade";
 import { isReducedMotion } from "@/ui/motion/useReducedEffects";
 import { calc, calcSync, isCurrencyQuery, type CalcResult } from "./calc";
-import { fuzzy, fuzzyAny } from "./fuzzy";
+import { fuzzy, fuzzyAny, looseTitleMatch } from "./fuzzy";
 import { commandIcon } from "./icons";
 import type { MoneyTarget, TaskTags } from "./capture";
 import { takeHeldKeys } from "./keyBuffer";
@@ -858,10 +858,13 @@ function Palette({ initialScope, initialQuery, onClose, escRef, warm = false }: 
         groupsOut.push({ score: (pages[0]?.s ?? 0) * 1.02, items: pages.map(({ p, ranges }) => pageItem(p, "Pages", { ranges })) });
         groupsOut.push({ score: 0.55, items: contentHits(shown, 4) });
         // Database rows and calendar events from the backend index (EE-25), ranked by how well the title matches.
-        const rowHits = content.hits.filter((h) => h.kind === "row").slice(0, 5);
+        // A row or event the index matched by title alone must hold the query as more than a scattered subsequence
+        // (fix1 walk-enc#10: "lisbon" listed "Last day for 2026 IRA and HSA contributions").
+        const solid = (h: SearchHit) => !!h.snippet || !looseTitleMatch(query, h.title || "");
+        const rowHits = content.hits.filter((h) => h.kind === "row" && solid(h)).slice(0, 5);
         const titleMatch = (h: SearchHit) => fuzzy(query, h.title || "")?.match ?? 0;
         groupsOut.push({ score: Math.max(0.5, ...rowHits.map(titleMatch)) * 0.98, items: rowHits.map((h) => rowItem(h, "Rows", query)) });
-        const eventHits = content.hits.filter((h) => h.kind === "event").slice(0, 5);
+        const eventHits = content.hits.filter((h) => h.kind === "event" && solid(h)).slice(0, 5);
         groupsOut.push({ score: Math.max(0.5, ...eventHits.map(titleMatch)) * 0.97, items: eventHits.map((h) => eventItem(h, query)) });
         const cmdMatches = commands
           .filter((c) => !c.hidden && isAvailable(c))
@@ -980,7 +983,7 @@ function Palette({ initialScope, initialQuery, onClose, escRef, warm = false }: 
           .sort((a, b) => (b.r?.match ?? 0) - (a.r?.match ?? 0) || b.p.updatedAt - a.p.updatedAt)
           .slice(0, query ? 8 : 12);
         for (const { p, r } of scored) out.push(pageItem(p, "Databases", { ranges: r?.ranges ?? [] }));
-        for (const h of content.hits.filter((h) => h.kind === "row").slice(0, 10)) out.push(rowItem(h, "Rows", query));
+        for (const h of content.hits.filter((h) => h.kind === "row" && (!!h.snippet || !looseTitleMatch(query, h.title || ""))).slice(0, 10)) out.push(rowItem(h, "Rows", query));
         break;
       }
       case "dates": {

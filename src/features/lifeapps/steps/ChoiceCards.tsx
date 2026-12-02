@@ -4,7 +4,7 @@
  */
 import { Check, Search } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@/lib/cn";
 import { formatCurrency } from "@/lib/format";
 import { ChoiceCard } from "@/ui/ChoiceCard";
@@ -24,6 +24,18 @@ export function ChoiceCards({ step, value, onChange, recommendation, currency }:
   const key = choiceKey(step);
   const obj = isObj(value) ? value : isObj(step.default) ? step.default : null;
   const extras = key && obj ? Object.keys(obj).filter((k) => k !== key) : [];
+  // A long list opens with its chosen option (the default, a recommendation or an earlier answer) in view, so the step
+  // never looks unanswered while its answer sits below the fold.
+  const body = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const box = body.current;
+    const on = box?.querySelector<HTMLElement>(".la-optrow.is-on");
+    if (!box || !on) return;
+    const top = on.getBoundingClientRect().top - box.getBoundingClientRect().top;
+    if (top < 0 || top + on.offsetHeight > box.clientHeight) box.scrollTop += top - (box.clientHeight - on.offsetHeight) / 2;
+    // On open only: choosing another option must not move the list under the pointer.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   return (
     <div className="flex flex-col gap-4">
@@ -33,7 +45,7 @@ export function ChoiceCards({ step, value, onChange, recommendation, currency }:
             <Search size={14} aria-hidden />
             <input value={q} onChange={(e) => setQ(e.currentTarget.value)} placeholder="Search" aria-label="Search options" />
           </label>
-          <div className="la-optlist-body">
+          <div ref={body} className="la-optlist-body">
             {shown.map((o) => {
               const on = current === o.value;
               return (

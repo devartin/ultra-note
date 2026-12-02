@@ -293,6 +293,8 @@ impl Store {
         })?;
         if let Ok(Some(meta)) = crate::repo::pages::session_meta(self, &s, &target) {
             self.index_page(&s, &meta, Some(&doc));
+            let ws = meta.workspace_id.clone();
+            self.tree_changed(&ws, vec![meta], Vec::new());
         }
         self.emit(StoreEvent::PageChanged {
             id: target,

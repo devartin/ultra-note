@@ -1,0 +1,296 @@
+// Money and Investments figures a newcomer meets first, on the real desktop app (fix round 1, finance lane).
+//
+//   Figures     one expense and no budget (Checking at −$42.80): the Overview names the overdraft ("Overdrawn",
+//               "Checking is below zero") with the same amount as the net-worth Debts, never "Nothing owed" beside it
+//               (e2e-a#7, e2e-b#6, walk-plain#9, walk-enc#8); the net-worth chart asks for a second month rather than
+//               "2+ transactions", and no "(0.0%) since" change is claimed from one month (e2e-b#5); the Emergency fund
+//               caption is not clipped at 1280×820 (e2e-b#7). Home suggests a budget and calls nothing "over budget"
+//               while nothing is assigned (walk-enc#7).
+//   Edit        a transaction's payee and amount are edited in place from the payee and from the row menu, the
+//               balance follows, and the toast's Undo puts them back (walk-enc#2).
+//   900 px      the payee column keeps its width and its header does not run into Category; Budget category names
+//               are not truncated (walk-plain#1, walk-enc#3, walk-enc#13).
+//   Investments with nothing held: "No holdings yet" (no "Prices as of"), no "Rebuild lots" in the header (the app menu
+//               has "Recalculate cost basis"), no "Example starting points" footer (e2e-b#8, walk-plain#14); the first
+//               trade shows at once (walk-plain#11); tile ink reads at ≥ 4.5:1 in Dark (walk-enc#11); after a
+//               relaunch the positions show without waiting for prices (walk-enc#12).
+//   Markets     a first visit reads the watchlists and the Investments summary once each (K2).
+//   Debt plan   a card added while the Debt planner is open shows up in it (K3).
+//
+// Market data is not needed (holdings without quotes are valued at cost).
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
+import { ui } from '../lib/ui.mjs';
+import { endSession, waitBoot, waitHome } from '../lib/flows.mjs';
+import { setWindowSize } from '../lib/shell.mjs';
+import { onboard, press, setInput } from './money.mjs';
+
+export const name = 'money-figures';
+
+const norm = (s) => String(s ?? '').replace(/[‘’]/g, "'").replace(/ /g, ' ').replace(/\s+/g, ' ').trim();
+
+/** WCAG contrast of each Treemap tile's text against its tile as drawn (fill × opacity over what is under it). */
+const TILE_CONTRAST = `
+  const parse=c=>{const m=String(c||'').match(/rgba?\\(([^)]+)\\)/);if(!m)return null;const p=m[1].split(/[\\s,\\/]+/).filter(Boolean).map(Number);return{r:p[0],g:p[1],b:p[2],a:p.length>3?p[3]:1}};
+  const mix=(a,b,o)=>({r:a.r*o+b.r*(1-o),g:a.g*o+b.g*(1-o),b:a.b*o+b.b*(1-o),a:1});
+  const lin=v=>{v/=255;return v<=0.03928?v/12.92:Math.pow((v+0.055)/1.055,2.4)};
+  const L=c=>0.2126*lin(c.r)+0.7152*lin(c.g)+0.0722*lin(c.b);
+  const ratio=(a,b)=>{const x=L(a),y=L(b);return(Math.max(x,y)+0.05)/(Math.min(x,y)+0.05)};
+  const under=el=>{let e=el;while(e){const c=parse(getComputedStyle(e).backgroundColor);if(c&&c.a>0.5)return c;e=e.parentElement}return{r:255,g:255,b:255,a:1}};
+  const out=[];
+  for(const rect of document.querySelectorAll('main svg g > rect[rx="6"]')){
+    const g=rect.parentElement;const texts=[...g.querySelectorAll('text')];if(!texts.length)continue;
+    const fill=parse(getComputedStyle(rect).fill);if(!fill)continue;
+    const tile=mix(fill,under(rect.closest('svg')),Number(rect.getAttribute('fill-opacity')||1));
+    for(const t of texts){const ink=parse(getComputedStyle(t).fill);const op=Number(t.getAttribute('fill-opacity')||1);
+      out.push({text:t.textContent,ratio:Math.round(ratio(mix(ink,tile,op),tile)*100)/100})}
+  }
+  return out;`;
+
+export default async function run({ shots }) {
+  const port = Number(process.env.E2E_PORT || 4630);
+  if (process.env.E2E_DBUS) process.env.DBUS_SESSION_BUS_ADDRESS = process.env.E2E_DBUS;
+  const home = mkdtempSync(join(tmpdir(), 'ultranote-figures-'));
+  let s = await desktopSession({ port, nativePort: port + 1, dataHome: home });
+  let u = ui(s, { shotsDir: shots, prefix: name });
+  const problems = [];
+  const expect = (ok, msg) => {
+    if (!ok) problems.push(msg);
+  };
+  const step = async (label, fn) => {
+    try {
+      await fn();
+    } catch (e) {
+      problems.push(`${label}: ${e.message}`);
+      await u.shot(`fail-${label.replace(/\W+/g, '_')}`).catch(() => undefined);
+    }
+  };
+  const inv = async (cmd, req) => {
+    const r = await s.execAsync(`const done=arguments[arguments.length-1];window.__TAURI_INTERNALS__.invoke(arguments[0],{req:arguments[1]}).then(r=>done({ok:r}),e=>done({err:(e&&e.message)||JSON.stringify(e)}))`, [cmd, req]);
+    if (r.err) throw new Error(`${cmd}: ${r.err}`);
+    return r.ok;
+  };
+  const main = async () => norm(await u.text('main'));
+  /** Waits until main's text satisfies `pred`; returns the milliseconds it took (NaN on timeout). */
+  const until = async (pred, ms = 10000) => {
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms) {
+      if (pred(await main())) return Date.now() - t0;
+      await sleep(50);
+    }
+    return Number.NaN;
+  };
+  let money;
+  let pf;
+  let checking;
+  let txn;
+  try {
+    await waitBoot(s, u);
+    await onboard(s, u, ['Money', 'Investments']);
+    await setWindowSize(s, port, 1280, 820);
+    const ws = (await inv('workspace_list', {}))[0].id;
+    const apps = await inv('lifeapp_instances', { workspaceId: ws });
+    money = apps.find((i) => i.appId === 'money-hq')?.id;
+    pf = apps.find((i) => i.appId === 'portfolio')?.id;
+    if (!money || !pf) throw new Error(`apps: Money ${money}, Investments ${pf}`);
+    const l = await inv('finance_ledger', { instanceId: money });
+    checking = l.accounts.find((a) => a.type === 'checking') ?? l.accounts[0];
+    const groceries = l.categories.find((c) => /grocer/i.test(c.name)) ?? l.categories.find((c) => !c.isIncome);
+    const today = new Date().toISOString().slice(0, 10);
+    txn = (await inv('finance_txn_create', { instanceId: money, date: today, payee: 'pingo doce', amount: '-42.80', accountId: checking.id, categoryId: groceries.id })).id;
+
+    await step('overview figures', async () => {
+      await u.route(`#/app/${money}`);
+      const ms = await until((t) => t.includes('Overdrawn') || t.includes('Nothing owed'), 15000);
+      expect(Number.isFinite(ms), 'the Overview never showed its debt figure');
+      await sleep(1500);
+      const t = await main();
+      expect(t.includes('Overdrawn') && t.includes(`${checking.name} is below zero`), `an overdrawn ${checking.name} should be named as such: ${t.slice(0, 400)}`);
+      expect(!t.includes('Nothing owed'), '"Nothing owed" beside an overdrawn account');
+      const debts = (t.match(/Debts\s*\$([\d,]+)/) || [])[1];
+      const over = (t.match(/Overdrawn\s*\$([\d,]+)/) || [])[1];
+      expect(debts === '43' && over === '43', `Debts ($${debts}) and Overdrawn ($${over}) should both read $43`);
+      expect(t.includes("Your trend appears once there's a second month to compare"), 'the net-worth chart should ask for a second month');
+      expect(!/Add 2\+ transactions/.test(t), 'the old "Add 2+ transactions" copy is back');
+      expect(!/\(0\.0%\) since/.test(t), 'a "(0.0%) since" change is claimed from one month');
+      const ef = await s.exec(`const e=[...document.querySelectorAll('main .fh-metric-sub')].find(x=>/essential/.test(x.textContent));if(!e)return null;return{text:e.textContent,clipped:e.scrollHeight>e.clientHeight+1||e.scrollWidth>e.clientWidth+1}`);
+      expect(ef && !ef.clipped, `the Emergency fund caption is clipped or missing: ${JSON.stringify(ef)}`);
+      await u.shot('overview-1280');
+    });
+
+    await step('home glance', async () => {
+      await u.route('#/home');
+      await u.waitText('Set a budget for', 15000);
+      await sleep(800);
+      const t = norm(await u.text('body'));
+      expect(!/over budget/.test(t), `Home calls something over budget with no budget set: ${(t.match(/.{40}over budget/) || [''])[0]}`);
+    });
+
+    await step('edit a transaction', async () => {
+      await u.route(`#/app/${money}/transactions`);
+      await u.waitText('pingo doce', 15000);
+      await sleep(600);
+      await press(s, 'Edit pingo doce', { selector: 'button' });
+      await u.waitText('Edit transaction', 5000);
+      await sleep(300);
+      // Prefilled fields are replaced the way React sees typing over a selection (WebDriver's clear does not reach a
+      // controlled input in WebKitGTK, so typing would append).
+      await setInput(s, 'Payee', 'Pingo Doce', '[role=dialog]');
+      await setInput(s, 'Amount', '24.80', '[role=dialog]');
+      await sleep(300);
+      await press(s, 'Save', { within: '[role=dialog]', selector: 'button' });
+      await u.waitGone('Edit transaction', 8000);
+      const ms = await until((t) => t.includes('Pingo Doce') && t.includes('24.80'), 5000);
+      expect(Number.isFinite(ms), `the edited row did not show: ${(await main()).slice(0, 300)}`);
+      const bal = async () => Number((await inv('finance_ledger', { instanceId: money })).accounts.find((a) => a.id === checking.id).balance);
+      expect(Math.abs((await bal()) + 24.8) < 0.005, `Checking should be −24.80 after the edit, is ${await bal()}`);
+      await press(s, 'Undo', { selector: 'button', ms: 5000 });
+      const back = await until((t) => t.includes('pingo doce') && t.includes('42.80'), 5000);
+      expect(Number.isFinite(back), 'Undo did not put the payee and amount back');
+      expect(Math.abs((await bal()) + 42.8) < 0.005, `Checking should be −42.80 after Undo, is ${await bal()}`);
+      // The row menu offers the same dialog.
+      await press(s, 'More', { selector: 'button' });
+      await press(s, 'Edit…', { selector: '[role=menuitem]', ms: 4000 });
+      await u.waitText('Edit transaction', 4000);
+      await s.keys(KEY.escape);
+      await u.waitGone('Edit transaction', 4000);
+    });
+
+    await step('900 px layouts', async () => {
+      await setWindowSize(s, port, 900, 900);
+      await sleep(800);
+      const cols = await s.exec(
+        `const r=e=>e&&e.getBoundingClientRect();const head=document.querySelector('main .fh-txn-head');const p=r(head&&head.querySelector('.fh-txn-payee-col'));const c=r(head&&head.querySelector('.fh-txn-cat'));` +
+          `const cell=[...document.querySelectorAll('main .fh-txn-payee')].find(e=>/pingo/i.test(e.textContent));const w=cell&&cell.getBoundingClientRect().width;` +
+          `return{payee:p&&Math.round(p.width),overlap:p&&c?Math.round(p.right-c.left):null,cell:w&&Math.round(w),drawn:!!cell&&cell.scrollWidth>0&&getComputedStyle(cell).visibility!=='hidden'}`,
+      );
+      expect(cols.payee >= 96 && cols.cell >= 96 && cols.drawn, `the payee column at 900 px: ${JSON.stringify(cols)}`);
+      expect(cols.overlap !== null && cols.overlap <= 0, `the Payee header runs into Category at 900 px: ${JSON.stringify(cols)}`);
+      await u.shot('transactions-900');
+      await u.route(`#/app/${money}/budget`);
+      await u.waitText('Assigned', 10000);
+      await sleep(1200);
+      const cut = await s.exec(`return [...document.querySelectorAll('main .fh-bud-row .truncate')].filter(e=>e.scrollWidth>e.clientWidth+1).map(e=>e.textContent)`);
+      expect(cut.length === 0, `Budget names truncated at 900 px: ${cut.join(', ')}`);
+      await u.shot('budget-900');
+      await setWindowSize(s, port, 1280, 820);
+      await sleep(500);
+    });
+
+    await step('investments empty', async () => {
+      await u.route(`#/app/${pf}`);
+      await u.waitText('No holdings yet', 15000);
+      await sleep(600);
+      const t = await main();
+      expect(!/Prices as of/.test(t), 'an empty Investments claims "Prices as of"');
+      expect(!/Example starting points/.test(t), 'the empty overview shows the example-allocations footer');
+      const header = await s.exec(`return [...document.querySelectorAll('main button')].map(b=>b.textContent.trim()).filter(Boolean)`);
+      expect(!header.some((b) => /Rebuild lots|Recalculate/.test(b)), `a maintenance action in the header: ${header.join(' | ')}`);
+      await press(s, 'App menu', { selector: 'button' });
+      await sleep(400);
+      const items = await s.exec(`return [...document.querySelectorAll('[role=menuitem]')].map(e=>e.textContent.trim())`);
+      expect(items.includes('Recalculate cost basis'), `the app menu should offer Recalculate cost basis: ${items.join(' | ')}`);
+      await s.keys(KEY.escape);
+      await sleep(300);
+      await u.shot('investments-empty');
+    });
+
+    await step('first trade', async () => {
+      await press(s, 'Add trade', { within: 'main' });
+      await u.waitText('Add a trade');
+      await press(s, 'Buy', { within: '[role=dialog]', selector: '[role=radio],button' });
+      await u.fill('Ticker', 'VTI');
+      await s.keys(KEY.tab);
+      await setInput(s, 'Date', '2026-01-15', '[role=dialog]');
+      await u.fill('Shares', '10');
+      await s.keys(KEY.tab);
+      await u.fill('Price per share', '250');
+      await s.keys(KEY.tab);
+      await sleep(300);
+      await press(s, 'Add buy', { within: '[role=dialog]' });
+      const ms = await until((t) => /\b1 holding\b/.test(t) && t.includes('2,500'), 8000);
+      expect(ms <= 1500, `the first trade took ${ms} ms to show in the overview (limit 1,500 ms)`);
+      console.log(`  first trade shown after ${ms} ms`);
+    });
+
+    await step('tile contrast in Dark', async () => {
+      await u.waitText('Holdings by value', 8000).catch(() => undefined);
+      await s.exec(`document.documentElement.setAttribute('data-theme','dark')`);
+      await sleep(1000);
+      const tiles = await s.exec(TILE_CONTRAST);
+      expect(tiles.length > 0, 'no treemap tile text found');
+      const low = tiles.filter((x) => x.ratio < 4.5);
+      expect(low.length === 0, `treemap tile text below 4.5:1 in Dark: ${JSON.stringify(low)}`);
+      await u.shot('investments-dark');
+      await s.exec(`document.documentElement.setAttribute('data-theme','light')`);
+      await sleep(600);
+      const light = (await s.exec(TILE_CONTRAST)).filter((x) => x.ratio < 4.5);
+      expect(light.length === 0, `treemap tile text below 4.5:1 in Light: ${JSON.stringify(light)}`);
+    });
+
+    await step('markets first visit', async () => {
+      await u.route('#/home');
+      await sleep(1200);
+      // Commands go out as fetches to the IPC protocol (__TAURI_INTERNALS__.invoke itself cannot be replaced).
+      await s.exec(
+        `window.__e2eIpc=[];if(!window.__e2eFetch){window.__e2eFetch=1;const of=window.fetch;window.fetch=function(x){const c=decodeURIComponent(String(x&&x.url||x).split('?')[0].split('/').pop()||'');if(c&&window.__e2eIpc)window.__e2eIpc.push(c);return of.apply(this,arguments)}}`,
+      );
+      await u.route('#/markets');
+      await sleep(4000);
+      const calls = await s.exec('return window.__e2eIpc');
+      const n = (c) => calls.filter((x) => x === c).length;
+      expect(calls.some((c) => /^market_/.test(c)), `no market reads seen on the Markets visit (is the IPC hook working?): ${calls.join(', ')}`);
+      expect(n('watchlist_list') <= 1 && n('portfolio_summary') <= 1, `Markets' first visit read watchlist_list ×${n('watchlist_list')} and portfolio_summary ×${n('portfolio_summary')}`);
+      await u.shot('markets');
+    });
+
+    await step('debt planner follows new accounts', async () => {
+      await u.route(`#/app/${money}/debt`);
+      await u.waitText('No debts to plan', 15000);
+      await sleep(600);
+      await inv('finance_account_create', { instanceId: money, name: 'Visa Figures', type: 'credit_card', opening: '-1200', apr: 19.9, minPayment: '35' });
+      const ms = await until((t) => t.includes('Visa Figures'), 6000);
+      expect(Number.isFinite(ms), 'a card added with the Debt planner open did not show in it');
+      await u.shot('debt-planner');
+    });
+
+    const errs = await u.errors();
+    problems.push(...errs.filter((e) => !/market_|PROVIDER|OFFLINE/.test(e)).map((e) => `console: ${e}`));
+  } catch (e) {
+    problems.push(`setup: ${e.message}`);
+    await u.shot('fail-setup').catch(() => undefined);
+  } finally {
+    await endSession(s);
+  }
+
+  // A relaunch: Investments shows the positions it has without waiting for prices.
+  if (pf) {
+    s = await desktopSession({ port, nativePort: port + 1, dataHome: home });
+    u = ui(s, { shotsDir: shots, prefix: name });
+    try {
+      await waitBoot(s, u);
+      await waitHome(s);
+      await sleep(1500);
+      const seen = await s.execAsync(
+        `const [hash,done]=arguments;const t0=performance.now();let loading=false;
+         const tick=()=>{const t=(document.querySelector('main')||document.body).innerText;if(/Loading positions/.test(t))loading=true;
+           if(/\\b1 holding\\b/.test(t))return done({ms:Math.round(performance.now()-t0),loading});
+           if(performance.now()-t0>10000)return done({ms:NaN,loading});requestAnimationFrame(tick)};
+         location.hash=hash;requestAnimationFrame(tick);`,
+        [`#/app/${pf}`],
+      );
+      console.log(`  Investments after relaunch: ${JSON.stringify(seen)}`);
+      expect(seen.ms <= 1000, `Investments took ${seen.ms} ms to show its positions after a relaunch (limit 1,000 ms)`);
+      const errs = await u.errors();
+      problems.push(...errs.filter((e) => !/market_|PROVIDER|OFFLINE/.test(e)).map((e) => `console after relaunch: ${e}`));
+    } catch (e) {
+      problems.push(`relaunch: ${e.message}`);
+    } finally {
+      await endSession(s);
+    }
+  }
+  rmSync(home, { recursive: true, force: true });
+  return problems;
+}

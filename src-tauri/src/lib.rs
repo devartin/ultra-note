@@ -674,6 +674,8 @@ pub fn run() {
             // ── Markets, batched (3d): names and sparkline bars for many symbols at once
             commands::market::market_symbols,
             commands::market::market_bars_batch,
+            // ── Recent pages (fix1): the shell records a visit to a page, spreadsheet or database
+            commands::workspaces::workspace_touch_recent,
             // ── END DOMAIN COMMANDS ───────────────────────────────────────────────────────────────────────────
         ]);
 

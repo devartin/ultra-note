@@ -142,7 +142,20 @@ interface DragApi {
 const DragCtx = createContext<DragApi | null>(null);
 const useDrag = () => useContext(DragCtx);
 
-function useEventDrag(canDrag: (e: CalendarEvent) => boolean, onDrop: (e: CalendarEvent, t: DragTarget) => void) {
+/**
+ * The day (and, in week view, the time slot) under a point. Every element under the pointer is checked, top first, so
+ * a floating layer that is not part of the grid (the event details popover, a toast, the drag ghost) never hides the
+ * day beneath it: the drop lands where the pointer is.
+ */
+function dayUnder(cx: number, cy: number): HTMLElement | null {
+  for (const el of document.elementsFromPoint(cx, cy)) {
+    const hit = el.closest<HTMLElement>("[data-day]");
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function useEventDrag(canDrag: (e: CalendarEvent) => boolean, onDrop: (e: CalendarEvent, t: DragTarget) => void, onStart?: () => void) {
   const [st, setSt] = useState<DragState | null>(null);
   const [landed, setLanded] = useState<string | null>(null);
   const x = useMotionValue(0);
@@ -161,7 +174,7 @@ function useEventDrag(canDrag: (e: CalendarEvent) => boolean, onDrop: (e: Calend
       let active = false;
       const pid = ev.pointerId;
       const targetAt = (cx: number, cy: number, oy: number): DragTarget | null => {
-        const hit = document.elementFromPoint(cx, cy)?.closest<HTMLElement>("[data-day]");
+        const hit = dayUnder(cx, cy);
         if (!hit) return null;
         const day = hit.dataset.day as string;
         if (mode === "week" && hit.dataset.col !== undefined) {
@@ -184,6 +197,8 @@ function useEventDrag(canDrag: (e: CalendarEvent) => boolean, onDrop: (e: Calend
           live.current = s0;
           setSt(s0);
           document.documentElement.style.cursor = "grabbing";
+          // Moving an event closes its details (they would describe the old time, and cover the grid).
+          onStart?.();
         }
         const cur = live.current;
         if (!cur) return;
@@ -222,7 +237,7 @@ function useEventDrag(canDrag: (e: CalendarEvent) => boolean, onDrop: (e: Calend
       window.addEventListener("pointerup", up);
       window.addEventListener("pointercancel", up);
     },
-    [canDrag, onDrop, x, y],
+    [canDrag, onDrop, onStart, x, y],
   );
 
   const api: DragApi = {
@@ -807,7 +822,7 @@ export default function CalendarPage() {
     },
     [prefs.eventsDb, patch, reload],
   );
-  const drag = useEventDrag(canDrag, (e, t) => void moveEvent(e, t));
+  const drag = useEventDrag(canDrag, (e, t) => void moveEvent(e, t), () => setOpen(null));
 
   // Source list for the rail: Google calendars, every imported calendar (even with nothing in view, so it can be
   // renamed or removed), then the databases that have events in view.

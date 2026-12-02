@@ -6,7 +6,7 @@
  * without the app link (`DETACHABLE_APPS`; the finance hubs don't, Rust refuses to detach them).
  */
 import { Database, Ellipsis, FlaskConical, Trash2, Unlink } from "lucide-react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { api, errorMessage } from "@/backend";
 import type { LifeAppInstance } from "@/backend/types";
 import { navigate } from "@/app/router";
@@ -21,7 +21,7 @@ import { Input } from "@/ui/Input";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/ui/Menu";
 import { DETACHABLE_APPS, SAMPLE_APPS, identity } from "./identity";
 
-export function AppMenu({ instance, title }: { instance: LifeAppInstance; title: string }) {
+export function AppMenu({ instance, title, extra }: { instance: LifeAppInstance; title: string; extra?: ReactNode }) {
   const id = identity(instance.appId);
   const [confirm, setConfirm] = useState<null | "uninstall" | "detach">(null);
   const [keep, setKeep] = useState(true);
@@ -84,6 +84,13 @@ export function AppMenu({ instance, title }: { instance: LifeAppInstance; title:
           <IconButton icon={Ellipsis} label="App menu" size="sm" />
         </MenuTrigger>
         <MenuContent align="end" width={232}>
+          {/* The hub's own maintenance actions come first (e.g. Investments' Recalculate lots, fix1 walk-plain#14). */}
+          {extra ? (
+            <>
+              {extra}
+              <MenuSeparator />
+            </>
+          ) : null}
           {/* One of the two, by whether sample rows are there now ("Remove" whenever some are, whatever the app). */}
           {instance.hasSampleData ? (
             <MenuItem icon={Database} onSelect={() => void sample(false)}>

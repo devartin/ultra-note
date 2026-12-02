@@ -449,7 +449,7 @@ export interface Commands {
   finance_txns_update: C<
     {
       instanceId: Id;
-      updates: { id: Id; categoryId?: Id | null; memo?: string; date?: string; amount?: string; cleared?: T.ClearedState; reviewed?: boolean }[];
+      updates: { id: Id; categoryId?: Id | null; memo?: string; date?: string; amount?: string; cleared?: T.ClearedState; reviewed?: boolean; payee?: string; accountId?: Id }[];
     },
     { updated: number }
   >;
@@ -609,6 +609,10 @@ export interface Commands {
     { symbols: T.SymbolKey[]; interval: T.BarInterval; from: string; to: string; adjusted: boolean },
     (T.Bars | null)[]
   >;
+  // ── Recent pages (fix1)
+  /** The person opened this page, spreadsheet or database: it goes to the front of the workspace's recents with the
+   *  time (`page_get` is a read, not a visit). Pages in Trash and templates are not recorded. */
+  workspace_touch_recent: C<{ pageId: Id }, void>;
 }
 
 export type CommandName = keyof Commands;
@@ -925,6 +929,7 @@ export const COMMAND_FLAGS: { readonly [K in CommandName]: CommandFlags & (Comma
   app_settled: pre,
   market_symbols: none,
   market_bars_batch: none,
+  workspace_touch_recent: none,
 };
 
 /** SPEC §11.3 normative list (must match `src-tauri/src/commands/mod.rs::ALL_COMMANDS`). */

@@ -3,7 +3,8 @@
  * lots, income and recent transactions from the backend's compact book (`portfolio_book`), with option keys and
  * exact lot figures — no whole databases over IPC, no lot replay in TypeScript.
  */
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
+import { useQuotes } from "@/stores/market";
 import { api } from "@/backend";
 import type { Id, PortfolioBook as BookView, TaxTreatmentKey } from "@/backend/types";
 import { useAsync, useDbChanged } from "../finance/shared/hooks";
@@ -92,6 +93,15 @@ export function usePortfolioBook(instanceId: Id | undefined): PortfolioBook {
 
 export function usePortfolioSummary(instanceId: Id) {
   const s = useAsync(() => api.portfolio.summary({ instanceId }), [instanceId]);
+  // The summary answers at once with the prices already on hand, a holding without one valued at cost (fix1
+  // walk-enc#12, walk-plain#11). Those holdings are watched, and the summary is read again when a first quote arrives.
+  const waiting = useMemo(() => (s.data?.holdings ?? []).filter((h) => h.price === null || h.price === undefined).map((h) => h.symbol), [s.data]);
+  const quotes = useQuotes(waiting);
+  const arrived = quotes.filter((q) => q && Number.isFinite(q.price)).map((q) => q!.symbol).join("|");
+  const { reload } = s;
+  useEffect(() => {
+    if (arrived) reload();
+  }, [arrived, reload]);
   return s;
 }
 

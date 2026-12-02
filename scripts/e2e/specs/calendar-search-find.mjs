@@ -4,7 +4,8 @@
 //     weekly repeat from "every friday", estimate from "30 min"); "n …" lands in today's note; "-12.50 coffee" and
 //     "-7,50 tea" become transactions of exactly −12.50 and −7.50 (the preview says −$7.50).
 //   - Plain search (Ctrl+K) finds a page and a database row (the row under "Rows", with its database as the path);
-//     the backend answers fast.
+//     the backend answers fast; a row whose title holds the query only as scattered letters is not listed
+//     ("lisbon" never lists "Last day for 2026 IRA and HSA contributions", fix1 walk-enc#10).
 //   - Palette prefixes: > commands, # databases, @ dates, = calculator, $ quotes (offline says so), ? shortcuts.
 //   - Trash: Restore and Delete forever are visible without hovering; restore, delete forever and Empty trash work
 //     and confirm first.
@@ -13,7 +14,7 @@
 //     reminder is silent while the page is in Trash and fires after Restore; "@3/12" is 3 December day-first.
 // Run: DISPLAY=:99 node scripts/e2e/run.mjs calendar-search-find
 //   E2E_PORT (default 4810; the native driver uses E2E_PORT+1) and ULTRANOTE_BIN override the defaults.
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
@@ -194,9 +195,25 @@ export default async function run({ shots } = {}) {
     // ── plain search finds a page and a row (EE-25), fast
     const ws = (await call(s, 'workspace_list', {}))[0].id;
     await call(s, 'page_create', { workspaceId: ws, parentId: null, kind: 'doc', title: 'Lisbon itinerary' });
+    // fix1 walk-enc#10: a row whose title holds the query only as scattered letters (l…i…s…b…o…n) is not a result.
+    {
+      const metas = (await call(s, 'workspace_open', { id: ws })).pages.filter((x) => x.kind === 'database' && !x.deletedAt);
+      for (const m of metas) {
+        const sc = await call(s, 'db_get_schema', { id: m.id });
+        if (!sc.properties.some((p) => p.role === 'task.status')) continue;
+        await call(s, 'db_row_create', { databaseId: m.id, values: { [sc.database.primaryPropId]: { t: 'text', v: [{ text: 'Last day for 2026 IRA and HSA contributions' }] } } });
+        break;
+      }
+    }
     await sleep(800);
     const lisbon = await palette(s, 'lisbon');
     check(lisbon.some((l) => /^Pages \| Lisbon itinerary/.test(l)), `"lisbon" does not find the page: ${JSON.stringify(lisbon)}`);
+    check(!lisbon.some((l) => /Last day for 2026/.test(l)), `"lisbon" lists a scattered match: ${JSON.stringify(lisbon)}`);
+    await u.shot('palette-lisbon');
+    await closePalette(s);
+    // The row itself is still found by its words.
+    const ira = await palette(s, 'ira contributions');
+    check(ira.some((l) => /^Rows \| Last day for 2026 IRA and HSA contributions/.test(l)), `"ira contributions" does not find the row: ${JSON.stringify(ira)}`);
     await closePalette(s);
     const dentist = await palette(s, 'dentist');
     check(dentist.some((l) => /^Rows \| call the dentist \| Tasks/.test(l)), `"dentist" does not find the task row: ${JSON.stringify(dentist)}`);
@@ -372,6 +389,8 @@ export default async function run({ shots } = {}) {
     if (errs.length) problems.push(`console errors: ${JSON.stringify(errs).slice(0, 1500)}`);
   } finally {
     await endSession(s);
+    // Its data folder (~40 MB) goes with the run; E2E_KEEP=1 keeps it for a look afterwards.
+    if (process.env.E2E_KEEP !== '1') rmSync(dataHome, { recursive: true, force: true });
   }
   return problems;
 }

@@ -2813,7 +2813,7 @@ interface LifeOsList { id:Id; name:string; icon?:Icon; status:{ id:Id; name:stri
 interface HabitView { id:Id; name:string; icon?:Icon; type:'yes_no'|'count'|'duration'|'quantity'|'avoid'; schedule:'daily'|'x_per_week'|'weekdays'|'every_n_days';
   perWeek:number; everyN:number|null; time:'morning'|'afternoon'|'evening'|'anytime'; target:number|null; unit:string; cue:string; due:boolean;
   today:{ rowId:Id; status:'done'|'partial'|'skipped'|'missed'|'frozen'; value:number|null }|null; streak:number; best:number; rate30:number;
-  heat:number[] }   // heat: heatDays codes, oldest first ending today: 0 not scheduled · 1 missed / not yet · 2 skipped · 3 frozen · 4 partly done · 5 done
+  heat:number[] }   // heat: heatDays codes, oldest first ending today: 0 not scheduled · 1 missed / not yet · 2 skipped · 3 frozen · 4 partly done · 5 done · 6 before the habit started
                     // (weekly targets: an unchecked day is 1 only in a finished week below the target); streak counts weeks for weekly targets
 interface HabitsView { habitsDatabaseId:Id|null; logDatabaseId:Id|null; due:number; done:number; week:number; monthCheckins:number;
   weekly:{ week:string; pct:number }[]; habits:HabitView[] }   // weekly: up to 12 weeks (none before the first expected check-in), empty when heatDays is 0
@@ -2878,7 +2878,7 @@ finance_amortization({ principal:string; annualRatePct:string; termMonths:number
 finance_goal_plan({ target:string; by:string; current:string; annualYieldPct:string }) → { monthlyRequired:string; onTrack:boolean }
 finance_ledger({ instanceId:Id }) → FinanceLedger      // ULTRANOTE-1.0 §5: cached ledger, exact balances, option keys
 finance_txns_query({ instanceId:Id; filter?:'all'|'review'|'uncategorized'|'transfers'|'income'; accountId?:Id; search?:string; offset:number; limit:number }) → FinanceTxnPage
-finance_txns_update({ instanceId:Id; updates:{ id:Id; categoryId?:Id|null; memo?:string; date?:string; amount?:string; cleared?:'uncleared'|'cleared'|'reconciled'; reviewed?:boolean }[] }) → { updated:number }
+finance_txns_update({ instanceId:Id; updates:{ id:Id; categoryId?:Id|null; memo?:string; date?:string; amount?:string; cleared?:'uncleared'|'cleared'|'reconciled'; reviewed?:boolean; payee?:string; accountId?:Id }[] }) → { updated:number }   // payee: found or added in Payees (an imported row keeps its bank text); accountId: moves it with its split parts (not a transfer); a new amount on one side of a mirrored transfer moves the other side (fix1 walk-enc#2)
 finance_txn_create({ instanceId:Id; date:string; payee:string; amount:string; accountId:Id; categoryId?:Id; memo?:string }) → { id:Id }
 finance_txn_split({ instanceId:Id; parentId:Id; parts:{ categoryId:Id; amount:string }[] }) → { parts:number }
 finance_reconcile({ instanceId:Id; accountId:Id; asOf:string; commit:boolean }) → { cleared:string; count:number; reconciled:string|null }
@@ -3036,6 +3036,19 @@ so the life-app metric cache is warm when the Overview asks for them. On the web
 asks these three reads (plus the saved debt plan choice) as soon as it shows Money's glance, and the Overview renders
 its first frame from them; its secondary cards (charts, spending, cash flow, insights) mount after that frame. No
 command changes shape.
+
+**Recent pages (1.0, fix round 1).** A visit is recorded when the person opens a page, spreadsheet or database (the
+shell calls `workspace_touch_recent` on every route to one), not when something reads a page: `page_get` (previews,
+Home's checklist) no longer touches the recents. The workspace stores when each recent page was last opened, and
+`workspace_open` returns it as `recentAt` (page id → ms; pages opened before this was recorded have none). Home's
+Recent lists the recent pages by when they were last used (opened or edited, whichever is later) and shows that time.
+A document save (`page_save_doc`) and a version restore also send `tree:changed` with the page's new meta (its
+`updatedAt` moved), before `page:changed`.
+
+```ts
+workspace_touch_recent({ pageId:Id }) → void   // NOT_FOUND for an unknown page; a page in Trash or a template is not recorded
+// workspace_open result gains: recentAt:Record<Id, Ts>
+```
 
 **Normative list.** The commands named above are the complete `ALL_COMMANDS` list. `build.rs` and the isolation hook read it from `src-tauri/src/commands/mod.rs::ALL_COMMANDS`. A unit test checks that this list, the capability file and `contract.ts` all match.
 

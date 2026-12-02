@@ -42,6 +42,11 @@ const REVALIDATE_AFTER_MS = 300;
  * only repeated them (3d M1 review: no duplicate reads).
  */
 const FRESH_READ_MS = 5_000;
+/**
+ * A screen shown from a just-read answer checks this long after mounting whether a change emptied the cache meanwhile
+ * (after its own `useDbChanged` debounce, which reloads it when its listener was already in place).
+ */
+const SETTLE_CHECK_MS = 700;
 let readGen = 0;
 let readsWired = false;
 
@@ -196,10 +201,15 @@ export function useAsync<T>(
       void run(tick === 0);
       return;
     }
-    // Read moments ago (Home's prefetch for a visit right after it): the answer on screen is the current one.
+    // Read moments ago (Home's prefetch for a visit right after it): the answer on screen is the current one, unless
+    // a change lands while the screen is still subscribing (`useDbChanged` listens asynchronously, so a write made just
+    // before the visit empties the cache without reaching it): ask again once if the cache moved on since this effect.
     if (key && justRead(key)) {
       setLoading(false);
-      return;
+      const t = window.setTimeout(() => {
+        if (readGen !== gen) void run(false);
+      }, SETTLE_CHECK_MS);
+      return () => window.clearTimeout(t);
     }
     const t = window.setTimeout(() => void run(false), REVALIDATE_AFTER_MS);
     return () => window.clearTimeout(t);

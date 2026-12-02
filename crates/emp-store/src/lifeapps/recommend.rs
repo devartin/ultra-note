@@ -315,7 +315,7 @@ fn recommend_lifeos_style(a: &Map<String, Value>) -> Recommendation {
     } else {
         rec(
             json!("simple"),
-            "Inbox and next tasks only; projects and contexts can be added later.",
+            "One inbox and a few plain lists are enough to start; you can add lists and areas later.",
             "Your answers",
         )
     }

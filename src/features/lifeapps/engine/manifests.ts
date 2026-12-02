@@ -403,7 +403,7 @@ const lifeOs: LifeAppManifest = {
     {
       id: 'style', kind: 'choice_cards', title: 'How do you like to plan?', quick: true, skippable: false, default: 'simple',
       options: [
-        { value: 'simple', label: 'Simple', description: 'Inbox and next tasks only.', icon: 'sun' },
+        { value: 'simple', label: 'Simple', description: 'One inbox for everything, then a few lists: Next, Scheduled, Waiting and Someday.', icon: 'sun' },
         // Plain words, as in crates/emp-store/lifeapps/life-os.json (EE-27): no GTD, PARA or time-blocking jargon.
         { value: 'gtd', label: 'Inbox and next steps', description: 'Collect everything in one inbox, pick the next step for each list and look back once a week.', icon: 'inbox' },
         { value: 'timeblock', label: 'Plan by the hour', description: 'Give each task a time on your calendar.', icon: 'calendar-clock' },

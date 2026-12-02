@@ -51,14 +51,15 @@ export default function AppPage({ instanceId, tab }: AppPageProps) {
   const pageTitle = useTree(useShallow((s) => (route.t === "page" ? s.byId.get(route.id)?.title ?? null : null)));
   const instId = inst?.id;
 
-  // S6 landing: once the hub has painted (its AppHeader tile exists, or the hub has had a moment to render), lift the
-  // hand-off veil off this page and fly the build stage's tile into the header.
+  // S6 landing: once the hub has painted (its header title exists, or the hub has had a moment to render), lift the
+  // hand-off veil off this page. App headers carry no icon (DESIGN §5), so the build stage's tile fades where it is
+  // (handoff.ts flies it only into a `[data-app-tile]` anchor, when a page has one).
   useEffect(() => {
     if (!instId || !hasPendingHandoff(instId)) return;
     let raf = 0;
     const t0 = performance.now();
     const tick = () => {
-      const ready = document.querySelector("[data-app-tile]") || performance.now() - t0 > 900;
+      const ready = document.querySelector(".la-hero h1, .fh-head h1, [data-app-tile]") || performance.now() - t0 > 900;
       if (ready) {
         raf = requestAnimationFrame(() => claimHandoff(instId));
         return;

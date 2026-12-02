@@ -23,7 +23,7 @@ import { Skeleton } from "@/ui/Skeleton";
 import { formatNumber } from "@/lib/format";
 import { fmtPct, fmtPrice, fmtPriceMove, fmtQty, fmtWhole, toMoney } from "../finance/shared/format";
 import { baseCurrency } from "../finance/shared/currency";
-import { useAsync } from "../finance/shared/hooks";
+import { readKey, useAsync } from "../finance/shared/hooks";
 import { FreshnessBadge, HubPage, MarketStateChip } from "../finance/shared/ui";
 import "./markets.css";
 import PriceChart from "./CandleChart";
@@ -117,7 +117,8 @@ function SymbolDetail({ symbol, status, waiting }: { symbol: SymbolKey; status: 
   const hi52 = year.bars.length ? Math.max(...year.bars.map((b) => b.high)) : null;
   const lo52 = year.bars.length ? Math.min(...year.bars.map((b) => b.low)) : null;
   const pfInstance = useWorkspace((s) => s.lifeapps.find((i) => i.appId === "portfolio" && !i.detached)?.id);
-  const pf = useAsync(() => (pfInstance ? api.portfolio.summary({ instanceId: pfInstance }) : Promise.resolve(null)), [pfInstance]);
+  // A remembered read: the detail mounts again as the first symbol settles, and joins the read under way (fix1 K2).
+  const pf = useAsync(() => (pfInstance ? api.portfolio.summary({ instanceId: pfInstance }) : Promise.resolve(null)), [pfInstance], { cacheKey: pfInstance ? readKey("portfolio_summary", { instanceId: pfInstance }) : undefined });
   const holding = pf.data?.holdings.find((h) => h.symbol === symbol);
   const inList = lists.find((l) => l.symbols.some((s) => s.key === symbol));
   const item = inList?.symbols.find((s) => s.key === symbol);

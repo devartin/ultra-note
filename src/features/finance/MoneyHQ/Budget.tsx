@@ -182,7 +182,7 @@ export default function Budget() {
         </div>
       </section>
 
-      <section className="fh-card fh-card-flush" ref={tableRef}>
+      <section className="fh-card fh-card-flush fh-bud-card" ref={tableRef}>
         <div className="fh-bud-row fh-bud-head">
           <span className="flex-1">Category</span>
           <span className="fh-bud-num">Assigned</span>

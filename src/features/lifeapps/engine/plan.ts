@@ -173,8 +173,18 @@ export function buildPlan(m: LifeAppManifest, user: Record<string, unknown>, mod
     items.push(item);
     if (enabled) counts[PLURAL[kind]] = (counts[PLURAL[kind]] ?? 0) + (kind === 'reminder' || kind === 'rule' || kind === 'recurring' ? (n ?? 1) : 1);
   }
+  // Spreadsheet Studio's first spreadsheet (the template picked in the wizard, its default "blank" when none was
+  // sent) is made next to the hub, so it is listed too (Rust `push_studio_sheet`). "Import a file" makes none.
+  if (m.id === 'spreadsheet-studio') {
+    const title = SHEET_TITLES[String(answers.intent ?? '')];
+    if (title) {
+      items.push({ key: `wb_${String(answers.intent)}`, kind: 'sheet', title, optional: false, enabled: true });
+      counts.sheets = (counts.sheets ?? 0) + 1;
+    }
+  }
+  // No encryption warning: the workspace's encryption was chosen at first run (1.0 brief §2.4); the wizard's review
+  // mentions Settings, Security in plain words for sensitive apps.
   const warnings: string[] = [];
-  if (m.sensitivity === 'high') warnings.push('This app holds sensitive data. Encryption is recommended.');
   if (m.id === 'portfolio' && answers.targets === 'custom') warnings.push('Custom targets start empty. Set them on the Target allocation page.');
   if (m.id === 'tax-organizer') {
     const j = isObj(answers.jurisdiction) ? answers.jurisdiction : {};

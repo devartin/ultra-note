@@ -455,6 +455,8 @@ export interface WorkspaceOpenResult {
   recents: Id[];
   lastRoute?: Route;
   lifeapps: LifeAppInstance[];
+  /** When each recent page was last opened (fix1; pages opened before this was recorded have none). */
+  recentAt?: Record<Id, Ts>;
 }
 
 // ───────────────────────────────────────────────────────────────────────────── Pages and docs
@@ -1925,7 +1927,7 @@ export interface HabitView {
   streak: number;
   best: number;
   rate30: number;
-  /** `heatDays` codes, oldest first, ending today: 0 not scheduled · 1 missed / not yet · 2 skipped · 3 frozen · 4 partly done · 5 done. */
+  /** `heatDays` codes, oldest first, ending today: 0 not scheduled · 1 missed / not yet · 2 skipped · 3 frozen · 4 partly done · 5 done · 6 before the habit started. */
   heat: number[];
 }
 

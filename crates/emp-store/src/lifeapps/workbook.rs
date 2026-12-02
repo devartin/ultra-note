@@ -2,7 +2,8 @@
 //! (`workbooks` / `sheets` / `sheet_bands` payloads, §10.2), ready to be written inside the install transaction.
 //!
 //! Conventions (§16.5): input cells carry `role:'input'`, outputs are bold, constants are named ranges on Inputs,
-//! header rows are frozen, dates are ISO, check results colour the tab.
+//! header rows are frozen, check results colour the tab. Templates write dates as ISO text (`2027-01-01`) and style
+//! them `yyyy-mm-dd`; both are shown in the workspace's date format (`date_fmt`, e.g. `mmm d, yyyy` for the US).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -44,14 +45,32 @@ fn sheet_err(e: emp_sheets::SheetError) -> StoreError {
     crate::repo::workbooks::sheet_err(e)
 }
 
+/// The number format templates use for dates; shown in the workspace's date format instead.
+const ISO_DATE_FMT: &str = "yyyy-mm-dd";
+
+/// A typed ISO date (`2027-01-01`), which the sheet engine reads as a date and formats `yyyy-mm-dd`.
+fn is_iso_date(t: &str) -> bool {
+    let b = t.as_bytes();
+    b.len() == 10
+        && b.iter().enumerate().all(|(i, c)| {
+            if i == 4 || i == 7 {
+                *c == b'-'
+            } else {
+                c.is_ascii_digit()
+            }
+        })
+}
+
 fn fill_sheet(
     wb: &mut Workbook,
     sid: emp_sheets::SheetId,
     s: &SheetSpec,
     scope: &Scope<'_>,
     actx: &AnswerContext,
+    date_fmt: &str,
 ) -> Result<()> {
     let mut edits = Vec::new();
+    let mut dates = Vec::new();
     for g in &s.grid {
         let (r0, c0) =
             parse_a1(&g.at).ok_or_else(|| StoreError::invalid(format!("bad cell {}", g.at)))?;
@@ -60,10 +79,18 @@ fn fill_sheet(
                 if input.is_empty() {
                     continue;
                 }
+                let (r, c) = (
+                    r0 + u32::try_from(i).unwrap_or(0),
+                    c0 + u32::try_from(j).unwrap_or(0),
+                );
+                let text = render(input, scope, actx);
+                if is_iso_date(text.trim()) {
+                    dates.push(Rect::cell(r, c));
+                }
                 edits.push(CellEdit {
-                    row: r0 + u32::try_from(i).unwrap_or(0),
-                    col: c0 + u32::try_from(j).unwrap_or(0),
-                    input: Some(render(input, scope, actx)),
+                    row: r,
+                    col: c,
+                    input: Some(text),
                 });
             }
         }
@@ -74,6 +101,14 @@ fn fill_sheet(
             "sheet {}: cell error: {}",
             s.name, e.message
         )));
+    }
+    // Typed dates (the first payment, the changelog's day) read in the workspace's date format.
+    if !dates.is_empty() && date_fmt != ISO_DATE_FMT {
+        let patch = StylePatch {
+            num_fmt: Some(Some(date_fmt.to_owned())),
+            ..StylePatch::default()
+        };
+        wb.set_style(sid, &dates, &patch).map_err(sheet_err)?;
     }
     for st in &s.styles {
         let patch = StylePatch {
@@ -86,7 +121,13 @@ fn fill_sheet(
                 })
             }),
             fill: st.fill.clone().map(Some),
-            num_fmt: st.num_fmt.clone().map(Some),
+            num_fmt: st.num_fmt.as_deref().map(|f| {
+                Some(if f == ISO_DATE_FMT {
+                    date_fmt.to_owned()
+                } else {
+                    f.to_owned()
+                })
+            }),
             role: match st.role.as_deref() {
                 Some("input") => Some(Some(CellRole::Input)),
                 Some("output") => Some(Some(CellRole::Output)),
@@ -181,6 +222,7 @@ pub fn build(
     ids: &IdGen,
     scope: &Scope<'_>,
     actx: &AnswerContext,
+    date_fmt: &str,
 ) -> Result<WorkbookRows> {
     let mut wb = Workbook::empty(Arc::new(CacheHost::new()));
     let mut sheet_ids = Vec::new();
@@ -201,7 +243,7 @@ pub fn build(
             .map_err(sheet_err)?;
     }
     for (s, sid) in sheets.iter().zip(&sheet_ids) {
-        fill_sheet(&mut wb, *sid, s, scope, actx)?;
+        fill_sheet(&mut wb, *sid, s, scope, actx, date_fmt)?;
     }
     if spec.post.as_deref() == Some("settle") {
         settle(&mut wb)?;

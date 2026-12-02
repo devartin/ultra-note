@@ -100,7 +100,9 @@ export interface GoalRow {
   icon: string;
 }
 
-export type TxnPatch = Partial<Pick<Txn, "categoryId" | "memo" | "date" | "amount" | "cleared" | "reviewed">>;
+/** An edit to one transaction. `payee` renames who it was with; `accountId` moves it (and its split parts) to another
+ *  account — the backend refuses that for a transfer or a split part (fix1 walk-enc#2). */
+export type TxnPatch = Partial<Pick<Txn, "categoryId" | "memo" | "date" | "amount" | "cleared" | "reviewed" | "payee">> & { accountId?: Id };
 
 export interface Ledger {
   /** The instance's database ids (for `db:changed` subscriptions). */
@@ -202,6 +204,8 @@ function wirePatch(id: Id, p: TxnPatch) {
     id,
     ...("categoryId" in p ? { categoryId: p.categoryId ?? null } : {}),
     ...(p.memo !== undefined ? { memo: p.memo } : {}),
+    ...(p.payee !== undefined ? { payee: p.payee } : {}),
+    ...(p.accountId !== undefined ? { accountId: p.accountId } : {}),
     ...(p.date !== undefined ? { date: p.date } : {}),
     ...(p.amount !== undefined ? { amount: amountStr(p.amount) } : {}),
     ...(p.cleared !== undefined ? { cleared: p.cleared as "uncleared" | "cleared" | "reconciled" } : {}),
@@ -339,6 +343,14 @@ export function debtInputs(accounts: Account[]): { key: Id; name: string; balanc
   return accounts
     .filter((a) => DEBT_TYPES.has(a.type) && !a.closed && a.balance < 0)
     .map((a) => ({ key: a.id, name: a.name, balance: (-a.balance).toFixed(2), aprPct: String(a.apr ?? 0), minPayment: debtMinimum(a.minPayment, -a.balance).toFixed(2) }));
+}
+
+/**
+ * Open accounts other than cards and loans with a balance below zero (an overdraft). Net worth counts them as debts
+ * (`emp_finance::networth`: the sign decides the side); the debt planner does not (fix1 e2e-a#7).
+ */
+export function overdrawnAccounts(accounts: Account[]): Account[] {
+  return accounts.filter((a) => !DEBT_TYPES.has(a.type) && !a.closed && a.balance < -0.004);
 }
 
 /** First month of a payoff plan: next month (this month's payments are already in the ledger). */

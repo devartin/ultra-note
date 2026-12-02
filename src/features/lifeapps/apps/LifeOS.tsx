@@ -267,7 +267,8 @@ function QuickAdd({ db, lists, today, autoFocus, inputRef, onAdded }: { db: AppD
       const title = db.p("task.title");
       if (title) values[title.id] = write.text(parsed.title.trim());
       const status = db.p("task.status");
-      const key: ListKey = parsed.start ? "next" : "inbox";
+      // A task with a day is scheduled (the hint promises it); without one it waits in the Inbox.
+      const key: ListKey = parsed.start ? "scheduled" : "inbox";
       const st = optionFor(status, key);
       if (status && st) values[status.id] = statusCell(status, st);
       const due = db.p("task.due");
@@ -323,7 +324,7 @@ function QuickAdd({ db, lists, today, autoFocus, inputRef, onAdded }: { db: AppD
           {m}
         </span>
       ))}
-      <span className="lo-field-chip">{parsed.start ? "Next" : "Inbox"}</span>
+      <span className="lo-field-chip">{parsed.start ? "Scheduled" : "Inbox"}</span>
       {tab}
     </>
   ) : tab ? (

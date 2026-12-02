@@ -5,7 +5,8 @@ import { createWorkbook } from '@/backend/mock/commands/sheet';
 import { SHEET_TITLES } from '../engine/plan';
 import { md } from './content';
 import { isoDay, lucide, type Env, type InstanceRecord } from './env';
-import { buildForIntent } from './workbooks';
+import { vaultSettings } from '@/backend/mock/lib/settings';
+import { buildForIntent, sheetDateFormat } from './workbooks';
 
 const ICONS: Record<string, string> = { loan: 'landmark', budget: 'receipt', decision: 'scale', project: 'hammer', timesheet: 'timer', inventory: 'package', split: 'calculator', compound: 'sprout', blank: 'chart-column' };
 
@@ -26,7 +27,7 @@ export function addStudioSpreadsheet(ctx: MockCtx, inst: InstanceRecord, intent:
     parentId,
     title,
     icon: lucide(ICONS[intent] ?? 'chart-column'),
-    build: (b) => buildForIntent(b, intent, { structure, today: isoDay(ctx.clock.now()) }),
+    build: (b) => buildForIntent(b, intent, { structure, today: isoDay(ctx.clock.now()), dateFmt: sheetDateFormat(vaultSettings(ctx).dateFormat) }),
   });
   return res.page.id;
 }
@@ -51,7 +52,7 @@ export async function installSheets(env: Env): Promise<void> {
 - **Outputs** are bold.
 - Constants live in **named ranges** on the Inputs sheet.
 - A **Checks** row turns green when the model is consistent.
-- Header rows are frozen and dates are ISO (2026-11-26).`),
+- Header rows are frozen and dates show in your workspace's date format (Settings, General).`),
     });
   }
 }

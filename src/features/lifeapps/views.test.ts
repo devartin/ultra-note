@@ -80,9 +80,17 @@ describe("Tasks and Habits views (mock twins of the Rust read models)", () => {
     expect(v.weekly.length).toBeLessThanOrEqual(12);
     for (const h of v.habits) {
       expect(h.heat).toHaveLength(30);
-      expect(h.heat.every((c) => c >= 0 && c <= 5)).toBe(true);
+      expect(h.heat.every((c) => c >= 0 && c <= 6)).toBe(true);
       if (h.today?.status === "done") expect(h.heat[29]).toBe(5);
       expect(h.best).toBeGreaterThanOrEqual(h.streak);
+    }
+    // Days before a habit started are their own state (6, "Before you started"), never "not scheduled" (0), and come
+    // only before every other state (fix1 e2e-b#9, Rust views.rs).
+    const year = await api.habits.view({ instanceId: hb, today: TODAY, heatDays: 366 });
+    expect(year.habits.some((h) => h.heat[0] === 6)).toBe(true);
+    for (const h of year.habits) {
+      const first = h.heat.findIndex((c) => c !== 6);
+      expect(h.heat.slice(first === -1 ? h.heat.length : first).includes(6)).toBe(false);
     }
     expect(v.done).toBe(v.habits.filter((h) => h.due && (h.today?.status === "done" || h.today?.status === "partial")).length);
     expect(v.due).toBe(v.habits.filter((h) => h.due).length);

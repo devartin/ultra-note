@@ -21,7 +21,7 @@
         {
           "value": "simple",
           "label": "Simple",
-          "description": "Today and Upcoming."
+          "description": "One inbox for everything, then a few lists: Next, Scheduled, Waiting and Someday."
         },
         {
           "value": "gtd",

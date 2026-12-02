@@ -4,7 +4,7 @@
  * (PROGRAMME-v3 K1/K2). Names come from the app identity map (1.0 brief §1). `#/lifeapps/<appId>` opens that app's
  * wizard directly (palette, onboarding hand-off).
  */
-import { CandlestickChart, Settings2 } from "lucide-react";
+import { ChartLine, Settings2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "@/backend";
 import type { LifeAppSummary } from "@/backend/types";
@@ -101,7 +101,7 @@ export default function Gallery({ appId }: GalleryProps) {
             );
           })}
           <li className="la-list-row">
-            <CandlestickChart size={16} strokeWidth={1.75} className="la-list-glyph" aria-hidden />
+            <ChartLine size={16} strokeWidth={1.75} className="la-list-glyph" aria-hidden />
             <div className="min-w-0 flex-1">
               <div className="la-list-name">Markets</div>
               <p className="la-list-desc">Prices, charts and watchlists. Nothing to set up.</p>
