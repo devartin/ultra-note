@@ -38,8 +38,10 @@ const AddAccount = lazy(() => import("../MoneyHQ/AddAccount"));
 type Step = "file" | "map" | "review" | "rules" | "import";
 const STEPS: Step[] = ["file", "map", "review", "rules", "import"];
 const TITLES: Record<Step, string> = { file: "Choose a statement", map: "Match the columns", review: "Review transactions", rules: "Rules & profile", import: "Import" };
-type Role = "date" | "amount" | "debit" | "credit" | "payee" | "memo" | "balance" | "ignore";
-const ROLE_LABEL: Record<Role, string> = { date: "Date", amount: "Amount", debit: "Money out", credit: "Money in", payee: "Payee", memo: "Memo", balance: "Balance", ignore: "Ignore" };
+type Role = "date" | "amount" | "debit" | "credit" | "payee" | "memo" | "category" | "balance" | "ignore";
+const ROLE_LABEL: Record<Role, string> = { date: "Date", amount: "Amount", debit: "Money out", credit: "Money in", payee: "Payee", memo: "Memo", category: "Category", balance: "Balance", ignore: "Ignore" };
+/** The mapped roles (every role but "ignore"); `category` is the file's own category column (MO-N06). */
+const MAPPED: Role[] = ["date", "amount", "debit", "credit", "payee", "memo", "category", "balance"];
 const DATE_FORMATS = ["YYYY-MM-DD", "MM/DD/YYYY", "DD/MM/YYYY", "DD.MM.YYYY", "D MMM YYYY", "MM/DD'YY", "excel"];
 
 export default function ImportWizard({ instanceId, open, onOpenChange, initialFile }: { instanceId: Id; open: boolean; onOpenChange: (o: boolean) => void; initialFile?: FinanceImportFile }) {
@@ -248,6 +250,14 @@ export default function ImportWizard({ instanceId, open, onOpenChange, initialFi
               <MapStep start={start} mapping={mapping} setMapping={setMapping} accountId={accountId} setAccountId={setAccountId} accounts={l.accounts.map((a) => ({ value: a.id, label: a.name }))} preview={preview} previewing={previewing} onAddAccount={() => setAddingAccount(true)} />
             ) : null}
 
+            {step === "review" && preview && start?.profileMatch ? (
+              // A recognised layout opens straight on review (MO-17): say which layout and account it used, so the
+              // account is never a guess; Back changes either.
+              <div className="flex items-center gap-2 flex-wrap mb-3" data-testid="import-profile-used">
+                <Badge tone="neutral">Profile: {start.profileMatch.name}</Badge>
+                <span className="text-body-sm text-secondary">Into {l.accounts.find((a) => a.id === accountId)?.name ?? "the chosen account"} · Back to change</span>
+              </div>
+            ) : null}
             {step === "review" && preview ? (
               <ReviewStep preview={preview} skip={skip} setSkip={setSkip} overrides={overrides} setOverrides={setOverrides} ledger={l} />
             ) : null}
@@ -343,12 +353,12 @@ function MapStep({ start, mapping, setMapping, accountId, setAccountId, accounts
   // OFX, QFX and QIF carry their own fields: only the account is asked for, never a column mapping.
   const structured = start.format !== "csv";
   const roleOf = (i: number): Role => {
-    for (const r of ["date", "amount", "debit", "credit", "payee", "memo", "balance"] as Role[]) if ((mapping as unknown as Record<string, unknown>)[r] === i) return r;
+    for (const r of MAPPED) if ((mapping as unknown as Record<string, unknown>)[r] === i) return r;
     return "ignore";
   };
   const setRole = (i: number, role: Role) => {
     const next = { ...mapping } as ImportMapping & Record<string, unknown>;
-    for (const r of ["date", "amount", "debit", "credit", "payee", "memo", "balance"]) if (next[r] === i) delete next[r];
+    for (const r of MAPPED) if (next[r] === i) delete next[r];
     if (role !== "ignore") next[role] = i;
     if (role === "amount") {
       delete next.debit;
@@ -466,7 +476,7 @@ function ReviewStep({ preview, skip, setSkip, overrides, setOverrides, ledger }:
       preview.rows.filter((r) => {
         if (lane === "review") return !!r.possibleDuplicate || !!r.duplicateOf;
         if (lane === "transfers") return !!r.transferPair;
-        if (lane === "uncat") return !r.transferPair && !(overrides[r.idx]?.categoryId ?? r.categoryId);
+        if (lane === "uncat") return !r.transferPair && !(overrides[r.idx]?.categoryId ?? r.categoryId) && !(r.splits?.length && r.splits.every((x) => x.categoryId));
         return true;
       }),
     [preview.rows, lane, overrides],
@@ -481,6 +491,11 @@ function ReviewStep({ preview, skip, setSkip, overrides, setOverrides, ledger }:
   return (
     <div className="flex flex-col gap-3">
       <Summary preview={preview} skip={skip} />
+      {preview.unsplit ? (
+        <div className="text-body-sm text-secondary" data-testid="import-unsplit">
+          {preview.unsplit === 1 ? "1 transaction has" : `${preview.unsplit.toLocaleString()} transactions have`} split lines that don’t add up to the total, so {preview.unsplit === 1 ? "it imports" : "they import"} as one transaction. You can split {preview.unsplit === 1 ? "it" : "them"} afterwards.
+        </div>
+      ) : null}
       <Segmented
         size="sm"
         value={lane}
@@ -498,6 +513,11 @@ function ReviewStep({ preview, skip, setSkip, overrides, setOverrides, ledger }:
           const catId = overrides[r.idx]?.categoryId ?? r.categoryId;
           const cat = catId ? ledger.cat.get(catId) : undefined;
           const skipped = skip.has(r.idx);
+          // The file's split lines (QIF `S`/`$`) import as the row's split parts unless one category is picked (MO-16).
+          const splits = !overrides[r.idx]?.categoryId && r.splits?.length ? r.splits : null;
+          const splitText = splits
+            ?.map((x) => `${(x.categoryId ? ledger.cat.get(x.categoryId)?.name : null) ?? (x.label ? `${x.label} (uncategorised)` : "Uncategorised")} ${fmtMoney(Math.abs(num(x.amount)))}`)
+            .join(" · ");
           return (
             <div key={r.idx} className="fh-review-row" data-skipped={skipped ? "" : undefined}>
               <Checkbox checked={!skipped} onCheckedChange={() => toggle(r.idx)} aria-label={skipped ? "Include" : "Skip"} disabled={!!r.duplicateOf} />
@@ -505,7 +525,7 @@ function ReviewStep({ preview, skip, setSkip, overrides, setOverrides, ledger }:
               <span className="flex-1 min-w-0">
                 <span className="block truncate text-body-sm font-medium">{r.payee}</span>
                 <span className="block truncate text-caption text-tertiary" style={{ fontWeight: 400 }}>
-                  {r.rawPayee}
+                  {splits ? <span data-testid="import-split-lines">Split: {splitText}</span> : r.rawPayee}
                 </span>
               </span>
               {r.duplicateOf ? (
@@ -530,9 +550,9 @@ function ReviewStep({ preview, skip, setSkip, overrides, setOverrides, ledger }:
                   value={catId ?? null}
                   onChange={(c) => setOverrides({ ...overrides, [r.idx]: { categoryId: c ?? undefined } })}
                   trigger={
-                    <button type="button" className="fh-chip" data-kind={cat ? "cat" : "none"} style={cat ? ({ "--chip-c": `var(--block-${cat.color}-text)`, "--chip-bg": `var(--block-${cat.color}-bg)` } as React.CSSProperties) : undefined}>
+                    <button type="button" className="fh-chip" data-kind={cat ? "cat" : splits ? "split" : "none"} aria-label={splits ? `Split into ${splits.length} parts. Choose one category instead` : undefined} style={cat ? ({ "--chip-c": `var(--block-${cat.color}-text)`, "--chip-bg": `var(--block-${cat.color}-bg)` } as React.CSSProperties) : undefined}>
                       {cat ? <Glyph name={cat.icon} color={cat.color} size={14} className="!bg-transparent" /> : null}
-                      <span className="truncate max-w-[130px]">{cat ? cat.name : "Categorise"}</span>
+                      <span className="truncate max-w-[130px]">{cat ? cat.name : splits ? `Split · ${splits.length} parts` : "Categorise"}</span>
                       {cat && !overrides[r.idx] ? <span className="fh-conf" data-c={r.confidence}>{r.confidence === "rule" ? "rule" : r.confidence === "learned" ? "learned" : ""}</span> : null}
                     </button>
                   }

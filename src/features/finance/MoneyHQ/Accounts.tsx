@@ -16,7 +16,7 @@ import { Button } from "@/ui/Button";
 import { Sensitive } from "@/ui/Sensitive";
 import { Skeleton } from "@/ui/Skeleton";
 import { Tooltip } from "@/ui/Tooltip";
-import { daysBetween, fmtMoney, fmtPct, num, toMoney, todayIso, fmtWhole } from "../shared/format";
+import { dayLabel, daysBetween, fmtMoney, fmtPct, num, toMoney, todayIso, fmtWhole } from "../shared/format";
 import { Figure } from "../shared/Figure";
 import { baseCurrency } from "../shared/currency";
 import { ACCOUNT_GLYPH, Glyph, Section } from "../shared/ui";
@@ -191,8 +191,11 @@ function AccountRow({ a, value, spark, viaPortfolio, pfInstance, onReconcile }: 
             Valued by {appName("portfolio")}
           </Button>
         ) : a.onBudget ? (
+          // "Reconciled" is bank jargon: the figure says what it means and how to do it (MO-N02).
           <span className="text-caption text-tertiary" style={{ fontWeight: 400 }}>
-            {reconciledAgo === null ? "Never reconciled" : reconciledAgo === 0 ? "Reconciled today" : `Reconciled ${reconciledAgo} days ago`}
+            <Figure id="acct.reconciled" inputs={a.reconciled ? [{ label: "Last checked", value: dayLabel(a.reconciled, true), sensitive: false }] : undefined}>
+              {reconciledAgo === null ? "Never reconciled" : reconciledAgo === 0 ? "Reconciled today" : `Reconciled ${reconciledAgo} days ago`}
+            </Figure>
           </span>
         ) : null}
       </div>
@@ -205,16 +208,21 @@ function AccountRow({ a, value, spark, viaPortfolio, pfInstance, onReconcile }: 
           <Amount value={toMoney(value)} className="text-body font-semibold" align="end" />
         )}
         {!viaPortfolio && Math.abs(a.cleared - a.balance) > 0.004 ? (
+          // What "cleared" means, and why it differs from the balance above it (MO-N02).
           <span className="text-caption text-tertiary tabular" style={{ fontWeight: 400 }}>
-            <Sensitive>{fmtMoney(a.cleared)}</Sensitive> cleared
+            <Figure id="acct.cleared" inputs={[{ label: "Balance", value: fmtMoney(a.balance) }, { label: "Not cleared yet", value: fmtMoney(Math.round((a.balance - a.cleared) * 100) / 100) }]}>
+              <Sensitive>{fmtMoney(a.cleared)}</Sensitive> cleared
+            </Figure>
           </span>
         ) : null}
       </div>
       <div className="fh-acct-act">
         {a.onBudget ? (
-          <Button size="xs" variant="secondary" icon={Scale} onClick={onReconcile}>
-            Reconcile
-          </Button>
+          <Tooltip content="Check this account against a bank statement">
+            <Button size="xs" variant="secondary" icon={Scale} onClick={onReconcile}>
+              Reconcile
+            </Button>
+          </Tooltip>
         ) : null}
       </div>
     </div>

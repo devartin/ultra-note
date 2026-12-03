@@ -3,7 +3,7 @@
  * ref-counted live subscriptions. Watchlist alerts are evaluated on every quote refresh and fire `market:alert`
  * at most once per symbol per rule per day.
  */
-import type { Id, ProviderInfo, ProviderTestResult, Quote, SymbolKey, Watchlist } from '../../types';
+import type { Id, InstrumentType, MarketSearchResult, ProviderInfo, ProviderTestResult, Quote, SymbolKey, Watchlist } from '../../types';
 import type { MockCtx, MockHandlers } from '../ctx';
 import { barsFor, indicators, instrument, quoteFor, resolveSymbol, search } from '../market';
 import { ownedSecurities } from './portfolio';
@@ -154,8 +154,9 @@ export const handlers: MockHandlers = {
     return r;
   },
 
-  // Rust `market_search`: the provider first; offline, or when it finds nothing, the securities already in Investments
-  // (fix1 K7). Offline with none of those either, the provider's error.
+  // Rust `market_search`: the provider first; offline, or when it finds nothing, the symbols the app already knows
+  // (`knownSymbols`: Investments, watchlists, built-ins; fix1 K7, fix round 2C MO-12). Offline with none of those
+  // either, the provider's error.
   market_search: (req, ctx) => {
     // Rust validates rather than clamps: `validate::query` (≤ 512 characters) and `validate::limit` (1–50).
     if ([...String(req.q ?? '')].length > 512) ctx.fail('INVALID', 'must be at most 512 characters', { field: 'q' });
@@ -165,7 +166,7 @@ export const handlers: MockHandlers = {
     if (!q) return { reqId: req.reqId, results: [] };
     const found = ctx.isOffline() ? null : search(q, limit);
     if (found?.length) return { reqId: req.reqId, results: found };
-    const own = ownedSecurities(ctx, q, limit);
+    const own = knownSymbols(ctx, q, limit);
     if (!found && !own.length) ctx.fail('OFFLINE', 'Market data is not reachable right now');
     return { reqId: req.reqId, results: own };
   },
@@ -236,4 +237,76 @@ export const handlers: MockHandlers = {
 
 export function setup(ctx: MockCtx): void {
   ensureProviders(ctx);
+}
+
+// ───────────────────────────────────────────────────────────── offline search (fix round 2C, MO-12)
+
+/** Rust `BUILTIN_SYMBOLS` (`src-tauri/src/commands/market.rs`): the starter symbols' names and kinds. */
+const BUILTIN_SYMBOLS: readonly (readonly [SymbolKey, string, InstrumentType])[] = [
+  ['SPY:ARCX', 'SPDR S&P 500 ETF Trust', 'etf'],
+  ['QQQ:XNAS', 'Invesco QQQ Trust', 'etf'],
+  ['AAPL:XNAS', 'Apple Inc.', 'equity'],
+  ['MSFT:XNAS', 'Microsoft Corporation', 'equity'],
+  ['BTC:CRYPTO', 'Bitcoin', 'crypto'],
+  ['EURUSD:FX', 'Euro / US dollar', 'fx'],
+];
+
+/** Rust `Symbol::parse` (`emp-integrations/src/market/symbols.rs`): `[ticker, mic]` upper-cased, or null. */
+function parseKey(key: string): [string, string] | null {
+  const k = key.trim();
+  const at = k.lastIndexOf(':');
+  if (at < 0) return null;
+  const ticker = k.slice(0, at).toUpperCase();
+  const mic = k.slice(at + 1).toUpperCase();
+  if (!/^[A-Z0-9.\-^=/]{1,32}$/.test(ticker) || !/^[A-Z0-9]{2,8}$/.test(mic)) return null;
+  if (mic === 'FX' && !/^[A-Z]{6}$/.test(ticker)) return null;
+  return [ticker, mic];
+}
+
+/** Rust `Symbol::default_currency`: the venue's trading currency. */
+function venueCurrency(mic: string): string {
+  if (mic === 'XLON') return 'GBX';
+  if (['XETR', 'XFRA', 'XPAR', 'XAMS', 'XBRU', 'XLIS', 'XMIL', 'XMAD'].includes(mic)) return 'EUR';
+  if (mic === 'XTKS' || mic === 'XJPX') return 'JPY';
+  return ({ XTSE: 'CAD', XASX: 'AUD', XHKG: 'HKD', XSWX: 'CHF' } as Record<string, string>)[mic] ?? 'USD';
+}
+
+/** Rust `STARTER_SYMBOLS`: the watchlist shown until one is saved. */
+const STARTER_SYMBOLS: readonly SymbolKey[] = BUILTIN_SYMBOLS.map(([k]) => k);
+
+/**
+ * Rust `known_symbols`: what `market_search` finds without a provider — the securities in Investments, then every
+ * watchlist's symbols (the starter list until one is saved) and the built-in symbols, whose ticker starts with `q`
+ * (first) or whose name contains it, by symbol. A security keeps its Investments name and currency; otherwise the
+ * built-in name (else the ticker), kind and the venue's currency.
+ */
+export function knownSymbols(ctx: MockCtx, q: string, limit: number): MarketSearchResult[] {
+  const needle = q.replace(/^\$+/, '').toLowerCase();
+  if (!needle) return [];
+  const builtin = (key: string) => BUILTIN_SYMBOLS.find(([k]) => k === key);
+  const hits: { rank: number; r: MarketSearchResult }[] = ownedSecurities(ctx, q, Number.MAX_SAFE_INTEGER).map((h) => {
+    const b = builtin(h.symbol);
+    return { rank: h.symbol.split(':')[0].toLowerCase().startsWith(needle) ? 0 : 1, r: b ? { ...h, type: b[2] } : h };
+  });
+  const seen = new Set(hits.map((h) => h.r.symbol));
+  const saved = ctx.db.table<Watchlist>('watchlists').all();
+  const listed = saved.length ? saved.flatMap((w) => w.symbols.map((s) => s.key)) : [...STARTER_SYMBOLS];
+  for (const raw of [...listed, ...STARTER_SYMBOLS]) {
+    const parsed = parseKey(raw);
+    if (!parsed) continue;
+    const [ticker, mic] = parsed;
+    const key = `${ticker}:${mic}`;
+    if (seen.has(key)) continue;
+    const b = builtin(key);
+    const name = b?.[1] ?? ticker;
+    const rank = ticker.toLowerCase().startsWith(needle) ? 0 : name.toLowerCase().includes(needle) ? 1 : -1;
+    if (rank < 0) continue;
+    const type: InstrumentType = b?.[2] ?? (mic === 'CRYPTO' ? 'crypto' : mic === 'FX' ? 'fx' : 'equity');
+    seen.add(key);
+    hits.push({ rank, r: { symbol: key, name, exchange: mic, type, currency: mic === 'FX' ? ticker.slice(3) : venueCurrency(mic) } });
+  }
+  return hits
+    .sort((a, b) => a.rank - b.rank || (a.r.symbol < b.r.symbol ? -1 : a.r.symbol > b.r.symbol ? 1 : 0))
+    .slice(0, limit)
+    .map((h) => h.r);
 }

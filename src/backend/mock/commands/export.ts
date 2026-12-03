@@ -49,8 +49,9 @@ const attrStr = (n: TipTapNode, k: string): string | null => {
 };
 const isListItem = (kind: string) => kind === 'bulletItem' || kind === 'numberedItem' || kind === 'todoItem' || kind === 'toggle';
 
-/** Escapes Markdown punctuation in plain text (Rust `escape`). */
-export const escapeMd = (s: string) => s.replace(/[\\`*_[\]<>#|~$]/g, '\\$&');
+/** Escapes Markdown punctuation in plain text, and a `&` that would start a character reference (Rust `escape`). */
+export const escapeMd = (s: string) =>
+  s.replace(/[\\`*_[\]<>#|~$]|&(?=#[xX][0-9a-fA-F]{1,32};|#[0-9]{1,32};|[A-Za-z][A-Za-z0-9]{0,31};)/g, '\\$&');
 
 /** Rust `url`: spaces and parentheses percent-encoded. */
 const mdUrl = (href: string) => href.replace(/ /g, '%20').replace(/\(/g, '%28').replace(/\)/g, '%29');
@@ -92,9 +93,26 @@ function pageLink(id: string, r: MdOut): string {
   return id ? `[Linked page](emp://page/${id})` : '';
 }
 
+const markKey = (n: TipTapNode) => JSON.stringify((n.marks ?? []).map((m) => [m.type, m.attrs ?? null]));
+const sameMarks = (a: TipTapNode, b: TipTapNode) => markKey(a) === markKey(b);
+
+/** Runs of text with the same marks as one text, escaped and marked once (Rust `merged_text`). */
+function mergedText(nodes: readonly TipTapNode[]): TipTapNode[] {
+  const out: TipTapNode[] = [];
+  for (const n of nodes) {
+    const prev = out[out.length - 1];
+    if (n.type === 'text' && prev?.type === 'text' && sameMarks(prev, n)) out[out.length - 1] = { ...prev, text: (prev.text ?? '') + (n.text ?? '') };
+    else out.push(n);
+  }
+  return out;
+}
+
+/** Rust `render_inline`: a hard break is a backslash at the end of its line; breaks with nothing before or after them are left out. */
 function renderInline(node: TipTapNode, r: MdOut): string {
   let s = '';
-  for (const c of kids(node)) {
+  let breaks = 0;
+  for (const c of mergedText(kids(node))) {
+    let piece = '';
     if (c.type === 'text') {
       const raw = c.text ?? '';
       let t: string;
@@ -114,22 +132,28 @@ function renderInline(node: TipTapNode, r: MdOut): string {
           t = `[${t}](${mdUrl(id !== null ? (r.pageHref?.(id) ?? href) : href)})`;
         }
       }
-      s += t;
-    } else if (c.type === 'hardBreak') s += '  \n';
-    else if (c.type === 'mention') {
+      piece = t;
+    } else if (c.type === 'hardBreak') {
+      breaks++;
+      continue;
+    } else if (c.type === 'mention') {
       if (attrStr(c, 'kind') === 'date') {
         const start = (c.attrs as { date?: { start?: unknown } } | undefined)?.date?.start;
-        s += `@${typeof start === 'string' ? start : ''}`;
-      } else s += pageLink(attrStr(c, 'pageId') ?? '', r);
-    } else if (c.type === 'emoji') s += attrStr(c, 'native') ?? '';
-    else if (c.type === 'mathInline') s += `$${attrStr(c, 'latex') ?? ''}$`;
+        piece = `@${typeof start === 'string' ? start : ''}`;
+      } else piece = pageLink(attrStr(c, 'pageId') ?? '', r);
+    } else if (c.type === 'emoji') piece = attrStr(c, 'native') ?? '';
+    else if (c.type === 'mathInline') piece = `$${attrStr(c, 'latex') ?? ''}$`;
+    if (!piece) continue;
+    s += (s ? '\\\n'.repeat(breaks) : '') + piece;
+    breaks = 0;
   }
   return s;
 }
 
 /**
  * Escapes what would start a block at the start of each line of rendered text (Rust `escape_line_starts`): a bullet
- * (`- `, `+ `, a lone `-`), an ordered item (`1. `, `2) `), a thematic break or a setext underline.
+ * (`- `, `+ `, a lone `-`), an ordered item (`1. `, `2) `), a thematic break or a setext underline. Spaces or a tab
+ * leading a line: the first as a character reference (`&#32;`, `&#9;`), which keeps them all.
  */
 export function escapeLineStarts(text: string): string {
   return text
@@ -137,6 +161,7 @@ export function escapeLineStarts(text: string): string {
     .map((line) => {
       const rest = line.replace(/^[ \t]+/, '');
       const lead = line.slice(0, line.length - rest.length);
+      if (lead) return (lead[0] === '\t' ? '&#9;' : '&#32;') + lead.slice(1) + rest;
       const endsMarker = (at: number) => at >= rest.length || rest[at] === ' ' || rest[at] === '\t';
       const digits = /^[0-9]*/.exec(rest)?.[0].length ?? 0;
       let at: number | null = null;
@@ -301,7 +326,7 @@ function renderBlock(block: TipTapNode, content: TipTapNode, r: MdOut, indent: s
 }
 
 function renderTable(t: TipTapNode, r: MdOut, indent: string, out: string[]) {
-  const rows = kids(t).map((row) => kids(row).map((cell) => escapePipes(renderInline(cell, r)).replace(/\n/g, '<br>')));
+  const rows = kids(t).map((row) => kids(row).map((cell) => escapePipes(renderInline(cell, r)).replace(/\\\n/g, '<br>').replace(/\n/g, '<br>')));
   const cols = Math.max(0, ...rows.map((row) => row.length));
   if (!cols) return;
   rows.forEach((row, i) => {

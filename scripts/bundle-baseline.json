@@ -286,7 +286,7 @@
     "window.js": 3390,
     "with-selector.js": 742,
     "WizardSheet.css": 5869,
-    "WizardSheet.js": 26019,
+    "WizardSheet.js": 27713,
     "wizardStore.js": 235,
     "workspace.js": 895,
     "wrench.js": 269,
@@ -409,6 +409,16 @@
       "css": "unchanged",
       "grew": [
         "TaxHub.js 13.1 KB → 14.4 KB"
+      ]
+    },
+    {
+      "date": "2026-12-02",
+      "reason": "fix 2C apps r2 (hand edit of one entry, nothing else re-snapshotted). WizardSheet.js is the app setup and tune-up sheet (features/lifeapps/WizardSheet.tsx with PlanPreview.tsx and tuneupSummary.ts). A tune-up's review now lists, by name, what it takes away and what it leaves: pages and databases that go to the Trash, rows by their database (\"W-2 from Document checklist\"), reminders by kind with a count, and items that stay because you changed them or other items use them, with two plain notes; the done screen says what was removed and left (fix2c-apps r2 #3). The setup preview says deadlines are yours to add outside the United States instead of a US date (r2 #2). Together with round 1's wizard changes this crosses the 5% line. Apps only: not on Home's path.",
+      "homeBoot": "unchanged",
+      "js": "+1.7 KB",
+      "css": "unchanged",
+      "grew": [
+        "WizardSheet.js 25.4 KB → 27.1 KB"
       ]
     }
   ]

@@ -198,3 +198,184 @@ fn write_a_document_ticks_for_a_document_only() {
         .unwrap();
     assert!(ticked(&e), "a document did not tick \"Write a document\"");
 }
+
+fn live(e: &common::Env, id: &str) -> bool {
+    e.store
+        .page_get(id)
+        .is_ok_and(|p| p.meta.deleted_at.is_none())
+}
+
+/// fix2c-apps r2 #3: a tune-up from the United States to Canada takes away what only the US organizer makes (US
+/// deadline reminders and rows, the W-2, the US pages and the estimated payments database), says so in its review,
+/// leaves what the user changed, and a tune-up back brings it all back.
+#[test]
+fn a_tune_up_to_another_country_takes_away_the_us_records() {
+    let e = common::env(false);
+    register_packs(&e.store);
+    let us = json!({"jurisdiction": {"country": "US", "year": 2026}, "income": ["employment"]});
+    let ca = json!({"jurisdiction": {"country": "CA", "year": 2026}, "income": ["employment"]});
+    let res = install_tax(&e, us.clone(), Mode::Quick);
+    let ids: std::collections::BTreeMap<String, String> =
+        made(&e, &res.created).into_iter().collect();
+    let reminders_us = e.store.reminder_list(0, i64::MAX).unwrap().len();
+    assert!(reminders_us > 0, "the US organizer sets deadline reminders");
+    let deadlines = ids.get("Deadlines").unwrap().clone();
+    let docs = ids.get("Document checklist").unwrap().clone();
+    let deadline_rows = row_titles(&e, &deadlines);
+    assert!(!deadline_rows.is_empty(), "US deadlines are filled in");
+    // The user renames one US page: a tune-up must not throw their work away.
+    let checklist = ids.get("Year-end planning checklist").unwrap().clone();
+    e.store
+        .page_update_meta(
+            &checklist,
+            emp_store::model::PageMetaPatch {
+                title: Some("My year-end list".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    // Search finds the US deadline rows while they are there (r3 #1).
+    e.store.search_reindex(&NoProgress).unwrap();
+    assert!(
+        e.store
+            .wait_index_ready(std::time::Duration::from_secs(10))
+            .unwrap()
+    );
+    let row_hits = |e: &common::Env, q: &str| -> Vec<String> {
+        e.store
+            .search_query(q, None, 10, 1)
+            .unwrap()
+            .hits
+            .into_iter()
+            .filter(|h| h.kind == emp_store::model::SearchHitKind::Row)
+            .map(|h| h.title)
+            .collect()
+    };
+    assert_eq!(
+        row_hits(&e, "Employers furnish"),
+        vec!["Employers furnish Form W-2"]
+    );
+
+    let diff = e
+        .store
+        .lifeapp_tuneup_preview(&res.instance_id, &obj(ca.clone()))
+        .unwrap();
+    let removed: Vec<(&str, &str)> = diff
+        .remove
+        .iter()
+        .map(|i| (i.kind.as_str(), i.title.as_str()))
+        .collect();
+    for (kind, title) in [
+        ("page", "Estimator"),
+        ("page", "Quarterly payments"),
+        ("page", "Record retention guide"),
+        ("database", "Estimated payments"),
+        ("row", "W-2"),
+    ] {
+        assert!(
+            removed.contains(&(kind, title)),
+            "{kind} {title} not in the review's removals: {removed:?}"
+        );
+    }
+    assert!(
+        removed.iter().any(|(k, _)| *k == "reminder"),
+        "the US reminders are listed: {removed:?}"
+    );
+    assert!(
+        removed.iter().filter(|(k, _)| *k == "row").count() > deadline_rows.len(),
+        "the US deadline rows are listed: {removed:?}"
+    );
+    let stays: Vec<&str> = diff.stay.iter().map(|i| i.key.as_str()).collect();
+    assert_eq!(diff.stay.len(), 1, "only the renamed page stays: {stays:?}");
+    assert!(
+        !removed
+            .iter()
+            .any(|(_, t)| *t == "Year-end planning checklist"),
+        "the renamed page is not removed"
+    );
+
+    e.store
+        .lifeapp_tuneup_apply(&res.instance_id, &obj(ca), &[], &NoProgress)
+        .unwrap();
+    assert!(
+        e.store.reminder_list(0, i64::MAX).unwrap().is_empty(),
+        "no US reminders after moving to Canada"
+    );
+    assert!(row_titles(&e, &deadlines).is_empty(), "no US deadline rows");
+    // fix2c-apps r3 #1: the rows it took away leave search at once (a hit opened "This row doesn't exist").
+    assert!(
+        row_hits(&e, "Employers furnish").is_empty(),
+        "search still finds a deleted row: {:?}",
+        row_hits(&e, "Employers furnish")
+    );
+    assert_eq!(row_titles(&e, &docs), vec!["Last year's tax return"]);
+    for gone in [
+        "Estimator",
+        "Quarterly payments",
+        "Record retention guide",
+        "Estimated payments",
+    ] {
+        assert!(
+            !live(&e, &ids[gone]),
+            "{gone} is still live after the tune-up"
+        );
+    }
+    assert!(live(&e, &checklist), "the renamed page stays");
+    for kept in ["Deadlines", "Document checklist", "Deductions & credits"] {
+        assert!(live(&e, &ids[kept]), "{kept} was removed");
+    }
+    // Nothing left to take away: a second review is empty.
+    let again = e
+        .store
+        .lifeapp_tuneup_preview(
+            &res.instance_id,
+            &obj(
+                json!({"jurisdiction": {"country": "CA", "year": 2026}, "income": ["employment"]}),
+            ),
+        )
+        .unwrap();
+    assert!(again.remove.is_empty(), "{:?}", again.remove);
+
+    // fix2c-apps r3 #2: the review of the way back names the reminders it sets again, one item each (as `remove`
+    // lists them), titled by their template and grouped under its key.
+    let back = e
+        .store
+        .lifeapp_tuneup_preview(&res.instance_id, &obj(us.clone()))
+        .unwrap();
+    let rem: Vec<&emp_store::lifeapps::plan::PlanItem> =
+        back.add.iter().filter(|i| i.kind == "reminder").collect();
+    assert_eq!(rem.len(), reminders_us, "{:?}", back.add);
+    let mut groups: Vec<(&str, &str)> = rem
+        .iter()
+        .map(|i| (i.parent_key.as_deref().unwrap_or(""), i.title.as_str()))
+        .collect();
+    groups.dedup();
+    assert_eq!(
+        groups,
+        vec![
+            ("deadline_first", "Deadline reminders"),
+            ("deadline_second", "Final deadline reminders")
+        ]
+    );
+    assert!(rem.iter().all(|i| i.key.starts_with("reminder:")));
+
+    // Back to the United States: the pages come back from the Trash, and the rows and reminders are made again.
+    e.store
+        .lifeapp_tuneup_apply(&res.instance_id, &obj(us), &[], &NoProgress)
+        .unwrap();
+    assert_eq!(
+        row_hits(&e, "Employers furnish"),
+        vec!["Employers furnish Form W-2"],
+        "a row made again is found again"
+    );
+    for back in ["Estimator", "Quarterly payments", "Estimated payments"] {
+        assert!(live(&e, &ids[back]), "{back} did not come back");
+    }
+    assert_eq!(row_titles(&e, &deadlines).len(), deadline_rows.len());
+    assert!(row_titles(&e, &docs).iter().any(|d| d == "W-2"));
+    assert_eq!(
+        e.store.reminder_list(0, i64::MAX).unwrap().len(),
+        reminders_us
+    );
+}

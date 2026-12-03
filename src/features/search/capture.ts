@@ -252,8 +252,9 @@ const isBlank = (b: TipTapNode, type: string) => head(b)?.type === type && !node
  * Focus, else goes after Focus's last to-do; a note fills the blank line under Notes, else goes at the end of Notes. So
  * nothing lands under "End of day" (the template's last block is that toggle). A note whose section heading was renamed
  * or removed takes an empty last line, else goes at the end. `list` is the note's top-level blocks; it is changed.
+ * Returns the blank block the capture took the place of (null when it was inserted), so Undo can put it back.
  */
-export function placeInDailyNote(list: TipTapNode[], b: TipTapNode): void {
+export function placeInDailyNote(list: TipTapNode[], b: TipTapNode): TipTapNode | null {
   const type = head(b)?.type ?? "paragraph";
   const start = list.findIndex((x) => headingOf(x) === (type === "todoItem" ? "focus" : "notes"));
   if (start >= 0) {
@@ -261,8 +262,9 @@ export function placeInDailyNote(list: TipTapNode[], b: TipTapNode): void {
     while (end < list.length && headingOf(list[end]) === null) end++;
     for (let i = start + 1; i < end; i++) {
       if (isBlank(list[i], type)) {
+        const blank = list[i];
         list[i] = b;
-        return;
+        return blank;
       }
     }
     // After the section's last block of the same kind (its last to-do; its last note), else right under the heading.
@@ -274,15 +276,35 @@ export function placeInDailyNote(list: TipTapNode[], b: TipTapNode): void {
       }
     }
     list.splice(at, 0, b);
-    return;
+    return null;
   }
   const last = list[list.length - 1];
-  if (last && isBlank(last, "paragraph")) list[list.length - 1] = b;
-  else list.push(b);
+  if (last && isBlank(last, "paragraph")) {
+    list[list.length - 1] = b;
+    return last;
+  }
+  list.push(b);
+  return null;
 }
 
-/** Adds one block to today's note (created if needed), where `placeInDailyNote` puts it. Returns the page and block ids. */
-export async function appendToTodayNote(node: TipTapNode): Promise<{ pageId: Id; blockId: string }> {
+/**
+ * Undo of a capture: takes block `id` out of `doc`, or puts back the blank block it filled (`blank`), so a capture
+ * and its Undo leave the note's blank to-dos and its line under Notes as they were. Changes `doc`.
+ */
+export function takeBackBlock(doc: TipTapDoc, id: string, blank: TipTapNode | null): void {
+  const visit = (n: TipTapNode): void => {
+    if (!n.content) return;
+    n.content = n.content.flatMap((c) => (c.type === "blockContainer" && c.attrs?.id === id ? (blank ? [blank] : []) : [c]));
+    n.content.forEach(visit);
+  };
+  doc.content.forEach(visit);
+}
+
+/**
+ * Adds one block to today's note (created if needed), where `placeInDailyNote` puts it. Returns the page and block
+ * ids, and the blank block it filled (if any) for Undo.
+ */
+export async function appendToTodayNote(node: TipTapNode): Promise<{ pageId: Id; blockId: string; blank: TipTapNode | null }> {
   const meta = await api.daily.noteOpen({ date: dayIso(new Date()) });
   useTree.getState().upsert([meta]);
   const page = await api.page.get({ id: meta.id });
@@ -293,22 +315,18 @@ export async function appendToTodayNote(node: TipTapNode): Promise<{ pageId: Id;
     doc.content.push(group);
   }
   const b = block(node);
-  placeInDailyNote((group.content ??= []), b);
+  const blank = placeInDailyNote((group.content ??= []), b);
   await api.page.saveDoc({ ownerId: meta.id, ownerKind: "page", doc, baseRev: page.docRev });
-  return { pageId: meta.id, blockId: b.attrs!.id as string };
+  return { pageId: meta.id, blockId: b.attrs!.id as string, blank };
 }
 
-async function removeBlock(pageId: Id, id: string): Promise<void> {
-  const page = await api.page.get({ id: pageId });
+/** Undo of `appendToTodayNote`: removes the captured block, or restores the blank it filled. */
+async function removeBlock(at: { pageId: Id; blockId: string; blank: TipTapNode | null }): Promise<void> {
+  const page = await api.page.get({ id: at.pageId });
   if (!page.doc) return;
   const doc = structuredClone(page.doc);
-  const prune = (n: TipTapNode): void => {
-    if (!n.content) return;
-    n.content = n.content.filter((c) => !(c.type === "blockContainer" && c.attrs?.id === id));
-    n.content.forEach(prune);
-  };
-  doc.content.forEach(prune);
-  await api.page.saveDoc({ ownerId: pageId, ownerKind: "page", doc, baseRev: page.docRev });
+  takeBackBlock(doc, at.blockId, at.blank);
+  await api.page.saveDoc({ ownerId: at.pageId, ownerKind: "page", doc, baseRev: page.docRev });
 }
 
 // ── writers
@@ -416,7 +434,7 @@ async function commitTask(c: Extract<Capture, { kind: "task" }>, view: (r: { t: 
     const named = [c.title, ...c.tags.map((t) => `#${t}`)].join(" ");
     const label = c.due ? `${named} (${shortDay(c.due)}${c.recurrence ? `, ${describeRecurrence(c.recurrence).toLowerCase()}` : ""})` : named;
     const at = await appendToTodayNote({ type: "todoItem", attrs: { checked: false }, content: [{ type: "text", text: label }] });
-    return { title: "Added to today’s note", detail: c.due ? shortDay(c.due) : undefined, view: () => view({ t: "page", id: at.pageId, blockId: at.blockId }), undo: () => removeBlock(at.pageId, at.blockId) };
+    return { title: "Added to today’s note", detail: c.due ? shortDay(c.due) : undefined, view: () => view({ t: "page", id: at.pageId, blockId: at.blockId }), undo: () => removeBlock(at) };
   }
   const values: Record<Id, CellValue> = {};
   // #tags set the Context, Area or List they name; one that names none stays in the title, so nothing typed is lost.
@@ -474,7 +492,7 @@ async function commitTask(c: Extract<Capture, { kind: "task" }>, view: (r: { t: 
 
 async function commitNote(c: Extract<Capture, { kind: "note" }>, view: (r: { t: "page"; id: Id; blockId?: string }) => void): Promise<Committed> {
   const at = await appendToTodayNote({ type: "paragraph", content: [{ type: "text", text: c.text }] });
-  return { title: "Added to today’s note", view: () => view({ t: "page", id: at.pageId, blockId: at.blockId }), undo: () => removeBlock(at.pageId, at.blockId) };
+  return { title: "Added to today’s note", view: () => view({ t: "page", id: at.pageId, blockId: at.blockId }), undo: () => removeBlock(at) };
 }
 
 export interface MoneyTarget {

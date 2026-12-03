@@ -3,8 +3,8 @@ import {
   Area, ComposedChart, Line, ReferenceLine, Tooltip, XAxis, YAxis, useActiveTooltipDataPoints, useIsTooltipActive,
 } from "recharts";
 import { lttb } from "@/lib/lttb";
-import { spanLabel, summarizeSeries } from "./a11y";
-import { MARGIN, X_AXIS_HEIGHT, edgeAwareTick, niceDomain, plainTick, tickFormatter, valueFormatter, type ValueFormat } from "./axis";
+import { spanLabel, summarizeSeries, xColumnLabel } from "./a11y";
+import { MARGIN, X_AXIS_HEIGHT, edgeAwareTick, niceDomain, plainTick, tableFormatter, tickFormatter, valueFormatter, type ValueFormat } from "./axis";
 import { ChartFrame, type ChartTable } from "./ChartFrame";
 import { defaultSeriesColor, resolveColor, useChartTheme, seriesColor, type ChartTheme } from "./theme";
 import { ChartTooltip } from "./Tooltip";
@@ -35,6 +35,8 @@ export interface LineChartProps<T extends Datum> {
   /** Formats x values for ticks and tooltip titles. */
   xFormat?: (v: unknown) => string;
   xTooltipFormat?: (v: unknown) => string;
+  /** The x column's name in "View as table" (default: a name for the key, see `xColumnLabel`). */
+  xLabel?: string;
   /** Right for price / net-worth series, left for categories (§13.5). */
   yAxis?: "left" | "right" | "none";
   area?: boolean;
@@ -152,6 +154,7 @@ export function LineChart<T extends Datum>({
   currency = "USD",
   xFormat = (v) => String(v),
   xTooltipFormat,
+  xLabel,
   yAxis = "right",
   area = false,
   colorBySign,
@@ -192,8 +195,9 @@ export function LineChart<T extends Datum>({
   const tf = tickFormatter(format, currency, t.privacy);
 
   // Latest formatters by ref: callers pass inline lambdas, which must not bust the layout cache below.
-  const fmtRef = useRef({ xFormat, xTooltipFormat, fmt });
-  fmtRef.current = { xFormat, xTooltipFormat, fmt };
+  const tableFmt = tableFormatter(format, currency);
+  const fmtRef = useRef({ xFormat, xTooltipFormat, fmt, tableFmt });
+  fmtRef.current = { xFormat, xTooltipFormat, fmt, tableFmt };
 
   // The morph animation only runs on a real data change: an always-active Recharts animation re-measures the
   // path (getTotalLength) on every scrub re-render.
@@ -388,15 +392,15 @@ export function LineChart<T extends Datum>({
   const seriesLabels = series.map((s) => `${s.key}\u0000${s.label}`).join("\u0001");
   const table = useMemo(
     () => (): ChartTable => {
-      const { xFormat: xf, xTooltipFormat: xtf, fmt: f } = fmtRef.current;
+      const { xFormat: xf, xTooltipFormat: xtf, tableFmt: f } = fmtRef.current;
       return {
-        columns: [String(x), ...series.map((s) => s.label)],
+        columns: [xColumnLabel(String(x), xLabel), ...series.map((s) => s.label)],
         rows: data.map((d) => [(xtf ?? xf)(d[x]), ...series.map((s) => (d[s.key] == null ? "" : f(Number(d[s.key]))))]),
         sensitiveCols: series.map((_, i) => i + 1),
       };
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [data, seriesLabels, x],
+    [data, seriesLabels, x, xLabel],
   );
 
   return (

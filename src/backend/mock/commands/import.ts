@@ -249,15 +249,21 @@ const isCode = (n: TipTapNode) => !!n.marks?.some((m) => m.type === 'code');
 /** Text of inline nodes: text as is, a line break as `\n` (Rust `plain`). */
 const plain = (nodes: readonly TipTapNode[]) => nodes.map((n) => (n.type === 'text' ? (n.text ?? '') : n.type === 'hardBreak' ? '\n' : '')).join('');
 
-/** A paragraph's text does not start or end with white space or a line break (code keeps its spaces), as Rust's `trim_edges`. */
-function trimEdges(nodes: TipTapNode[]): void {
-  const blank = (n: TipTapNode) => n.type === 'hardBreak' || (n.type === 'text' && !isCode(n) && !trimWs(n.text ?? ''));
-  while (nodes.length && blank(nodes[0])) nodes.shift();
+/** Nothing but the white space Markdown itself strips around a paragraph: spaces, tabs and line ends (Rust
+ *  `edge_blank` / `EDGE_SPACE`). An ideographic, no-break or em space is the text's own (fix round 2B r3). */
+const edgeBlank = (s: string) => !/[^ \t\n\r]/.test(s);
+
+/** A paragraph's text does not start or end with spaces, tabs or a line break (code keeps its spaces, and so does white
+ *  space leading the text that was written as a character reference: `keepLead`, and other white space), as Rust's
+ *  `trim_edges`. */
+function trimEdges(nodes: TipTapNode[], keepLead: boolean): void {
+  const blank = (n: TipTapNode) => n.type === 'hardBreak' || (n.type === 'text' && !isCode(n) && edgeBlank(n.text ?? ''));
+  while (!keepLead && nodes.length && blank(nodes[0])) nodes.shift();
   while (nodes.length && blank(nodes[nodes.length - 1])) nodes.pop();
   const first = nodes[0];
-  if (first && first.type === 'text' && !isCode(first) && first.text !== undefined) nodes[0] = { ...first, text: trimStartWs(first.text) };
+  if (first && !keepLead && first.type === 'text' && !isCode(first) && first.text !== undefined) nodes[0] = { ...first, text: first.text.replace(/^[ \t\n\r]+/, '') };
   const last = nodes[nodes.length - 1];
-  if (last && last.type === 'text' && !isCode(last) && last.text !== undefined) nodes[nodes.length - 1] = { ...last, text: trimEndWs(last.text) };
+  if (last && last.type === 'text' && !isCode(last) && last.text !== undefined) nodes[nodes.length - 1] = { ...last, text: last.text.replace(/[ \t\n\r]+$/, '') };
 }
 
 /** Removes the first `n` characters of leading text nodes (Rust `strip_chars`). */
@@ -292,6 +298,8 @@ class MdBuilder {
   displayMath: string[] = [];
   htmlLines = false;
   htmlComment = false;
+  /** The text being read starts with white space written as a character reference (`&#32;`): it is the text's own (Rust `ref_lead`). */
+  refLead = false;
   pending: TipTapNode[] = [];
   front: string | null = null;
   frontDone: string | null = null;
@@ -352,14 +360,16 @@ class MdBuilder {
   }
 
   flushInline() {
-    if (this.inline.every((n) => n.type === 'text' && !trimWs(n.text ?? ''))) {
+    const keepLead = this.refLead;
+    this.refLead = false;
+    if (this.inline.every((n) => n.type === 'text' && edgeBlank(n.text ?? ''))) {
       this.inline = [];
       this.flushPending();
       return;
     }
     const nodes = this.inline;
     this.inline = [];
-    trimEdges(nodes);
+    trimEdges(nodes, keepLead);
     this.place({ type: 'paragraph', content: nodes });
     this.flushPending();
   }
@@ -571,6 +581,7 @@ class MdBuilder {
       case 'paragraph': {
         if (this.displayMath.length && !trimWs(plain(this.inline))) {
           this.inline = [];
+          this.refLead = false;
           const maths = this.displayMath;
           this.displayMath = [];
           for (const m of maths) this.place({ type: 'mathBlock', attrs: { latex: trimWs(m) } });
@@ -583,6 +594,7 @@ class MdBuilder {
       case 'heading': {
         const level = this.heading ?? 1;
         this.heading = null;
+        this.refLead = false;
         const nodes = this.inline;
         this.inline = [];
         const text = trimWs(plain(nodes));
@@ -635,6 +647,7 @@ class MdBuilder {
       case 'footnoteDef':
         return this.flushInline();
       case 'tableCell': {
+        this.refLead = false;
         const cell = this.inline;
         this.inline = [];
         const rows = this.table;
@@ -728,7 +741,10 @@ export function parseMarkdown(md: string, cx: MdContext = {}, opts: { takeTitle?
   const src = md.replace(/^﻿/, '').replace(/\r\n?/g, '\n');
   const bld = new MdBuilder(cx, !!opts.takeTitle, opts.blockId);
   for (const ev of mdEvents(src)) {
-    if (ev.t === 'text' && ev.at !== null && bld.readsText()) bld.collectTags(src, ev.at, ev.text);
+    if (ev.t === 'text' && bld.readsText()) {
+      if (ev.at !== null) bld.collectTags(src, ev.at, ev.text);
+      if (!bld.inline.length) bld.refLead = ev.at === null && /^\p{White_Space}/u.test(ev.text);
+    }
     bld.event(ev);
   }
   const frontSrc = bld.frontDone ?? bld.front;

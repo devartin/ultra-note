@@ -147,12 +147,19 @@ export default function Budget() {
         </div>
         ) : (
           // Budgets that are not zero-based (50/30/20, pay yourself first, tracking) have no "to be assigned": the
-          // headline is what is left to spend this month (`finance_budget_month.leftToSpend`, the Overview's figure),
-          // and the figures beside it are the two it is made of.
+          // headline is what is left to spend this month (`finance_budget_month.leftToSpend`), and the figures beside it
+          // are the two it is made of. Overview's "Left to spend" tile and Home's glance read the same three numbers
+          // (`finance_overview.leftToSpend/leftBudget/leftSpent`, glance `left`), one definition: `budget.leftToSpend`.
           <div className="min-w-0">
             <div className="text-caption text-secondary font-medium">Left to spend · {monthLabel(month)}</div>
             <div className="mt-1 flex items-baseline gap-3">
-              {bm.data ? <HeroMoney value={num(bm.data.leftToSpend)} currency={bm.data.currency} /> : <Skeleton width={180} height={36} radius={6} />}
+              {bm.data ? (
+                <Figure id="budget.leftToSpend" block>
+                  <HeroMoney value={num(bm.data.leftToSpend)} currency={bm.data.currency} />
+                </Figure>
+              ) : (
+                <Skeleton width={180} height={36} radius={6} />
+              )}
             </div>
             <div className={cn("mt-1 text-body-sm", num(bm.data?.leftToSpend) < -0.004 ? "text-warning-text" : "text-tertiary")}>{leftCaption(bm.data)}</div>
           </div>

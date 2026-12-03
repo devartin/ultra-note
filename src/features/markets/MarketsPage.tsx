@@ -5,11 +5,11 @@
  * so and offers to try again instead of showing placeholders forever.
  */
 import { Bell, CandlestickChart, CloudOff, Plus, RotateCw, ShieldCheck } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/backend";
 import type { SymbolKey } from "@/backend/types";
 import { navigate } from "@/app/router";
-import { useQuote } from "@/stores/market";
+import { holdMarketReads, useQuote } from "@/stores/market";
 import { useSettings } from "@/stores/settings";
 import { useWorkspace } from "@/stores/workspace";
 import { Badge } from "@/ui/Badge";
@@ -38,6 +38,7 @@ export interface MarketsPageProps {
 
 export default function MarketsPage({ symbol }: MarketsPageProps) {
   const lists = useWatchlistsLoaded();
+  useOneMarketWave(useWatchlists((s) => s.loaded));
   const fallback = lists[0]?.symbols[0]?.key ?? DEFAULT_STRIP[0];
   const selected = symbol ?? fallback;
   const bench = useQuote(DEFAULT_STRIP[0]);
@@ -79,6 +80,29 @@ export default function MarketsPage({ symbol }: MarketsPageProps) {
       </div>
     </HubPage>
   );
+}
+
+/**
+ * A first visit asks for prices, names and sparklines once (fix 2C marketdup): the strip and the chart mount at once,
+ * the watchlist rows only after `watchlist_list` answers, and each used to send its own `market_quotes`,
+ * `market_symbols` and `market_bars_batch`. Market reads are held from the first layout pass (before any child's
+ * effect asks) until the rows exist; the release runs in a passive effect, which React runs after the children's, so
+ * the rows' asks join the held batches. A later visit has the watchlists already and releases at once.
+ */
+function useOneMarketWave(loaded: boolean) {
+  const release = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
+    release.current = holdMarketReads();
+    return () => {
+      release.current?.();
+      release.current = null;
+    };
+  }, []);
+  useEffect(() => {
+    if (!loaded) return;
+    release.current?.();
+    release.current = null;
+  }, [loaded]);
 }
 
 /** The one message when prices can't be loaded (never an endless placeholder). */

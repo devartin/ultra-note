@@ -224,7 +224,9 @@ export function useTaxData(instanceId: Id): TaxData {
       credits: profile.credits,
       withheld: profile.withheld,
       estimatedPaid: num(paidEst) ? paidEst : String(num(profile.estimatedPaid)),
-      custom: { unsure: profile.unsure },
+      // "Some of these numbers are guesses": the engine's `incomplete` flag returns a likely range (MO-31). Rust's
+      // TaxInput reads it there; a `custom.unsure` was ignored, so the range never showed on desktop.
+      ...(profile.unsure ? { incomplete: true } : {}),
     };
   }, [profile, recs.data]);
 

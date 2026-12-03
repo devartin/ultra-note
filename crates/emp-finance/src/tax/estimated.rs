@@ -244,7 +244,9 @@ pub fn plan(
             }
         })
         .collect();
-    let mut note = format!("{base_note} Estimates for planning only.");
+    // No "estimates for planning only" here: the Taxes screens carry that disclaimer once, in their footer
+    // (fix round 2C, MO-N08).
+    let mut note = base_note;
     if let Some(min) = est.minimum_balance
         && e.balance < min
     {
@@ -340,7 +342,9 @@ mod tests {
         assert_eq!(even.required_annual, est().balance);
         let c90 = plan(&us, &req(QuarterlyMethod::Current90, vec![]), today, &cal).unwrap();
         assert!(c90.required_annual < even.required_annual);
-        assert!(c90.note.contains("Estimates for planning only"));
+        // The disclaimer is the screen's footer, not repeated in the plan's note (MO-N08).
+        assert!(!c90.note.contains("planning only"));
+        assert!(c90.note.starts_with("90% of this year"));
     }
 
     #[test]

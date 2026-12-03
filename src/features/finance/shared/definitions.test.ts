@@ -105,6 +105,25 @@ describe("Money HQ spending figures", () => {
     expect(budgetLeft(ov.budget)).toBeCloseTo(Math.max(0, ov.budget.filter((b) => !/income|saving/i.test(b.group)).reduce((a, b) => a + Number(b.assigned.amount), 0) - spent), 2);
   });
 
+  it("left to spend is one figure on Overview, Budget and Home for budgets without To be assigned (MO-15)", async () => {
+    const { api, backend } = await mockApi();
+    const inst = backend.ctx.seedRefs.get("finance.instance.moneyHq")!;
+    for (const method of ["fifty_thirty_twenty", "pay_yourself_first", "track_only"] as const) {
+      resolveSet(backend.ctx, inst).method = method;
+      const ov = await api.finance.overview({ instanceId: inst, month: "2026-11" });
+      const bm = await api.finance.budgetMonth({ instanceId: inst, month: "2026-11" });
+      const g = await api.finance.glance({ instanceId: inst, fresh: true });
+      expect(ov.toBeAssigned).toBeUndefined();
+      expect(ov.leftToSpend?.amount).toBeDefined();
+      expect(Number(ov.leftToSpend?.amount)).toBeCloseTo(Number(bm.leftToSpend), 2);
+      expect(Number(ov.leftBudget?.amount)).toBeCloseTo(Number(bm.leftBudget), 2);
+      expect(Number(ov.leftSpent?.amount)).toBeCloseTo(Number(bm.leftSpent), 2);
+      expect(Number(ov.leftBudget?.amount) - Number(ov.leftSpent?.amount)).toBeCloseTo(Number(ov.leftToSpend?.amount), 2);
+      if (Number(bm.leftBudget) > 0) expect(Number(g.left)).toBeCloseTo(Number(bm.leftToSpend), 2);
+    }
+    expect(figureLabel("budget.leftToSpend")).toBe("Left to spend");
+  });
+
   it("on the demo seed: a month's kept figure is income − spending for that month (the savings-rate definition)", async () => {
     const { api, backend } = await mockApi();
     const inst = backend.ctx.seedRefs.get("finance.instance.moneyHq")!;

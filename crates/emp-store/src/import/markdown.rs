@@ -201,6 +201,9 @@ struct Builder<'r> {
     /// Inside an HTML block: a line of it was read / the block is a comment.
     html_lines: bool,
     html_comment: bool,
+    /// The text being read starts with white space written as a character reference (`&#32;`, as Ultranote's
+    /// export writes spaces that lead a line, or `&nbsp;`): it is the text's own, not trimmed (fix round 2B r2).
+    ref_lead: bool,
     pending: Vec<TipTapNode>,
     front: Option<String>,
     front_done: Option<String>,
@@ -245,10 +248,20 @@ fn strip_chars(nodes: &mut Vec<TipTapNode>, mut n: usize) {
     }
 }
 
-/// A paragraph's text does not start or end with white space or a line break: an image taken out of the paragraph
+/// The white space Markdown itself strips around a paragraph (CommonMark's spaces, tabs and line ends). Other white
+/// space (an ideographic space, a no-break space, an em space indenting a paragraph) is the text's own (fix round 2B r3).
+const EDGE_SPACE: [char; 4] = [' ', '\t', '\n', '\r'];
+
+/// Nothing but [`EDGE_SPACE`].
+fn edge_blank(t: &str) -> bool {
+    t.trim_matches(EDGE_SPACE).is_empty()
+}
+
+/// A paragraph's text does not start or end with spaces, tabs or a line break: an image taken out of the paragraph
 /// (it becomes a block of its own) leaves the line end before or after it, which is not text (fix round 2B). Code
-/// keeps its spaces.
-fn trim_edges(nodes: &mut Vec<TipTapNode>) {
+/// keeps its spaces, and so do spaces leading the text that were written as a character reference (`keep_lead`), and
+/// white space other than [`EDGE_SPACE`] (2B r3).
+fn trim_edges(nodes: &mut Vec<TipTapNode>, keep_lead: bool) {
     let is_code = |n: &TipTapNode| {
         n.marks
             .as_ref()
@@ -256,29 +269,28 @@ fn trim_edges(nodes: &mut Vec<TipTapNode>) {
     };
     let blank = |n: &TipTapNode| {
         n.kind == "hardBreak"
-            || (n.kind == "text"
-                && !is_code(n)
-                && n.text.as_deref().is_none_or(|t| t.trim().is_empty()))
+            || (n.kind == "text" && !is_code(n) && n.text.as_deref().is_none_or(edge_blank))
     };
-    while nodes.first().is_some_and(blank) {
+    while !keep_lead && nodes.first().is_some_and(blank) {
         nodes.remove(0);
     }
     while nodes.last().is_some_and(blank) {
         nodes.pop();
     }
     if let Some(first) = nodes.first_mut()
+        && !keep_lead
         && first.kind == "text"
         && !is_code(first)
         && let Some(t) = &first.text
     {
-        first.text = Some(t.trim_start().to_owned());
+        first.text = Some(t.trim_start_matches(EDGE_SPACE).to_owned());
     }
     if let Some(last) = nodes.last_mut()
         && last.kind == "text"
         && !is_code(last)
         && let Some(t) = &last.text
     {
-        last.text = Some(t.trim_end().to_owned());
+        last.text = Some(t.trim_end_matches(EDGE_SPACE).to_owned());
     }
 }
 
@@ -369,16 +381,17 @@ impl Builder<'_> {
     }
 
     fn flush_inline(&mut self) -> Result<()> {
+        let keep_lead = std::mem::take(&mut self.ref_lead);
         if self
             .inline
             .iter()
-            .all(|n| n.kind == "text" && n.text.as_deref().is_none_or(|t| t.trim().is_empty()))
+            .all(|n| n.kind == "text" && n.text.as_deref().is_none_or(edge_blank))
         {
             self.inline.clear();
             return self.flush_pending();
         }
         let mut nodes = std::mem::take(&mut self.inline);
-        trim_edges(&mut nodes);
+        trim_edges(&mut nodes, keep_lead);
         self.place(TipTapNode::new("paragraph").with_content(nodes))?;
         self.flush_pending()
     }
@@ -725,6 +738,7 @@ impl Builder<'_> {
             TagEnd::Paragraph => {
                 if !self.display_math.is_empty() && plain(&self.inline).trim().is_empty() {
                     self.inline.clear();
+                    self.ref_lead = false;
                     // `$$⏎x^2⏎$$` (as the export writes it) holds `⏎x^2⏎`: the block's formula is `x^2`, or each
                     // round trip would add a blank line on either side and the next import would read three paragraphs.
                     for m in std::mem::take(&mut self.display_math) {
@@ -742,6 +756,7 @@ impl Builder<'_> {
             }
             TagEnd::Heading(_) => {
                 let level = self.heading.take().unwrap_or(1);
+                self.ref_lead = false;
                 let nodes = std::mem::take(&mut self.inline);
                 let text = plain(&nodes).trim().to_owned();
                 if level == 1 && self.title.is_none() {
@@ -833,6 +848,7 @@ impl Builder<'_> {
                 self.flush_inline()?;
             }
             TagEnd::TableCell => {
+                self.ref_lead = false;
                 let cell = std::mem::take(&mut self.inline);
                 if let Some(t) = &mut self.table
                     && let Some(row) = t.last_mut()
@@ -956,6 +972,7 @@ pub fn convert(md: &str, opts: MdOptions, r: &mut dyn Resolve) -> Result<MdResul
         display_math: Vec::new(),
         html_lines: false,
         html_comment: false,
+        ref_lead: false,
         pending: Vec::new(),
         front: None,
         front_done: None,
@@ -969,9 +986,14 @@ pub fn convert(md: &str, opts: MdOptions, r: &mut dyn Resolve) -> Result<MdResul
     for (ev, range) in Parser::new_ext(md, o).into_offset_iter() {
         if let Event::Text(t) = &ev
             && b.reads_text()
-            && md.get(range.clone()) == Some(t.as_ref())
         {
-            b.collect_tags(md, range.start, t);
+            let as_written = md.get(range.clone()) == Some(t.as_ref());
+            if as_written {
+                b.collect_tags(md, range.start, t);
+            }
+            if b.inline.is_empty() {
+                b.ref_lead = !as_written && t.starts_with(char::is_whitespace);
+            }
         }
         b.event(ev)?;
     }
@@ -1363,6 +1385,32 @@ mod tests {
         assert_eq!(md, "$$\nx^2\n$$\n");
         let back = convert(&md, MdOptions::default(), &mut NoResolve).unwrap();
         assert_eq!(kinds(&back.doc), vec!["mathBlock"]);
+    }
+
+    #[test]
+    fn unicode_white_space_at_paragraph_edges_is_text() {
+        // Fix round 2B r3: Markdown strips only spaces, tabs and line ends around a paragraph. An ideographic space
+        // indenting a CJK paragraph, a no-break space or an em space is the paragraph's own text, through export and
+        // import alike.
+        let paras = [
+            "\u{3000}日本語の段落です。",
+            "\u{a0}nbsp lead",
+            "\u{2003}em space lead",
+            "trailing ideographic space\u{3000}",
+            "\u{3000}",
+            "a⏎\u{3000}second line",
+        ];
+        let md = paras.join("\n\n").replace('⏎', "\\\n") + "\n";
+        let r = convert(&md, MdOptions::default(), &mut NoResolve).unwrap();
+        let want: Vec<String> = paras.iter().map(|p| format!("paragraph:{p}")).collect();
+        assert_eq!(tree_text(&r.doc), want);
+        let out = crate::doc::markdown::to_markdown(&r.doc, &crate::doc::NoResolver);
+        assert_eq!(out, md);
+        let back = convert(&out, MdOptions::default(), &mut NoResolve).unwrap();
+        assert_eq!(tree_text(&back.doc), want);
+        // Spaces and tabs around a paragraph are still Markdown's, not text.
+        let r = convert("  lead and trail  \n", MdOptions::default(), &mut NoResolve).unwrap();
+        assert_eq!(tree_text(&r.doc), vec!["paragraph:lead and trail"]);
     }
 
     // ── Parity with the browser preview (fix round 2B, docs-2a2-r3#4) ──────────────────────────────────────────────

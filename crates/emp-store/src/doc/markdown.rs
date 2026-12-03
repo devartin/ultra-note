@@ -285,7 +285,11 @@ fn render_table(t: &TipTapNode, r: &dyn PageResolver, indent: &str, out: &mut St
         .map(|row| {
             row.children()
                 .iter()
-                .map(|cell| escape_pipes(&render_inline(cell, r)).replace('\n', "<br>"))
+                .map(|cell| {
+                    escape_pipes(&render_inline(cell, r))
+                        .replace("\\\n", "<br>")
+                        .replace('\n', "<br>")
+                })
                 .collect()
         })
         .collect();
@@ -345,7 +349,9 @@ fn url(href: &str) -> String {
 /// Escapes what would start a block at the start of each line of rendered text: a bullet (`- `, `+ `, a lone `-`),
 /// an ordered item (`1. `, `2) `), a thematic break (`---`, `- - -`) or a setext underline (`===`, `---`), so a
 /// paragraph such as "Steps:⏎1. first" or "Rule⏎---" reads back as the same text (fix round 2B). `escape` covers
-/// the other block starts (`#`, `>`, fences, tables, HTML) wherever they are.
+/// the other block starts (`#`, `>`, fences, tables, HTML) wherever they are. Spaces or a tab leading a line would be
+/// dropped on import (or start a code block): the first of them is written as a character reference (`&#32;`,
+/// `&#9;`), which keeps them all and is no block start (fix round 2B r2).
 fn escape_line_starts(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 4);
     for (i, line) in text.split('\n').enumerate() {
@@ -354,7 +360,12 @@ fn escape_line_starts(text: &str) -> String {
         }
         let rest = line.trim_start_matches([' ', '\t']);
         let (lead, rest) = line.split_at(line.len() - rest.len());
-        out.push_str(lead);
+        if let Some(first) = lead.chars().next() {
+            out.push_str(if first == '\t' { "&#9;" } else { "&#32;" });
+            out.push_str(&lead[1..]);
+            out.push_str(rest);
+            continue;
+        }
         let b = rest.as_bytes();
         let ends_marker = |at: usize| b.get(at).is_none_or(|c| matches!(c, b' ' | b'\t'));
         let digits = b.iter().take_while(|c| c.is_ascii_digit()).count();
@@ -381,15 +392,32 @@ fn escape_line_starts(text: &str) -> String {
     out
 }
 
-/// Escapes Markdown punctuation in plain text.
+/// Whether `rest` (the text after a `&`) starts like a character reference (`amp;`, `#32;`, `#x2192;`), which
+/// Markdown would read as the character it names.
+fn starts_reference(rest: &str) -> bool {
+    let b = rest.as_bytes();
+    let run = |from: usize, ok: fn(&u8) -> bool| {
+        b[from.min(b.len())..].iter().take_while(|c| ok(c)).count()
+    };
+    let (start, len) = match b.first() {
+        Some(b'#') if matches!(b.get(1), Some(b'x' | b'X')) => (2, run(2, u8::is_ascii_hexdigit)),
+        Some(b'#') => (1, run(1, u8::is_ascii_digit)),
+        Some(c) if c.is_ascii_alphabetic() => (0, run(0, u8::is_ascii_alphanumeric)),
+        _ => return false,
+    };
+    len > 0 && len <= 32 && b.get(start + len) == Some(&b';')
+}
+
+/// Escapes Markdown punctuation in plain text, and a `&` that would start a character reference (fix round 2B r2).
 #[must_use]
 pub fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
+    for (i, ch) in text.char_indices() {
         if matches!(
             ch,
             '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '#' | '|' | '~' | '$'
-        ) {
+        ) || (ch == '&' && starts_reference(&text[i + 1..]))
+        {
             out.push('\\');
         }
         out.push(ch);
@@ -397,10 +425,35 @@ pub fn escape(text: &str) -> String {
     out
 }
 
+/// Runs of text with the same marks as one text: the run is escaped and marked once (`**Total: \$6**`, not each
+/// piece in its own `**…**`), as an import splits text where the source escaped a character (fix round 2B r2).
+fn merged_text(nodes: &[TipTapNode]) -> Vec<TipTapNode> {
+    let marks = |n: &TipTapNode| n.marks.clone().unwrap_or_default();
+    let mut out: Vec<TipTapNode> = Vec::with_capacity(nodes.len());
+    for n in nodes {
+        if n.kind == "text"
+            && let Some(prev) = out.last_mut()
+            && prev.kind == "text"
+            && marks(prev) == marks(n)
+        {
+            let mut t = prev.text.take().unwrap_or_default();
+            t.push_str(n.text.as_deref().unwrap_or(""));
+            prev.text = Some(t);
+            continue;
+        }
+        out.push(n.clone());
+    }
+    out
+}
+
+/// Renders a block's inline content. A hard break is a backslash at the end of its line, so one right after another
+/// (or before a line of spaces) keeps the paragraph whole; breaks with nothing before or after them are left out, as
+/// Markdown has no way to write them (fix round 2B r2).
 fn render_inline(node: &TipTapNode, r: &dyn PageResolver) -> String {
     let mut s = String::new();
-    for c in node.children() {
-        match c.kind.as_str() {
+    let mut breaks = 0usize;
+    for c in &merged_text(node.children()) {
+        let piece = match c.kind.as_str() {
             "text" => {
                 let raw = c.text.as_deref().unwrap_or("");
                 let mut t = if c
@@ -437,9 +490,12 @@ fn render_inline(node: &TipTapNode, r: &dyn PageResolver) -> String {
                         };
                     }
                 }
-                s.push_str(&t);
+                t
             }
-            "hardBreak" => s.push_str("  \n"),
+            "hardBreak" => {
+                breaks += 1;
+                continue;
+            }
             "mention" => match c.attr_str("kind") {
                 Some("date") => {
                     let d = c
@@ -447,19 +503,24 @@ fn render_inline(node: &TipTapNode, r: &dyn PageResolver) -> String {
                         .and_then(|d| d.get("start"))
                         .and_then(Value::as_str)
                         .unwrap_or("");
-                    s.push('@');
-                    s.push_str(d);
+                    format!("@{d}")
                 }
-                _ => s.push_str(&page_link(c.attr_str("pageId").unwrap_or(""), r)),
+                _ => page_link(c.attr_str("pageId").unwrap_or(""), r),
             },
-            "emoji" => s.push_str(c.attr_str("native").unwrap_or("")),
-            "mathInline" => {
-                s.push('$');
-                s.push_str(c.attr_str("latex").unwrap_or(""));
-                s.push('$');
-            }
-            _ => {}
+            "emoji" => c.attr_str("native").unwrap_or("").to_owned(),
+            "mathInline" => format!("${}$", c.attr_str("latex").unwrap_or("")),
+            _ => String::new(),
+        };
+        if piece.is_empty() {
+            continue;
         }
+        let before = std::mem::take(&mut breaks);
+        if !s.is_empty() {
+            for _ in 0..before {
+                s.push_str("\\\n");
+            }
+        }
+        s.push_str(&piece);
     }
     s
 }
@@ -776,13 +837,42 @@ mod tests {
                 t("- - -"),
             ],
             vec![t("Revenue grew in"), br.clone(), t("2024. Next year")],
+            // docs-2a2-r3#1 (2B r2): two breaks in a row, spaces or a tab leading a line, a `&` that reads as a
+            // character, a break before a line of spaces only.
+            vec![t("Double"), br.clone(), br.clone(), t("break")],
+            vec![t("    four spaces lead")],
+            vec![t("\tTab lead")],
+            vec![t("text"), br.clone(), t("    indented after break")],
+            vec![
+                t("<pre>"),
+                br.clone(),
+                t("pre text"),
+                br.clone(),
+                br.clone(),
+                t("still pre"),
+                br.clone(),
+                t("</pre>"),
+            ],
+            vec![t("AT&T &copy; &#169; &#x2192; & co;")],
+            vec![
+                t("  - two spaces and a dash"),
+                br.clone(),
+                t("\t1. tab and a number"),
+            ],
         ];
         let doc = TipTapDoc::from_blocks(texts.iter().cloned().map(para).collect());
         let md = to_markdown(&doc, &NoResolver);
-        assert!(md.contains("Shopping:  \n\\- milk"), "{md}");
-        assert!(md.contains("Steps:  \n1\\. first"), "{md}");
-        assert!(md.contains("Rule  \n\\---"), "{md}");
-        assert!(md.contains("Underline  \n\\==="), "{md}");
+        assert!(md.contains("Shopping:\\\n\\- milk"), "{md}");
+        assert!(md.contains("Steps:\\\n1\\. first"), "{md}");
+        assert!(md.contains("Rule\\\n\\---"), "{md}");
+        assert!(md.contains("Underline\\\n\\==="), "{md}");
+        assert!(md.contains("Double\\\n\\\nbreak"), "{md}");
+        assert!(md.contains("&#32;   four spaces lead"), "{md}");
+        assert!(md.contains("&#9;Tab lead"), "{md}");
+        assert!(
+            md.contains("AT&T \\&copy; \\&\\#169; \\&\\#x2192; & co;"),
+            "{md}"
+        );
         let opts = crate::import::markdown::MdOptions::default();
         let back =
             crate::import::markdown::convert(&md, opts, &mut crate::import::markdown::NoResolve)

@@ -117,6 +117,26 @@ export default async function run({ shots }) {
     await s.exec(`const i=document.querySelector('.hm-capture-input');const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;set.call(i,'');i.dispatchEvent(new Event('input',{bubbles:true}))`);
     await sleep(300);
 
+    // fix2c-apps r2 #4: a note captured into today's note takes the empty line under Notes; its Undo puts that line
+    // back (it used to delete the template's slot), so capture + Undo leaves today's note exactly as it was.
+    const todayIso = await s.exec(`const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')`);
+    const todayNote = await call(s, 'daily_note_open', { date: todayIso });
+    const noteDoc = async () => JSON.stringify((await call(s, 'page_get', { id: todayNote.id })).doc?.content ?? null);
+    const noteBefore = await noteDoc();
+    await s.click(field);
+    await s.keys('n remember the umbrella');
+    await sleep(500);
+    await s.keys(KEY.enter);
+    const noted = await u.waitText('Added to today’s note', 8000).then(() => true).catch(() => false);
+    check(noted, 'capture "n remember the umbrella" did not say "Added to today’s note"');
+    const filled = await waitFor(async () => ((await noteDoc()).includes('remember the umbrella') ? true : null), 8000, 'the note in today\'s note').catch(() => false);
+    check(filled, 'the captured note is not in today\'s note');
+    if (noted && filled) {
+      await u.click('Undo', { within: '.emp-toast' }).catch(() => check(false, 'no Undo on the capture toast'));
+      const undone = await waitFor(async () => ((await noteDoc()) === noteBefore ? true : null), 8000, 'today\'s note to be as it was').catch(async () => noteDoc());
+      check(undone === true, `capture + Undo changed today's note: before ${noteBefore.slice(0, 300)} after ${String(undone).slice(0, 300)}`);
+    }
+
     // ── FV-15 / FV-N13: last month's expense shows on the Overview's spending card, with the reason.
     const prev = new Date();
     prev.setDate(1);
@@ -259,6 +279,16 @@ export default async function run({ shots }) {
         return m.length ? m : null;
       }, 5000, 'the app menu').catch(() => []);
     };
+    // The toast shows before the app list refreshes (AppMenu.sample() toasts, then refreshLifeapps()): reopen the menu
+    // until it offers the other entry instead of waiting a fixed time (fix2c-apps r2: the 600 ms wait was flaky).
+    const appMenuUntil = async (want) =>
+      waitFor(async () => {
+        const m = await appMenu();
+        if (want(m)) return m;
+        await escape(s);
+        await sleep(250);
+        return null;
+      }, 10000, 'the app menu to update').catch(() => appMenu());
     await u.route(`#/app/${habits.id}`);
     await waitFor(async () => ((await s.exec(`return !!document.querySelector('[aria-label="App menu"]')`)) ? true : null), 15000, 'the Habits header');
     let menu = await appMenu();
@@ -266,8 +296,7 @@ export default async function run({ shots }) {
     if (menu.includes('Add sample data')) {
       await s.exec(`[...document.querySelectorAll('[role=menuitem]')].find(e=>e.textContent.trim()==='Add sample data').click()`);
       await u.waitText('Sample data added', 15000).catch(() => check(false, 'no "Sample data added"'));
-      await sleep(600);
-      menu = await appMenu();
+      menu = await appMenuUntil((m) => m.includes('Remove sample data'));
       check(menu.includes('Remove sample data') && !menu.includes('Add sample data'), `Habits menu, with sample rows: ${JSON.stringify(menu)}`);
       await escape(s);
     } else await escape(s);
@@ -285,8 +314,7 @@ export default async function run({ shots }) {
       if (id === 'money-hq' && m.includes('Add sample data')) {
         await s.exec(`[...document.querySelectorAll('[role=menuitem]')].find(e=>e.textContent.trim()==='Add sample data').click()`);
         await u.waitText('Sample data added', 20000).catch(() => check(false, 'Money: no "Sample data added"'));
-        await sleep(600);
-        const m2 = await appMenu();
+        const m2 = await appMenuUntil((m) => m.includes('Remove sample data'));
         check(m2.includes('Remove sample data') && !m2.includes('Add sample data'), `Money menu with sample rows: ${JSON.stringify(m2)}`);
         if (m2.includes('Remove sample data')) {
           await s.exec(`[...document.querySelectorAll('[role=menuitem]')].find(e=>e.textContent.trim()==='Remove sample data').click()`);
@@ -476,21 +504,33 @@ export default async function run({ shots }) {
       return /Generic organizer: documents, deductions and deadlines you add\. No tax estimate\./.test(t) ? t : null;
     }, 5000, 'the Generic organizer note').catch(() => '');
     check(!!generic, 'Taxes: picking Canada does not say "Generic organizer"');
+    // fix2c-apps r2 #2: once the preview catches up with "Canada" (it dims while it recomputes), it names no US
+    // deadline and counts no reminders.
+    const usPreview = /Next deadline|Apr 15|Jan 15|reminders|Deadline reminders|Estimator|Quarterly payments/;
+    const firstSide = await waitFor(async () => {
+      const t = await s.exec(`return document.querySelector('.la-wiz .la-wiz-side')?.innerText ?? ''`);
+      return t && !usPreview.test(t) ? t : null;
+    }, 8000, 'the Canada preview').catch(async () => s.exec(`return document.querySelector('.la-wiz .la-wiz-side')?.innerText ?? ''`));
+    check(!usPreview.test(firstSide) && /You add them/.test(firstSide), `Taxes for Canada, first step preview: ${String(firstSide).replace(/\s+/g, ' ').slice(0, 400)}`);
     await u.shot('fix2c-tax-canada-step');
     let made = false;
     let counts = '';
+    let side = '';
     const titles = [];
     for (let i = 0; i < 20 && !made; i++) {
       await sleep(450);
       const t = await s.exec(`return document.querySelector('.la-wiz .la-q-title')?.textContent.trim()||null`);
       if (t && !titles.includes(t)) titles.push(t);
       counts = (await s.exec(`return document.querySelector('.la-wiz .la-preview-counts')?.textContent.trim()||''`)) || counts;
+      side = (await s.exec(`return document.querySelector('.la-wiz .la-wiz-side')?.innerText ?? ''`)) || side;
       made = await wizButton('Create Taxes');
       if (!made) await wizButton('Continue');
     }
     check(made, 'the Taxes wizard never offered "Create Taxes"');
     check(!titles.some((t) => /Filing status|income|deductions|Payments so far|prepare the return|Deadline reminders/i.test(t)), `Taxes for Canada asks US questions: ${JSON.stringify(titles)}`);
     check(counts === '3 databases · 1 dashboard', `Taxes for Canada: "What gets created" reads ${JSON.stringify(counts)} (want "3 databases · 1 dashboard")`);
+    // fix2c-apps r2 #2: the preview names no US deadline ("Next deadline Apr 15") and lists no reminders it won't set.
+    check(!!side && !/Next deadline|Apr 15|Jan 15|Deadline reminders|Final deadline reminders|Estimated payment reminders/.test(side), `Taxes for Canada preview: ${side.replace(/\s+/g, ' ').slice(0, 400)}`);
     await waitFor(async () => ((await call(s, 'lifeapp_instances', { workspaceId: ws })).some((i) => i.appId === 'tax-organizer') ? true : null), 60000, 'Taxes to be set up');
     await waitFor(async () => ((await u.hash()).startsWith('#/app/') ? true : null), 30000, 'the Taxes hub').catch(() => undefined);
     const taxes = (await call(s, 'lifeapp_instances', { workspaceId: ws })).find((i) => i.appId === 'tax-organizer');
@@ -526,6 +566,230 @@ export default async function run({ shots }) {
     // fix2c r1-apps-r4#1: the line names only the apps the workspace has: not Habits (uninstalled) or Tasks (detached).
     check(!/\bHabits\b|\bTasks\b/.test(gs1?.ready ?? '') && ['Money', 'Investments', 'Spreadsheet Studio'].every((n) => (gs1?.ready ?? '').includes(n)), `"Your apps are ready" after removing Habits and detaching Tasks: ${gs1?.ready}`);
     await u.shot('home-apps-ready-later');
+
+    // fix2c-apps r2 #1: Taxes for "Another country" names no country (never the code "OTHER") in the hub's subtitle
+    // or its footer. The hub reads the country from what setup was told when it has no profile.
+    const storedAnswers = await call(s, 'kv_get', { ns: 'ui.lifeapps', key: `answers:${taxes.id}` }).catch(() => null);
+    await call(s, 'kv_set', { ns: 'ui.lifeapps', key: `answers:${taxes.id}`, value: { ...(storedAnswers ?? {}), jurisdiction: { country: 'OTHER', year: 2026 } } });
+    await call(s, 'kv_set', { ns: 'ui.tax', key: `profile:${taxes.id}`, value: null });
+    const other = await organizer();
+    check(/Organizer, no tax estimate/.test(other) && /An organizer for your tax return/.test(other) && !/\bOTHER\b/.test(other) && !US.test(other), `Taxes for another country opens: ${other.replace(/\s+/g, ' ').slice(0, 400)}`);
+    await u.shot('fix2c-tax-other-hub');
+    await call(s, 'kv_set', { ns: 'ui.lifeapps', key: `answers:${taxes.id}`, value: storedAnswers });
+    await call(s, 'kv_set', { ns: 'ui.tax', key: `profile:${taxes.id}`, value: null });
+
+    // fix2c-apps r2 #3: a tune-up from the United States to Canada takes away the US records and says so first.
+    const US_ANSWERS = { jurisdiction: { country: 'US', year: 2026 }, income: ['employment'] };
+    const taxPages = async () => (await call(s, 'workspace_open', { id: ws })).pages.filter((p) => p.appInstanceId === taxes.id && !p.deletedAt);
+    const taxDb = async (re) => (await taxPages()).find((p) => p.kind === 'database' && re.test(p.title))?.id;
+    const taxReminders = async () => {
+      const ids = new Set((await taxPages()).map((p) => p.id));
+      return (await call(s, 'reminder_list', { from: 0, to: 8_640_000_000_000 })).filter((r) => ids.has(r.targetId));
+    };
+    const docTitles = async () => {
+      const id = await taxDb(/Document checklist/);
+      if (!id) return [];
+      const title = (await call(s, 'db_get_schema', { id })).database.primaryPropId;
+      const v = (r) => r.values[title];
+      return (await call(s, 'db_query', { databaseId: id, window: { offset: 0, limit: 200 }, reqId: 1 })).rows.map((r) => (v(r)?.t === 'text' ? v(r).v.map((x) => x.text).join('') : ''));
+    };
+    const tj = await ipc(s, 'lifeapp_tuneup_apply', { instanceId: taxes.id, answers: US_ANSWERS, acceptConflicts: [], onEvent: '__CHANNEL__:4251' });
+    check(!tj.err, `Taxes tune-up to the US failed: ${JSON.stringify(tj.err)}`);
+    const usReady = await waitFor(async () => {
+      const titles = (await taxPages()).map((p) => p.title);
+      return titles.includes('Estimator') && (await taxReminders()).length && (await docTitles()).includes('W-2') ? titles : null;
+    }, 30000, 'the US organizer').catch((e) => e.message);
+    check(Array.isArray(usReady), `Taxes tuned up to the US: ${JSON.stringify(usReady)}`);
+    await call(s, 'kv_set', { ns: 'ui.lifeapps', key: `answers:${taxes.id}`, value: US_ANSWERS });
+    await call(s, 'kv_set', { ns: 'ui.tax', key: `profile:${taxes.id}`, value: null });
+    await u.route('#/lifeapps');
+    const tuneBtn = await waitFor(async () => ((await s.exec(`return !!document.querySelector('button[aria-label="Tune up Taxes"]')`)) ? true : null), 15000, 'Tune up Taxes').catch(() => false);
+    check(tuneBtn, 'no "Tune up Taxes" in the Apps gallery');
+    if (tuneBtn) {
+      await s.exec(`document.querySelector('button[aria-label="Tune up Taxes"]').click()`);
+      await u.waitText('Where and for which year?', 10000).catch(() => check(false, 'the Taxes tune-up did not open on its country question'));
+      await sleep(600);
+      await s.exec(`const b=[...document.querySelectorAll('.la-wiz button[aria-haspopup=listbox]')].find(x=>x.offsetParent);b&&b.click()`);
+      const canada = await waitFor(
+        async () => s.exec(`const o=[...document.querySelectorAll('[role=listbox] [role=option]')].find(e=>e.textContent.trim()==='Canada');if(!o)return null;o.click();return true`),
+        5000,
+        'the Canada option',
+      ).catch(() => false);
+      check(canada, 'Taxes tune-up: no "Canada" in the country list');
+      let review = '';
+      let ready = false;
+      for (let i = 0; i < 25 && !ready; i++) {
+        await sleep(450);
+        review = (await s.exec(`return document.querySelector('.la-wiz .la-diff')?.innerText ?? ''`)) || review;
+        ready = await s.exec(`return [...document.querySelectorAll('.la-wiz button')].some(b=>/^Apply tune-up/.test(b.textContent.trim())&&!b.disabled)`);
+        if (!ready) await wizButton('Continue');
+      }
+      review = (await s.exec(`return document.querySelector('.la-wiz .la-diff')?.innerText ?? ''`)) || review;
+      check(
+        /To Trash\s*Estimator/.test(review) && /To Trash\s*Quarterly payments/.test(review) && /Remove\s*W-2 from Document checklist/.test(review) && /Remove\s*Deadline reminders/.test(review) && /go to the Trash, where you can restore them/.test(review),
+        `Taxes tune-up to Canada: the review does not say what it takes away: ${review.replace(/\s+/g, ' ').slice(0, 600)}`,
+      );
+      await u.shot('fix2c-tax-us-to-canada-review');
+      const applied2 = await s.exec(`const b=[...document.querySelectorAll('.la-wiz button')].find(b=>/^Apply tune-up/.test(b.textContent.trim())&&!b.disabled);if(!b)return false;b.click();return true`);
+      check(applied2, 'Taxes tune-up: no "Apply tune-up"');
+      await u.waitText('Taxes is tuned up', 30000).catch(() => check(false, 'the Taxes tune-up to Canada did not finish'));
+      const doneRows = await s.exec(`return [...document.querySelectorAll('.la-wiz .la-build-row')].map(r=>r.innerText.replace(/\\s+/g,' ').trim())`);
+      check(doneRows.some((t) => /^Removed Estimator/.test(t)), `Taxes tune-up done rows: ${JSON.stringify(doneRows)}`);
+      const left = await waitFor(async () => {
+        const titles = (await taxPages()).map((p) => p.title);
+        return !titles.includes('Estimator') && !(await taxReminders()).length ? titles : null;
+      }, 20000, 'the US records to go').catch((e) => e.message);
+      check(Array.isArray(left) && !left.some((t) => /Estimator|Quarterly payments|Year-end planning|Record retention|Estimated payments/.test(t)) && left.some((t) => /Deadlines/.test(t)), `after the tune-up to Canada, Taxes has: ${JSON.stringify(left)}`);
+      check(!(await taxReminders()).length, `US deadline reminders left after the tune-up to Canada: ${JSON.stringify((await taxReminders()).map((r) => r.text)).slice(0, 300)}`);
+      const docsAfter = await docTitles();
+      check(!docsAfter.includes('W-2') && docsAfter.includes("Last year's tax return"), `Document checklist after the tune-up to Canada: ${JSON.stringify(docsAfter)}`);
+      const deadlinesId = await taxDb(/Deadlines/);
+      const dl = deadlinesId ? (await call(s, 'db_query', { databaseId: deadlinesId, window: { offset: 0, limit: 200 }, reqId: 2 })).rows.length : -1;
+      check(dl === 0, `US deadline rows left after the tune-up to Canada: ${dl}`);
+      await u.shot('fix2c-tax-us-to-canada-done');
+      await s.keys(KEY.escape).catch(() => undefined);
+      await sleep(400);
+
+      // fix2c-apps r3 #1: the deadline rows it deleted leave search at once (a hit opened "This row doesn't exist"
+      // until the next launch), in the backend and in the palette.
+      const rowHits = async (q) => (await call(s, 'search_query', { q, limit: 20, reqId: 7 })).hits.filter((h) => h.kind === 'row').map((h) => h.title);
+      const staleHits = await rowHits('Employers furnish');
+      check(!staleHits.length, `search still finds deleted Taxes rows after the tune-up to Canada: ${JSON.stringify(staleHits)}`);
+      // The palette, opened as a person does (Ctrl+K, type), as calendar-search-find's palette().
+      const paletteItems = async (q) => {
+        await s.exec(`document.activeElement?.blur?.()`);
+        await s.chord([KEY.ctrl], 'k');
+        const open = await waitFor(async () => ((await s.exec(`return !!document.querySelector('.cmdk-input')`)) ? true : null), 5000, 'the palette').catch(() => false);
+        if (!open) return null;
+        await s.type(await s.find('.cmdk-input'), q);
+        await sleep(1200);
+        await waitFor(async () => ((await s.exec(`return document.querySelectorAll('.cmdk-item,.cmdk-empty').length`)) > 0 ? true : null), 4000, `results for "${q}"`).catch(() => undefined);
+        return s.exec(`return [...document.querySelectorAll('.cmdk-item')].map(i=>(i.querySelector('.cmdk-title')?.innerText||i.innerText).trim())`);
+      };
+      const closePalette = async () => {
+        await s.keys(KEY.escape);
+        await sleep(300);
+        if (await s.exec(`return !!document.querySelector('.cmdk-input')`)) await s.keys(KEY.escape);
+        await sleep(300);
+      };
+      const pal = await paletteItems('Employers furnish');
+      check(Array.isArray(pal), 'the palette did not open (Ctrl+K)');
+      check(!(pal ?? []).some((t) => /Employers furnish Form W-2/.test(t)), `the palette still lists a deleted Taxes row: ${JSON.stringify(pal)}`);
+      await u.shot('fix2c-r3-palette-after-canada');
+      await closePalette();
+
+      // fix2c-apps r3 #2: a tune-up back to the United States says it sets the deadline reminders again (they were
+      // re-created but never listed), on the review and on the done screen, and sets exactly those.
+      await u.route('#/lifeapps');
+      const tuneBack = await waitFor(async () => ((await s.exec(`return !!document.querySelector('button[aria-label="Tune up Taxes"]')`)) ? true : null), 15000, 'Tune up Taxes').catch(() => false);
+      check(tuneBack, 'no "Tune up Taxes" after the tune-up to Canada');
+      if (tuneBack) {
+        await s.exec(`document.querySelector('button[aria-label="Tune up Taxes"]').click()`);
+        await u.waitText('Where and for which year?', 10000).catch(() => check(false, 'the Taxes tune-up back did not open on its country question'));
+        await sleep(600);
+        await s.exec(`const b=[...document.querySelectorAll('.la-wiz button[aria-haspopup=listbox]')].find(x=>x.offsetParent);b&&b.click()`);
+        const us = await waitFor(
+          async () => s.exec(`const o=[...document.querySelectorAll('[role=listbox] [role=option]')].find(e=>e.textContent.trim()==='United States');if(!o)return null;o.click();return true`),
+          5000,
+          'the United States option',
+        ).catch(() => false);
+        check(us, 'Taxes tune-up: no "United States" in the country list');
+        let back = '';
+        let ready = false;
+        for (let i = 0; i < 25 && !ready; i++) {
+          await sleep(450);
+          back = (await s.exec(`return document.querySelector('.la-wiz .la-diff')?.innerText ?? ''`)) || back;
+          ready = await s.exec(`return [...document.querySelectorAll('.la-wiz button')].some(b=>/^Apply tune-up/.test(b.textContent.trim())&&!b.disabled)`);
+          if (!ready) await wizButton('Continue');
+        }
+        await sleep(600);
+        back = (await s.exec(`return document.querySelector('.la-wiz .la-diff')?.innerText ?? ''`)) || back;
+        const first = Number(/Add\s*Deadline reminders \((\d+)\)/.exec(back)?.[1] ?? 0);
+        const second = Number(/Add\s*Final deadline reminders \((\d+)\)/.exec(back)?.[1] ?? 0);
+        check(first > 0 && second > 0 && /Add\s*Estimator/.test(back), `Taxes tune-up back to the US: the review does not list the reminders it sets: ${back.replace(/\s+/g, ' ').slice(0, 600)}`);
+        const copy = await s.exec(`return document.querySelector('.la-wiz')?.innerText ?? ''`);
+        check(/These changes are made on this device/.test(copy) && !/Everything below is created/.test(copy), 'the tune-up review still says "Everything below is created on this device"');
+        await u.shot('fix2c-r3-tax-canada-to-us-review');
+        const applied3 = await s.exec(`const b=[...document.querySelectorAll('.la-wiz button')].find(b=>/^Apply tune-up/.test(b.textContent.trim())&&!b.disabled);if(!b)return false;b.click();return true`);
+        check(applied3, 'Taxes tune-up back: no "Apply tune-up"');
+        await u.waitText('Taxes is tuned up', 30000).catch(() => check(false, 'the Taxes tune-up back to the US did not finish'));
+        const doneBack = await s.exec(`return [...document.querySelectorAll('.la-wiz .la-build-row')].map(r=>r.innerText.replace(/\\s+/g,' ').trim())`);
+        check(doneBack.includes(`Added Deadline reminders (${first}) and Final deadline reminders (${second})`), `Taxes tune-up back done rows: ${JSON.stringify(doneBack)}`);
+        await u.shot('fix2c-r3-tax-canada-to-us-done');
+        const remBack = await waitFor(async () => {
+          const n = (await taxReminders()).length;
+          return n === first + second ? n : null;
+        }, 15000, 'the US reminders again').catch(async () => (await taxReminders()).length);
+        check(remBack === first + second, `the review said ${first} + ${second} reminders; the tune-up made ${remBack}`);
+        check((await rowHits('Employers furnish')).includes('Employers furnish Form W-2'), 'search does not find the deadline row the tune-up made again');
+        await s.keys(KEY.escape).catch(() => undefined);
+        await sleep(400);
+        const palBack = await waitFor(async () => {
+          const items = await paletteItems('Employers furnish');
+          const hit = (items ?? []).some((x) => /Employers furnish Form W-2/.test(x));
+          if (!hit) await closePalette();
+          return hit ? items : null;
+        }, 15000, 'the palette to list the row again').catch(() => null);
+        check(!!palBack, 'the palette does not list the deadline row the tune-up made again');
+        await u.shot('fix2c-r3-palette-after-us');
+        await closePalette();
+      }
+    }
+
+    // fix2c-apps r3 #3: Money tuned up to another budget method replaces its guide under the same title: one
+    // "Replace" line, not "Add How your budget works" next to "To Trash How your budget works".
+    {
+      const money = (await call(s, 'lifeapp_instances', { workspaceId: ws })).find((i) => i.appId === 'money-hq');
+      const guides = async () => (await call(s, 'workspace_open', { id: ws })).pages.filter((p) => p.appInstanceId === money?.id && p.title === 'How your budget works' && !p.deletedAt).map((p) => p.id);
+      const before = money ? await guides() : [];
+      await u.route('#/lifeapps');
+      const tm = await waitFor(async () => ((await s.exec(`return !!document.querySelector('button[aria-label="Tune up Money"]')`)) ? true : null), 15000, 'Tune up Money').catch(() => false);
+      check(tm && before.length === 1, `Money: no "Tune up Money" (${tm}) or ${before.length} guides`);
+      if (tm && before.length === 1) {
+        await s.exec(`document.querySelector('button[aria-label="Tune up Money"]').click()`);
+        let atMethod = false;
+        for (let i = 0; i < 8 && !atMethod; i++) {
+          await sleep(500);
+          atMethod = await s.exec(`return !!document.querySelector('.la-wiz [role=radiogroup][aria-label="How do you want to budget?"]')`);
+          if (!atMethod) await wizButton('Continue');
+        }
+        check(atMethod, 'Money tune-up: never reached "How do you want to budget?"');
+        await s.exec(`const c=[...document.querySelectorAll('.la-wiz [role=radiogroup][aria-label="How do you want to budget?"] [role=radio]')].find(e=>/^Zero-based/.test(e.textContent.trim()));c&&c.click()`);
+        const diff = await waitFor(async () => {
+          const t = (await s.exec(`return document.querySelector('.la-wiz .la-diff')?.innerText ?? ''`)) || '';
+          return /Replace\s*How your budget works/.test(t) ? t : null;
+        }, 10000, 'the Replace line').catch(async () => (await s.exec(`return document.querySelector('.la-wiz .la-diff')?.innerText ?? ''`)) || '');
+        check(/Replace\s*How your budget works/.test(diff) && !/To Trash\s*How your budget works/.test(diff) && !/Add\s*How your budget works/.test(diff) && /Items marked Replace are made again/.test(diff), `Money method tune-up review: ${diff.replace(/\s+/g, ' ').slice(0, 400)}`);
+        // Every line names something once: the categories the method changes read as "N rows in Categories", not one
+        // "A page set up earlier" line each.
+        const diffLines = await s.exec(`return [...document.querySelectorAll('.la-wiz .la-diff li[data-diff-line]')].map(l=>l.innerText.replace(/\\s+/g,' ').trim())`);
+        const dup = diffLines.filter((l, i) => diffLines.indexOf(l) !== i);
+        check(!dup.length && diffLines.length > 0, `Money method tune-up review repeats lines: ${JSON.stringify(diffLines)}`);
+        await sleep(900); // the preview's list settles (layout animation) before the picture
+        await u.shot('fix2c-r3-money-method-review');
+        let ready = false;
+        for (let i = 0; i < 15 && !ready; i++) {
+          ready = await s.exec(`return [...document.querySelectorAll('.la-wiz button')].some(b=>/^Apply tune-up/.test(b.textContent.trim())&&!b.disabled)`);
+          if (!ready) {
+            await wizButton('Continue');
+            await sleep(400);
+          }
+        }
+        const appliedM = await s.exec(`const b=[...document.querySelectorAll('.la-wiz button')].find(b=>/^Apply tune-up/.test(b.textContent.trim())&&!b.disabled);if(!b)return false;b.click();return true`);
+        check(appliedM, 'Money tune-up: no "Apply tune-up"');
+        await u.waitText('Money is tuned up', 30000).catch(() => check(false, 'the Money tune-up did not finish'));
+        const doneM = await s.exec(`return [...document.querySelectorAll('.la-wiz .la-build-row')].map(r=>r.innerText.replace(/\\s+/g,' ').trim())`);
+        check(doneM.includes('Replaced How your budget works'), `Money tune-up done rows: ${JSON.stringify(doneM)}`);
+        const after = await waitFor(async () => {
+          const g = await guides();
+          return g.length === 1 && g[0] !== before[0] ? g : null;
+        }, 15000, 'the new guide').catch(async () => guides());
+        check(after.length === 1 && after[0] !== before[0], `Money guides after the tune-up: ${JSON.stringify({ before, after })}`);
+        await u.shot('fix2c-r3-money-method-done');
+        await s.keys(KEY.escape).catch(() => undefined);
+        await sleep(400);
+      }
+    }
 
     const errs = (await u.errors()).filter((e) => !/ResizeObserver/.test(e));
     check(!errs.length, `console errors: ${errs.join(' | ').slice(0, 500)}`);

@@ -1440,6 +1440,12 @@ export default async function run({ shots }) {
                     B({ type: 'paragraph', content: [...words('Steps:'), { type: 'hardBreak' }, ...words('1. first')] }),
                     B({ type: 'paragraph', content: [...words('Rule'), { type: 'hardBreak' }, ...words('---')] }),
                     B({ type: 'paragraph', content: words('Tag #work and issue #42') }),
+                    // Two breaks in a row, leading spaces or a tab, spaces after a break (fix round 2B r2).
+                    B({ type: 'paragraph', content: [...words('Double'), { type: 'hardBreak' }, { type: 'hardBreak' }, ...words('break')] }),
+                    B({ type: 'paragraph', content: words('    four spaces lead') }),
+                    B({ type: 'paragraph', content: words('\tTab lead') }),
+                    B({ type: 'paragraph', content: words('\u3000ideographic lead, no-break end\u00a0') }),
+                    B({ type: 'paragraph', content: [...words('text'), { type: 'hardBreak' }, ...words('    indented after break')] }),
                     B({ type: 'paragraph', content: words('After') }),
                   ],
                 },
@@ -1467,9 +1473,12 @@ export default async function run({ shots }) {
         check(JSON.stringify(backKinds) === JSON.stringify(mdKinds), `Markdown export then import gives ${JSON.stringify(backKinds)} (want ${JSON.stringify(mdKinds)})`);
         // docs-2a2-r3 #1/#2: the export escapes what would start a block at a line start and every `#`, so the text comes
         // back as it was and the import collects no tags (no "Tags:" line is added on each round trip).
-        check(['Shopping:  \n\\- milk', 'Steps:  \n1\\. first', 'Rule  \n\\---', 'Tag \\#work and issue \\#42'].every((x) => mdText.includes(x)), `the exported Markdown does not escape line starts and hashtags: ${JSON.stringify(mdText.slice(mdText.indexOf('Shopping')).slice(0, 200))}`);
+        // Fix round 2B r2: a break is a backslash at the end of its line (two in a row keep the paragraph whole) and
+        // spaces or a tab leading a line start with a character reference, so they are not read as code or dropped.
+        const wantMd = ['Shopping:\\\n\\- milk', 'Steps:\\\n1\\. first', 'Rule\\\n\\---', 'Tag \\#work and issue \\#42', 'Double\\\n\\\nbreak', '\n&#32;   four spaces lead\n', '\n&#9;Tab lead\n', '\n\u3000ideographic lead, no-break end\u00a0\n', 'text\\\n&#32;   indented after break'];
+        check(wantMd.every((x) => mdText.includes(x)) && !/\S {2}\n/.test(mdText), `the exported Markdown escapes line starts and hashtags and writes breaks with a backslash: ${JSON.stringify(mdText.slice(mdText.indexOf('Shopping')).slice(0, 400))}`);
         const backTree = mdBack ? treeText((await invoke(s, 'page_get', { id: mdBack.id })).doc) : [];
-        const keptText = ['paragraph:Shopping:⏎- milk', 'paragraph:Steps:⏎1. first', 'paragraph:Rule⏎---', 'paragraph:Tag #work and issue #42'];
+        const keptText = ['paragraph:Shopping:⏎- milk', 'paragraph:Steps:⏎1. first', 'paragraph:Rule⏎---', 'paragraph:Tag #work and issue #42', 'paragraph:Double⏎⏎break', 'paragraph:    four spaces lead', 'paragraph:\tTab lead', 'paragraph:\u3000ideographic lead, no-break end\u00a0', 'paragraph:text⏎    indented after break'];
         check(keptText.every((x) => backTree.includes(x)) && !backTree.some((x) => /^paragraph:Tags:/.test(x)), `after Markdown export then import the text reads ${JSON.stringify(backTree.filter((x) => /^paragraph:/.test(x)))}`);
         if (mdBack) {
           await openDoc(mdBack.id);
@@ -1511,6 +1520,14 @@ export default async function run({ shots }) {
         const tagTree = tagBack ? treeText((await invoke(s, 'page_get', { id: tagBack.id })).doc) : [];
         const tagWant = ['paragraph:Plan #work and #home/sub, #42, a#b, #escaped', 'paragraph:<div>hi</div>', 'paragraph:<div>⏎line two⏎</div>', 'paragraph:Text before image', 'image', 'paragraph:End', 'paragraph:Tags: #work #home/sub'];
         check(JSON.stringify(tagTree) === JSON.stringify(tagWant), `Markdown with HTML, hashtags and an image imports as ${JSON.stringify(tagTree)} (want ${JSON.stringify(tagWant)})`);
+        // Fix round 2B r3: a paragraph's edges lose only spaces, tabs and line ends (CommonMark); an ideographic space,
+        // a no-break space or an em space there is text and stays (Rust: unicode_white_space_at_paragraph_edges_is_text).
+        const wideFile = join(mdDir, 'Wide spaces.md');
+        writeFileSync(wideFile, '# Wide spaces\n\n\u3000indent\n\n\u00a0nbsp lead\n\n  ascii lead and trail  \n\n\u2003em\u3000\n\n\u3000\n\nEnd\n');
+        const wideBack = await importMd(wideFile, 'Wide spaces');
+        const wideTree = wideBack ? treeText((await invoke(s, 'page_get', { id: wideBack.id })).doc) : [];
+        const wideWant = ['paragraph:\u3000indent', 'paragraph:\u00a0nbsp lead', 'paragraph:ascii lead and trail', 'paragraph:\u2003em\u3000', 'paragraph:\u3000', 'paragraph:End'];
+        check(JSON.stringify(wideTree) === JSON.stringify(wideWant), `Markdown with wide spaces at paragraph edges imports as ${JSON.stringify(wideTree)} (want ${JSON.stringify(wideWant)})`);
       } catch (e) {
         problems.push(`Markdown export and import: ${e.message}`);
         await u.shot('10-markdown-error').catch(() => undefined);

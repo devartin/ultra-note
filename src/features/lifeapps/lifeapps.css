@@ -195,6 +195,7 @@
 .la-diff-tag.is-add { background: var(--gain-soft); color: var(--gain-text); }
 .la-diff-tag.is-update { background: var(--info-soft); color: var(--info-text); }
 .la-diff-tag.is-conflict { background: var(--warning-soft); color: var(--warning-text); }
+.la-diff-tag.is-remove { background: var(--block-gray-bg); color: var(--block-gray-text); }
 
 /* ─── in-sheet build list (tune-ups) ─── */
 .la-build { display: flex; flex-direction: column; align-items: center; gap: 28px; padding: 56px 32px; height: 100%; overflow-y: auto; }

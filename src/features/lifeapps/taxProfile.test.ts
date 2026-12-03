@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { changedSteps, taxProfileFromAnswers } from './taxProfile';
+import { changedSteps, countryName, organizerNote, taxProfileFromAnswers } from './taxProfile';
 
 describe('the Taxes profile from the setup wizard (fix1 r4: the hub said Single after "Married filing jointly")', () => {
   const answers = {
@@ -34,5 +34,18 @@ describe('the Taxes profile from the setup wizard (fix1 r4: the hub said Single 
     const only = changedSteps(before, after);
     expect([...only]).toEqual(['household']);
     expect(taxProfileFromAnswers(after, only)).toEqual({ filingStatus: 'hoh', dependents: 0 });
+  });
+});
+
+describe('the organizer names the country, never a raw code (fix2c-apps r2)', () => {
+  test('a real country gets its name; "Another country" and unknown codes get none', () => {
+    expect(countryName('CA')).not.toBe('');
+    expect(countryName('ca')).toBe(countryName('CA'));
+    for (const code of ['OTHER', 'XX', 'ZZ', '', undefined, '419']) expect(countryName(code)).toBe('');
+  });
+  test('the footer says "your tax return" without a code for another country', () => {
+    expect(organizerNote('OTHER')).toMatch(/^An organizer for your tax return:/);
+    expect(organizerNote('OTHER')).not.toMatch(/OTHER/);
+    expect(organizerNote('CA')).toContain(`your ${countryName('CA')} tax return`);
   });
 });

@@ -79,3 +79,25 @@ export async function saveTaxProfile(instanceId: Id, answers: Answers, only?: Re
 export function changedSteps(before: Answers | null, after: Answers): Set<string> {
   return new Set(Object.keys(after).filter((k) => JSON.stringify(after[k]) !== JSON.stringify(before?.[k])));
 }
+
+/**
+ * "CA" → "Canada" in the reader's language. Empty for anything that is not a country the platform can name: the
+ * wizard's "Another country" (`OTHER`), an unknown code ("XX" names itself) or "ZZ" ("Unknown Region"), so the hub
+ * never shows a raw code.
+ */
+export function countryName(code: string | undefined): string {
+  const c = code?.trim().toUpperCase() ?? "";
+  if (!/^[A-Z]{2}$/.test(c) || c === "ZZ") return "";
+  try {
+    const name = new Intl.DisplayNames(undefined, { type: "region" }).of(c);
+    return name && name.toUpperCase() !== c ? name : "";
+  } catch {
+    return "";
+  }
+}
+
+/** What the organizer's footer says: an organizer for that country, with no estimate outside the United States. */
+export function organizerNote(country: string | undefined): string {
+  const where = countryName(country);
+  return `An organizer for your ${where ? `${where} ` : ""}tax return: the documents to collect, the deductions you log and the deadlines you add. Ultranote estimates tax only for the United States. Check deadlines and figures with official sources or a tax professional.`;
+}

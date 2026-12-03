@@ -893,6 +893,232 @@ fn missing_core_dbs(
     Ok(out)
 }
 
+/// What a tune-up does with a record the new answers no longer make.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gone {
+    /// A page, database or spreadsheet: moved to the Trash (a later tune-up that makes it again restores it).
+    Trash,
+    /// A database row: deleted (a later tune-up that makes it again adds it afresh).
+    Row,
+    /// A reminder still to come: deleted.
+    Reminder,
+}
+
+/// A record the app made for the answers it has that the tune-up's answers no longer make.
+struct Outdated {
+    item: PlanItem,
+    id: String,
+    /// The database of a row.
+    db: Option<String>,
+    /// What the tune-up does with it; `None` when it stays (changed or added to by the user, or used by other items).
+    gone: Option<Gone>,
+}
+
+/// The title a generated row is made with (the text of its database's primary property).
+fn made_row_title(b: &Build, key: &str) -> Option<String> {
+    b.dbs
+        .iter()
+        .find_map(|d| d.rows.iter().find(|r| r.key == key).map(|r| (d, r)))
+        .and_then(|(d, r)| r.payload.values.get(&d.db.primary_prop_id))
+        .map(crate::query::cells::plain_text)
+        .filter(|t| !t.trim().is_empty())
+}
+
+/// Records `old` (a build of the answers the instance has) makes and `new` (the tune-up's answers) does not
+/// (fix2c-apps r2: Taxes tuned up from the United States to Canada kept its IRS deadline reminders, the US deadline
+/// rows, the W-2 and the federal pages). Reminders still to come go (repeating ones too); fired one-off reminders are
+/// history and are left alone. A row, page, database or spreadsheet goes only as the app made it: unchanged since
+/// (its generation fingerprint), with no rows or pages the user added to it, and when no database the app keeps
+/// relates to it (rows of a database other databases link to stay, since items may use them). Everything else that
+/// is still there stays, and the review says so.
+fn outdated(
+    tx: &Connection,
+    codec: &Codec,
+    m: &LifeAppManifest,
+    inst: &InstancePayload,
+    old: &Build,
+    new: &Build,
+) -> Result<Vec<Outdated>> {
+    let made: BTreeSet<String> = record_ids(new).into_iter().map(|(_, id)| id).collect();
+    let as_made = |id: &str, disk: &BTreeMap<String, String>| {
+        inst.fingerprints
+            .get(id)
+            .is_some_and(|g| !g.is_empty() && g.iter().all(|(f, h)| disk.get(f) == Some(h)))
+    };
+    // Databases the kept ones relate to.
+    let linked: BTreeSet<&str> = new
+        .dbs
+        .iter()
+        .flat_map(|d| d.props.iter())
+        .filter_map(|p| {
+            p.payload
+                .config
+                .get("targetDatabaseId")
+                .and_then(Value::as_str)
+        })
+        .collect();
+    // Pages, databases and spreadsheets on their way out (a page whose only sub-pages also go can go).
+    let leaving: BTreeSet<&str> = old
+        .pages
+        .iter()
+        .map(|p| p.id.as_str())
+        .chain(old.dbs.iter().map(|d| d.id.as_str()))
+        .chain(old.workbooks.iter().map(|w| w.id.as_str()))
+        .filter(|id| !made.contains(*id))
+        .collect();
+    let others_inside = |id: &str| -> Result<bool> {
+        let mut st =
+            tx.prepare_cached("SELECT id FROM pages WHERE parent_id = ?1 AND deleted_at IS NULL")?;
+        let kids: Vec<String> = st
+            .query_map([id], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(kids.iter().any(|k| !leaving.contains(k.as_str())))
+    };
+    let title_of = |id: &str, made_title: &str| -> Result<String> {
+        Ok(match load_page(tx, id)? {
+            Some(r) => decode_page(codec, &r)?.title,
+            None => made_title.to_owned(),
+        })
+    };
+    let item = |key: &str, kind: &str, title: String, parent: Option<String>| PlanItem {
+        key: key.to_owned(),
+        kind: kind.to_owned(),
+        title,
+        parent_key: parent,
+        optional: false,
+        enabled: true,
+        count: None,
+    };
+    let mut out = Vec::new();
+    for p in old.pages.iter().filter(|p| !made.contains(&p.id)) {
+        if !inst.fingerprints.contains_key(&p.id) {
+            continue;
+        }
+        let Some(disk) = disk_fingerprint(tx, codec, old, &p.id)? else {
+            continue;
+        };
+        let go = as_made(&p.id, &disk) && !others_inside(&p.id)?;
+        let kind = if p.kind == PageKind::Dashboard {
+            "dashboard"
+        } else {
+            "page"
+        };
+        out.push(Outdated {
+            item: item(&p.key, kind, title_of(&p.id, &p.payload.title)?, None),
+            id: p.id.clone(),
+            db: None,
+            gone: go.then_some(Gone::Trash),
+        });
+    }
+    for w in old.workbooks.iter().filter(|w| !made.contains(&w.id)) {
+        if !inst.fingerprints.contains_key(&w.id) {
+            continue;
+        }
+        let Some(disk) = disk_fingerprint(tx, codec, old, &w.id)? else {
+            continue;
+        };
+        let go = as_made(&w.id, &disk) && !others_inside(&w.id)?;
+        out.push(Outdated {
+            item: item(&w.key, "sheet", title_of(&w.id, &w.page.title)?, None),
+            id: w.id.clone(),
+            db: None,
+            gone: go.then_some(Gone::Trash),
+        });
+    }
+    for d in &old.dbs {
+        if made.contains(&d.id) {
+            // A database the app keeps: the rows the new answers no longer make.
+            for r in d.rows.iter().filter(|r| !made.contains(&r.id)) {
+                if !inst.fingerprints.contains_key(&r.id) {
+                    continue;
+                }
+                let Some(disk) = disk_fingerprint(tx, codec, old, &r.id)? else {
+                    continue;
+                };
+                let title = crate::repo::rows::load_row(tx, codec, &r.id)?
+                    .and_then(|(row, _, _)| {
+                        row.payload
+                            .values
+                            .get(&d.db.primary_prop_id)
+                            .map(crate::query::cells::plain_text)
+                    })
+                    .filter(|t| !t.trim().is_empty())
+                    .or_else(|| made_row_title(old, &r.key))
+                    .unwrap_or_default();
+                let go = as_made(&r.id, &disk) && !linked.contains(d.id.as_str());
+                out.push(Outdated {
+                    item: item(&r.key, "row", title, Some(d.key.clone())),
+                    id: r.id.clone(),
+                    db: Some(d.id.clone()),
+                    gone: go.then_some(Gone::Row),
+                });
+            }
+            continue;
+        }
+        if !inst.fingerprints.contains_key(&d.id) {
+            continue;
+        }
+        let Some(disk) = disk_fingerprint(tx, codec, old, &d.id)? else {
+            continue;
+        };
+        // Every row still in it is one the app made (at setup, or sample data), unchanged.
+        let rows: Vec<String> = {
+            let mut st = tx.prepare_cached(
+                "SELECT id FROM db_rows WHERE database_id = ?1 AND deleted_at IS NULL",
+            )?;
+            st.query_map([&d.id], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let mut own = true;
+        for rid in &rows {
+            let ok = inst.sample_rows.contains(rid)
+                || (d.rows.iter().any(|r| &r.id == rid)
+                    && disk_fingerprint(tx, codec, old, rid)?.is_some_and(|f| as_made(rid, &f)));
+            if !ok {
+                own = false;
+                break;
+            }
+        }
+        let go = own
+            && as_made(&d.id, &disk)
+            && !linked.contains(d.id.as_str())
+            && !others_inside(&d.id)?;
+        out.push(Outdated {
+            item: item(&d.key, "database", title_of(&d.id, &d.page.title)?, None),
+            id: d.id.clone(),
+            db: None,
+            gone: go.then_some(Gone::Trash),
+        });
+    }
+    for r in old.reminders.iter().filter(|r| !made.contains(&r.id)) {
+        let fired: Option<Option<i64>> = tx
+            .prepare_cached("SELECT fired_at FROM reminders WHERE id = ?1")?
+            .query_row([&r.id], |x| x.get(0))
+            .optional()?;
+        let Some(fired) = fired else { continue };
+        let repeats = r.schedule.is_some() || inst.schedules.contains_key(&r.id);
+        if fired.is_some() && !repeats {
+            continue;
+        }
+        let title = m
+            .template(&r.source)
+            .and_then(|t| t.title().ok())
+            .unwrap_or_else(|| r.payload.text.clone());
+        out.push(Outdated {
+            item: item(
+                &format!("reminder:{}", r.key),
+                "reminder",
+                title,
+                Some(r.source.clone()),
+            ),
+            id: r.id.clone(),
+            db: None,
+            gone: Some(Gone::Reminder),
+        });
+    }
+    Ok(out)
+}
+
 fn diff(
     tx: &Connection,
     codec: &Codec,
@@ -1381,7 +1607,16 @@ impl Store {
             return Err(StoreError::invalid("this app was detached"));
         }
         let (sel, b, m, _) = self.rebuild(&inst, answers)?;
-        let d = self.read(|c| diff(c, &s.codec, m, &inst.payload, &b))?;
+        // What the app made for the answers it has, to find what the new answers no longer make.
+        let before = self.rebuild(&inst, &inst.payload.answers).ok().map(|x| x.1);
+        let (d, gone) = self.read(|c| {
+            let d = diff(c, &s.codec, m, &inst.payload, &b)?;
+            let gone = match &before {
+                Some(old) => outdated(c, &s.codec, m, &inst.payload, old, &b)?,
+                None => Vec::new(),
+            };
+            Ok((d, gone))
+        })?;
         let add: Vec<PlanItem> = sel
             .items
             .iter()
@@ -1394,15 +1629,44 @@ impl Store {
                     .map(|k| PlanItem {
                         key: k.clone(),
                         kind: "row".into(),
-                        title: k.split(".row:").nth(1).unwrap_or_default().to_owned(),
+                        // The row's own title ("Employers furnish Form W-2"), never its key ("w_2").
+                        title: made_row_title(&b, k).unwrap_or_else(|| {
+                            k.split(".row:")
+                                .nth(1)
+                                .unwrap_or_default()
+                                .replace('_', " ")
+                        }),
                         parent_key: k.split(".row:").next().map(str::to_owned),
                         optional: false,
                         enabled: true,
                         count: None,
                     }),
             )
+            // Reminders the new answers set (fix2c-apps r3 #2: a tune-up from Canada back to the United States made 10
+            // deadline reminders the review never named), one item each as `remove` lists them: titled by the
+            // template that sets them ("Deadline reminders"), under its key, so the review groups them alike.
+            .chain(d.add.iter().filter_map(|k| {
+                let rkey = k.strip_prefix("reminder:")?;
+                let r = b.reminders.iter().find(|r| r.key == rkey)?;
+                Some(PlanItem {
+                    key: k.clone(),
+                    kind: "reminder".into(),
+                    title: m
+                        .template(&r.source)
+                        .and_then(|t| t.title().ok())
+                        .unwrap_or_else(|| r.payload.text.clone()),
+                    parent_key: Some(r.source.clone()),
+                    optional: false,
+                    enabled: true,
+                    count: None,
+                })
+            }))
             .collect();
+        let (remove, stay): (Vec<&Outdated>, Vec<&Outdated>) =
+            gone.iter().partition(|o| o.gone.is_some());
         Ok(PlanDiff {
+            remove: remove.into_iter().map(|o| o.item.clone()).collect(),
+            stay: stay.into_iter().map(|o| o.item.clone()).collect(),
             add,
             update: d
                 .changes
@@ -1433,14 +1697,30 @@ impl Store {
             return Err(StoreError::invalid("this app was detached"));
         }
         let (_, b, m, _) = self.rebuild(&inst, answers)?;
+        // What the app made for the answers it has, to take away what the new answers no longer make.
+        let before = self.rebuild(&inst, &inst.payload.answers).ok().map(|x| x.1);
         progress.progress(0, 2, "Comparing with what you have");
-        // Core databases in the Trash are restored first (with their rows); the diff then sees them as live.
-        let trashed: Vec<String> = self
-            .read(|c| missing_core_dbs(c, m, &b))?
-            .into_iter()
-            .filter(|(_, _, trashed)| *trashed)
-            .map(|(_, id, _)| id)
-            .collect();
+        // Core databases in the Trash are restored first (with their rows); the diff then sees them as live. So are
+        // pages, databases and spreadsheets an earlier tune-up moved to the Trash that these answers make again (the
+        // app no longer holds their fingerprint, so the diff then brings them up to date).
+        let trashed: Vec<String> = self.read(|c| {
+            let mut ids: Vec<String> = missing_core_dbs(c, m, &b)?
+                .into_iter()
+                .filter(|(_, _, trashed)| *trashed)
+                .map(|(_, id, _)| id)
+                .collect();
+            let d = diff(c, &s.codec, m, &inst.payload, &b)?;
+            for (key, id) in record_ids(&b) {
+                if d.add.contains(&key)
+                    && !ids.contains(&id)
+                    && !inst.payload.fingerprints.contains_key(&id)
+                    && load_page(c, &id)?.is_some_and(|r| r.deleted_at.is_some())
+                {
+                    ids.push(id);
+                }
+            }
+            Ok(ids)
+        })?;
         let restored = if trashed.is_empty() {
             Vec::new()
         } else {
@@ -1454,9 +1734,16 @@ impl Store {
         let answers = answers.clone();
         let sess = Arc::clone(&s);
         let b2 = b.clone();
-        let (changed, metas, wb_changed) = self.write(move |tx| {
+        let (changed, metas, wb_changed, to_trash, dropped_rows) = self.write(move |tx| {
             let codec = &sess.codec;
             let d = diff(tx, codec, m, &inst.payload, &b2)?;
+            let gone: Vec<Outdated> = match &before {
+                Some(old) => outdated(tx, codec, m, &inst.payload, old, &b2)?
+                    .into_iter()
+                    .filter(|o| o.gone.is_some())
+                    .collect(),
+                None => Vec::new(),
+            };
             let mut changed = restored;
             let mut wb_changed = false;
             let mut fps = inst.payload.fingerprints.clone();
@@ -1539,6 +1826,33 @@ impl Store {
                 reminder_insert(tx, codec, r)?;
                 changed.push(r.id.clone());
             }
+            // What the new answers no longer make: reminders and rows go now, pages and databases to the Trash after
+            // this write (with their sub-pages, as moving them by hand does).
+            let mut to_trash = Vec::new();
+            let mut emptied = BTreeSet::new();
+            let mut dropped_rows = Vec::new();
+            for o in &gone {
+                match o.gone {
+                    Some(Gone::Reminder) => {
+                        tx.prepare_cached("DELETE FROM reminders WHERE id = ?1")?
+                            .execute([&o.id])?;
+                    }
+                    Some(Gone::Row) => {
+                        tx.prepare_cached("DELETE FROM db_rows WHERE id = ?1")?
+                            .execute([&o.id])?;
+                        dropped_rows.push(o.id.clone());
+                        if let Some(db) = &o.db {
+                            emptied.insert(db.clone());
+                        }
+                    }
+                    Some(Gone::Trash) => to_trash.push(o.id.clone()),
+                    None => {}
+                }
+            }
+            for db in &emptied {
+                crate::repo::databases::bump(tx, db, false, true)?;
+                changed.push(db.clone());
+            }
             // Updates.
             for c in &d.changes {
                 if c.conflict && !accept.contains(&c.key) {
@@ -1610,15 +1924,38 @@ impl Store {
             for (k, v) in schedules_of(&b2) {
                 p.schedules.insert(k, v);
             }
+            // The app no longer holds what it took away: a later tune-up that makes it again adds it afresh (or
+            // restores it from the Trash) instead of taking it for something the user deleted.
+            for o in &gone {
+                p.fingerprints.remove(&o.id);
+                p.touched.remove(&o.id);
+                p.schedules.remove(&o.id);
+                p.key_map.remove(&o.item.key);
+                if o.item.kind == "database" {
+                    let inner = format!("{}.", o.item.key);
+                    p.key_map.retain(|k, _| !k.starts_with(&inner));
+                }
+            }
             p.manifest_version = manifest_of(&inst.app_id)?.version.clone();
             save_instance(tx, codec, &inst, &p)?;
             changed.sort();
             changed.dedup();
             let metas: Vec<PageMeta> = changed.iter().filter_map(|id| load_meta(tx, codec, id).ok().flatten()).collect();
-            Ok((changed, metas, wb_changed))
+            Ok((changed, metas, wb_changed, to_trash, dropped_rows))
         })?;
+        // Rows taken away leave search too, as rows deleted for good do (`db_rows_purge`): a hit for one would open
+        // "This row doesn't exist" until the next launch rebuilt the index (fix2c-apps r3 #1).
+        if !dropped_rows.is_empty() {
+            let mut idx = s.search.write();
+            for id in &dropped_rows {
+                idx.remove(id);
+            }
+        }
         if wb_changed {
             crate::repo::workbooks::prune_engines(true);
+        }
+        if !to_trash.is_empty() {
+            self.page_delete(&to_trash)?;
         }
         progress.progress(1, 2, "Updating search");
         self.after_write(&s, &b, &metas);

@@ -79,19 +79,26 @@ export default function RulesEditor({ instanceId, open, onOpenChange }: { instan
     if (sel === "new") return;
     const r = list.find((x) => x.id === sel);
     setDraft(r ? structuredClone(r) : null);
-    setDry(null);
+    // No `setDry(null)` here: saving a rule changes `sel` and reloads `list`, and that must not clear the dry run that
+    // "Test on uncategorised" has just shown (MO-28). Picking another rule clears it (`select`).
   }, [sel, list]);
+  const select = (id: Id) => {
+    if (id !== sel) setDry(null);
+    setSel(id);
+  };
 
-  const save = async () => {
-    if (!draft) return;
+  const save = async (): Promise<boolean> => {
+    if (!draft) return false;
     setBusy("save");
     try {
       const saved = await api.finance.ruleUpsert({ instanceId, rule: ruleInput(draft) });
       notify.success("Rule saved");
       rules.reload();
       setSel(saved.id);
+      return true;
     } catch (e) {
       notify.fromError(e, "Couldn't save the rule");
+      return false;
     } finally {
       setBusy(null);
     }
@@ -103,6 +110,7 @@ export default function RulesEditor({ instanceId, open, onOpenChange }: { instan
       await api.finance.ruleDelete({ instanceId, id: draft.id });
       rules.reload();
       setSel(null);
+      setDry(null);
       notify.undo("Rule deleted", async () => {
         await api.finance.ruleUpsert({ instanceId, rule: ruleInput({ ...snapshot, id: undefined }) });
         rules.reload();
@@ -126,7 +134,10 @@ export default function RulesEditor({ instanceId, open, onOpenChange }: { instan
   const test = async () => {
     setBusy("test");
     try {
-      if (draft && sel === "new") await save();
+      // The dry run uses the saved rules: a new or edited rule is saved first, so the test covers what is on screen.
+      const saved = draft?.id ? list.find((r) => r.id === draft.id) : undefined;
+      if (draft && (sel === "new" || !saved || JSON.stringify(ruleInput(draft)) !== JSON.stringify(ruleInput(saved))) && !(await save())) return;
+      setBusy("test");
       setDry(await runJob(api.finance.rulesApply({ instanceId, scope: "uncategorized", dryRun: true })));
     } catch (e) {
       notify.fromError(e, "Couldn't test the rules");
@@ -188,7 +199,7 @@ export default function RulesEditor({ instanceId, open, onOpenChange }: { instan
             <m.ol className="m-0 p-0 list-none flex flex-col gap-1" layout>
               {list.map((r, i) => (
                 <m.li key={r.id} layout transition={spring.layout}>
-                  <div role="button" tabIndex={0} className={cn("fh-rule-item", sel === r.id && "is-sel")} onClick={() => setSel(r.id)} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), setSel(r.id))}>
+                  <div role="button" tabIndex={0} className={cn("fh-rule-item", sel === r.id && "is-sel")} onClick={() => select(r.id)} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), select(r.id))}>
                     <span className="fh-rule-n">{i + 1}</span>
                     <span className="flex-1 min-w-0 text-left">
                       <span className="block truncate text-body-sm font-medium">{r.name}</span>

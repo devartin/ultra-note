@@ -4,7 +4,7 @@ import { create } from "zustand";
 import { api, backendMode, hasCode, isApiError } from "@/backend";
 import type { BarInterval, Bars, MarketSearchResult, SymbolKey, Watchlist, WatchlistSymbol } from "@/backend/types";
 import type { Ohlcv } from "@/charts/Candles";
-import { useMarket } from "@/stores/market";
+import { useMarket, whenMarketReadsFree } from "@/stores/market";
 import { notify } from "@/stores/toasts";
 
 export type ChartRange = "1m" | "3m" | "6m" | "ytd" | "1y" | "5y";
@@ -55,7 +55,8 @@ export function symbolInfo(key: SymbolKey): Promise<MarketSearchResult | null> {
     const p = new Promise<MarketSearchResult | null>((resolve) => {
       if (!infoQueue) {
         infoQueue = new Map();
-        setTimeout(flushInfo, 0);
+        // Held while the Markets page reads its watchlists (`holdMarketReads`): the queue keeps taking asks meanwhile.
+        setTimeout(() => whenMarketReadsFree(flushInfo), 0);
       }
       infoQueue.set(key, resolve);
     });
@@ -250,7 +251,7 @@ function queueBars(symbol: SymbolKey, interval: BarInterval, from: string, to: s
   return new Promise<Bars>((resolve, reject) => {
     if (!barsQueue) {
       barsQueue = new Map();
-      setTimeout(flushBars, 0);
+      setTimeout(() => whenMarketReadsFree(flushBars), 0);
     }
     const gk = `${interval}|${from}|${to}`;
     let g = barsQueue.get(gk);

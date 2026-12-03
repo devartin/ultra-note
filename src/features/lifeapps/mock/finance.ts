@@ -4,6 +4,8 @@
  * `sample`. Finance-specific analytics live with the finance feature — these generators only lay down the content.
  */
 import type { CellValue, Id } from '@/backend/types';
+import type { MockCtx } from '@/backend/mock/ctx';
+import type { DbApi } from '@/backend/mock/commands/db';
 import { FINANCE_DISCLAIMER, MONEY_METHODS } from '../engine/manifests';
 import { nextOccurrence } from '../engine/recurrence';
 import { localDay, taxPack } from '../engine/reminderPlan';
@@ -755,7 +757,8 @@ export async function installTax(env: Env): Promise<void> {
     firstView: { name: 'Checklist', layout: 'table' },
   });
   env.view(docs, 'By status', 'board', { groupBy: { prop: docs.props.Status.id } });
-  const relevant = DOCS.filter((d) => !d.when || income.includes(d.when));
+  // The US forms only in the US (as Rust: the Generic organizer has no forms).
+  const relevant = taxPack(answers).id === 'generic' ? [] : DOCS.filter((d) => !d.when || income.includes(d.when));
   relevant.forEach((d, i) => {
     const status = env.sample ? (i < 3 ? 'Received' : i < 4 ? 'Reviewed' : 'Expected') : 'Expected';
     env.row(docs, { Document: c.text(d.doc), Issuer: c.text(d.issuer), For: c.text(d.for), 'Expected by': c.date(`${year + 1}-${d.by}`), Status: sel(status), 'Keep until': c.date(`${year + 4}-04-15`) }, { sample: false });
@@ -813,22 +816,67 @@ function taxDeadlines(env: Env): DbHandle {
  */
 function packDocuments(env: Env): void {
   const id = env.inst.keyMap.documents;
-  if (!id) return;
-  const props = env.db.schema(env.ctx, id).properties;
+  if (id) addPackDocuments(env.ctx, env.db, id, env.answers);
+}
+
+/** The documents the pack selects for the answers, then last year's return (tax-organizer.json `documents` rows). */
+function packDocumentList(answers: Record<string, unknown>): { name: string; expectedBy?: string; notes?: string }[] {
+  return [...taxPack(answers).selectedDocuments, { name: "Last year's tax return", notes: 'Handy for comparing years and for anything carried over.' }];
+}
+
+/** Adds the pack's documents to a Document checklist (`only`: just these titles, for a tune-up that makes them again). */
+function addPackDocuments(ctx: MockCtx, db: DbApi, id: Id, answers: Record<string, unknown>, only?: ReadonlySet<string>): Id[] {
+  const props = db.schema(ctx, id).properties;
   const role = (r: string) => props.find((p) => p.role === r)?.id;
   // The finance seed's title property carries no role (it renames the default title), so fall back to the title.
   const name = role('taxdoc.name') ?? props.find((p) => p.type === 'title')?.id;
   const [expected, status, purpose, notes] = [role('taxdoc.expected'), role('taxdoc.status'), role('taxdoc.for'), role('taxdoc.notes')];
-  if (!name) return;
-  const docs: { name: string; expectedBy?: string; notes?: string }[] = [...taxPack(env.answers).selectedDocuments, { name: "Last year's tax return", notes: 'Handy for comparing years and for anything carried over.' }];
-  for (const d of docs) {
+  if (!name) return [];
+  const made: Id[] = [];
+  for (const d of packDocumentList(answers)) {
+    if (only && !only.has(d.name)) continue;
     const values: Record<Id, CellValue> = { [name]: c.text(d.name)! };
     if (expected && d.expectedBy) values[expected] = c.date(d.expectedBy)!;
     if (status) values[status] = { t: 'status', v: 'expected' };
     if (purpose) values[purpose] = c.text('self')!;
     if (notes && d.notes) values[notes] = c.text(d.notes)!;
-    env.db.createRow(env.ctx, id, { values, silent: true });
+    made.push(db.createRow(ctx, id, { values, silent: true }).id);
   }
+  return made;
+}
+
+/**
+ * The rows tax-organizer.json makes for the answers, by database key and title: what a tune-up compares with what
+ * the app made (fix2c-apps r2 #3: US to Canada takes away the W-2 and the US deadlines, and back brings them again).
+ */
+export function taxRowTitles(ctx: MockCtx, answers: Record<string, unknown>): Record<string, string[]> {
+  const pack = taxPack(answers);
+  const income = Array.isArray(answers.income) ? (answers.income as string[]) : ['employment'];
+  const documents = ctx.services.get('tax.provision') ? packDocumentList(answers).map((d) => d.name) : pack.id === 'generic' ? [] : DOCS.filter((d) => !d.when || income.includes(d.when)).map((d) => d.doc);
+  return { documents, deadlines: pack.deadlines.map((d) => d.name) };
+}
+
+/** A tune-up makes these rows again (by database key and title): the pack's documents and deadlines. */
+export function addTaxRows(ctx: MockCtx, db: DbApi, keyMap: Record<string, Id>, answers: Record<string, unknown>, titles: Record<string, string[]>): Id[] {
+  const made: Id[] = [];
+  if (keyMap.documents && titles.documents?.length && ctx.services.get('tax.provision')) made.push(...addPackDocuments(ctx, db, keyMap.documents, answers, new Set(titles.documents)));
+  const dl = keyMap.deadlines;
+  if (dl && titles.deadlines?.length) {
+    const props = db.schema(ctx, dl).properties;
+    const byName = (n: string) => props.find((p) => p.name === n);
+    const title = props.find((p) => p.type === 'title')?.id;
+    const date = byName('Date')?.id;
+    const kind = byName('Kind');
+    const federal = ((kind?.config.options as { id: Id; name: string }[] | undefined) ?? []).find((o) => o.name === 'Federal')?.id;
+    for (const d of taxPack(answers).deadlines) {
+      if (!title || !titles.deadlines.includes(d.name)) continue;
+      const values: Record<Id, CellValue> = { [title]: c.text(d.name)! };
+      if (date) values[date] = c.date(d.date)!;
+      if (kind && federal) values[kind.id] = { t: 'select', v: federal };
+      made.push(db.createRow(ctx, dl, { values, silent: true }).id);
+    }
+  }
+  return made;
 }
 
 function mileageDb(env: Env): DbHandle {

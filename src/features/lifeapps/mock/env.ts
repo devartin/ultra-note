@@ -26,6 +26,13 @@ export interface InstanceRecord {
   /** Touched fields (tune-up conflicts): templateKey → field names the user edited. */
   touched: Record<string, string[]>;
   lastReviewAt?: number;
+  /**
+   * What the app made, as it made it (Rust's generation fingerprints): page id → edited time and title, database id →
+   * title, row id → edited time. A tune-up takes away only records still as made (fix2c-apps r2 #3).
+   */
+  made?: Record<Id, string>;
+  /** What tune-ups took away (page and reminder template keys, `<db>.row:<title>`): a tune-up back brings it again. */
+  removed?: string[];
 }
 
 export const instancesTable = (ctx: MockCtx) => ctx.db.table<InstanceRecord>('lifeapp_instances');

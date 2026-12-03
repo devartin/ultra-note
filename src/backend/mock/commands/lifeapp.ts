@@ -10,16 +10,21 @@
  * Seed refs: 'lifeapp.instance.<appId>', 'lifeapp.root.<appId>'.
  */
 import { BackendError } from '../../errors';
-import type { GenerationPlan, Id, LifeAppInstance, LifeAppSummary, PlanDiff, Insight } from '../../types';
+import type { GenerationPlan, Id, LifeAppInstance, LifeAppSummary, PlanDiff, PlanDiffItem, Insight } from '../../types';
 import type { MockCtx, MockHandlers } from '../ctx';
 import type { DbApi, RowRecord } from './db';
-import { reminders } from './reminder';
-import { MANIFESTS, manifestById } from '@/features/lifeapps/engine/manifests';
+import { createReminder, reminders } from './reminder';
+import { FINANCE_DISCLAIMER, MANIFESTS, manifestById } from '@/features/lifeapps/engine/manifests';
+import { interpolate } from '@/features/lifeapps/engine/expr';
+import { md } from '@/features/lifeapps/mock/content';
+import { makeDoc } from '../lib/doc';
 import { buildPlan, recommend, resolveAnswers } from '@/features/lifeapps/engine/plan';
+import { plannedReminders, type PlannedReminder } from '@/features/lifeapps/engine/reminderPlan';
+import { repeatMs } from '@/features/lifeapps/mock/rituals';
 import { createEnv, instancesTable, isoDay, lucide, type InstanceRecord, type Env } from '@/features/lifeapps/mock/env';
 import { installLifeOs, sampleLifeOs } from '@/features/lifeapps/mock/lifeos';
 import { habitItems, installHabits, refreshHabitStats, sampleLog } from '@/features/lifeapps/mock/habits';
-import { installMoneyHq, installPortfolio, installTax } from '@/features/lifeapps/mock/finance';
+import { addTaxRows, installMoneyHq, installPortfolio, installTax, taxRowTitles } from '@/features/lifeapps/mock/finance';
 import { installSheets, addStudioSpreadsheet } from '@/features/lifeapps/mock/sheets';
 import { insightsFor, metricsFor, rawMetrics } from '@/features/lifeapps/mock/metrics';
 import { habitsView, lifeosLists, lifeosToday } from '@/features/lifeapps/mock/views';
@@ -241,6 +246,7 @@ export async function installApp(
   instancesTable(ctx).update(instanceId, (x) => {
     x.keyMap = inst.keyMap;
     x.created = inst.created;
+    x.made = stamps(ctx, inst);
   });
   if (!ctx.seeding) {
     ctx.pages.emitTree(input.workspaceId, [root.id, ...inst.created.filter((id) => ctx.pages.get(id))]);
@@ -271,14 +277,177 @@ function changedSteps(before: Record<string, unknown>, after: Record<string, unk
   return [...keys].filter((k) => JSON.stringify(before[k] ?? null) !== JSON.stringify(after[k] ?? null));
 }
 
-/** Keys of the app's required (non-optional) databases whose page is in the Trash. */
-function trashedCoreDbs(ctx: MockCtx, inst: InstanceRecord): string[] {
+/** Keys of the app's required (non-optional) databases the plan makes whose page is in the Trash. */
+function trashedCoreDbs(ctx: MockCtx, inst: InstanceRecord, plan: GenerationPlan): string[] {
   const m = requireManifest(inst.appId);
   const pages = ctx.db.table<{ id: Id; deletedAt?: number | null }>('pages');
+  // As Rust's `missing_core_dbs` over the new build: one the answers no longer make stays where it is.
+  const on = new Set(plan.items.filter((i) => i.enabled).map((i) => i.key));
   return m.templates
-    .filter((t) => t.kind === 'database' && !t.optional && inst.keyMap[t.key])
+    .filter((t) => t.kind === 'database' && !t.optional && inst.keyMap[t.key] && on.has(t.key))
     .map((t) => t.key)
     .filter((k) => !!pages.get(inst.keyMap[k])?.deletedAt);
+}
+
+type PlanItem = PlanDiffItem;
+
+/** A record the app made that the tune-up's answers no longer make (Rust `Outdated`). */
+interface Outdated {
+  item: PlanItem;
+  id: Id;
+  db?: Id;
+  /** `null`: it stays (changed by you, or other items use it). */
+  how: 'trash' | 'row' | 'reminder' | null;
+}
+
+const PAGE_KINDS: ReadonlySet<string> = new Set(['page', 'dashboard', 'database', 'workbook']);
+
+/** Where a reminder template's reminders point (the Taxes ones at their database), else the hub. */
+const REMINDER_TARGET: Record<string, string> = { deadline_first: 'deadlines', deadline_second: 'deadlines', estimate_reminders: 'estimates', bill_reminders: 'recurring' };
+
+/** A reminder template's title ("Deadline reminders"), as Rust titles the reminders a review lists. */
+const reminderTitle = (m: ReturnType<typeof requireManifest>, key: string) => (m.templates.find((t) => t.key === key)?.spec as { title?: string } | undefined)?.title ?? 'Reminder';
+
+/** What the app has now, stamped as `InstanceRecord.made` (edited time and title; a database by title). */
+function stamps(ctx: MockCtx, inst: InstanceRecord): Record<Id, string> {
+  const out: Record<Id, string> = {};
+  const dbs = new Set<Id>();
+  for (const id of new Set([...inst.created, ...Object.values(inst.keyMap)])) {
+    const p = ctx.pages.get(id);
+    if (!p || p.deletedAt) continue;
+    if (p.kind === 'database') {
+      out[id] = `db:${p.title}`;
+      dbs.add(id);
+    } else out[id] = `${p.updatedAt}:${p.title}`;
+  }
+  for (const r of ctx.db.table<RowRecord>('db_rows').filter((r) => dbs.has(r.databaseId) && !r.deletedAt)) out[r.id] = `row:${r.updatedAt}`;
+  return out;
+}
+
+/**
+ * As Rust's `outdated` (fix2c-apps r2 #3): what the app made for the answers it has that `plan` no longer makes. Pages,
+ * databases and spreadsheets go to the Trash and generated rows are deleted, only as the app made them (and a
+ * database only with no rows you added and no relation from a database the app keeps); reminders still to come go.
+ * Mock rows carry no template keys, so rows are compared by title for Taxes (its pack's documents and deadlines).
+ */
+function outdated(ctx: MockCtx, inst: InstanceRecord, next: Record<string, unknown>, plan: GenerationPlan): Outdated[] {
+  const m = requireManifest(inst.appId);
+  const db = dbApi(ctx);
+  const now = stamps(ctx, inst);
+  // An app set up before stamps were kept (the demo seed) counts what it has as made.
+  const made = inst.made ?? now;
+  const asMade = (id: Id) => made[id] !== undefined && made[id] === now[id];
+  const on = new Set(plan.items.filter((i) => i.enabled).map((i) => i.key));
+  const item = (key: string, kind: string, title: string, parentKey?: string): PlanItem => ({ key, kind, title, ...(parentKey ? { parentKey } : {}), optional: false, enabled: true }) as PlanItem;
+  const live = (id: Id | undefined) => {
+    const p = id ? ctx.pages.get(id) : undefined;
+    return p && !p.deletedAt ? p : undefined;
+  };
+  const leavingKeys = m.templates.filter((t) => PAGE_KINDS.has(t.kind) && !on.has(t.key) && inst.keyMap[t.key] && inst.keyMap[t.key] !== inst.rootPageId).map((t) => t.key);
+  const leaving = new Set(leavingKeys.map((k) => inst.keyMap[k]));
+  const pages = ctx.db.table<{ id: Id; parentId: Id | null; deletedAt?: number }>('pages');
+  const othersInside = (id: Id) => pages.filter((p) => p.parentId === id && !p.deletedAt).some((p) => !leaving.has(p.id));
+  const isDb = (id: Id) => ctx.db.table<{ id: Id }>('db_databases').has(id);
+  const rowsOf = (id: Id) => ctx.db.table<RowRecord>('db_rows').filter((r) => r.databaseId === id && !r.deletedAt);
+  // Databases the kept ones relate to.
+  const linked = new Set(
+    Object.values(inst.keyMap)
+      .filter((id) => !leaving.has(id) && isDb(id) && live(id))
+      .flatMap((id) => db.schema(ctx, id).properties)
+      .filter((p) => p.type === 'relation')
+      .map((p) => String(p.config.targetDatabaseId ?? '')),
+  );
+  const out: Outdated[] = [];
+  for (const key of leavingKeys) {
+    const id = inst.keyMap[key];
+    const p = live(id);
+    if (!p) continue;
+    let go = asMade(id) && !othersInside(id);
+    if (p.kind === 'database') go = go && !linked.has(id) && rowsOf(id).every((r) => !!r.sample || asMade(r.id));
+    const kind = p.kind === 'database' ? 'database' : p.kind === 'sheet' ? 'sheet' : p.kind === 'dashboard' ? 'dashboard' : 'page';
+    out.push({ item: item(key, kind, p.title), id, how: go ? 'trash' : null });
+  }
+  if (inst.appId === 'tax-organizer') {
+    const before = taxRowTitles(ctx, inst.answers);
+    const after = taxRowTitles(ctx, next);
+    for (const [dbKey, titles] of Object.entries(before)) {
+      const dbId = inst.keyMap[dbKey];
+      if (!dbId || leaving.has(dbId) || !live(dbId)) continue;
+      const gone = new Set(titles.filter((t) => !(after[dbKey] ?? []).includes(t)));
+      if (!gone.size) continue;
+      const title = db.schema(ctx, dbId).properties.find((p) => p.type === 'title');
+      for (const r of rowsOf(dbId)) {
+        const t = cellText(r as unknown as Parameters<typeof cellText>[0], title);
+        if (!gone.has(t)) continue;
+        out.push({ item: item(`${dbKey}.row:${t}`, 'row', t, dbKey), id: r.id, db: dbId, how: asMade(r.id) && !linked.has(dbId) ? 'row' : null });
+      }
+    }
+  }
+  for (const r of reminders(ctx).filter((r) => r.instanceId === inst.id && !!r.templateKey && !on.has(r.templateKey) && (!r.fired || !!r.everyMs))) {
+    out.push({ item: item(`reminder:${r.id}`, 'reminder', reminderTitle(m, r.templateKey!), r.templateKey), id: r.id, how: 'reminder' });
+  }
+  return out;
+}
+
+/** What a tune-up took away that `plan` makes again: page keys, reminder template keys and `<db>.row:<title>` keys. */
+function comingBack(ctx: MockCtx, inst: InstanceRecord, next: Record<string, unknown>, plan: GenerationPlan): string[] {
+  const on = new Set(plan.items.filter((i) => i.enabled).map((i) => i.key));
+  const rows = inst.appId === 'tax-organizer' ? taxRowTitles(ctx, next) : {};
+  return (inst.removed ?? []).filter((k) => {
+    const [dbKey, title] = k.split('.row:');
+    return title !== undefined ? (rows[dbKey] ?? []).includes(title) : on.has(k);
+  });
+}
+
+/**
+ * A page a tune-up adds that the app never made (Money's guide for a new budget method, fix2c-apps r3 #3), from its
+ * template as Rust's build makes it: title, icon and text blocks (`md`, `callout`, `checklist`, `disclaimer`) with
+ * the answers filled in. The preview's copy leaves out embedded views, charts and figures.
+ */
+function templatePage(ctx: MockCtx, inst: InstanceRecord, key: string, answers: Record<string, unknown>): Id | null {
+  const m = requireManifest(inst.appId);
+  const t = m.templates.find((x) => x.key === key);
+  if (!t || t.kind !== 'page') return null;
+  const spec = (t.spec ?? {}) as { title?: string; icon?: string; blocks?: { t?: string; md?: string; items?: string[] }[] };
+  const scope = { answers, today: isoDay(ctx.clock.now()) };
+  const parts: string[] = [];
+  for (const b of spec.blocks ?? []) {
+    if (b.t === 'md' && b.md) parts.push(interpolate(b.md, scope));
+    else if (b.t === 'callout' && b.md) parts.push(`> [!info] ${interpolate(b.md, scope)}`);
+    else if (b.t === 'checklist') parts.push((b.items ?? []).map((i) => `- [ ] ${interpolate(i, scope)}`).join('\n'));
+    else if (b.t === 'disclaimer') parts.push(`> [!note] ${FINANCE_DISCLAIMER}`);
+  }
+  const icon = typeof spec.icon === 'string' && spec.icon.startsWith('lucide:') ? lucide(spec.icon.slice('lucide:'.length)) : undefined;
+  return ctx.pages.create({
+    workspaceId: inst.workspaceId,
+    parentId: inst.rootPageId,
+    kind: 'doc',
+    title: interpolate(spec.title ?? key, scope),
+    icon,
+    appInstanceId: inst.id,
+    templateKey: `${inst.appId}:${key}`,
+    doc: makeDoc(md(parts.join('\n\n'))),
+  }).id;
+}
+
+/**
+ * The reminders `plan` sets that the app does not have, as Rust's `diff` adds them (fix2c-apps r3 #2): all of a
+ * template these answers turn on (Taxes moved to the United States) or that an earlier tune-up took away, and the new
+ * items of one the app keeps (a bill or a habit given a reminder time), by their place in the template's list as Rust
+ * keys them (`<template>:<index>`).
+ */
+function reminderAdds(ctx: MockCtx, inst: InstanceRecord, next: Record<string, unknown>, plan: GenerationPlan, back: string[]): { key: string; planned: PlannedReminder }[] {
+  const m = requireManifest(inst.appId);
+  const now = ctx.clock.now();
+  const on = new Set(plan.items.filter((i) => i.enabled).map((i) => i.key));
+  const was = new Set(buildPlan(m, inst.answers, 'guided', [], isoDay(now), now).items.filter((i) => i.enabled).map((i) => i.key));
+  const out: { key: string; planned: PlannedReminder }[] = [];
+  for (const t of m.templates.filter((t) => t.kind === 'reminder' && on.has(t.key))) {
+    const fresh = !was.has(t.key) || back.includes(t.key);
+    const had = new Set(fresh ? [] : (plannedReminders(m.id, t.key, inst.answers, now) ?? []).map((p) => p.index));
+    for (const p of plannedReminders(m.id, t.key, next, now) ?? []) if (!had.has(p.index)) out.push({ key: t.key, planned: p });
+  }
+  return out;
 }
 
 function tuneupDiff(ctx: MockCtx, inst: InstanceRecord, answers: Record<string, unknown>): PlanDiff {
@@ -289,7 +458,7 @@ function tuneupDiff(ctx: MockCtx, inst: InstanceRecord, answers: Record<string, 
   const changed = changedSteps(inst.answers, next);
   const add = plan.items.filter((i) => i.enabled && !inst.keyMap[i.key] && i.kind !== 'reminder' && i.kind !== 'rule' && i.kind !== 'recurring');
   // As in Rust: a database the app needs that is in the Trash comes back with the tune-up.
-  for (const k of trashedCoreDbs(ctx, inst)) {
+  for (const k of trashedCoreDbs(ctx, inst, plan)) {
     const item = plan.items.find((i) => i.key === k);
     if (item && !add.some((a) => a.key === k)) add.push(item);
   }
@@ -303,12 +472,29 @@ function tuneupDiff(ctx: MockCtx, inst: InstanceRecord, answers: Record<string, 
     'tax-organizer': ['documents:income', 'hub:jurisdiction', 'estimates:income'],
   };
   const map = affects[inst.appId] ?? [];
+  const gone = outdated(ctx, inst, next, plan);
+  const leaving = new Set(gone.filter((g) => g.how === 'trash').map((g) => g.item.key));
   for (const key of Object.keys(inst.keyMap)) {
+    if (leaving.has(key)) continue;
     const fields = map.filter((s) => s.startsWith(`${key}:`)).map((s) => s.split(':')[1]).filter((f) => changed.includes(f));
     if (fields.length) update.push({ key, fields, conflict: fields.some((f) => (inst.touched[key] ?? []).includes(f)) });
     else keep.push(key);
   }
-  return { add, update, keep };
+  // What an earlier tune-up took away comes back when the answers make it again (Rust restores it from the Trash).
+  const back = comingBack(ctx, inst, next, plan);
+  for (const k of back) {
+    if (add.some((a) => a.key === k)) continue;
+    const [dbKey, title] = k.split('.row:');
+    const it = plan.items.find((i) => i.key === k);
+    // A row's item (kind `row`, as Rust's added rows); reminders follow, one item each.
+    if (title !== undefined) add.push({ key: k, kind: 'row', title, parentKey: dbKey, optional: false, enabled: true } as unknown as PlanDiff['add'][number]);
+    else if (it && it.kind !== 'reminder') add.push(it);
+  }
+  // The reminders it sets, one item each under their template (as Rust lists them and as `remove` lists reminders).
+  for (const r of reminderAdds(ctx, inst, next, plan, back)) {
+    add.push({ key: `reminder:${r.key}:${r.planned.index}`, kind: 'reminder', title: reminderTitle(m, r.key), parentKey: r.key, optional: false, enabled: true } as unknown as PlanDiff['add'][number]);
+  }
+  return { add, update, keep, remove: gone.filter((g) => g.how).map((g) => g.item), stay: gone.filter((g) => !g.how).map((g) => g.item) };
 }
 
 async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<string, unknown>, progress: (d: number, t: number, l?: string) => void): Promise<Id[]> {
@@ -318,7 +504,8 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
   const diff = tuneupDiff(ctx, inst, answers);
   const db = dbApi(ctx);
   const changed: Id[] = [];
-  const restore = trashedCoreDbs(ctx, inst).map((k) => inst.keyMap[k]);
+  const plan = buildPlan(m, next, 'guided', [], today, ctx.clock.now());
+  const restore = trashedCoreDbs(ctx, inst, plan).map((k) => inst.keyMap[k]);
   if (restore.length) {
     ctx.pages.restore(restore);
     changed.push(...restore);
@@ -360,8 +547,57 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
     }
   }
   for (const u of diff.update) if (!changed.includes(inst.keyMap[u.key])) await tick(`Updating ${u.key.replace(/_/g, ' ')}`);
+  // fix2c-apps r2 #3: take away what the new answers no longer make, and bring back what an earlier tune-up took away.
+  const back = comingBack(ctx, inst, next, plan);
+  const gone = outdated(ctx, inst, next, plan).filter((g) => g.how);
+  const removedReminders = new Set(gone.filter((g) => g.how === 'reminder').map((g) => g.id));
+  if (removedReminders.size) reminders(ctx).deleteWhere((r) => removedReminders.has(r.id));
+  const removedRows = new Set(gone.filter((g) => g.how === 'row').map((g) => g.id));
+  if (removedRows.size) {
+    ctx.db.table<RowRecord>('db_rows').deleteWhere((r) => removedRows.has(r.id));
+    for (const d of new Set(gone.filter((g) => g.how === 'row').map((g) => g.db!))) db.emitChanged(ctx, d);
+  }
+  const toTrash = gone.filter((g) => g.how === 'trash').map((g) => g.id);
+  if (toTrash.length) ctx.pages.trash(toTrash);
+  const backPages = back.map((k) => inst.keyMap[k]).filter((id): id is Id => !!id && !!ctx.pages.get(id)?.deletedAt);
+  if (backPages.length) {
+    ctx.pages.restore(backPages);
+    changed.push(...backPages);
+  }
+  const backRows: Record<string, string[]> = {};
+  for (const k of back) {
+    const [dbKey, title] = k.split('.row:');
+    if (title !== undefined) (backRows[dbKey] ??= []).push(title);
+  }
+  if (inst.appId === 'tax-organizer' && Object.keys(backRows).length) {
+    changed.push(...addTaxRows(ctx, db, inst.keyMap, next, backRows));
+    for (const dbKey of Object.keys(backRows)) if (inst.keyMap[dbKey]) db.emitChanged(ctx, inst.keyMap[dbKey]);
+  }
+  // Pages it adds that the app never made (a Trash restore above covers the ones it made before), as Rust adds them.
+  const madePages: [string, Id][] = [];
+  for (const a of diff.add.filter((x) => x.kind === 'page' && !inst.keyMap[x.key])) {
+    const id = templatePage(ctx, inst, a.key, next);
+    if (id) madePages.push([a.key, id]);
+  }
+  changed.push(...madePages.map(([, id]) => id));
+  // The reminders the review listed: a template these answers turn on or bring back, and new items of one kept.
+  for (const { key, planned: r } of reminderAdds(ctx, inst, next, plan, back)) {
+    const target = inst.keyMap[REMINDER_TARGET[key] ?? ''] ?? inst.rootPageId;
+    createReminder(ctx, { fireAt: r.fireAt, targetKind: 'page', targetId: target, text: r.text, instanceId: inst.id, templateKey: key, ...(r.rrule ? { everyMs: repeatMs(r.rrule) } : {}) });
+  }
+  const takenAway = gone.map((g) => (g.how === 'reminder' ? g.item.parentKey! : g.item.key));
   instancesTable(ctx).update(inst.id, (x) => {
     x.answers = next;
+    for (const [key, id] of madePages) {
+      x.keyMap[key] = id;
+      x.created.push(id);
+    }
+    x.removed = [...new Set([...(x.removed ?? []).filter((k) => !back.includes(k)), ...takenAway])];
+    // What was taken away is no longer as made; what came back (or is new) counts as made from now.
+    const made = { ...(x.made ?? stamps(ctx, x)) };
+    for (const g of gone) delete made[g.id];
+    for (const [id, st] of Object.entries(stamps(ctx, x))) if (!(id in made)) made[id] = st;
+    x.made = made;
   });
   progress(total, total, 'Done');
   return changed;

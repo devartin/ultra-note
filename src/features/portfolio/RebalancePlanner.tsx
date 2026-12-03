@@ -164,9 +164,9 @@ export default function RebalancePlanner({ instanceId, summary: s }: { instanceI
           </div>
         ) : plan.trades.length === 0 ? (
           outside.length ? (
-            <Quiet icon={Scale} title="Nothing to trade with these settings" body={`${outside.join(", ")} ${outside.length === 1 ? "is" : "are"} outside ${outside.length === 1 ? "its band" : "their bands"}. ${planNotes.length ? `${planNotes.join(". ")}. ` : ""}${taxable ? "Add new cash to move closer." : "Add new cash, or allow sales in taxable accounts."}`} />
+            <Quiet icon={Scale} title="Nothing to trade with these settings" body={`${outside.join(", ")} ${outside.length === 1 ? "is" : "are"} off target. ${planNotes.length ? `${planNotes.join(". ")}. ` : ""}${taxable ? "Add new cash to move closer." : "Add new cash, or allow sales in taxable accounts."}`} />
           ) : (
-            <Quiet icon={Scale} title="Nothing to trade" body="Every class is within its band. Add new cash to see where it would go." />
+            <Quiet icon={Scale} title="Nothing to trade" body="Every class is close to its target. Add new cash to see where it would go." />
           )
         ) : (
           <div className="fh-table-scroll">

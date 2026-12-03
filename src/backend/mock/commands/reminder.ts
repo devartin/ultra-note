@@ -18,6 +18,8 @@ export interface ReminderRecord extends Reminder {
   instanceId?: Id;
   /** Recurring rule (life-app rituals); the scheduler re-arms the next occurrence after firing. */
   everyMs?: number;
+  /** The life-app template that set it (Rust `source`): a tune-up whose answers drop the template removes it. */
+  templateKey?: string;
   /** Anchored: the row's date property it follows and the start it was last moved with. */
   anchorProp?: Id;
   anchorAt?: string;
@@ -30,7 +32,7 @@ const MAX_TEXT = 1024;
 
 export function createReminder(
   ctx: MockCtx,
-  input: { fireAt: number; targetKind: ReminderTargetKind; targetId: Id; text: string; blockId?: string; instanceId?: Id; everyMs?: number },
+  input: { fireAt: number; targetKind: ReminderTargetKind; targetId: Id; text: string; blockId?: string; instanceId?: Id; everyMs?: number; templateKey?: string },
 ): ReminderRecord {
   const rec: ReminderRecord = {
     id: ctx.id(),
@@ -44,6 +46,7 @@ export function createReminder(
   if (input.blockId) rec.blockId = input.blockId;
   if (input.instanceId) rec.instanceId = input.instanceId;
   if (input.everyMs) rec.everyMs = input.everyMs;
+  if (input.templateKey) rec.templateKey = input.templateKey;
   reminders(ctx).insert(rec);
   return rec;
 }
