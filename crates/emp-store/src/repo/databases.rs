@@ -8,9 +8,10 @@
 //! expressions are stored with property ids (`prop("#<id>")`) and presented with current names.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Weak};
 
 use emp_crypto::TableTag;
+use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
 
@@ -120,6 +121,27 @@ pub(crate) fn bump(tx: &Connection, db_id: &str, schema: bool, data: bool) -> Re
         "UPDATE databases SET schema_rev = schema_rev + ?2, data_rev = data_rev + ?3 WHERE id = ?1",
     )?
     .execute(params![db_id, i64::from(schema), i64::from(data)])?;
+    Ok(())
+}
+
+/// [`bump`] for a change the person made to a database's rows or columns (not its views, computed values or an
+/// app's upkeep): the database page's edited time moves too, as after a document save or a spreadsheet edit (the
+/// database id is its page's id). [`Store::db_edited`] announces the new time once the write is committed.
+pub(crate) fn bump_edited(
+    tx: &Connection,
+    db_id: &str,
+    schema: bool,
+    data: bool,
+    now: i64,
+) -> Result<()> {
+    bump(tx, db_id, schema, data)?;
+    touch_edited(tx, db_id, now)
+}
+
+/// The edited-time half of [`bump_edited`], for a write that bumped the revisions itself.
+pub(crate) fn touch_edited(tx: &Connection, db_id: &str, now: i64) -> Result<()> {
+    tx.prepare_cached("UPDATE pages SET updated_at = max(updated_at, ?2) WHERE id = ?1")?
+        .execute(params![db_id, now])?;
     Ok(())
 }
 
@@ -373,25 +395,608 @@ pub(crate) fn load_db_data(conn: &Connection, codec: &Codec, db_id: &str) -> Res
     ))
 }
 
-/// The database and every database reachable through relations (breadth-first, at most 16).
-pub(crate) fn load_world(conn: &Connection, codec: &Codec, db_id: &str) -> Result<World> {
-    let mut dbs = vec![load_db_data(conn, codec, db_id)?];
-    let mut seen: HashSet<String> = HashSet::from([db_id.to_owned()]);
-    let mut queue: VecDeque<String> = relation_targets(&dbs[0].props).into();
+/// Copies a database page (schema, views and, with `with_rows`, rows and their bodies) under `parent` at `key`
+/// inside a write transaction. Relations inside the database are remapped; two-way relations to other databases
+/// become one-way in the copy; secrets are not copied. Old → new ids of the page, its views and rows go to `ids`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn copy_database_tx(
+    tx: &Connection,
+    codec: &Codec,
+    id_owned: &str,
+    parent: Option<&str>,
+    key: &str,
+    title_suffix: &str,
+    with_rows: bool,
+    now: i64,
+    ids: &mut BTreeMap<String, String>,
+) -> Result<String> {
+    let (mut page, ws) = page_info(tx, codec, id_owned)?;
+    page.title.push_str(title_suffix);
+    page.template_key = None;
+    page.app_instance_id = None;
+    let new_db = new_id();
+    ids.insert(id_owned.to_owned(), new_db.clone());
+    insert_page(
+        tx,
+        codec,
+        &new_db,
+        &ws,
+        parent,
+        PageKind::Database,
+        key,
+        &page,
+        now,
+    )?;
+    let src = load_db(tx, codec, id_owned)?;
+    let props = load_props(tx, codec, id_owned, false)?;
+    let mut pmap: BTreeMap<String, String> = BTreeMap::new();
+    for p in &props {
+        pmap.insert(p.id.clone(), new_id());
+    }
+    // Property ids too: a tree copy relinks relations between databases copied together.
+    ids.extend(pmap.iter().map(|(k, v)| (k.clone(), v.clone())));
+    let mut payload = src.payload.clone();
+    payload.primary_prop_id = pmap
+        .get(&payload.primary_prop_id)
+        .cloned()
+        .unwrap_or_default();
+    payload.roles = payload
+        .roles
+        .iter()
+        .filter_map(|(k, v)| pmap.get(v).map(|n| (k.clone(), n.clone())))
+        .collect();
+    for t in &mut payload.templates {
+        t.values = t
+            .values
+            .iter()
+            .filter_map(|(k, v)| pmap.get(k).map(|n| (n.clone(), v.clone())))
+            .collect();
+    }
+    if !with_rows {
+        payload.uid_seq = 0;
+    }
+    let e = codec.encode(&db_loc(&new_db, 1), &payload)?;
+    tx.prepare_cached(
+        "INSERT INTO databases (id, schema_rev, data_rev, rev, enc, payload) VALUES (?1, 1, 0, 1, ?2, ?3)",
+    )?
+    .execute(params![new_db, e.enc, e.payload])?;
+    for p in &props {
+        let mut pp = p.payload.clone();
+        match pp.kind {
+            PropType::Relation => {
+                let mut rc = pp.relation();
+                if rc.target_database_id == id_owned {
+                    rc.target_database_id = new_db.clone();
+                    rc.dual = rc.dual.map(|d| DualRef {
+                        property_id: d.property_id.and_then(|x| pmap.get(&x).cloned()),
+                    });
+                } else {
+                    rc.dual = None;
+                }
+                set_relation(&mut pp, &rc)?;
+            }
+            PropType::Rollup => {
+                for k in ["relationPropId"] {
+                    if let Some(n) = pp
+                        .config
+                        .get(k)
+                        .and_then(Value::as_str)
+                        .and_then(|x| pmap.get(x))
+                    {
+                        pp.config.insert(k.into(), json!(n));
+                    }
+                }
+                // The target property of a self-relation rollup lives in this database too.
+                if let Some(n) = pp
+                    .config
+                    .get("targetPropId")
+                    .and_then(Value::as_str)
+                    .and_then(|x| pmap.get(x))
+                {
+                    pp.config.insert("targetPropId".into(), json!(n));
+                }
+            }
+            PropType::Formula => {
+                let e = pp.formula();
+                if let Ok(ne) = emp_sheets::dialect::row::to_display(&e, &|old| {
+                    pmap.get(old).map(|n| format!("#{n}"))
+                }) {
+                    pp.config.insert("expression".into(), json!(ne));
+                }
+            }
+            _ => {}
+        }
+        insert_prop(tx, codec, &new_db, &pmap[&p.id], &p.sort_key, &pp)?;
+    }
+    for v in load_views(tx, codec, id_owned)? {
+        let mut vp: ViewPayload = crate::repo::views::view_payload(&v);
+        crate::repo::views::remap_props(&mut vp, &pmap);
+        let nv = new_id();
+        insert_view(tx, codec, &new_db, &nv, &v.sort_key, &vp)?;
+        ids.insert(v.id.clone(), nv);
+    }
+    if with_rows {
+        let rows = load_rows(tx, codec, id_owned)?;
+        let rmap: BTreeMap<String, String> =
+            rows.iter().map(|r| (r.id.clone(), new_id())).collect();
+        for r in &rows {
+            let mut rp = r.payload.clone();
+            rp.secrets.clear();
+            rp.values = rp
+                .values
+                .into_iter()
+                .filter_map(|(k, v)| {
+                    let nk = pmap.get(&k)?.clone();
+                    let prop = props.iter().find(|p| p.id == k)?;
+                    let v = match (prop.payload.kind, v) {
+                        (PropType::Secret, _) => return None,
+                        (PropType::Relation, CellValue::Relation { v }) => {
+                            if prop.payload.relation().target_database_id == id_owned {
+                                CellValue::Relation {
+                                    v: v.iter().filter_map(|x| rmap.get(x).cloned()).collect(),
+                                }
+                            } else {
+                                CellValue::Relation { v }
+                            }
+                        }
+                        (_, v) => v,
+                    };
+                    Some((nk, v))
+                })
+                .collect();
+            crate::repo::rows::insert_row(tx, codec, &new_db, &rmap[&r.id], &r.sort_key, &rp, now)?;
+            // Row bodies go with their rows.
+            if r.has_body
+                && let Some((mut doc, _)) = crate::repo::docs::load_doc(tx, codec, &r.id)?
+            {
+                crate::doc::schema::regenerate_ids(&mut doc)?;
+                crate::repo::docs::insert_or_replace_doc(
+                    tx,
+                    codec,
+                    &rmap[&r.id],
+                    "row",
+                    &doc,
+                    1,
+                    now,
+                )?;
+            }
+        }
+        ids.extend(rmap);
+        bump(tx, &new_db, false, true)?;
+    }
+    Ok(new_db)
+}
+
+fn set_relation(pp: &mut PropertyPayload, rc: &RelationConfig) -> Result<()> {
+    for (k, v) in serde_json::to_value(rc)?
+        .as_object()
+        .cloned()
+        .unwrap_or_default()
+    {
+        pp.config.insert(k, v);
+    }
+    Ok(())
+}
+
+/// After a tree copy, relations between databases that were copied together point at the copies: the target and
+/// its dual property, every row's links and rollups through them. Relations to databases outside the copy stay
+/// one-way to the originals (as [`copy_database_tx`] left them). `pairs` are (original, copy) database ids;
+/// `ids` maps every copied page, property, view and row to its copy.
+pub(crate) fn relink_copied_databases_tx(
+    tx: &Connection,
+    codec: &Codec,
+    pairs: &[(String, String)],
+    ids: &BTreeMap<String, String>,
+    now: i64,
+) -> Result<()> {
+    for (old_db, new_db) in pairs {
+        let old_props = load_props(tx, codec, old_db, false)?;
+        let new_props = load_props(tx, codec, new_db, false)?;
+        let by_id: BTreeMap<&str, &PropRow> =
+            new_props.iter().map(|p| (p.id.as_str(), p)).collect();
+        // Copied relation property ids whose target was copied too.
+        let mut relinked: BTreeSet<String> = BTreeSet::new();
+        for op in old_props
+            .iter()
+            .filter(|p| p.payload.kind == PropType::Relation)
+        {
+            let rc = op.payload.relation();
+            if rc.target_database_id == *old_db {
+                continue;
+            }
+            let (Some(target), Some(np)) = (
+                ids.get(&rc.target_database_id),
+                ids.get(&op.id).and_then(|n| by_id.get(n.as_str())),
+            ) else {
+                continue;
+            };
+            let mut pp = np.payload.clone();
+            let mut nrc = pp.relation();
+            nrc.target_database_id.clone_from(target);
+            nrc.dual = rc.dual.map(|d| DualRef {
+                property_id: d.property_id.and_then(|x| ids.get(&x).cloned()),
+            });
+            set_relation(&mut pp, &nrc)?;
+            save_prop(tx, codec, np, &pp)?;
+            relinked.insert(np.id.clone());
+        }
+        if relinked.is_empty() {
+            continue;
+        }
+        // Rollups through a relinked relation read the copied target property.
+        for np in new_props
+            .iter()
+            .filter(|p| p.payload.kind == PropType::Rollup)
+        {
+            let through = np
+                .payload
+                .config
+                .get("relationPropId")
+                .and_then(Value::as_str)
+                .is_some_and(|r| relinked.contains(r));
+            let target = np
+                .payload
+                .config
+                .get("targetPropId")
+                .and_then(Value::as_str)
+                .and_then(|t| ids.get(t));
+            if let (true, Some(t)) = (through, target) {
+                let mut pp = np.payload.clone();
+                pp.config.insert("targetPropId".into(), json!(t));
+                save_prop(tx, codec, np, &pp)?;
+            }
+        }
+        for r in crate::repo::rows::load_rows(tx, codec, new_db)? {
+            let mut rp = r.payload.clone();
+            let mut changed = false;
+            for (k, v) in &mut rp.values {
+                if !relinked.contains(k) {
+                    continue;
+                }
+                if let CellValue::Relation { v } = v {
+                    *v = v.iter().filter_map(|x| ids.get(x).cloned()).collect();
+                    changed = true;
+                }
+            }
+            if changed {
+                crate::repo::rows::save_row_payload(tx, codec, &r.id, r.rev, &rp, now)?;
+            }
+        }
+        bump(tx, new_db, true, true)?;
+    }
+    Ok(())
+}
+
+// ───────────────────────────────────────────────────────────────────────────── world cache
+//
+// Decoding a database (decrypt + deserialise every live row) dominates `db_query`. Decoded databases are cached per
+// session and reused while their revisions are unchanged (SPEC §18: "rows are decrypted once into typed columns").
+// Every row/property/view write bumps `databases.data_rev` / `schema_rev`; the payload rev, the page rev (title)
+// and the page creation time (ids are deterministic for life apps, so a database can be rebuilt with the same id)
+// complete the key. Entries of ended sessions are dropped lazily and on lock (`sheets_drop_cache`).
+
+/// Revisions a cached database is valid for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct DbKey {
+    data_rev: i64,
+    schema_rev: i64,
+    db_rev: i64,
+    page_rev: i64,
+    page_created: i64,
+}
+
+struct CachedDb {
+    session: Weak<Session>,
+    id: String,
+    key: DbKey,
+    data: Arc<DbData>,
+    used: u64,
+}
+
+struct CachedWorld {
+    session: Weak<Session>,
+    root: String,
+    keys: Vec<(String, DbKey)>,
+    world: Arc<World>,
+    used: u64,
+}
+
+#[derive(Default)]
+struct WorldCache {
+    tick: u64,
+    dbs: Vec<CachedDb>,
+    worlds: Vec<CachedWorld>,
+}
+
+/// Decoded rows kept across all cached databases (memory bound).
+const MAX_CACHED_ROWS: usize = 400_000;
+/// Cached worlds (assembled indexes over cached databases).
+const MAX_CACHED_WORLDS: usize = 24;
+
+static WORLDS: LazyLock<Mutex<WorldCache>> = LazyLock::new(|| Mutex::new(WorldCache::default()));
+
+/// One decode of a database at a time per session. A second caller (Money's first load right after unlock, while
+/// the post-unlock index build is decoding the same 20k transactions) waits for that decode and takes its result,
+/// instead of decoding everything again alongside it on the same cores.
+type LoadGate = (Weak<Session>, String, Arc<Mutex<()>>);
+static LOADING: LazyLock<Mutex<Vec<LoadGate>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+
+fn load_gate(s: &Arc<Session>, db_id: &str) -> Arc<Mutex<()>> {
+    let w = Arc::downgrade(s);
+    let mut g = LOADING.lock();
+    if let Some((_, _, gate)) = g
+        .iter()
+        .find(|(sess, id, _)| id == db_id && Weak::ptr_eq(sess, &w))
+    {
+        return Arc::clone(gate);
+    }
+    g.retain(|(sess, _, _)| sess.strong_count() > 0);
+    let gate = Arc::new(Mutex::new(()));
+    g.push((w, db_id.to_owned(), Arc::clone(&gate)));
+    gate
+}
+
+/// Drops cached databases of ended sessions (and, with `all`, everything).
+pub(crate) fn prune_worlds(all: bool) {
+    let mut g = WORLDS.lock();
+    if all {
+        g.dbs.clear();
+        g.worlds.clear();
+    } else {
+        g.dbs.retain(|e| e.session.strong_count() > 0);
+        g.worlds.retain(|e| e.session.strong_count() > 0);
+    }
+    drop(g);
+    LOADING
+        .lock()
+        .retain(|(sess, _, _)| !all && sess.strong_count() > 0);
+}
+
+/// The cache key of one database, or `None` when it does not exist.
+pub(crate) fn db_key(conn: &Connection, db_id: &str) -> Result<Option<DbKey>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT d.data_rev, d.schema_rev, d.rev, p.rev, p.created_at FROM databases d \
+             JOIN pages p ON p.id = d.id WHERE d.id = ?1",
+        )?
+        .query_row([db_id], |r| {
+            Ok(DbKey {
+                data_rev: r.get(0)?,
+                schema_rev: r.get(1)?,
+                db_rev: r.get(2)?,
+                page_rev: r.get(3)?,
+                page_created: r.get(4)?,
+            })
+        })
+        .optional()?)
+}
+
+fn cached_db(s: &Arc<Session>, id: &str, key: DbKey) -> Option<Arc<DbData>> {
+    let w = Arc::downgrade(s);
+    let mut g = WORLDS.lock();
+    g.tick += 1;
+    let tick = g.tick;
+    let e = g
+        .dbs
+        .iter_mut()
+        .find(|e| e.id == id && e.key == key && Weak::ptr_eq(&e.session, &w))?;
+    e.used = tick;
+    Some(Arc::clone(&e.data))
+}
+
+fn store_db(s: &Arc<Session>, key: DbKey, data: &Arc<DbData>) {
+    let w = Arc::downgrade(s);
+    let mut g = WORLDS.lock();
+    g.tick += 1;
+    let tick = g.tick;
+    g.dbs.retain(|e| {
+        e.session.strong_count() > 0 && !(e.id == data.id && Weak::ptr_eq(&e.session, &w))
+    });
+    g.dbs.push(CachedDb {
+        session: w,
+        id: data.id.clone(),
+        key,
+        data: Arc::clone(data),
+        used: tick,
+    });
+    // Evict least recently used databases past the row budget (the newest entry always stays).
+    let mut total: usize = g.dbs.iter().map(|e| e.data.rows.len()).sum();
+    while total > MAX_CACHED_ROWS && g.dbs.len() > 1 {
+        let Some(i) = g
+            .dbs
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.used != tick)
+            .min_by_key(|(_, e)| e.used)
+            .map(|(i, _)| i)
+        else {
+            break;
+        };
+        total -= g.dbs[i].data.rows.len();
+        g.dbs.swap_remove(i);
+    }
+}
+
+/// After a committed write that changed exactly the rows `ids` of `db_id` (one `data_rev` bump), brings the cached
+/// copy of the database up to date by re-reading those rows instead of decoding the whole database again. Anything
+/// unexpected (another write in between, a schema change, no cached copy) leaves the cache to reload on demand.
+pub(crate) fn patch_cached_rows(
+    conn: &Connection,
+    s: &Arc<Session>,
+    db_id: &str,
+    ids: &[String],
+) -> Result<()> {
+    let Some(key) = db_key(conn, db_id)? else {
+        return Ok(());
+    };
+    let w = Arc::downgrade(s);
+    let old = {
+        let g = WORLDS.lock();
+        g.dbs
+            .iter()
+            .find(|e| e.id == db_id && Weak::ptr_eq(&e.session, &w))
+            .map(|e| (e.key, Arc::clone(&e.data)))
+    };
+    let Some((old_key, old)) = old else {
+        return Ok(());
+    };
+    if old_key == key
+        || old_key.schema_rev != key.schema_rev
+        || old_key.page_created != key.page_created
+        || key.data_rev != old_key.data_rev + 1
+    {
+        return Ok(());
+    }
+    let codec = &s.codec;
+    let mut rows = old.rows.clone();
+    let mut gone: HashSet<usize> = HashSet::new();
+    let mut reorder = false;
+    for id in ids {
+        let pos = old.row_index(id);
+        match crate::repo::rows::load_row(conn, codec, id)? {
+            Some((r, rdb, None)) if rdb == db_id => match pos {
+                Some(i) => {
+                    reorder |= rows[i].sort_key != r.sort_key;
+                    rows[i] = Arc::new(r);
+                }
+                None => {
+                    rows.push(Arc::new(r));
+                    reorder = true;
+                }
+            },
+            _ => {
+                if let Some(i) = pos {
+                    gone.insert(i);
+                    reorder = true;
+                }
+            }
+        }
+    }
+    if !gone.is_empty() {
+        rows = rows
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| !gone.contains(i))
+            .map(|(_, r)| r)
+            .collect();
+    }
+    if reorder {
+        rows.sort_by(|a, b| a.sort_key.cmp(&b.sort_key).then_with(|| a.id.cmp(&b.id)));
+    }
+    // The payload and the title are decoded again only when their revisions moved.
+    let info = if key.db_rev == old_key.db_rev {
+        old.info.clone()
+    } else {
+        load_db(conn, codec, db_id)?.payload
+    };
+    let title = if key.page_rev == old_key.page_rev {
+        old.title.clone()
+    } else {
+        page_info(conn, codec, db_id)?.0.title
+    };
+    // The common edit (cells of existing rows) keeps every row in place: share the row index.
+    let data = Arc::new(if !reorder && gone.is_empty() {
+        old.with_rows_in_place(title, info, rows, key.data_rev, key.schema_rev)
+    } else {
+        DbData::with_shared_rows(
+            db_id.to_owned(),
+            title,
+            info,
+            old.props.clone(),
+            rows,
+            key.data_rev,
+            key.schema_rev,
+        )
+    });
+    store_db(s, key, &data);
+    Ok(())
+}
+
+/// The database and every database reachable through relations (breadth-first, at most 16), through the session
+/// cache: unchanged databases are not decoded again, and an unchanged set of databases reuses the assembled world. Read paths only (never inside a write transaction).
+pub(crate) fn load_world_cached(
+    conn: &Connection,
+    s: &Arc<Session>,
+    db_id: &str,
+) -> Result<Arc<World>> {
+    let codec = &s.codec;
+    let mut keys: Vec<(String, DbKey)> = Vec::new();
+    let mut dbs: Vec<Arc<DbData>> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut queue: VecDeque<String> = VecDeque::from([db_id.to_owned()]);
     while let Some(t) = queue.pop_front() {
         if dbs.len() >= MAX_WORLD_DBS || !seen.insert(t.clone()) {
             continue;
         }
-        match load_db_data(conn, codec, &t) {
-            Ok(d) => {
-                queue.extend(relation_targets(&d.props));
-                dbs.push(d);
+        let Some(key) = db_key(conn, &t)? else {
+            if t == db_id {
+                return Err(StoreError::NotFound("database"));
             }
-            Err(StoreError::NotFound(_)) => {}
-            Err(e) => return Err(e),
+            continue;
+        };
+        let data = match cached_db(s, &t, key) {
+            Some(d) => d,
+            None => {
+                let gate = load_gate(s, &t);
+                let _one_at_a_time = gate.lock();
+                // Decoded by the caller this waited for.
+                match cached_db(s, &t, key) {
+                    Some(d) => d,
+                    None => match load_db_data(conn, codec, &t) {
+                        Ok(d) => {
+                            let d = Arc::new(d);
+                            store_db(s, key, &d);
+                            d
+                        }
+                        Err(StoreError::NotFound(_)) if t != db_id => continue,
+                        Err(e) => return Err(e),
+                    },
+                }
+            }
+        };
+        queue.extend(relation_targets(&data.props));
+        keys.push((t, key));
+        dbs.push(data);
+    }
+    let w = Arc::downgrade(s);
+    {
+        let mut g = WORLDS.lock();
+        g.tick += 1;
+        let tick = g.tick;
+        if let Some(e) = g
+            .worlds
+            .iter_mut()
+            .find(|e| e.root == db_id && e.keys == keys && Weak::ptr_eq(&e.session, &w))
+        {
+            e.used = tick;
+            return Ok(Arc::clone(&e.world));
         }
     }
-    Ok(World::new(dbs))
+    let world = Arc::new(World::from_shared(dbs));
+    let mut g = WORLDS.lock();
+    g.tick += 1;
+    let tick = g.tick;
+    g.worlds.retain(|e| {
+        e.session.strong_count() > 0 && !(e.root == db_id && Weak::ptr_eq(&e.session, &w))
+    });
+    if g.worlds.len() >= MAX_CACHED_WORLDS
+        && let Some(i) = g
+            .worlds
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, e)| e.used)
+            .map(|(i, _)| i)
+    {
+        g.worlds.swap_remove(i);
+    }
+    g.worlds.push(CachedWorld {
+        session: w,
+        root: db_id.to_owned(),
+        keys,
+        world: Arc::clone(&world),
+        used: tick,
+    });
+    Ok(world)
 }
 
 fn unique_name(existing: &[String], wanted: &str) -> String {
@@ -589,6 +1194,8 @@ fn create_prop_tx(tx: &Connection, codec: &Codec, np: NewProp<'_>) -> Result<Vec
                     description: None,
                 };
                 insert_prop(tx, codec, &target, &dual_id, &tkey, &payload)?;
+                // "Show on the other database": the paired column is visible there.
+                crate::repo::views::show_in_table_views(tx, codec, &target, &dual_id)?;
                 bump(tx, &target, true, false)?;
                 rc.dual = Some(DualRef {
                     property_id: Some(dual_id.clone()),
@@ -665,6 +1272,10 @@ fn create_prop_tx(tx: &Connection, codec: &Codec, np: NewProp<'_>) -> Result<Vec
                 db_row.payload.uid_prefix = (!prefix.is_empty()).then_some(prefix);
                 db_dirty = true;
             }
+        }
+        // A new number reads 1,250, not 1250, unless another format is asked for (VIS-09; the mock's defaultConfig).
+        PropType::Number if !config.contains_key("format") => {
+            config.insert("format".into(), json!("comma"));
         }
         _ => {}
     }
@@ -808,6 +1419,14 @@ impl Store {
         self.db_changes(vec![(database_id.to_owned(), None)]);
     }
 
+    /// After a write that called [`bump_edited`]: the tree (top bar, project contents, Home's Recent) gets each
+    /// database page's new edited time, as after a document save.
+    pub(crate) fn db_edited(&self, database_ids: impl IntoIterator<Item = impl AsRef<str>>) {
+        for id in database_ids {
+            self.page_edited(id.as_ref());
+        }
+    }
+
     /// [`Self::db_changed`] naming the rows whose values changed (see [`Self::db_changes`]).
     pub(crate) fn db_changed_rows(&self, database_id: &str, row_ids: Option<Vec<String>>) {
         self.db_changes(vec![(database_id.to_owned(), row_ids)]);
@@ -817,7 +1436,8 @@ impl Store {
     /// `db:changed`) and `DbChanged {databaseId, dataRev, schemaRev, rowIds?}` with the committed revisions.
     /// `rowIds` is set only when the change touched exactly those rows' values (no inserts, deletes or schema
     /// changes). Databases that read the changed ones through a relation (relation titles, rollups, formulas,
-    /// transitively) get a `DbChanged` without `rowIds` as well, so their open views re-query.
+    /// transitively) get a `DbChanged` without `rowIds` and with `dependent` set, so their open views re-query
+    /// while listeners of the database's own values can skip it.
     pub(crate) fn db_changes(&self, changed: Vec<(String, Option<Vec<String>>)>) {
         if changed.is_empty() {
             return;
@@ -831,11 +1451,12 @@ impl Store {
         }
         let primary: BTreeSet<String> = changed.iter().map(|(id, _)| id.clone()).collect();
         let dependents = self.db_dependents_of(&primary).unwrap_or_default();
-        let all: Vec<(String, Option<Vec<String>>)> = changed
+        let all: Vec<(String, Option<Vec<String>>, bool)> = changed
             .into_iter()
-            .chain(dependents.into_iter().map(|d| (d, None)))
+            .map(|(id, rows)| (id, rows, false))
+            .chain(dependents.into_iter().map(|d| (d, None, true)))
             .collect();
-        let ids: Vec<String> = all.iter().map(|(id, _)| id.clone()).collect();
+        let ids: Vec<String> = all.iter().map(|(id, _, _)| id.clone()).collect();
         let revs = self.read(|c| {
             let mut st =
                 c.prepare_cached("SELECT data_rev, schema_rev FROM databases WHERE id = ?1")?;
@@ -854,13 +1475,14 @@ impl Store {
         let Ok(revs) = revs else {
             return;
         };
-        for (database_id, row_ids) in all {
+        for (database_id, row_ids, dependent) in all {
             if let Some(&(data_rev, schema_rev)) = revs.get(&database_id) {
                 self.emit(StoreEvent::DbChanged {
                     database_id,
                     data_rev,
                     schema_rev,
                     row_ids,
+                    dependent,
                 });
             }
         }
@@ -1017,8 +1639,13 @@ impl Store {
     /// `db_update`.
     pub fn db_update(&self, id: &str, patch: DbPatch) -> Result<DbSchema> {
         let s = self.session()?;
+        let now = self.now();
         let sess = Arc::clone(&s);
         let id_owned = id.to_owned();
+        // The description and row templates are content; hiding empty properties and inline are how it shows.
+        let content = patch.description.is_some()
+            || patch.templates.is_some()
+            || patch.default_template_id.is_some();
         let schema = self.write(move |tx| {
             let codec = &sess.codec;
             let row = load_db(tx, codec, &id_owned)?;
@@ -1063,8 +1690,14 @@ impl Store {
             }
             save_db(tx, codec, &row, &p)?;
             bump(tx, &id_owned, true, false)?;
+            if content {
+                touch_edited(tx, &id_owned, now)?;
+            }
             load_schema(tx, codec, &id_owned)
         })?;
+        if content {
+            self.db_edited([id]);
+        }
         self.db_changed(id);
         Ok(schema)
     }
@@ -1129,13 +1762,19 @@ impl Store {
             let dual_db = out
                 .get(1)
                 .map(|_| RelationConfig::clone(&out[0].relation()).target_database_id);
+            touch_edited(tx, &db, now)?;
+            if let Some(d) = &dual_db {
+                touch_edited(tx, d, now)?;
+            }
             Ok((
                 present(all).into_iter().find(|p| p.id == out[0].id),
                 dual_db,
             ))
         })?;
+        self.db_edited([database_id]);
         self.db_changed(database_id);
         if let Some(d) = created.1 {
+            self.db_edited([&d]);
             self.db_changed(&d);
         }
         created
@@ -1147,6 +1786,7 @@ impl Store {
     /// are converted to storage form).
     pub fn db_property_update(&self, id: &str, patch: PropertyPatch) -> Result<Property> {
         let s = self.session()?;
+        let now = self.now();
         let sess = Arc::clone(&s);
         let id_owned = id.to_owned();
         let (prop, db) = self.write(move |tx| {
@@ -1192,6 +1832,49 @@ impl Store {
                         p.config
                             .insert("expression".into(), json!(to_storage(&e, &all)?));
                     }
+                    PropType::UniqueId => {
+                        // A new prefix applies to the database's ids, existing rows included ("BK-1").
+                        let prefix = p
+                            .config
+                            .get("prefix")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_owned();
+                        if prefix.len() > 16
+                            || !prefix
+                                .chars()
+                                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                        {
+                            return Err(StoreError::invalid_field(
+                                "config",
+                                "prefixes are up to 16 letters and digits",
+                            ));
+                        }
+                        p.config.insert("prefix".into(), json!(prefix));
+                        let mut dbr = load_db(tx, codec, &row.database_id)?;
+                        let new_prefix = (!prefix.is_empty()).then_some(prefix);
+                        if dbr.payload.uid_prefix != new_prefix {
+                            dbr.payload.uid_prefix.clone_from(&new_prefix);
+                            for r in load_rows(tx, codec, &row.database_id)? {
+                                let Some(CellValue::Uid { v }) = r.payload.values.get(&row.id)
+                                else {
+                                    continue;
+                                };
+                                let Some(seq) =
+                                    v.rsplit('-').next().and_then(|n| n.parse::<i64>().ok())
+                                else {
+                                    continue;
+                                };
+                                let mut rp = r.payload.clone();
+                                rp.values
+                                    .insert(row.id.clone(), uid_value(new_prefix.as_deref(), seq));
+                                save_row_payload(tx, codec, &r.id, r.rev, &rp, r.updated_at)?;
+                            }
+                            save_db(tx, codec, &dbr, &dbr.payload)?;
+                            bump(tx, &row.database_id, false, true)?;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1205,7 +1888,7 @@ impl Store {
                 p.description = (!d.is_empty()).then_some(d);
             }
             save_prop(tx, codec, &row, &p)?;
-            bump(tx, &row.database_id, true, false)?;
+            bump_edited(tx, &row.database_id, true, false, now)?;
             let all = present(live_properties(tx, codec, &row.database_id)?);
             Ok((
                 all.into_iter()
@@ -1214,6 +1897,7 @@ impl Store {
                 row.database_id,
             ))
         })?;
+        self.db_edited([&db]);
         self.db_changed(&db);
         Ok(prop)
     }
@@ -1340,7 +2024,7 @@ impl Store {
             payload.kind = to;
             payload.config = cfg;
             save_prop(tx, codec, &row, &payload)?;
-            bump(tx, &row.database_id, true, true)?;
+            bump_edited(tx, &row.database_id, true, true, now)?;
             let all = present(live_properties(tx, codec, &row.database_id)?);
             Ok((
                 all.into_iter()
@@ -1350,6 +2034,7 @@ impl Store {
             ))
         })?;
         progress.progress(1, 1, "convert");
+        self.db_edited([&db]);
         self.db_changed(&db);
         Ok(prop)
     }
@@ -1431,13 +2116,14 @@ impl Store {
             payload.kind = restored.kind;
             payload.config = restored.config;
             save_prop(tx, codec, &row, &payload)?;
-            bump(tx, &db, true, true)?;
+            bump_edited(tx, &db, true, true, now)?;
             Ok(tx.query_row(
                 "SELECT schema_rev FROM databases WHERE id = ?1",
                 [&db],
                 |r| r.get::<_, i64>(0),
             )?)
         })?;
+        self.db_edited([db_id]);
         self.db_changed(db_id);
         Ok(rev)
     }
@@ -1457,7 +2143,7 @@ impl Store {
             }
             tx.prepare_cached("UPDATE db_properties SET deleted_at = ?2 WHERE id = ?1")?
                 .execute(params![row.id, now])?;
-            bump(tx, &row.database_id, true, false)?;
+            bump_edited(tx, &row.database_id, true, false, now)?;
             let mut touched = vec![row.database_id.clone()];
             if row.payload.kind == PropType::Relation
                 && let Some(dual) = row.payload.relation().dual_prop().map(str::to_owned)
@@ -1471,13 +2157,14 @@ impl Store {
                     p.config.insert("dual".into(), Value::Null);
                     save_prop(tx, codec, &drow, &p)?;
                 }
-                bump(tx, &drow.database_id, true, false)?;
+                bump_edited(tx, &drow.database_id, true, false, now)?;
                 touched.push(drow.database_id);
             }
             // Views stop referencing the property.
             crate::repo::views::forget_property(tx, codec, &row.database_id, &row.id)?;
             Ok(touched)
         })?;
+        self.db_edited(&touched);
         for d in touched {
             self.db_changed(&d);
         }
@@ -1487,6 +2174,7 @@ impl Store {
     /// Restores a soft-deleted property.
     pub fn db_property_restore(&self, id: &str) -> Result<Property> {
         let s = self.session()?;
+        let now = self.now();
         let sess = Arc::clone(&s);
         let id_owned = id.to_owned();
         let (p, db) = self.write(move |tx| {
@@ -1494,7 +2182,7 @@ impl Store {
             let row = load_prop(tx, codec, &id_owned)?.ok_or(StoreError::NotFound("property"))?;
             tx.prepare_cached("UPDATE db_properties SET deleted_at = NULL WHERE id = ?1")?
                 .execute([&row.id])?;
-            bump(tx, &row.database_id, true, false)?;
+            bump_edited(tx, &row.database_id, true, false, now)?;
             let all = present(live_properties(tx, codec, &row.database_id)?);
             Ok((
                 all.into_iter()
@@ -1503,6 +2191,7 @@ impl Store {
                 row.database_id,
             ))
         })?;
+        self.db_edited([&db]);
         self.db_changed(&db);
         Ok(p)
     }
@@ -1527,6 +2216,7 @@ impl Store {
         after_id: Option<&str>,
     ) -> Result<Property> {
         let s = self.session()?;
+        let now = self.now();
         let sess = Arc::clone(&s);
         let (id_owned, before, after) = (
             id.to_owned(),
@@ -1543,7 +2233,7 @@ impl Store {
             let key = key_among(&sibs, after.as_deref(), before.as_deref(), Some(&row.id))?;
             tx.prepare_cached("UPDATE db_properties SET sort_key = ?2 WHERE id = ?1")?
                 .execute(params![row.id, key])?;
-            bump(tx, &row.database_id, true, false)?;
+            bump_edited(tx, &row.database_id, true, false, now)?;
             let all = present(live_properties(tx, codec, &row.database_id)?);
             Ok((
                 all.into_iter()
@@ -1552,6 +2242,7 @@ impl Store {
                 row.database_id,
             ))
         })?;
+        self.db_edited([&db]);
         self.db_changed(&db);
         Ok(p)
     }
@@ -1570,6 +2261,7 @@ impl Store {
             ));
         }
         let s = self.session()?;
+        let now = self.now();
         let sess = Arc::clone(&s);
         let pid = property_id.to_owned();
         let (p, db) = self.write(move |tx| {
@@ -1635,7 +2327,7 @@ impl Store {
             let mut p = row.payload.clone();
             config::set(&mut p.config, "options", &cfg.options);
             save_prop(tx, codec, &row, &p)?;
-            bump(tx, &row.database_id, true, false)?;
+            bump_edited(tx, &row.database_id, true, false, now)?;
             Ok((
                 load_prop(tx, codec, &pid)?
                     .ok_or(StoreError::NotFound("property"))?
@@ -1643,6 +2335,7 @@ impl Store {
                 row.database_id,
             ))
         })?;
+        self.db_edited([&db]);
         self.db_changed(&db);
         Ok(p)
     }
@@ -1689,7 +2382,7 @@ impl Store {
                 save_row_payload(tx, codec, &r.id, r.rev, &rp, now)?;
                 changed = true;
             }
-            bump(tx, &row.database_id, true, changed)?;
+            bump_edited(tx, &row.database_id, true, changed, now)?;
             Ok((
                 load_prop(tx, codec, &pid)?
                     .ok_or(StoreError::NotFound("property"))?
@@ -1697,6 +2390,7 @@ impl Store {
                 row.database_id,
             ))
         })?;
+        self.db_edited([&db]);
         self.db_changed(&db);
         Ok(p)
     }
@@ -1709,7 +2403,7 @@ impl Store {
         }
         let s = self.session()?;
         let ctx = self.date_ctx()?;
-        let world = self.read(|c| load_world(c, &s.codec, database_id))?;
+        let world = self.read(|c| load_world_cached(c, &s, database_id))?;
         let Some(ord) = world.ord(database_id) else {
             return Err(StoreError::NotFound("database"));
         };
@@ -1761,18 +2455,20 @@ impl Store {
                 description: None,
             });
             let _ = compiled;
-            let mut dbs: Vec<DbData> = world.dbs().to_vec();
-            dbs[ord] = tmp;
-            let w2 = World::new(dbs);
+            let mut dbs: Vec<Arc<DbData>> = world.dbs().to_vec();
+            dbs[ord] = Arc::new(tmp);
+            let w2 = World::from_shared(dbs);
             let ev = Evaluator::new(&w2, ctx);
             let p = w2.at(ord).prop(&pid).cloned();
             if let Some(p) = p {
+                // `title NUL value` per preview row (the editor shows both columns).
                 for r in 0..w2.at(ord).rows.len().min(5) {
-                    out.preview.push(
-                        ev.value(ord, r, &p)
-                            .map(|v| cells::plain_text(&v))
-                            .unwrap_or_default(),
-                    );
+                    let value = ev
+                        .value(ord, r, &p)
+                        .map(|v| cells::plain_text(&v))
+                        .unwrap_or_default();
+                    out.preview
+                        .push(format!("{}\u{0}{value}", w2.at(ord).row_title(r)));
                 }
             }
         }
@@ -1844,116 +2540,26 @@ impl Store {
         let meta = self.write(move |tx| {
             let codec = &sess.codec;
             let src_page = load_page(tx, &id_owned)?.ok_or(StoreError::NotFound("database"))?;
-            let (mut page, ws) = page_info(tx, codec, &id_owned)?;
-            page.title.push_str(" (copy)");
-            page.template_key = None;
-            let key = position_key(tx, &ws, src_page.parent_id.as_deref(), Some(&id_owned), None, None)?;
-            let new_db = new_id();
-            insert_page(tx, codec, &new_db, &ws, src_page.parent_id.as_deref(), PageKind::Database, &key, &page, now)?;
-            let src = load_db(tx, codec, &id_owned)?;
-            let props = load_props(tx, codec, &id_owned, false)?;
-            let mut pmap: BTreeMap<String, String> = BTreeMap::new();
-            for p in &props {
-                pmap.insert(p.id.clone(), new_id());
-            }
-            let mut payload = src.payload.clone();
-            payload.primary_prop_id = pmap.get(&payload.primary_prop_id).cloned().unwrap_or_default();
-            payload.roles = payload
-                .roles
-                .iter()
-                .filter_map(|(k, v)| pmap.get(v).map(|n| (k.clone(), n.clone())))
-                .collect();
-            for t in &mut payload.templates {
-                t.values = t
-                    .values
-                    .iter()
-                    .filter_map(|(k, v)| pmap.get(k).map(|n| (n.clone(), v.clone())))
-                    .collect();
-            }
-            if !with_rows {
-                payload.uid_seq = 0;
-            }
-            let e = codec.encode(&db_loc(&new_db, 1), &payload)?;
-            tx.prepare_cached(
-                "INSERT INTO databases (id, schema_rev, data_rev, rev, enc, payload) VALUES (?1, 1, 0, 1, ?2, ?3)",
-            )?
-            .execute(params![new_db, e.enc, e.payload])?;
-            for p in &props {
-                let mut pp = p.payload.clone();
-                match pp.kind {
-                    PropType::Relation => {
-                        let mut rc = pp.relation();
-                        if rc.target_database_id == id_owned {
-                            rc.target_database_id = new_db.clone();
-                            rc.dual = rc.dual.map(|d| DualRef {
-                                property_id: d.property_id.and_then(|x| pmap.get(&x).cloned()),
-                            });
-                        } else {
-                            rc.dual = None;
-                        }
-                        for (k, v) in serde_json::to_value(&rc)?.as_object().cloned().unwrap_or_default() {
-                            pp.config.insert(k, v);
-                        }
-                    }
-                    PropType::Rollup => {
-                        for k in ["relationPropId"] {
-                            if let Some(n) = pp.config.get(k).and_then(Value::as_str).and_then(|x| pmap.get(x)) {
-                                pp.config.insert(k.into(), json!(n));
-                            }
-                        }
-                        // The target property of a self-relation rollup lives in this database too.
-                        if let Some(n) = pp.config.get("targetPropId").and_then(Value::as_str).and_then(|x| pmap.get(x)) {
-                            pp.config.insert("targetPropId".into(), json!(n));
-                        }
-                    }
-                    PropType::Formula => {
-                        let e = pp.formula();
-                        if let Ok(ne) = emp_sheets::dialect::row::to_display(&e, &|old| pmap.get(old).map(|n| format!("#{n}")))
-                        {
-                            pp.config.insert("expression".into(), json!(ne));
-                        }
-                    }
-                    _ => {}
-                }
-                insert_prop(tx, codec, &new_db, &pmap[&p.id], &p.sort_key, &pp)?;
-            }
-            for v in load_views(tx, codec, &id_owned)? {
-                let mut vp: ViewPayload = crate::repo::views::view_payload(&v);
-                crate::repo::views::remap_props(&mut vp, &pmap);
-                insert_view(tx, codec, &new_db, &new_id(), &v.sort_key, &vp)?;
-            }
-            if with_rows {
-                let rows = load_rows(tx, codec, &id_owned)?;
-                let rmap: BTreeMap<String, String> = rows.iter().map(|r| (r.id.clone(), new_id())).collect();
-                for r in &rows {
-                    let mut rp = r.payload.clone();
-                    rp.secrets.clear();
-                    rp.values = rp
-                        .values
-                        .into_iter()
-                        .filter_map(|(k, v)| {
-                            let nk = pmap.get(&k)?.clone();
-                            let prop = props.iter().find(|p| p.id == k)?;
-                            let v = match (prop.payload.kind, v) {
-                                (PropType::Secret, _) => return None,
-                                (PropType::Relation, CellValue::Relation { v }) => {
-                                    if prop.payload.relation().target_database_id == id_owned {
-                                        CellValue::Relation {
-                                            v: v.iter().filter_map(|x| rmap.get(x).cloned()).collect(),
-                                        }
-                                    } else {
-                                        CellValue::Relation { v }
-                                    }
-                                }
-                                (_, v) => v,
-                            };
-                            Some((nk, v))
-                        })
-                        .collect();
-                    crate::repo::rows::insert_row(tx, codec, &new_db, &rmap[&r.id], &r.sort_key, &rp, now)?;
-                }
-                bump(tx, &new_db, false, true)?;
-            }
+            let key = position_key(
+                tx,
+                &src_page.workspace_id,
+                src_page.parent_id.as_deref(),
+                Some(&id_owned),
+                None,
+                None,
+            )?;
+            let mut ids = BTreeMap::new();
+            let new_db = copy_database_tx(
+                tx,
+                codec,
+                &id_owned,
+                src_page.parent_id.as_deref(),
+                &key,
+                " (copy)",
+                with_rows,
+                now,
+                &mut ids,
+            )?;
             crate::repo::pages::load_meta(tx, codec, &new_db)?.ok_or(StoreError::NotFound("page"))
         })?;
         progress.progress(1, 1, "duplicate");

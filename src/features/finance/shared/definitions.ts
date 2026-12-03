@@ -23,12 +23,14 @@ export const FIGURES = {
   // ── Money HQ
   networth: { label: "Net worth", definition: "Assets minus debts, as of today. Investment accounts are valued by Portfolio. Closed and foreign-currency accounts are not counted." },
   assets: { label: "Assets", definition: "Everything you own that counts in net worth: cash, savings and investments." },
-  debts: { label: "Debts", definition: "Everything you owe that counts in net worth: cards and loans, shown as a positive amount." },
+  debts: { label: "Debts", definition: "Everything you owe that counts in net worth: cards, loans and any other account below zero (an overdraft), shown as a positive amount." },
+  overdrawn: { label: "Overdrawn", definition: "Accounts other than cards and loans with a balance below zero, shown as a positive amount. They count as debts in net worth; the debt planner covers cards and loans." },
   "networth.change": { label: "Change", definition: "Net worth at the end of the range minus net worth at its start." },
   "networth.30d": { label: "Change · last 30 days", definition: "Net worth today minus net worth 30 days ago." },
   "budget.toAssign": { label: "To be assigned", definition: "Money you have that no category has been given yet this month." },
   "budget.spent": { label: "Spent in budget", definition: "Net outflow this month in spending categories (refunds reduce it). Savings, debt payments, transfers and uncategorised rows are not counted." },
   "budget.left": { label: "Left this month", definition: "Assigned to spending categories this month minus spent in budget, never below zero." },
+  "budget.leftToSpend": { label: "Left to spend", definition: "What your budget method lets you spend this month minus what you have spent against it. 50/30/20: needs and wants get 80% of this month's income. Pay yourself first: income less your savings target. Track only: all of this month's income. Below zero means you spent more than that." },
   "spending.all": { label: "All spending", definition: "Spent in budget plus uncategorised outflow and spending in categories without an assignment. Transfers, savings and debt payments are not counted." },
   "budget.activity": { label: "Activity", definition: "Net movement this month in every non-income category, savings and debt payments included." },
   savingsRate3m: { label: "Kept from income · 3 months", definition: "Income minus spending, divided by income, over the 3 months up to today. Transfers, savings and debt payments are not spending." },
@@ -48,6 +50,9 @@ export const FIGURES = {
   "pf.mwr.range": { label: "Money-weighted · range", definition: "The money-weighted return (XIRR) over the selected range. Annualised only when the range is a year or longer." },
   "pf.twr": { label: "Time-weighted · range", definition: "Growth over the selected range with the timing of your deposits removed, so it compares fairly with an index. Cumulative." },
   "pf.vsBench": { label: "Versus benchmark", definition: "Your time-weighted return minus the benchmark's return over the same range, in percentage points." },
+  "pf.drift": { label: "Off target", definition: "How far an asset class's share of your portfolio is from its target, in percentage points (pts): 35% now against a 30% target is +5 pts. More than 5 pts, or a quarter of the target, away is off target; a rebalance moves it back." },
+  "acct.cleared": { label: "Cleared balance", definition: "The balance counting only transactions marked cleared, the ones your bank has processed. Pending ones are left out, so it matches what your bank shows now." },
+  "acct.reconciled": { label: "Last reconciled", definition: "When you last checked this account against a bank statement. To reconcile, enter the statement's ending balance and tick the transactions on it; the app confirms your cleared balance matches the bank's." },
   "pf.div12": { label: "Dividends · last 12 months", definition: "Dividends paid in the trailing 12 months." },
   // ── Taxes
   "tax.due": { label: "Due at filing", definition: "Estimated total tax minus withholding and estimated payments. A negative amount is a refund." },
@@ -106,6 +111,38 @@ export function budgetActivity(categories: BudgetMonth["categories"] | undefined
   return total;
 }
 
+/** The balancing source Rust adds when a month spent more than came in. */
+export const SANKEY_FROM_SAVINGS = "From savings";
+
+/**
+ * The cash-flow Sankey with an "Income" node in the middle. Rust's `finance_cashflow_sankey` links each income source
+ * straight to the spending groups and "Saved" (income → groups → categories); the browser preview already puts an
+ * "Income" node between them. Both come out as sources → Income → groups (and "Saved & paid down") → categories,
+ * the shape the chart and the Kept figure read.
+ */
+export function sankeyWithHub(d: SankeyData): SankeyData {
+  const hasHub = d.nodes.some((n, i) => n.name === "Income" && d.links.some((l) => l.target === i) && d.links.some((l) => l.source === i));
+  if (hasHub || !d.links.length) return d;
+  const incoming = new Set(d.links.map((l) => l.target));
+  const sources = new Set(d.links.filter((l) => !incoming.has(l.source)).map((l) => l.source));
+  if (!sources.size) return d;
+  const nodes = d.nodes.map((n, i) => ({ ...n, name: n.name === "Saved" ? "Saved & paid down" : sources.has(i) && n.name === "Income" ? "Other income" : n.name }));
+  const hub = nodes.length;
+  nodes.push({ name: "Income" });
+  const out = new Map<number, number>();
+  const into = new Map<number, number>();
+  const links: SankeyData["links"] = [];
+  for (const l of d.links) {
+    if (sources.has(l.source)) {
+      out.set(l.source, (out.get(l.source) ?? 0) + l.value);
+      into.set(l.target, (into.get(l.target) ?? 0) + l.value);
+    } else links.push(l);
+  }
+  for (const [src, v] of out) links.push({ source: src, target: hub, value: v });
+  for (const [dst, v] of into) links.push({ source: hub, target: dst, value: v });
+  return { nodes, links };
+}
+
 export interface KeptFigure {
   income: number;
   spending: number;
@@ -121,13 +158,15 @@ export interface KeptFigure {
  * into the "Income" hub; spending is every flow out of it except "Saved & paid down" and a Savings & Debt group
  * (savings and debt payments are not spending). What is neither spent nor moved to savings still counts as kept.
  */
-export function keptFromSankey(d: SankeyData | undefined): KeptFigure {
-  if (!d) return { income: 0, spending: 0, kept: 0, ratio: 0 };
+export function keptFromSankey(raw: SankeyData | undefined): KeptFigure {
+  if (!raw) return { income: 0, spending: 0, kept: 0, ratio: 0 };
+  const d = sankeyWithHub(raw);
   const hub = d.nodes.findIndex((n) => n.name === "Income");
   let income = 0;
   let spending = 0;
   for (const l of d.links) {
-    if (l.target === hub) income += l.value;
+    // "From savings" balances a month that spent more than came in: it is not income.
+    if (l.target === hub) income += d.nodes[l.source]?.name === SANKEY_FROM_SAVINGS ? 0 : l.value;
     else if (l.source === hub) {
       const name = d.nodes[l.target]?.name ?? "";
       if (name !== "Saved & paid down" && !isSavingGroup(name)) spending += l.value;

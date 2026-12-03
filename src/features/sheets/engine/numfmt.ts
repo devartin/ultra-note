@@ -3,7 +3,7 @@
  * literal text, `[Red]` / `[Color n]`, conditions like `[>=1000]`, date/time tokens and `[h]` elapsed hours.
  * Display strings for the grid are produced here (the Rust engine owns this on desktop).
  */
-import { round15, serialToDate, type Scalar, Err } from './values';
+import { numToText, serialToDate, type Scalar, Err } from './values';
 
 export interface Formatted {
   text: string;
@@ -125,26 +125,17 @@ function testCond(c: NonNullable<Section['cond']>, n: number): boolean {
   }
 }
 
+/** General: up to 15 significant digits, scientific when very large or small (Rust `numfmt::general`). */
 export function formatGeneral(n: number): string {
-  if (!Number.isFinite(n)) return '#NUM!';
-  const r = round15(n);
-  if (Object.is(r, -0) || r === 0) return '0';
-  const abs = Math.abs(r);
-  if (Number.isInteger(r) && abs < 1e11) return String(r);
-  if (abs >= 1e11 || abs < 1e-9) {
-    const [m, e] = r.toExponential(5).split('e');
-    const exp = Number(e);
-    return `${m.replace(/\.?0+$/, '')}E${exp < 0 ? '-' : '+'}${String(Math.abs(exp)).padStart(2, '0')}`;
-  }
-  const intDigits = Math.max(1, Math.floor(Math.log10(abs)) + 1);
-  const decimals = Math.max(0, 10 - intDigits);
-  return String(Number.parseFloat(roundDec(r, decimals).toFixed(decimals)));
+  return numToText(n);
 }
 
 function roundDec(n: number, d: number): number {
-  if (d > 15) return n;
-  const s = `${Math.abs(n)}e${d}`;
-  const r = Number(`${Math.round(Number(s))}e-${d}`);
+  if (d > 15 || !Number.isFinite(n)) return n;
+  // Shift by exponent arithmetic: `${n}e${d}` breaks when n itself prints in exponent form (5.8e-11 → NaN).
+  const [m, e = '0'] = String(Math.abs(n)).split('e');
+  const [m2, e2 = '0'] = String(Math.round(Number(`${m}e${Number(e) + d}`))).split('e');
+  const r = Number(`${m2}e${Number(e2) - d}`);
   return n < 0 ? -r : r;
 }
 
@@ -396,6 +387,10 @@ export function formatValue(n: number, code: string | undefined): Formatted {
   if (!code || /^general$/i.test(code.trim())) return { text: formatGeneral(n) };
   if (!Number.isFinite(n)) return { text: '#NUM!' };
   const secs = sectionsOf(code);
+  // "Plain text" (`@`, alone in its format): a number shows as typed (General), within the section's literals.
+  if (secs.length === 1 && /@/.test(skeleton(secs[0].body)) && !/[0#?]/.test(skeleton(secs[0].body))) {
+    return { text: literal(secs[0].body).replace('@', formatGeneral(n)), color: secs[0].color };
+  }
   let sec: Section;
   let v = n;
   const hasConds = secs.some((s) => s.cond);

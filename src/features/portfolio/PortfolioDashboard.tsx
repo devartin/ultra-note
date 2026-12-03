@@ -4,7 +4,10 @@
  * performance (TWR vs benchmark, realised gains), dividends, the rebalance planner and the IPS.
  * `tab = "holding:<SYMBOL>"` opens a holding page.
  */
-import { CandlestickChart, ChevronRight, RefreshCw } from "lucide-react";
+import { AppMenuFor } from "@/features/lifeapps/AppMenuFor";
+import { appName } from "@/features/lifeapps/identity";
+import { CandlestickChart, ChevronRight, Plus, RefreshCw } from "lucide-react";
+import { MenuItem } from "@/ui/Menu";
 import { lazy, Suspense, useMemo, useState } from "react";
 import { api } from "@/backend";
 import type { Id, Insight, PerfRange, PortfolioSummary } from "@/backend/types";
@@ -25,13 +28,13 @@ import type { TabItem } from "@/ui/Tabs";
 import { DivergingBars } from "../finance/shared/charts";
 import { Figure } from "../finance/shared/Figure";
 import { figureLabel, periodReturn, portfolioParts, rangeYears } from "../finance/shared/definitions";
-import { fmtPct, fmtPp, fmtPrice, fmtQty, num, toMoney, fmtWhole } from "../finance/shared/format";
-import { useAsync, useScrubIdx, useScrubStore, type ScrubStore } from "../finance/shared/hooks";
+import { fmtPct, fmtPp, fmtPrice, fmtQty, num, toMoney, fmtWhole, plural } from "../finance/shared/format";
+import { useAsync, useDbChanged, useScrubIdx, useScrubStore, type ScrubStore } from "../finance/shared/hooks";
 import { Disclaimer, HubPage, InsightCard, Quiet, Section, Signed } from "../finance/shared/ui";
 import { baseCurrency } from "../finance/shared/currency";
 import { HeroMoney, MetricCard } from "../finance/MoneyHQ/widgets";
 import { ticker } from "../markets/data";
-import { CLASS_ORDER, usePortfolioSummary } from "./data";
+import { CLASS_ORDER, unpriced, usePortfolioBook, usePortfolioSummary } from "./data";
 import "./portfolio.css";
 
 const HoldingPage = lazy(() => import("./HoldingPage"));
@@ -40,6 +43,7 @@ const IPS = lazy(() => import("./IPS"));
 const Performance = lazy(() => import("./Performance"));
 const Dividends = lazy(() => import("./Dividends"));
 const Holdings = lazy(() => import("./Holdings"));
+const TradeDialog = lazy(() => import("./TradeDialog"));
 
 export interface PortfolioDashboardProps {
   instanceId: Id;
@@ -53,21 +57,29 @@ export default function PortfolioDashboard({ instanceId, tab }: PortfolioDashboa
   const holding = tab?.startsWith("holding:") ? tab.slice(8) : null;
   const current = (TABS.includes(tab as PTab) ? tab : "overview") as PTab;
   const summary = usePortfolioSummary(instanceId);
+  const book = usePortfolioBook(instanceId);
+  // The summary follows the book: a trade (here, in the database or elsewhere) refreshes both.
+  useDbChanged(Object.values(book.dbs).filter(Boolean) as Id[], summary.reload, 300);
   const go = (t: PTab) => navigate({ t: "app", instanceId, tab: t === "overview" ? undefined : t });
+  const [trading, setTrading] = useState(false);
   const [rebuilding, setRebuilding] = useState(false);
+  // Maintenance, not a first step: it lives in the app menu (fix1 walk-plain#14), in plain words.
   const rebuild = async () => {
+    if (rebuilding) return;
     setRebuilding(true);
     try {
       const job = await api.portfolio.rebuild({ instanceId });
       const r = await job.result;
-      notify.success("Lots rebuilt", { description: `${r.lots} open lots · ${r.realizedEvents} realised sales` });
+      notify.success("Cost basis recalculated", { description: `${plural(r.lots, "open lot")} · ${plural(r.realizedEvents, "sale")} matched` });
       summary.reload();
     } catch (e) {
-      notify.fromError(e, "Couldn't rebuild lots");
+      notify.fromError(e, "Couldn't recalculate the cost basis");
     } finally {
       setRebuilding(false);
     }
   };
+  const s = summary.data;
+  const empty = !!s && !s.holdings.length && !book.txns.length;
   if (holding) {
     return (
       <Suspense fallback={<div className="fh-page"><Skeleton height={420} radius={10} /></div>}>
@@ -87,12 +99,24 @@ export default function PortfolioDashboard({ instanceId, tab }: PortfolioDashboa
     <HubPage
       icon={CandlestickChart}
       tone="ocean"
-      title="Portfolio"
-      subtitle={summary.data ? <>As of {new Date(summary.data.asOf).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })} · {summary.data.holdings.length} holdings across your accounts</> : "Loading positions…"}
+      title={appName("portfolio")}
+      menu={
+        <AppMenuFor
+          instanceId={instanceId}
+          title={appName("portfolio")}
+          extra={
+            <MenuItem icon={RefreshCw} onSelect={() => void rebuild()} disabled={rebuilding || empty}>
+              Recalculate cost basis
+            </MenuItem>
+          }
+        />
+      }
+      // No time is claimed for prices nobody has (fix1 e2e-b#8): no holdings, or none priced yet.
+      subtitle={s ? (!s.holdings.length ? "No holdings yet" : <>{unpriced(s).all ? "No prices yet, valued at cost" : `Prices as of ${new Date(s.asOf).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`} · {plural(s.holdings.length, "holding")} across your accounts</>) : "Loading positions…"}
       actions={
         <>
-          <Button size="sm" variant="ghost" icon={RefreshCw} loading={rebuilding} onClick={rebuild}>
-            Rebuild lots
+          <Button size="sm" variant="primary" icon={Plus} onClick={() => setTrading(true)}>
+            Add trade
           </Button>
           <Button size="sm" variant="secondary" iconRight={ChevronRight} onClick={() => navigate({ t: "markets" })}>
             Markets
@@ -102,15 +126,33 @@ export default function PortfolioDashboard({ instanceId, tab }: PortfolioDashboa
       tabs={tabs}
       tab={current}
       onTab={go}
-      footer={<Disclaimer>Example starting points, not recommendations. Ultra Note never places trades. Only ticker symbols leave this device, never quantities, cost basis, account names or balances.</Disclaimer>}
+      // The note fits what is on screen (fix1 walk-plain#14): the example allocations only where they are shown, the
+      // privacy line once there is something to price, nothing on the empty page (its own text says it).
+      footer={
+        empty && current !== "ips" ? undefined : (
+          <Disclaimer>
+            {current === "rebalance" || current === "ips" ? "Example starting points, not recommendations. " : ""}Ultranote never places trades. Only ticker symbols leave this device, never quantities, cost basis, account names or balances.
+          </Disclaimer>
+        )
+      }
     >
       <Suspense fallback={<Skeleton height={420} radius={10} />}>
-        {current === "overview" ? <Overview instanceId={instanceId} summary={summary.data} go={go} /> : null}
-        {current === "holdings" ? <Holdings instanceId={instanceId} summary={summary.data} /> : null}
-        {current === "performance" ? <Performance instanceId={instanceId} summary={summary.data} /> : null}
-        {current === "dividends" ? <Dividends instanceId={instanceId} summary={summary.data} /> : null}
-        {current === "rebalance" ? <RebalancePlanner instanceId={instanceId} summary={summary.data} /> : null}
+        {current !== "ips" && empty ? (
+          // Nothing held yet: one clear next step instead of empty charts and drift alarms.
+          <Quiet icon={CandlestickChart} title="No investments yet" body="Add your first buy to see holdings, allocation and returns. Only ticker symbols leave this device." action={<Button variant="secondary" icon={Plus} onClick={() => setTrading(true)}>Add trade</Button>} />
+        ) : (
+          <>
+            {current === "overview" ? <Overview instanceId={instanceId} summary={summary.data} go={go} /> : null}
+            {current === "holdings" ? <Holdings instanceId={instanceId} summary={summary.data} /> : null}
+            {current === "performance" ? <Performance instanceId={instanceId} summary={summary.data} /> : null}
+            {current === "dividends" ? <Dividends instanceId={instanceId} summary={summary.data} /> : null}
+            {current === "rebalance" ? <RebalancePlanner instanceId={instanceId} summary={summary.data} /> : null}
+          </>
+        )}
         {current === "ips" ? <IPS instanceId={instanceId} summary={summary.data} /> : null}
+      </Suspense>
+      <Suspense fallback={null}>
+        {trading ? <TradeDialog instanceId={instanceId} book={book} onClose={() => setTrading(false)} onDone={() => { summary.reload(); book.reload(); }} /> : null}
       </Suspense>
     </HubPage>
   );
@@ -132,8 +174,8 @@ function Overview({ instanceId, summary: s, go }: { instanceId: Id; summary?: Po
       <div className="fh-span-4 flex flex-col gap-3">
         <Kpi
           label="Unrealised gain"
-          value={s ? <Signed value={num(s.unrealized.amount)}><Figure id="pf.unrealised" inputs={[{ label: "Holdings value", value: fmtWhole(parts?.holdings ?? 0, { currency: s.totalValue.currency }) }, { label: "Cost basis", value: fmtWhole(parts?.cost ?? 0, { currency: s.totalValue.currency }) }, { label: "Gain on cost", value: fmtPct(s.unrealizedPct, 1, true), sensitive: false }]}><Sensitive>{fmtWhole(s.unrealized.amount, { signed: true, currency: s.unrealized.currency })}</Sensitive></Figure></Signed> : null}
-          sub={s ? `${fmtPct(s.unrealizedPct, 1, true)} on cost` : ""}
+          value={s && unpriced(s).all ? <span className="text-tertiary">—</span> : s ? <Signed value={num(s.unrealized.amount)}><Figure id="pf.unrealised" inputs={[{ label: "Holdings value", value: fmtWhole(parts?.holdings ?? 0, { currency: s.totalValue.currency }) }, { label: "Cost basis", value: fmtWhole(parts?.cost ?? 0, { currency: s.totalValue.currency }) }, { label: "Gain on cost", value: fmtPct(s.unrealizedPct, 1, true), sensitive: false }]}><Sensitive>{fmtWhole(s.unrealized.amount, { signed: true, currency: s.unrealized.currency })}</Sensitive></Figure></Signed> : null}
+          sub={s ? (unpriced(s).all ? "No prices yet" : unpriced(s).count ? `${fmtPct(s.unrealizedPct, 1, true)} on cost · ${plural(unpriced(s).count, "holding")} at cost` : `${fmtPct(s.unrealizedPct, 1, true)} on cost`) : ""}
         />
         {/* Three returns, three names (definitions.ts): since first buy (annualised), this year (not annualised), and
             the chart range's money-weighted figure in the hero legend. */}
@@ -149,9 +191,18 @@ function Overview({ instanceId, summary: s, go }: { instanceId: Id; summary?: Po
         <Allocation summary={s} onRebalance={() => go("rebalance")} />
       </div>
       <div className="fh-span-5">
-        <Section title="Today's heat map" subtitle="Tile size is value · colour is today's move">
-          <Treemap data={(s?.holdings ?? []).map((h) => ({ id: h.symbol, label: ticker(h.symbol), value: num(h.value.amount), change: h.dayPct ?? 0, sub: h.dayPct !== undefined ? `${h.dayPct >= 0 ? "+" : "−"}${Math.abs(h.dayPct * 100).toFixed(2)}%` : undefined }))} colorBy="change" changeScale={0.03} height={268} loading={!s} summaryLabel="Holdings by value, coloured by today's change" />
-        </Section>
+        {/* Without today's prices (offline, never fetched) there is no move to colour by: the tiles show each holding's
+            share instead of a row of "0.0%" moves. */}
+        {s && !s.holdings.some((h) => h.dayPct !== undefined && h.dayPct !== null) ? (
+          <Section title="Holdings by value" subtitle="Tile size is value · today's moves appear once prices load">
+            <Treemap data={s.holdings.map((h) => ({ id: h.symbol, label: ticker(h.symbol), value: num(h.value.amount) }))} currency={s.totalValue.currency} height={268} summaryLabel="Holdings by value" />
+          </Section>
+        ) : (
+          // A holding without today's price (some priced, some not) gets a neutral tile reading "—", never "0.0%".
+          <Section title="Today's heat map" subtitle="Tile size is value · colour is today's move">
+            <Treemap data={(s?.holdings ?? []).map((h) => ({ id: h.symbol, label: ticker(h.symbol), value: num(h.value.amount), change: h.dayPct ?? undefined, sub: h.dayPct !== undefined ? `${h.dayPct >= 0 ? "+" : "−"}${Math.abs(h.dayPct * 100).toFixed(2)}%` : undefined }))} colorBy="change" changeScale={0.03} height={268} loading={!s} summaryLabel="Holdings by value, coloured by today's change" />
+          </Section>
+        )}
       </div>
       <div className="fh-span-12">
         <TopHoldings instanceId={instanceId} summary={s} />
@@ -200,7 +251,8 @@ function ValueHero({ instanceId, summary: s }: { instanceId: Id; summary?: Portf
   const scrub = useScrubStore();
   return (
     <section className="fh-card fh-hero" ref={scrub.hostRef}>
-      <div className="flex items-start justify-between gap-4">
+      {/* The range control goes under the figure, its options sharing the row, when the page is narrow (fix1 r4). */}
+      <div className="fh-hero-head">
         <HeroReadout scrub={scrub} data={data} summary={s} xf={xf} />
         <Segmented size="sm" value={range} onValueChange={setRange} options={RANGES} aria-label="Range" />
       </div>
@@ -219,6 +271,7 @@ function ValueHero({ instanceId, summary: s }: { instanceId: Id; summary?: Portf
           tooltip={false}
           hero
           loading={perf.loading && !perf.data}
+          empty={perf.data && perf.data.t.length < 2 ? "No price history for this range yet. It fills in when market data can be reached." : undefined}
           summaryLabel="Portfolio value versus contributions"
         />
       </div>
@@ -248,7 +301,7 @@ function HeroReadout({ scrub, data, summary: s, xf }: { scrub: ScrubStore; data:
   const value = cur ? cur.value : s ? num(s.totalValue.amount) : null;
   const growth = cur && first ? cur.value - first.value - (cur.contributions - first.contributions) : null;
   return (
-    <div>
+    <div className="min-w-0">
       <div className="text-caption text-secondary font-medium">
         {figureLabel("pf.value")}
       </div>
@@ -261,7 +314,7 @@ function HeroReadout({ scrub, data, summary: s, xf }: { scrub: ScrubStore; data:
           <Skeleton width={220} height={38} />
         )}
       </div>
-      <div className="flex items-center gap-2 h-6 mt-1 text-caption whitespace-nowrap">
+      <div className="flex flex-wrap items-center gap-x-2 min-h-6 mt-1 text-caption">
         {cur && first ? (
           <>
             {/* One sign convention for the whole line: the drawn arrow carries the direction, the figures are unsigned. */}
@@ -270,8 +323,11 @@ function HeroReadout({ scrub, data, summary: s, xf }: { scrub: ScrubStore; data:
               since {xf(first.t)} · {fmtFull(cur.t)}
             </span>
           </>
-        ) : s ? (
+        ) : s && s.holdings.some((h) => h.price !== null && h.price !== undefined) ? (
           <Delta money={s.dayChange} percent={s.dayChangePct} digits={2} label="today" />
+        ) : s?.holdings.length ? (
+          // Nothing priced yet (offline, or before the first quotes): no change is claimed for today (fix1 review).
+          <span className="text-tertiary">Today's change appears once prices arrive</span>
         ) : null}
       </div>
     </div>
@@ -283,14 +339,14 @@ function HeroLegend({ scrub, data, summary: s, xirr, years, rangeLabel }: { scru
   const idx = useScrubIdx(scrub);
   const cur = idx !== null ? data[idx] : null;
   return (
-    <div className="flex items-center gap-5 pt-2.5 text-caption" style={{ fontWeight: 400 }}>
+    <div className="fh-hero-foot text-caption" style={{ fontWeight: 400 }}>
       <span className="inline-flex items-center gap-1.5 text-tertiary">
         <i className="fh-key" style={{ background: "var(--chart-line)" }} />
         {figureLabel("pf.value")} <b className="text-primary tabular font-medium ml-1"><Sensitive>{cur ? fmtWhole(cur.value) : s ? fmtWhole(num(s.totalValue.amount)) : "—"}</Sensitive></b>
       </span>
       <span className="inline-flex items-center gap-1.5 text-tertiary">
         <i className="fh-key" style={{ background: "var(--text-tertiary)" }} />
-        Contributed <b className="text-primary tabular font-medium ml-1"><Sensitive>{cur ? fmtWhole(cur.contributions) : data.length ? fmtWhole(data[data.length - 1].contributions) : "—"}</Sensitive></b>
+        Contributed <b className="text-primary tabular font-medium ml-1"><Sensitive>{cur ? fmtWhole(cur.contributions) : data.length ? fmtWhole(data[data.length - 1].contributions) : s?.contributed ? fmtWhole(num(s.contributed.amount)) : "—"}</Sensitive></b>
       </span>
       {mwr ? (
         <span className="ml-auto text-tertiary">
@@ -319,9 +375,9 @@ function Allocation({ summary: s, onRebalance }: { summary?: PortfolioSummary; o
   return (
     <Section
       title="Allocation vs target"
-      subtitle={s ? (outside ? `Outside the band: ${outsideRows.map((r) => r.cls).join(", ")}` : "Every class is within its band") : "\u00a0"}
+      subtitle={s ? (outside ? `Off target: ${outsideRows.map((r) => r.cls).join(", ")}` : "Every class is close to its target") : "\u00a0"}
       actions={
-        <Button size="xs" variant={outside ? "primary" : "ghost"} iconRight={ChevronRight} onClick={onRebalance}>
+        <Button size="xs" variant={outside ? "secondary" : "ghost"} iconRight={ChevronRight} onClick={onRebalance}>
           Rebalance
         </Button>
       }
@@ -339,7 +395,15 @@ function Allocation({ summary: s, onRebalance }: { summary?: PortfolioSummary; o
               outside: r.status === "outside_band",
               note: (
                 <span className="tabular">
-                  {fmtPct(r.current / 100, 1)} now · {fmtPct(r.target / 100, 1)} target{r.status === "outside_band" ? " · outside the band" : ""}
+                  {fmtPct(r.current / 100, 1)} now · {fmtPct(r.target / 100, 1)} target
+                  {r.status === "outside_band" ? (
+                    <>
+                      {" · "}
+                      <Figure id="pf.drift" inputs={[{ label: "Now", value: fmtPct(r.current / 100, 1), sensitive: false }, { label: "Target", value: fmtPct(r.target / 100, 1), sensitive: false }, { label: "Difference", value: fmtPp(r.drift), sensitive: false }]}>
+                        off target
+                      </Figure>
+                    </>
+                  ) : null}
                 </span>
               ),
             }))}
@@ -348,7 +412,8 @@ function Allocation({ summary: s, onRebalance }: { summary?: PortfolioSummary; o
             active={active}
             onActive={setActive}
           />
-          <div className="text-caption text-tertiary mt-3">Drift from target in points. A class is outside the band when it drifts more than 5 pts or 25% of its target; those rows are marked.</div>
+          {/* Plain words for "pts" and the band (MO-N02); the same rule as `pf.drift` and the backend's band test. */}
+          <div className="text-caption text-tertiary mt-3">Each bar is how far a class is from its target share, in percentage points (pts): 35% now against a 30% target is +5 pts. A class is off target when it is more than 5 pts, or a quarter of its target, away; those rows are marked.</div>
         </div>
       )}
     </Section>
@@ -358,75 +423,97 @@ function Allocation({ summary: s, onRebalance }: { summary?: PortfolioSummary; o
 function TopHoldings({ instanceId, summary: s }: { instanceId: Id; summary?: PortfolioSummary }) {
   const list = (s?.holdings ?? []).slice(0, 8);
   const quotes = useQuotes(list.map((h) => h.symbol));
+  const anyPrice = list.some((h, i) => quotes[i] || (h.price !== null && h.price !== undefined));
   return (
-    <Section title="Holdings" subtitle="Live prices · click a holding for lots, chart and research notes" pad={false}>
+    <Section title="Holdings" subtitle={s && list.length && !anyPrice ? "No prices yet, valued at cost · click a holding for lots, chart and research notes" : "Live prices · click a holding for lots, chart and research notes"} pad={false}>
       {!s ? (
         <div className="p-4">
           <Skeleton height={352} radius={10} />
         </div>
       ) : (
-        <table className="fh-table">
-          <thead>
-            <tr>
-              <th>Holding</th>
-              <th className="num">Price</th>
-              <th className="num">Today</th>
-              <th className="num">Value</th>
-              <th className="num">Gain</th>
-              <th className="num">Weight</th>
-            </tr>
-          </thead>
-          <tbody>
-            {list.map((h, i) => {
-              const q = quotes[i];
-              const price = q?.price ?? h.price ?? 0;
-              return (
-                <tr key={h.symbol} data-clickable onClick={() => navigate({ t: "app", instanceId, tab: `holding:${h.symbol}` })}>
-                  <td>
-                    <div className="flex items-center gap-3">
-                      <span className="min-w-0">
-                        <span className="block font-medium">{ticker(h.symbol)}</span>
-                        <span className="block text-caption text-tertiary truncate max-w-[220px]">
-                          {h.name} · <Sensitive>{fmtQty(h.qty)}</Sensitive> sh
+        <div className="fh-table-scroll">
+          <table className="fh-table">
+            <thead>
+              <tr>
+                <th>Holding</th>
+                <th className="num fh-col-opt">Price</th>
+                <th className="num">Today</th>
+                <th className="num">Value</th>
+                <th className="num fh-col-opt">Gain</th>
+                <th className="num fh-col-opt">Weight</th>
+              </tr>
+            </thead>
+            <tbody>
+              {list.map((h, i) => {
+                const q = quotes[i];
+                // No quote (offline, never fetched): the price and the gain are unknown, not zero (as on the Holdings tab).
+                const price: number | null = q?.price ?? h.price ?? null;
+                return (
+                  <tr key={h.symbol} data-clickable onClick={() => navigate({ t: "app", instanceId, tab: `holding:${h.symbol}` })}>
+                    <td>
+                      <div className="flex items-center gap-3">
+                        <span className="min-w-0">
+                          <span className="block font-medium">{ticker(h.symbol)}</span>
+                          <span className="block text-caption text-tertiary truncate max-w-[220px]">
+                            {h.name} · <Sensitive>{fmtQty(h.qty)}</Sensitive> sh
+                          </span>
                         </span>
-                      </span>
-                    </div>
-                  </td>
-                  <td className="num">
-                    <PriceFlash value={price} symbol={h.symbol}>
-                      {fmtPrice(price)}
-                    </PriceFlash>
-                  </td>
-                  <td className="num">{q ? <Signed value={q.changePct}>{fmtPct(q.changePct, 2, true)}</Signed> : "—"}</td>
-                  <td className="num font-medium">
-                    <Amount value={toMoney(Math.round((q ? q.price * num(h.qty) : num(h.value.amount)) * 100) / 100)} align="end" noCents />
-                  </td>
-                  <td className="num">
-                    <Signed value={num(h.gain.amount)}>
-                      <Sensitive align="end">{fmtWhole(h.gain.amount, { signed: true, currency: h.gain.currency })}</Sensitive>
-                    </Signed>
-                    <span className="text-tertiary text-caption ml-1.5">{fmtPct(h.gainPct, 0, true)}</span>
-                  </td>
-                  <td className="num">
-                    <div className="flex items-center justify-end gap-2">
-                      <span className="pf-weight">
-                        <i style={{ transform: `scaleX(${Math.min(1, h.weight / 0.5)})` }} />
-                      </span>
-                      <span className="w-[44px] text-secondary">{(h.weight * 100).toFixed(1)}%</span>
-                    </div>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+                      </div>
+                    </td>
+                    <td className="num fh-col-opt">
+                      {price === null ? (
+                        <span className="text-tertiary" title="No price yet">—</span>
+                      ) : (
+                        <PriceFlash value={price} symbol={h.symbol}>
+                          {fmtPrice(price)}
+                        </PriceFlash>
+                      )}
+                    </td>
+                    <td className="num">{q ? <Signed value={q.changePct}>{fmtPct(q.changePct, 2, true)}</Signed> : "—"}</td>
+                    <td className="num font-medium">
+                      <Amount value={toMoney(Math.round((q ? q.price * num(h.qty) : num(h.value.amount)) * 100) / 100)} align="end" noCents />
+                    </td>
+                    <td className="num fh-col-opt">
+                      {price === null ? (
+                        <span className="text-tertiary" title="No price yet">—</span>
+                      ) : (
+                        <>
+                          <Signed value={num(h.gain.amount)}>
+                            <Sensitive align="end">{fmtWhole(h.gain.amount, { signed: true, currency: h.gain.currency })}</Sensitive>
+                          </Signed>
+                          <span className="text-tertiary text-caption ml-1.5">{fmtPct(h.gainPct, 0, true)}</span>
+                        </>
+                      )}
+                    </td>
+                    <td className="num fh-col-opt">
+                      <div className="flex items-center justify-end gap-2">
+                        <span className="pf-weight">
+                          <i style={{ transform: `scaleX(${Math.min(1, h.weight / 0.5)})` }} />
+                        </span>
+                        <span className="w-[44px] text-secondary">{(h.weight * 100).toFixed(1)}%</span>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       )}
     </Section>
   );
 }
 
+/**
+ * The advisor's insights judge the book as this page shows it: their value-based metrics (concentration, drift, cash,
+ * losses to harvest, price age) come from `portfolio_summary`'s own valuation on both backends (market prices where
+ * loaded, cost otherwise), so "One position is 56%" matches the holdings list. Without any, the hub derives drift,
+ * concentration and cash from the summary.
+ */
 function PfInsights({ instanceId, summary: s }: { instanceId: Id; summary?: PortfolioSummary }) {
-  const remote = useAsync(() => api.lifeapp.insights({ instanceId }).catch(() => [] as Insight[]), [instanceId]);
+  // Asked again when the valuation changes (prices arriving), so an insight never lags the figures beside it.
+  const priced = s ? s.holdings.filter((h) => h.price != null).length : 0;
+  const remote = useAsync(() => api.lifeapp.insights({ instanceId }).catch(() => [] as Insight[]), [instanceId, priced]);
   const list = useMemo(() => {
     const r = (remote.data ?? []).filter((i) => i.appInstanceId === instanceId && !i.mutedUntil);
     if (r.length || !s) return r;
@@ -434,7 +521,7 @@ function PfInsights({ instanceId, summary: s }: { instanceId: Id; summary?: Port
     const tab = (t: string) => ({ t: "app" as const, instanceId, tab: t });
     const total = num(s.totalValue.amount);
     for (const a of s.allocation.filter((x) => x.status === "outside_band").slice(0, 2)) {
-      out.push({ id: `drift:${a.assetClass}`, appInstanceId: instanceId, ruleId: "drift-band", severity: "warn", title: `${a.assetClass} is ${fmtPp(a.drift)} from target`, body: `Now ${a.current.toFixed(1)}% against a ${a.target}% target.`, math: [{ label: "Current", value: `${a.current.toFixed(1)}%` }, { label: "Target", value: `${a.target}%` }, { label: "Band", value: "±5 pp or 25% of target" }], actions: [{ label: "Plan a rebalance", route: tab("rebalance") }] });
+      out.push({ id: `drift:${a.assetClass}`, appInstanceId: instanceId, ruleId: "drift-band", severity: "warn", title: `${a.assetClass} is ${fmtPp(a.drift)} from target`, body: `Now ${a.current.toFixed(1)}% against a ${a.target}% target.`, math: [{ label: "Current", value: `${a.current.toFixed(1)}%` }, { label: "Target", value: `${a.target}%` }, { label: "Allowed drift", value: "5 pts, or a quarter of the target" }], actions: [{ label: "Plan a rebalance", route: tab("rebalance") }] });
     }
     for (const h of s.holdings.filter((x) => x.weight > 0.1 && !/ETF|Fund/i.test(x.name)).slice(0, 1)) {
       out.push({ id: `conc:${h.symbol}`, appInstanceId: instanceId, ruleId: "concentration-10", severity: "tip", title: `${ticker(h.symbol)} is ${(h.weight * 100).toFixed(0)}% of the portfolio`, body: "One holding above 10% of the portfolio.", math: [{ label: "Value", value: fmtWhole(h.value.amount, { currency: h.value.currency }) }, { label: "Share", value: fmtPct(h.weight, 1) }], actions: [{ label: "Open holding", route: tab(`holding:${h.symbol}`) }] });
@@ -453,7 +540,7 @@ function PfInsights({ instanceId, summary: s }: { instanceId: Id; summary?: Port
           ))}
         </div>
       ) : (
-        <Quiet title="Nothing to flag" body="Every asset class is within its band." />
+        <Quiet title="Nothing to flag" body="Every asset class is close to its target." />
       )}
     </Section>
   );

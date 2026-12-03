@@ -3,10 +3,14 @@
  * `acct.*`, `inv.*`, `alloc.*` …) so the finance mocks and dashboards can find them by role; sample rows are tagged
  * `sample`. Finance-specific analytics live with the finance feature — these generators only lay down the content.
  */
-import type { Id } from '@/backend/types';
-import { createReminder } from '@/backend/mock/commands/reminder';
-import { FINANCE_DISCLAIMER } from '../engine/manifests';
+import type { CellValue, Id } from '@/backend/types';
+import type { MockCtx } from '@/backend/mock/ctx';
+import type { DbApi } from '@/backend/mock/commands/db';
+import { FINANCE_DISCLAIMER, MONEY_METHODS } from '../engine/manifests';
+import { nextOccurrence } from '../engine/recurrence';
+import { localDay, taxPack } from '../engine/reminderPlan';
 import { md } from './content';
+import { ritualReminders, templateReminders } from './rituals';
 import { c, DAY, F, isoDay, lucide, P, prng, sel, type DbHandle, type Env } from './env';
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -72,7 +76,9 @@ export async function installMoneyHq(env: Env): Promise<void> {
   const disclaimer = `> [!note] ${FINANCE_DISCLAIMER}`;
 
   await env.step('Writing “How your budget works”');
-  env.page('how', {
+  // One "How your budget works" page per method (money-hq.json `how`, `how_zero_based` …); the chosen one is made.
+  const howKey = MONEY_METHODS.find(([, m]) => m === method)?.[0] ?? 'how';
+  if (env.on(howKey)) env.page(howKey, {
     title: 'How your budget works',
     icon: lucide('book-open'),
     blocks: md(`> [!info] Method: **${methodLabel[method] ?? method}**. You can change it any time with a tune-up.
@@ -97,25 +103,81 @@ ${disclaimer}`),
 - [ ] 7. Taxable investing
 ${disclaimer}`),
   });
+  const em = isObj(answers.emergency) ? answers.emergency : {};
+  const efMonths = Number(em.months ?? 6) || 6;
+  const efStarter = Number(em.starter ?? 1000) || 1000;
+  env.page('ef_guide', {
+    title: 'Your emergency fund',
+    icon: lucide('life-buoy'),
+    blocks: md(`## Target
+Your target is **${efMonths} months** of *essential* expenses: rent or mortgage, utilities, groceries, insurance, minimum payments and transport. It is not a share of income.
+
+| Situation | Typical target |
+|---|---|
+| Two stable incomes, no dependents | 3 months |
+| One income, or dependents | 6 months |
+| Irregular, commission or self-employed income | 9–12 months |
+
+## Start small
+A **starter fund** of ${money0(efStarter, currency)} (about one month of essentials, or a common $1,000 minimum) comes before paying extra on debt.
+
+## Where to keep it
+- A separate, high-yield **savings account**: easy to reach, but not in your daily checking.
+- Not invested in stocks: the point is that it is there when markets and jobs are bad at the same time.
+
+## When to use it
+Job loss, medical bills, urgent car or home repairs. Predictable costs belong in sinking funds in **Goals**.
+${disclaimer}`),
+  });
+  if (env.on('debt_guide')) {
+    const debt = isObj(answers.debt) ? answers.debt : {};
+    const strategy = String(debt.strategy ?? 'avalanche');
+    env.page('debt_guide', {
+      title: 'Avalanche vs snowball',
+      icon: lucide('snowflake'),
+      blocks: md(`## Two ways to pay down debt
+Always pay the **minimum on every debt**. Then put every extra dollar on one *target* debt; when it is paid off, roll its payment into the next.
+
+| | Avalanche | Snowball |
+|---|---|---|
+| Order | Highest APR first | Smallest balance first |
+| Interest paid | Least | More |
+| Motivation | Slower first win | Quick wins |
+
+You chose **${strategy === 'snowball' ? 'snowball' : strategy === 'hybrid' ? 'hybrid' : 'avalanche'}** with **${money0(Number(debt.extra ?? 0) || 0, currency)}** extra per month. The dashboard shows your estimated debt-free date.
+
+## Good to know
+- **Hybrid** clears the two smallest balances first for momentum, then switches to avalanche.
+- A balance transfer or refinance helps only when its fees are lower than the interest saved.
+- Credit scores typically favour card utilization under about 30% of the limit.
+${disclaimer}`),
+    });
+  }
   if (env.on('weekly')) env.page('weekly', { title: 'Weekly check-in', icon: lucide('calendar'), blocks: md('- [ ] Categorise new transactions\n- [ ] Check categories close to their limit\n- [ ] Look at bills due in the next 7 days\n- [ ] Move money if something ran over') });
   if (env.on('monthly')) env.page('monthly', { title: 'Monthly review', icon: lucide('calendar'), blocks: md('## Last month\n- [ ] Reconcile every account\n- [ ] Compare budget vs actual by group\n- [ ] Snapshot net worth\n## Next month\n- [ ] Assign income to categories\n- [ ] Adjust sinking-fund targets') });
+  // The two rituals (money-hq.json `weekly_ritual`, `monthly_ritual`), each on its own page as on desktop.
+  ritualReminders(env, [
+    { key: 'weekly_ritual', ritual: 'weekly', text: 'Time for your 10-minute money check-in', targetId: env.inst.keyMap.weekly, fallback: { rrule: 'FREQ=WEEKLY;BYDAY=SU', time: '10:00' } },
+    { key: 'monthly_ritual', ritual: 'monthly', text: 'Close the month: reconcile and plan the next budget', targetId: env.inst.keyMap.monthly, fallback: { rrule: 'FREQ=MONTHLY;BYDAY=1SA', time: '10:00' } },
+  ]);
 
   if (provisioned(env, 'finance.provision', { accounts: 'accounts', categories: 'categories', txns: 'transactions', recurring: 'recurring', goals: 'goals' })) {
     await env.step('Setting up accounts, categories and transactions');
     await env.step('Adding recurring bills and goals');
+    // The finance mock lays down the ledger; the rest of money-hq.json's databases go next to it, as on desktop.
+    const catId = env.inst.keyMap.categories;
+    const made: DbHandle[] = [];
+    if (catId) made.push(payeesDb(env, catId));
+    if (catId && env.on('budgets')) made.push(budgetsDb(env, catId, currency));
+    made.push(networthDb(env, currency));
     if (env.on('subscriptions')) {
-      const subs = env.database('subscriptions', {
-        title: 'Subscriptions',
-        icon: lucide('tv'),
-        props: [P.title('Service'), P.money('Amount', 'sub.amount', currency), P.select('Cycle', ['Monthly', 'Yearly', 'Weekly'], 'sub.cycle'), P.date('Next charge', 'sub.next'), P.select('Status', [{ name: 'Active', color: 'green' }, { name: 'Trial', color: 'blue' }, { name: 'Cancelled', color: 'gray' }]), P.rating('Value'), P.url('Cancel URL')],
-        firstView: { name: 'Active', layout: 'table' },
-      });
-      if (env.sample) {
-        const list: [string, number, string, number][] = [['Streaming bundle', 22.99, 'Monthly', 3], ['Music', 11.99, 'Monthly', 20], ['Cloud storage', 2.99, 'Monthly', 9], ['Climbing gym', 39, 'Monthly', 18], ['News', 99, 'Yearly', 41], ['Password manager', 36, 'Yearly', 12]];
-        for (const [name, amt, cycle, day] of list) env.row(subs, { Service: c.text(name), Amount: c.money(amt, currency), Cycle: sel(cycle), 'Next charge': c.date(cycle === 'Yearly' ? isoDay(env.now + day * DAY) : nextMonthDay(env.now, day)), Status: sel('Active'), Value: c.rating(3 + (day % 3)) });
-      }
-      if (!ctx.seeding) env.db.emitChanged(ctx, subs.id);
+      const subs = subscriptionsDb(env, currency);
+      if (env.sample) sampleSubscriptions(env, subs, currency);
+      made.push(subs);
     }
+    if (catId && env.on('rules')) made.push(rulesDb(env, catId));
+    templateReminders(env, 'bill_reminders', env.inst.keyMap.recurring);
+    for (const h of made) if (!ctx.seeding) env.db.emitChanged(ctx, h.id);
     return;
   }
 
@@ -156,7 +218,7 @@ ${disclaimer}`),
   });
   const catIds: Record<string, Id> = {};
   for (const cat of CATEGORIES) catIds[cat.name] = env.row(categories, { Name: c.text(cat.name), Group: sel(fifty ? cat.fifty : cat.group), Essential: c.check(!!cat.essential), Rollover: c.check(!!cat.rollover), 'Target type': cat.target ? sel('Monthly') : null, Target: c.money(cat.target ?? null, currency) }, { icon: lucide(cat.icon), sample: false });
-  const payees = env.database('payees', { title: 'Payees', icon: lucide('store'), props: [P.title('Name'), P.text('Aliases'), P.rel('Default category', categories.id, undefined, 'one')], firstView: { name: 'All payees', layout: 'table' } });
+  const payees = payeesDb(env, categories.id);
 
   await env.step('Creating Transactions');
   const txns = env.database('transactions', {
@@ -185,12 +247,7 @@ ${disclaimer}`),
   let budgets: DbHandle | null = null;
   if (env.on('budgets')) {
     await env.step('Setting up Budgets');
-    budgets = env.database('budgets', {
-      title: 'Budgets',
-      icon: lucide('target'),
-      props: [P.title('Line'), P.date('Month', 'budget.month'), P.rel('Category', categories.id, 'budget.category', 'one'), P.money('Assigned', 'budget.assigned', currency)],
-      firstView: { name: 'This month', layout: 'table' },
-    });
+    budgets = budgetsDb(env, categories.id, currency);
   }
   await env.step('Adding Recurring bills');
   const recurring = env.database('recurring', {
@@ -224,22 +281,9 @@ ${disclaimer}`),
     ],
     firstView: { name: 'Goals', layout: 'gallery' },
   });
-  const networth = env.database('networth', {
-    title: 'Net worth snapshots',
-    icon: lucide('trending-up'),
-    props: [P.title('Month'), P.date('Date', 'nw.date'), P.money('Assets', 'nw.assets', currency), P.money('Liabilities', 'nw.liabilities', currency), P.money('Net worth', 'nw.net', currency), P.select('Source', ['Auto', 'Manual'])],
-    firstView: { name: 'History', layout: 'table' },
-  });
-  env.view(networth, 'Trend', 'chart', { chart: { type: 'area', x: { prop: networth.props.Date.id, bucket: 'month' }, y: [{ agg: 'sum', prop: networth.props['Net worth'].id }] } });
-  let subs: DbHandle | null = null;
-  if (env.on('subscriptions')) {
-    subs = env.database('subscriptions', {
-      title: 'Subscriptions',
-      icon: lucide('tv'),
-      props: [P.title('Service'), P.money('Amount', 'sub.amount', currency), P.select('Cycle', ['Monthly', 'Yearly', 'Weekly'], 'sub.cycle'), P.date('Next charge', 'sub.next'), P.select('Status', [{ name: 'Active', color: 'green' }, { name: 'Trial', color: 'blue' }, { name: 'Cancelled', color: 'gray' }]), P.rating('Value'), P.url('Cancel URL')],
-      firstView: { name: 'Active', layout: 'table' },
-    });
-  }
+  const networth = networthDb(env, currency);
+  const subs: DbHandle | null = env.on('subscriptions') ? subscriptionsDb(env, currency) : null;
+  const rules: DbHandle | null = env.on('rules') ? rulesDb(env, categories.id) : null;
 
   // user answers → rows (accounts, bills, goals)
   const acctIds: Record<string, Id> = {};
@@ -252,7 +296,8 @@ ${disclaimer}`),
         { name: 'Student loan', type: 'student_loan', balance: -11840, institution: 'Federal Loan Servicing', apr: 0.0455, min: 162, onBudget: false },
       ]
     : [];
-  const acctSource = sampleAccounts.length ? sampleAccounts : userAccounts.map((a) => ({ name: String(a.name ?? 'Account'), type: String(a.type ?? 'checking'), balance: Number(a.balance ?? 0), apr: a.apr === undefined ? undefined : Number(a.apr), limit: a.limit === undefined ? undefined : Number(a.limit), min: a.minPayment === undefined ? undefined : Number(a.minPayment), onBudget: a.onBudget !== false, institution: '', low: undefined as number | undefined }));
+  // The wizard asks for APR in whole percents (24.99, as money-hq.json stores it); this Accounts column holds fractions.
+  const acctSource = sampleAccounts.length ? sampleAccounts : userAccounts.map((a) => ({ name: String(a.name ?? 'Account'), type: String(a.type ?? 'checking'), balance: Number(a.balance ?? 0), apr: typeof a.apr === 'number' ? a.apr / 100 : undefined, limit: a.limit === undefined ? undefined : Number(a.limit), min: a.minPayment === undefined ? undefined : Number(a.minPayment), onBudget: a.onBudget !== false, institution: '', low: undefined as number | undefined }));
   for (const a of acctSource) {
     const liability = ['credit_card', 'student_loan', 'auto_loan', 'mortgage', 'personal_loan', 'other_liability'].includes(a.type);
     const bal = liability ? -Math.abs(a.balance) : a.balance;
@@ -284,14 +329,16 @@ ${disclaimer}`),
         { name: 'Home & auto insurance', amount: 185, day: 5, cat: 'Insurance', autopay: true },
         { name: 'Student loan payment', amount: 162, day: 28, cat: 'Debt payments', autopay: true },
       ]
-    : bills.map((b, i) => ({ name: String(b.name ?? 'Bill'), amount: Number(b.amount ?? 0), day: Number(b.dueDay ?? ((i * 7) % 28) + 1), cat: '', autopay: !!b.autopay }));
+    : bills.map((b, i) => ({ name: String(b.name ?? 'Bill'), amount: Number(b.amount ?? 0), day: ruleDay(billRule(b)) ?? ((i * 7) % 28) + 1, cat: '', autopay: !!b.autopay, rrule: billRule(b) }));
   const billDays = isObj(answers.rituals) ? Number(answers.rituals.billDays ?? 3) : 3;
   for (const b of billSource) {
-    const next = nextMonthDay(env.now, b.day);
-    const id = env.row(recurring, {
+    // The next date the bill's own schedule gives (Rust's computed "Next date"); a sample bill's day of the month.
+    const rule = 'rrule' in b && b.rrule ? b.rrule : '';
+    const next = (rule && nextOccurrence(rule, localDay(env.now - DAY))) || nextMonthDay(env.now, b.day);
+    env.row(recurring, {
       Name: c.text(b.name),
       Amount: c.money(b.amount, currency),
-      Schedule: c.recurrence(`FREQ=MONTHLY;BYMONTHDAY=${b.day}`, next),
+      Schedule: c.recurrence(('rrule' in b && b.rrule) || `FREQ=MONTHLY;BYMONTHDAY=${b.day}`, next),
       'Next date': c.date(next),
       Account: c.rel([checking]),
       Category: c.rel([catIds[b.cat] ?? null]),
@@ -299,13 +346,12 @@ ${disclaimer}`),
       'Reminder days': c.num(billDays),
       Kind: sel('Bill'),
     }, { sample: false });
-    if (env.on('bill_reminders')) createReminder(ctx, { fireAt: Date.parse(`${next}T09:00:00Z`) - billDays * DAY, targetKind: 'row', targetId: id, text: `${b.name} is due in ${billDays} days`, instanceId: env.inst.id });
   }
+  // money-hq.json `bill_reminders`: one per bill with a schedule, local 9 AM `billDays` before it is due.
+  templateReminders(env, 'bill_reminders', recurring.id);
 
-  const em = isObj(answers.emergency) ? answers.emergency : {};
-  if (env.on('ef_goal') || env.sample) {
-    env.row(goals, { Name: c.text('Emergency fund'), Kind: sel('Emergency'), Target: c.money(Number(em.months ?? 6) * 3200, currency), Saved: c.money(env.sample ? 14800 : Number(em.current ?? 0), currency), Priority: sel('High'), Progress: c.progress(env.sample ? 14800 / (Number(em.months ?? 6) * 3200) : 0) }, { icon: lucide('life-buoy'), sample: false });
-  }
+  // The emergency-fund goal is always there (money-hq.json `goals` rows: months × starter fund).
+  env.row(goals, { Name: c.text('Emergency fund'), Kind: sel('Emergency'), Target: c.money(env.sample ? efMonths * 3200 : Math.round(efMonths * efStarter), currency), Saved: c.money(env.sample ? 14800 : Number(em.current ?? 0), currency), Priority: sel('High'), Progress: c.progress(env.sample ? 14800 / (efMonths * 3200) : 0) }, { icon: lucide('life-buoy'), sample: false });
   const userGoals = listOf(answers.goals);
   const goalSource = env.sample && !userGoals.length ? [{ name: 'Lisbon trip', target: 3200, saved: 2100, date: 120 }, { name: 'Car replacement', target: 12000, saved: 3400, date: 700 }, { name: 'Holidays & gifts', target: 900, saved: 640, date: 28 }] : userGoals.map((g) => ({ name: String(g.name ?? 'Goal'), target: Number(g.target ?? 0), saved: 0, date: 365 }));
   for (const g of goalSource) env.row(goals, { Name: c.text(g.name), Kind: sel('Sinking'), Target: c.money(g.target, currency), 'Target date': c.date(isoDay(env.now + g.date * DAY)), Saved: c.money(g.saved, currency), Priority: sel('Medium'), Progress: c.progress(g.target ? g.saved / g.target : 0) }, { sample: false });
@@ -324,13 +370,82 @@ ${disclaimer}`),
       const month = isoDay(Date.UTC(new Date(env.now).getUTCFullYear(), new Date(env.now).getUTCMonth(), 1));
       for (const cat of CATEGORIES) if (cat.target) env.row(budgets, { Line: c.text(`${month.slice(0, 7)} · ${cat.name}`), Month: c.date(month), Category: c.rel([catIds[cat.name]]), Assigned: c.money(cat.target, currency) });
     }
-    if (subs) {
-      const list: [string, number, string, number][] = [['Streaming bundle', 22.99, 'Monthly', 3], ['Music', 11.99, 'Monthly', 20], ['Cloud storage', 2.99, 'Monthly', 9], ['Climbing gym', 39, 'Monthly', 18], ['News', 99, 'Yearly', 41], ['Password manager', 36, 'Yearly', 12]];
-      for (const [name, amt, cycle, day] of list) env.row(subs, { Service: c.text(name), Amount: c.money(amt, currency), Cycle: sel(cycle), 'Next charge': c.date(cycle === 'Yearly' ? isoDay(env.now + day * DAY) : nextMonthDay(env.now, day)), Status: sel('Active'), Value: c.rating(3 + (day % 3)) });
-    }
+    if (subs) sampleSubscriptions(env, subs, currency);
   }
-  for (const h of [accounts, categories, payees, txns, recurring, goals, networth, ...(budgets ? [budgets] : []), ...(subs ? [subs] : [])]) if (!ctx.seeding) env.db.emitChanged(ctx, h.id);
-  void lucide;
+  for (const h of [accounts, categories, payees, txns, recurring, goals, networth, ...(budgets ? [budgets] : []), ...(subs ? [subs] : []), ...(rules ? [rules] : [])]) if (!ctx.seeding) env.db.emitChanged(ctx, h.id);
+}
+
+/** "$1,000" for page copy. */
+function money0(n: number, currency: string): string {
+  try {
+    return new Intl.NumberFormat('en-US', { style: 'currency', currency, maximumFractionDigits: 0 }).format(n);
+  } catch {
+    return `${Math.round(n)} ${currency}`;
+  }
+}
+
+/** A bill's rule from the wizard (`schedule`: a rule string or `{ rrule }`), or '' when it has none. */
+/** The day of the month a monthly rule falls on (`BYMONTHDAY=12` is 12), or null. */
+function ruleDay(rule: string): number | null {
+  const m = /BYMONTHDAY=(\d{1,2})/i.exec(rule);
+  return m ? Number(m[1]) : null;
+}
+
+function billRule(b: Record<string, unknown>): string {
+  if (typeof b.schedule === 'string') return b.schedule.trim();
+  return isObj(b.schedule) && typeof b.schedule.rrule === 'string' ? b.schedule.rrule.trim() : '';
+}
+
+// money-hq.json's databases that sit around the ledger (made by both the delegated and the standalone path).
+
+function payeesDb(env: Env, categoriesId: Id): DbHandle {
+  return env.database('payees', { title: 'Payees', icon: lucide('receipt'), props: [P.title('Name', 'payee.name'), P.text('Aliases', 'payee.aliases'), P.rel('Default category', categoriesId, 'payee.default_category', 'one'), P.text('Icon', 'payee.icon')], firstView: { name: 'All payees', layout: 'table' } });
+}
+
+function budgetsDb(env: Env, categoriesId: Id, currency: string): DbHandle {
+  return env.database('budgets', {
+    title: 'Budgets',
+    icon: lucide('chart-column'),
+    description: 'One row per month and category: what you assigned, what you spent and what is left.',
+    props: [P.title('Line', 'budget.name'), P.date('Month', 'budget.month'), P.rel('Category', categoriesId, 'budget.category', 'one'), P.money('Assigned', 'budget.assigned', currency)],
+    firstView: { name: 'This month', layout: 'table' },
+  });
+}
+
+function networthDb(env: Env, currency: string): DbHandle {
+  const networth = env.database('networth', {
+    title: 'Net worth snapshots',
+    icon: lucide('trending-up'),
+    description: 'A snapshot is taken on the first unlock of each month.',
+    props: [P.title('Month'), P.date('Date', 'nw.date'), P.money('Assets', 'nw.assets', currency), P.money('Liabilities', 'nw.liabilities', currency), P.money('Net worth', 'nw.net', currency), P.select('Source', ['Auto', 'Manual'], 'nw.source')],
+    firstView: { name: 'History', layout: 'table' },
+  });
+  env.view(networth, 'Trend', 'chart', { chart: { type: 'area', x: { prop: networth.props.Date.id, bucket: 'month' }, y: [{ agg: 'sum', prop: networth.props['Net worth'].id }] } });
+  return networth;
+}
+
+function subscriptionsDb(env: Env, currency: string): DbHandle {
+  return env.database('subscriptions', {
+    title: 'Subscriptions',
+    icon: lucide('tv'),
+    props: [P.title('Service', 'sub.name'), P.money('Amount', 'sub.amount', currency), P.select('Cycle', ['Monthly', 'Yearly', 'Weekly', 'Quarterly'], 'sub.cycle'), P.date('Next charge', 'sub.next'), P.select('Status', [{ name: 'Active', color: 'green' }, { name: 'Trial', color: 'blue' }, { name: 'Cancelled', color: 'gray' }], 'sub.status'), P.rating('Value', 'sub.rating'), P.url('Cancel URL', 'sub.cancel_url')],
+    firstView: { name: 'Active', layout: 'table' },
+  });
+}
+
+function sampleSubscriptions(env: Env, subs: DbHandle, currency: string): void {
+  const list: [string, number, string, number][] = [['Streaming bundle', 22.99, 'Monthly', 3], ['Music', 11.99, 'Monthly', 20], ['Cloud storage', 2.99, 'Monthly', 9], ['Climbing gym', 39, 'Monthly', 18], ['News', 99, 'Yearly', 41], ['Password manager', 36, 'Yearly', 12]];
+  for (const [name, amt, cycle, day] of list) env.row(subs, { Service: c.text(name), Amount: c.money(amt, currency), Cycle: sel(cycle), 'Next charge': c.date(cycle === 'Yearly' ? isoDay(env.now + day * DAY) : nextMonthDay(env.now, day)), Status: sel('Active'), Value: c.rating(3 + (day % 3)) });
+}
+
+function rulesDb(env: Env, categoriesId: Id): DbHandle {
+  return env.database('rules', {
+    title: 'Rules',
+    icon: lucide('settings'),
+    description: 'Categorisation rules applied to imports, in priority order.',
+    props: [P.title('Name', 'rule.name'), P.text('Match text', 'rule.match'), P.select('Field', ['Payee', 'Description', 'Amount'], 'rule.field'), P.rel('Category', categoriesId, 'rule.category', 'one'), P.text('Rename payee to', 'rule.rename'), P.num('Priority', 'rule.priority'), P.check('Enabled', 'rule.enabled')],
+    firstView: { name: 'All rules', layout: 'table' },
+  });
 }
 
 function nextMonthDay(now: number, day: number): string {
@@ -405,12 +520,21 @@ const TARGETS: Record<string, [string, number][]> = {
   custom: [],
 };
 
+/** portfolio.json's asset-class keys (`targets.custom[].class`) and the names the Investments pages use. */
+const CLASS_LABEL: Record<string, string> = { us_equity: 'US equity', intl_developed: 'Intl developed', emerging: 'Emerging', bonds: 'Bonds', inflation_linked: 'Inflation-linked', reit: 'REIT', cash: 'Cash', crypto: 'Crypto', other: 'Other' };
+
 export async function installPortfolio(env: Env): Promise<void> {
   const { ctx, answers } = env;
   await env.step('Writing your Investment Policy Statement');
-  const target = String(answers.targets ?? 'three_fund');
-  const tg = TARGETS[target] ?? TARGETS.three_fund;
-  const rebalance = String(answers.rebalance ?? 'hybrid');
+  // portfolio.json answers: targets { preset, age, custom: [{ class, target }] } (whole percents), rebalance { mode, … }.
+  const targetAnswer = isObj(answers.targets) ? answers.targets : { preset: answers.targets };
+  const target = typeof targetAnswer.preset === 'string' ? targetAnswer.preset : 'three_fund';
+  const custom = (Array.isArray(targetAnswer.custom) ? targetAnswer.custom : [])
+    .filter(isObj)
+    .map((r): [string, number] => [CLASS_LABEL[String(r.class)] ?? 'Other', (Number(r.target) || 0) / 100])
+    .filter(([, v]) => v > 0);
+  const tg = target === 'custom' ? custom : (TARGETS[target] ?? TARGETS.three_fund);
+  const rebalance = String(isObj(answers.rebalance) ? (answers.rebalance.mode ?? 'hybrid') : (answers.rebalance ?? 'hybrid'));
   env.page('ips', {
     title: 'Investment Policy Statement',
     icon: lucide('scroll-text'),
@@ -431,17 +555,20 @@ ${rebalance === 'calendar' ? 'Check once a quarter and rebalance back to targets
 Signed ____________________  Date ____________`),
   });
   env.page('rebalance', { title: 'Rebalance planner', icon: lucide('scale'), blocks: md('Compare current weights with targets. Cash-flow first: direct contributions to underweight classes before selling anything.\n- [ ] Check drift\n- [ ] Plan contributions\n- [ ] Only then plan trades (minimum trade: $50)') });
-  if (env.on('annual')) env.page('annual', { title: 'Annual investing review', icon: lucide('calendar'), blocks: md('- [ ] Re-read the IPS\n- [ ] Update targets for age and goals\n- [ ] Review fees and expense ratios\n- [ ] Check beneficiaries\n- [ ] Tax-loss harvesting review (December)') });
+  env.page('review', { title: 'Annual investing review', icon: lucide('search'), blocks: md(`- [ ] Re-read the Investment Policy Statement\n- [ ] Check allocation against targets and bands\n- [ ] Review fees and expense ratios\n- [ ] Confirm contributions (employer match, IRA, HSA limits)\n- [ ] Look for tax-loss harvesting opportunities in taxable accounts\n- [ ] Update beneficiaries\n- [ ] Sign and date the IPS again\n> [!note] ${FINANCE_DISCLAIMER}`) });
 
-  if (provisioned(env, 'portfolio.provision', { accounts: 'inv_accounts', securities: 'securities', txns: 'inv_txns', targets: 'targets_db' })) {
+  if (provisioned(env, 'portfolio.provision', { accounts: 'inv_accounts', securities: 'securities', txns: 'inv_txns', targets: 'targets' })) {
     await env.step('Setting up accounts, securities and targets');
     await env.step('Adding holdings and dividends');
-    if (env.on('review_rem')) {
-      for (let q = 1; q <= 4; q++) {
-        const fire = env.now + q * 91 * DAY;
-        createReminder(ctx, { fireAt: Math.floor(fire / DAY) * DAY + 10 * 3_600_000, targetKind: 'page', targetId: env.inst.keyMap.rebalance ?? env.inst.rootPageId, text: 'Quarterly rebalance check', instanceId: env.inst.id });
-      }
-    }
+    // portfolio.json's other databases, next to the ones the finance mock made.
+    const secId = env.inst.keyMap.securities;
+    const acctId = env.inst.keyMap.inv_accounts;
+    const made: DbHandle[] = [];
+    if (secId && acctId) made.push(...lotsAndHoldings(env, secId, acctId));
+    if (env.on('watchlist')) made.push(watchlistDb(env));
+    if (secId && acctId) made.push(dividendsDb(env, secId, acctId));
+    reviewRitual(env);
+    for (const h of made) if (!ctx.seeding) env.db.emitChanged(ctx, h.id);
     return;
   }
 
@@ -472,19 +599,15 @@ Signed ____________________  Date ____________`),
     props: [P.title('Memo'), P.date('Date', 'inv.date'), P.select('Type', [{ name: 'Buy', color: 'green' }, { name: 'Sell', color: 'red' }, { name: 'Dividend', color: 'blue' }, { name: 'Contribution', color: 'purple' }, { name: 'Fee', color: 'gray' }], 'inv.type'), P.rel('Security', secs.id, 'inv.security', 'one'), P.rel('Account', accts.id, 'inv.account', 'one'), P.num('Quantity', 'inv.qty'), P.money('Price', 'inv.price'), P.money('Amount', 'inv.amount'), P.money('Fees', 'inv.fees')],
     firstView: { name: 'All transactions', layout: 'table' },
   });
-  const targets = env.database('targets_db', {
+  const targets = env.database('targets', {
     title: 'Target allocation',
     icon: lucide('target'),
     props: [P.title('Asset class', 'alloc.class'), P.num('Target', 'alloc.target', 'percent'), P.num('Band (abs)', 'alloc.band_abs', 'percent'), P.num('Band (rel)', 'alloc.band_rel', 'percent'), P.num('Current', 'alloc.current', 'percent'), P.num('Drift', 'alloc.drift', 'percent'), P.select('Status', [{ name: 'In band', color: 'green' }, { name: 'Outside band', color: 'orange' }])],
     firstView: { name: 'Targets', layout: 'table' },
   });
-  const divs = env.database('dividends', {
-    title: 'Dividends',
-    icon: lucide('droplet'),
-    props: [P.title('Memo'), P.date('Date', 'div.date'), P.rel('Security', secs.id, 'div.security', 'one'), P.money('Amount', 'div.amount'), P.rel('Account', accts.id, undefined, 'one')],
-    firstView: { name: 'All dividends', layout: 'table' },
-  });
-  env.view(divs, 'By month', 'chart', { chart: { type: 'bar', x: { prop: divs.props.Date.id, bucket: 'month' }, y: [{ agg: 'sum', prop: divs.props.Amount.id }] } });
+  const [lots, holdings] = lotsAndHoldings(env, secs.id, accts.id);
+  const watch = env.on('watchlist') ? watchlistDb(env) : null;
+  const divs = dividendsDb(env, secs.id, accts.id);
 
   // current weights for the sample (to compute drift)
   const total = env.sample ? SAMPLE_HOLDINGS.reduce((s, h) => s + h.qty * h.price, 0) : 0;
@@ -519,13 +642,64 @@ Signed ____________________  Date ____________`),
       }
     });
   }
-  if (env.on('review_rem')) {
-    for (let q = 1; q <= 4; q++) {
-      const fire = env.now + q * 91 * DAY;
-      createReminder(ctx, { fireAt: Math.floor(fire / DAY) * DAY + 10 * 3_600_000, targetKind: 'page', targetId: env.inst.keyMap.rebalance ?? env.inst.rootPageId, text: 'Quarterly rebalance check', instanceId: env.inst.id });
-    }
+  reviewRitual(env);
+  for (const h of [accts, secs, tx, lots, holdings, targets, ...(watch ? [watch] : []), divs]) if (!ctx.seeding) env.db.emitChanged(ctx, h.id);
+}
+
+/**
+ * portfolio.json `review_ritual`: a yearly reminder on the review page, first a year from today at 10:00 local
+ * (`at: @today+1y`).
+ */
+function reviewRitual(env: Env): void {
+  const d = new Date(env.now);
+  const firstDay = localDay(new Date(d.getFullYear() + 1, d.getMonth(), d.getDate()).getTime());
+  ritualReminders(env, [{ key: 'review_ritual', ritual: 'review', text: 'Time for your annual investing review', targetId: env.inst.keyMap.review, fallback: { rrule: 'FREQ=YEARLY', time: '10:00' }, firstDay }]);
+}
+
+/** Lots and Holdings: positions Ultranote works out from the investment transactions (read-only on desktop). */
+function lotsAndHoldings(env: Env, securitiesId: Id, accountsId: Id): [DbHandle, DbHandle] {
+  const lots = env.database('lots', {
+    title: 'Lots',
+    icon: lucide('brick-wall'),
+    description: 'Computed by Ultranote from investment transactions (read-only).',
+    props: [P.title('Name', 'lot.name'), P.rel('Security', securitiesId, 'lot.security', 'one'), P.rel('Account', accountsId, 'lot.account', 'one'), P.date('Acquired', 'lot.acquired'), P.num('Quantity', 'lot.qty'), P.money('Cost basis', 'lot.basis'), P.text('Term', 'lot.term'), P.money('Unrealised', 'lot.unrealized')],
+    firstView: { name: 'All lots', layout: 'table' },
+  });
+  const holdings = env.database('holdings', {
+    title: 'Holdings',
+    icon: lucide('briefcase'),
+    description: 'Computed view of positions by security.',
+    props: [P.title('Name', 'hold.name'), P.rel('Security', securitiesId, 'hold.security', 'one'), P.num('Quantity', 'hold.qty'), P.money('Value', 'hold.value'), P.num('Weight', 'hold.weight', 'percent'), P.money('Today', 'hold.day')],
+    firstView: { name: 'All holdings', layout: 'table' },
+  });
+  return [lots, holdings];
+}
+
+function watchlistDb(env: Env): DbHandle {
+  const watch = env.database('watchlist', {
+    title: 'Watchlist',
+    icon: lucide('eye'),
+    props: [P.title('Name', 'watch.name'), P.ticker('Ticker', 'watch.ticker'), P.money('Alert above', 'watch.alert_above'), P.money('Alert below', 'watch.alert_below'), P.num('Alert % move', 'watch.alert_pct', 'percent')],
+    firstView: { name: 'Watchlist', layout: 'table' },
+  });
+  for (const w of listOf(env.answers.watchlist)) {
+    const ticker = String(w.ticker ?? '').trim();
+    if (!ticker) continue;
+    const n = (v: unknown) => (v === undefined || v === null || v === '' ? null : Number(v));
+    env.row(watch, { Name: c.text(ticker), Ticker: c.ticker(ticker), 'Alert above': c.money(n(w.alertAbove)), 'Alert below': c.money(n(w.alertBelow)), 'Alert % move': c.num(n(w.alertPct)) }, { sample: false });
   }
-  for (const h of [accts, secs, tx, targets, divs]) if (!ctx.seeding) env.db.emitChanged(ctx, h.id);
+  return watch;
+}
+
+function dividendsDb(env: Env, securitiesId: Id, accountsId: Id): DbHandle {
+  const divs = env.database('dividends', {
+    title: 'Dividends',
+    icon: lucide('hand-coins'),
+    props: [P.title('Memo', 'div.name'), P.date('Date', 'div.date'), P.rel('Security', securitiesId, 'div.security', 'one'), P.money('Amount', 'div.amount'), P.rel('Account', accountsId, 'div.account', 'one'), P.select('Kind', ['Qualified', 'Ordinary', 'Reinvested'], 'div.kind')],
+    firstView: { name: 'All dividends', layout: 'table' },
+  });
+  env.view(divs, 'By month', 'chart', { chart: { type: 'bar', x: { prop: divs.props.Date.id, bucket: 'month' }, y: [{ agg: 'sum', prop: divs.props.Amount.id }] } });
+  return divs;
 }
 
 // ───────────────────────────────────────────────────────────────────────────── Tax Organizer
@@ -549,96 +723,183 @@ export async function installTax(env: Env): Promise<void> {
   const year = Number(j.year ?? new Date(env.now).getUTCFullYear());
   const income = Array.isArray(answers.income) ? (answers.income as string[]) : ['employment'];
   const se = income.includes('self_employment');
-  const remindDays = Number(answers.reminders ?? 14);
+  const payments = isObj(answers.payments) ? answers.payments : {};
+  // tax-organizer.json `estimates` rows: the pack's periods, for self-employment income or expected estimated payments.
+  const estimating = se || payments.expectEstimated === true;
   const disclaimer = '> [!note] Estimates for planning. This is not a filed return; check figures with the IRS or a tax professional.';
 
-  await env.step('Creating the estimator');
-  env.page('estimator', { title: 'Estimator', icon: lucide('calculator'), blocks: md(`Pulls figures from Money HQ and Portfolio when installed; each pulled figure needs your confirmation.\n## How it is calculated\nEvery line of the estimate is listed with its source.\n## Scenarios\n- +$5,000 self-employment income\n- +$X retirement contribution\n${disclaimer}`) });
+  // Outside the US the app is the Generic organizer (tax-organizer.json `when`): no estimator, quarterly, year-end or
+  // retention pages, no estimated payments (r1-apps-r4#2).
+  await env.step(env.on('estimator') ? 'Creating the estimator' : 'Creating your organizer');
+  if (env.on('estimator')) env.page('estimator', { title: 'Estimator', icon: lucide('calculator'), blocks: md(`Pulls figures from Money HQ and Portfolio when installed; each pulled figure needs your confirmation.\n## How it is calculated\nEvery line of the estimate is listed with its source.\n## Scenarios\n- +$5,000 self-employment income\n- +$X retirement contribution\n${disclaimer}`) });
   if (env.on('quarterly')) env.page('quarterly', { title: 'Quarterly payments', icon: lucide('calendar'), blocks: md(`Estimated payments for tax year ${year}: April 15 · June 15 · September 15 · January 15.\n- [ ] Q1 paid\n- [ ] Q2 paid\n- [ ] Q3 paid\n- [ ] Q4 paid\n${disclaimer}`) });
   if (env.on('packet')) env.page('packet', { title: 'Preparer packet', icon: lucide('package'), blocks: md('Everything your preparer needs, in one place. Export to PDF from the page menu.\n## Documents received\n## Income summary\n## Deductions & credits\n## Estimated payments\n## Questions for my preparer') });
-  env.page('yearend', { title: 'Year-end planning checklist', icon: lucide('circle-check'), blocks: md(`- [ ] Max out retirement contributions you planned\n- [ ] Use HSA / FSA balances\n- [ ] Bunch charitable gifts if close to itemizing\n- [ ] Review unrealized losses (December)\n- [ ] Confirm Q4 estimated payment\n${disclaimer}`) });
+  if (env.on('year_end')) env.page('year_end', { title: 'Year-end planning checklist', icon: lucide('circle-check'), blocks: md(`- [ ] Max out retirement contributions you planned\n- [ ] Use HSA / FSA balances\n- [ ] Bunch charitable gifts if close to itemizing\n- [ ] Review unrealized losses (December)\n- [ ] Confirm Q4 estimated payment\n${disclaimer}`) });
   if (env.on('retention')) env.page('retention', { title: 'Record retention guide', icon: lucide('archive'), blocks: md('| Record | Keep for |\n|---|---|\n| Returns and supporting documents | 3 years after filing |\n| Records for unreported income > 25% | 6 years |\n| Property and investment basis records | Until 3 years after you sell |\n| Employment tax records | 4 years |') });
 
-  const delegated = provisioned(env, 'tax.provision', { documents: 'documents_db', deductions: 'deductions_db', payments: 'estimates_db' });
+  const delegated = provisioned(env, 'tax.provision', { documents: 'documents', deductions: 'deductions', payments: 'estimates' });
   if (delegated) {
     await env.step('Building your document checklist');
+    if (!env.sample) packDocuments(env);
     await env.step('Setting up deductions and estimated payments');
-    taxDeadlines(env, year, remindDays);
-    if (env.on('mileage_db')) {
-      const mileage = env.database('mileage_db', { title: 'Mileage log', icon: lucide('car'), props: [P.title('Trip'), P.date('Date'), P.num('Miles'), P.text('Purpose')], firstView: { name: 'Trips', layout: 'table' } });
-      if (env.sample) for (let i = 0; i < 5; i++) env.row(mileage, { Trip: c.text(['Client meeting — Acme', 'Supplier pickup', 'Workshop venue', 'Client meeting — Northside', 'Post office'][i]), Date: c.date(isoDay(env.now - (6 + i * 9) * DAY)), Miles: c.num([18.4, 7.2, 22, 12.5, 3.1][i]), Purpose: c.text('Business') });
-    }
+    const deadlines = taxDeadlines(env);
+    const mileage = env.on('mileage') ? mileageDb(env) : null;
+    taxReminders(env);
+    for (const h of [deadlines, ...(mileage ? [mileage] : [])]) if (!ctx.seeding) env.db.emitChanged(ctx, h.id);
     return;
   }
 
   await env.step('Building your document checklist');
-  const docs = env.database('documents_db', {
+  const docs = env.database('documents', {
     title: 'Document checklist',
     icon: lucide('file-text'),
     props: [P.title('Document'), P.text('Issuer'), P.text('For'), P.date('Expected by', 'doc.expected'), P.status('Status', [{ name: 'Expected', color: 'gray', group: 'todo' }, { name: 'Received', color: 'blue', group: 'in_progress' }, { name: 'Reviewed', color: 'purple', group: 'in_progress' }, { name: 'Sent to preparer', color: 'green', group: 'complete' }, { name: 'N/A', color: 'brown', group: 'complete' }], 'doc.status'), P.files('File'), P.money('Amount summary'), P.text('Notes'), P.date('Keep until')],
     firstView: { name: 'Checklist', layout: 'table' },
   });
   env.view(docs, 'By status', 'board', { groupBy: { prop: docs.props.Status.id } });
-  const relevant = DOCS.filter((d) => !d.when || income.includes(d.when));
+  // The US forms only in the US (as Rust: the Generic organizer has no forms).
+  const relevant = taxPack(answers).id === 'generic' ? [] : DOCS.filter((d) => !d.when || income.includes(d.when));
   relevant.forEach((d, i) => {
     const status = env.sample ? (i < 3 ? 'Received' : i < 4 ? 'Reviewed' : 'Expected') : 'Expected';
     env.row(docs, { Document: c.text(d.doc), Issuer: c.text(d.issuer), For: c.text(d.for), 'Expected by': c.date(`${year + 1}-${d.by}`), Status: sel(status), 'Keep until': c.date(`${year + 4}-04-15`) }, { sample: false });
   });
 
-  const deductions = env.database('deductions_db', {
+  const deductions = env.database('deductions', {
     title: 'Deductions & credits',
     icon: lucide('receipt'),
     props: [P.title('Description'), P.date('Date'), P.select('Category', ['Charitable', 'Medical', 'State & local tax', 'Mortgage interest', 'Education', 'Home office', 'Business expense', 'Retirement contribution']), P.money('Amount', 'ded.amount'), P.num('Deductible %', undefined, 'percent'), P.files('Receipt'), P.text('Payee'), P.num('Tax year')],
     firstView: { name: 'All deductions', layout: 'table' },
   });
-  const estimates = env.database('estimates_db', {
+  const estimates = env.database('estimates', {
     title: 'Estimated payments',
     icon: lucide('hand-coins'),
     props: [P.title('Period'), P.date('Due date', 'est.due'), P.money('Suggested', 'est.suggested'), P.money('Paid amount', 'est.paid'), P.date('Paid date'), P.select('Method', ['IRS Direct Pay', 'EFTPS', 'Check', 'Card']), P.select('Status', [{ name: 'Upcoming', color: 'gray' }, { name: 'Due soon', color: 'orange' }, { name: 'Paid', color: 'green' }, { name: 'Late', color: 'red' }])],
     firstView: { name: 'Schedule', layout: 'table' },
   });
-  const deadlines = taxDeadlines(env, year, remindDays);
-  const quarters: [string, string][] = [['Q1', `${year}-04-15`], ['Q2', `${year}-06-15`], ['Q3', `${year}-09-15`], ['Q4', `${year + 1}-01-15`]];
-  if (se || env.sample)
-    quarters.forEach(([q, d], i) => {
+  const deadlines = taxDeadlines(env);
+  const packPeriods = taxPack(answers).periods;
+  const periods = packPeriods.length ? packPeriods : [{ id: 'Q1', due: `${year}-04-15` }, { id: 'Q2', due: `${year}-06-15` }, { id: 'Q3', due: `${year}-09-15` }, { id: 'Q4', due: `${year + 1}-01-15` }];
+  if (estimating || env.sample)
+    periods.forEach(({ id: q, due: d }, i) => {
       const past = Date.parse(`${d}T00:00:00Z`) < env.now;
-      env.row(estimates, { Period: c.text(`${q} ${year}`), 'Due date': c.date(d), Suggested: c.money(1450), 'Paid amount': past ? c.money(1450) : null, 'Paid date': past ? c.date(isoDay(Date.parse(`${d}T00:00:00Z`) - 3 * DAY)) : null, Method: past ? sel('IRS Direct Pay') : null, Status: sel(past ? 'Paid' : i === 3 ? 'Upcoming' : 'Due soon') }, { sample: false });
+      env.row(estimates, { Period: c.text(q), 'Due date': c.date(d), Suggested: c.money(1450), 'Paid amount': past ? c.money(1450) : null, 'Paid date': past ? c.date(isoDay(Date.parse(`${d}T00:00:00Z`) - 3 * DAY)) : null, Method: past ? sel('IRS Direct Pay') : null, Status: sel(past ? 'Paid' : i === 3 ? 'Upcoming' : 'Due soon') }, { sample: false });
     });
-  let mileage: DbHandle | null = null;
-  if (env.on('mileage_db')) {
-    mileage = env.database('mileage_db', { title: 'Mileage log', icon: lucide('car'), props: [P.title('Trip'), P.date('Date'), P.num('Miles'), P.text('Purpose')], firstView: { name: 'Trips', layout: 'table' } });
-  }
+  const mileage = env.on('mileage') ? mileageDb(env) : null;
   if (env.sample) {
     await env.step('Adding sample deductions');
     const list: [string, string, number, number][] = [['Food bank donation', 'Charitable', 250, 40], ['Dental crown', 'Medical', 1180, 95], ['Home office chair', 'Home office', 329, 120], ['Design software', 'Business expense', 54.99, 30], ['Animal shelter', 'Charitable', 120, 60]];
     for (const [d, cat, amt, ago] of list) env.row(deductions, { Description: c.text(d), Date: c.date(isoDay(env.now - ago * DAY)), Category: sel(cat), Amount: c.money(amt), 'Deductible %': c.num(1), 'Tax year': c.num(year) });
-    if (mileage) for (let i = 0; i < 5; i++) env.row(mileage, { Trip: c.text(['Client meeting — Acme', 'Supplier pickup', 'Workshop venue', 'Client meeting — Northside', 'Post office'][i]), Date: c.date(isoDay(env.now - (6 + i * 9) * DAY)), Miles: c.num([18.4, 7.2, 22, 12.5, 3.1][i]), Purpose: c.text('Business') });
   }
+  taxReminders(env);
   for (const h of [docs, deductions, estimates, deadlines, ...(mileage ? [mileage] : [])]) if (!ctx.seeding) env.db.emitChanged(ctx, h.id);
 }
 
-function taxDeadlines(env: Env, year: number, remindDays: number): DbHandle {
-  const { ctx } = env;
-  const deadlines = env.database('deadlines_db', {
+/**
+ * tax-organizer.json `deadlines`: the pack's deadlines (US federal 2026: W-2s, 1099-Bs, the return, IRA and HSA
+ * contributions, the extension); none for the Generic organizer outside the US.
+ */
+function taxDeadlines(env: Env): DbHandle {
+  const deadlines = env.database('deadlines', {
     title: 'Deadlines',
     icon: lucide('alarm-clock'),
-    props: [P.title('Deadline'), P.date('Date', 'deadline.date'), P.select('Kind', ['Filing', 'Estimated payment', 'Document', 'Contribution']), P.check('Done')],
+    props: [P.title('Deadline', 'deadline.name'), P.date('Date', 'deadline.date'), P.select('Kind', ['Federal', 'State', 'Local', 'Estimated', 'Personal'], 'deadline.kind'), P.check('Done', 'deadline.done'), P.text('Notes', 'deadline.notes')],
     firstView: { name: 'Upcoming', layout: 'table' },
   });
-  const due: [string, string, string][] = [
-    [`Q3 estimated payment`, `${year}-09-15`, 'Estimated payment'],
-    [`Q4 estimated payment`, `${year + 1}-01-15`, 'Estimated payment'],
-    ['W-2 and 1099s arrive', `${year + 1}-01-31`, 'Document'],
-    ['Brokerage 1099s arrive', `${year + 1}-02-15`, 'Document'],
-    [`File ${year} return or extension`, `${year + 1}-04-15`, 'Filing'],
-    [`${year} IRA / HSA contributions`, `${year + 1}-04-15`, 'Contribution'],
-    [`Q1 ${year + 1} estimated payment`, `${year + 1}-04-15`, 'Estimated payment'],
-    [`Year-end planning (${year})`, `${year}-12-15`, 'Contribution'],
-  ];
-  for (const [name, date, kind] of due) {
-    const id = env.row(deadlines, { Deadline: c.text(name), Date: c.date(date), Kind: sel(kind), Done: c.check(Date.parse(`${date}T00:00:00Z`) < env.now) }, { sample: false });
-    const t = Date.parse(`${date}T09:00:00Z`);
-    if (env.on('deadline_rem') && t > env.now) createReminder(ctx, { fireAt: Math.max(env.now + 60_000, t - remindDays * DAY), targetKind: 'row', targetId: id, text: `${name} in ${remindDays} days`, instanceId: env.inst.id });
-  }
+  // As in Rust: the pack's deadlines, none for the Generic organizer (the deadlines are the ones you add).
+  for (const d of taxPack(env.answers).deadlines) env.row(deadlines, { Deadline: c.text(d.name), Date: c.date(d.date), Kind: sel('Federal') }, { sample: false });
   return deadlines;
+}
+
+/**
+ * tax-organizer.json `documents` rows on the provisioned Document checklist: the forms the pack selects for the
+ * answers (none for the Generic organizer), then last year's return (r1-apps-x-taxbackfill).
+ */
+function packDocuments(env: Env): void {
+  const id = env.inst.keyMap.documents;
+  if (id) addPackDocuments(env.ctx, env.db, id, env.answers);
+}
+
+/** The documents the pack selects for the answers, then last year's return (tax-organizer.json `documents` rows). */
+function packDocumentList(answers: Record<string, unknown>): { name: string; expectedBy?: string; notes?: string }[] {
+  return [...taxPack(answers).selectedDocuments, { name: "Last year's tax return", notes: 'Handy for comparing years and for anything carried over.' }];
+}
+
+/** Adds the pack's documents to a Document checklist (`only`: just these titles, for a tune-up that makes them again). */
+function addPackDocuments(ctx: MockCtx, db: DbApi, id: Id, answers: Record<string, unknown>, only?: ReadonlySet<string>): Id[] {
+  const props = db.schema(ctx, id).properties;
+  const role = (r: string) => props.find((p) => p.role === r)?.id;
+  // The finance seed's title property carries no role (it renames the default title), so fall back to the title.
+  const name = role('taxdoc.name') ?? props.find((p) => p.type === 'title')?.id;
+  const [expected, status, purpose, notes] = [role('taxdoc.expected'), role('taxdoc.status'), role('taxdoc.for'), role('taxdoc.notes')];
+  if (!name) return [];
+  const made: Id[] = [];
+  for (const d of packDocumentList(answers)) {
+    if (only && !only.has(d.name)) continue;
+    const values: Record<Id, CellValue> = { [name]: c.text(d.name)! };
+    if (expected && d.expectedBy) values[expected] = c.date(d.expectedBy)!;
+    if (status) values[status] = { t: 'status', v: 'expected' };
+    if (purpose) values[purpose] = c.text('self')!;
+    if (notes && d.notes) values[notes] = c.text(d.notes)!;
+    made.push(db.createRow(ctx, id, { values, silent: true }).id);
+  }
+  return made;
+}
+
+/**
+ * The rows tax-organizer.json makes for the answers, by database key and title: what a tune-up compares with what
+ * the app made (fix2c-apps r2 #3: US to Canada takes away the W-2 and the US deadlines, and back brings them again).
+ */
+export function taxRowTitles(ctx: MockCtx, answers: Record<string, unknown>): Record<string, string[]> {
+  const pack = taxPack(answers);
+  const income = Array.isArray(answers.income) ? (answers.income as string[]) : ['employment'];
+  const documents = ctx.services.get('tax.provision') ? packDocumentList(answers).map((d) => d.name) : pack.id === 'generic' ? [] : DOCS.filter((d) => !d.when || income.includes(d.when)).map((d) => d.doc);
+  return { documents, deadlines: pack.deadlines.map((d) => d.name) };
+}
+
+/** A tune-up makes these rows again (by database key and title): the pack's documents and deadlines. */
+export function addTaxRows(ctx: MockCtx, db: DbApi, keyMap: Record<string, Id>, answers: Record<string, unknown>, titles: Record<string, string[]>): Id[] {
+  const made: Id[] = [];
+  if (keyMap.documents && titles.documents?.length && ctx.services.get('tax.provision')) made.push(...addPackDocuments(ctx, db, keyMap.documents, answers, new Set(titles.documents)));
+  const dl = keyMap.deadlines;
+  if (dl && titles.deadlines?.length) {
+    const props = db.schema(ctx, dl).properties;
+    const byName = (n: string) => props.find((p) => p.name === n);
+    const title = props.find((p) => p.type === 'title')?.id;
+    const date = byName('Date')?.id;
+    const kind = byName('Kind');
+    const federal = ((kind?.config.options as { id: Id; name: string }[] | undefined) ?? []).find((o) => o.name === 'Federal')?.id;
+    for (const d of taxPack(answers).deadlines) {
+      if (!title || !titles.deadlines.includes(d.name)) continue;
+      const values: Record<Id, CellValue> = { [title]: c.text(d.name)! };
+      if (date) values[date] = c.date(d.date)!;
+      if (kind && federal) values[kind.id] = { t: 'select', v: federal };
+      made.push(db.createRow(ctx, dl, { values, silent: true }).id);
+    }
+  }
+  return made;
+}
+
+function mileageDb(env: Env): DbHandle {
+  const mileage = env.database('mileage', {
+    title: 'Mileage log',
+    icon: lucide('car'),
+    props: [P.title('Purpose', 'mileage.purpose'), P.date('Date', 'mileage.date'), P.text('From', 'mileage.from'), P.text('To', 'mileage.to'), P.num('Miles', 'mileage.miles'), P.num('Rate per mile', 'mileage.rate')],
+    firstView: { name: 'Trips', layout: 'table' },
+  });
+  if (env.sample) {
+    const trips = ['Client meeting — Acme', 'Supplier pickup', 'Workshop venue', 'Client meeting — Northside', 'Post office'];
+    trips.forEach((t, i) => env.row(mileage, { Purpose: c.text(t), Date: c.date(isoDay(env.now - (6 + i * 9) * DAY)), Miles: c.num([18.4, 7.2, 22, 12.5, 3.1][i]), 'Rate per mile': c.num(0.7) }));
+  }
+  return mileage;
+}
+
+/**
+ * The deadline and estimated-payment reminders (tax-organizer.json `deadline_first`, `deadline_second`,
+ * `estimate_reminders`): 9 AM local, N days before each date still ahead, on the Deadlines and Estimated payments
+ * pages; exactly the ones the wizard counted.
+ */
+function taxReminders(env: Env): void {
+  templateReminders(env, 'deadline_first', env.inst.keyMap.deadlines);
+  templateReminders(env, 'deadline_second', env.inst.keyMap.deadlines);
+  templateReminders(env, 'estimate_reminders', env.inst.keyMap.estimates);
 }

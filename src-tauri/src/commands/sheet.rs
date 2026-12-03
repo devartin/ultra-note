@@ -11,11 +11,14 @@ use std::time::Duration;
 
 use emp_sheets::workbook::sheet::CondFormatRule;
 use emp_sheets::{
-    Axis, CellEdit, CellInfo, ClearWhat, CopyResult, ExternalKey, FillMode, FunctionInfo,
-    PasteMode, Rect, StylePatch,
+    Axis, CellEdit, CellInfo, ChartData, ClearWhat, CopyResult, ExternalKey, FillMode,
+    FunctionInfo, PasteMode, Rect, SheetChartSpec, StylePatch,
 };
 use emp_store::Store;
-use emp_store::repo::sheets::{EditResult, RangeResult, SheetPatch, SortSpec, StyleResult};
+use emp_store::repo::sheets::{
+    ChartMove, EditResult, FilterInput, FilterValues, RangeResult, SheetPatch, SortSpec,
+    StyleResult,
+};
 use emp_store::repo::workbooks::{
     EvalResult, FindHit, LintItem, SheetMeta, WorkbookCreated, WorkbookInfo,
 };
@@ -290,6 +293,31 @@ pub async fn sheet_get_range(app: AppHandle, req: SheetRectReq) -> ApiResult<Ran
     blocking(move || {
         let store = session(&app)?;
         guarded(|| store.sheet_get_range(&req.sheet_id, req.rect))
+    })
+    .await
+}
+
+/// `sheet_selection_stats` request.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SelectionStatsReq {
+    sheet_id: String,
+    rects: Vec<Rect>,
+}
+
+/// `sheet_selection_stats({ sheetId, rects }) → { sum, count, countA, average, min, max }`: the status bar figures of
+/// a selection in one pass.
+#[tauri::command]
+pub async fn sheet_selection_stats(
+    app: AppHandle,
+    req: SelectionStatsReq,
+) -> ApiResult<emp_store::repo::sheets::SelectionStats> {
+    validate::id("sheetId", &req.sheet_id)?;
+    rects("rects", &req.rects)?;
+    validate::list_len("rects", req.rects.len(), 64)?;
+    blocking(move || {
+        let store = session(&app)?;
+        guarded(|| store.sheet_selection_stats(&req.sheet_id, &req.rects))
     })
     .await
 }
@@ -577,8 +605,36 @@ pub struct PasteReq {
     tsv: Option<String>,
     #[serde(default)]
     html: Option<String>,
+    /// A CSV / TSV file to insert at `at` (Import → "CSV into this sheet").
+    #[serde(default)]
+    grant_id: Option<String>,
     mode: PasteMode,
     visible: Rect,
+}
+
+/// Largest CSV / TSV file inserted into a sheet in place (bigger files are imported as a new spreadsheet).
+const MAX_INSERT_FILE: u64 = 20 * 1024 * 1024;
+
+/// A CSV / TSV file as TSV text for [`sheet_paste`]: rows read with the importer's encoding and delimiter sniffing,
+/// fields holding tabs, line breaks or quotes quoted the way the paste parser reads them.
+pub fn delimited_file_to_tsv(bytes: &[u8]) -> ApiResult<String> {
+    let (_, rows) = emp_sheets::io::csv::read_rows(bytes, 1_000_000)
+        .map_err(|e| ApiError::invalid("grantId", e.to_string()))?;
+    if rows.iter().all(|r| r.iter().all(String::is_empty)) {
+        return Err(ApiError::invalid("grantId", "the file has no rows"));
+    }
+    let quote = |f: &str| {
+        if f.contains(['\t', '\n', '\r', '"']) {
+            format!("\"{}\"", f.replace('"', "\"\""))
+        } else {
+            f.to_owned()
+        }
+    };
+    Ok(rows
+        .iter()
+        .map(|r| r.iter().map(|f| quote(f)).collect::<Vec<_>>().join("\t"))
+        .collect::<Vec<_>>()
+        .join("\n"))
 }
 
 fn decode_entities(s: &str) -> String {
@@ -651,8 +707,8 @@ pub fn html_table_to_tsv(html: &str) -> Option<String> {
     (!rows.is_empty()).then(|| rows.join("\n"))
 }
 
-/// `sheet_paste({ sheetId, at, clip?, tsv?, html?, mode, visible }) → { changed, dirtyRects }`. The internal `clip`
-/// wins (formulas and styles), then TSV, then the first HTML table (as text).
+/// `sheet_paste({ sheetId, at, clip?, tsv?, html?, grantId?, mode, visible }) → { changed, dirtyRects }`. The internal
+/// `clip` wins (formulas and styles), then TSV, then the first HTML table (as text), then a CSV / TSV file.
 #[tauri::command]
 pub async fn sheet_paste(app: AppHandle, req: PasteReq) -> ApiResult<EditResult> {
     validate::id("sheetId", &req.sheet_id)?;
@@ -663,9 +719,29 @@ pub async fn sheet_paste(app: AppHandle, req: PasteReq) -> ApiResult<EditResult>
             return Err(ApiError::invalid(f, "clipboard content is too large"));
         }
     }
+    let file_tsv = match &req.grant_id {
+        Some(g) if req.clip.is_none() && req.tsv.is_none() && req.html.is_none() => {
+            let f = take_file(
+                &app.state::<AppState>(),
+                g,
+                &[GrantPurpose::Import],
+                MAX_INSERT_FILE,
+            )?;
+            let bytes = std::sync::Arc::clone(&f.bytes);
+            Some(blocking(move || delimited_file_to_tsv(&bytes)).await?)
+        }
+        Some(_) => {
+            return Err(ApiError::invalid(
+                "grantId",
+                "paste either a file or clipboard content",
+            ));
+        }
+        None => None,
+    };
     let tsv = req
         .tsv
-        .or_else(|| req.html.as_deref().and_then(html_table_to_tsv));
+        .or_else(|| req.html.as_deref().and_then(html_table_to_tsv))
+        .or(file_tsv);
     if req.clip.is_none() && tsv.is_none() {
         return Err(ApiError::invalid("tsv", "nothing to paste"));
     }
@@ -960,9 +1036,16 @@ pub struct CondFormatReq {
 
 /// `sheet_cond_format_set({ sheetId, rules }) → void` (replaces the sheet's rules).
 #[tauri::command]
-pub async fn sheet_cond_format_set(app: AppHandle, req: CondFormatReq) -> ApiResult<()> {
+pub async fn sheet_cond_format_set(app: AppHandle, mut req: CondFormatReq) -> ApiResult<()> {
     validate::id("sheetId", &req.sheet_id)?;
     validate::list_len("rules", req.rules.len(), 500)?;
+    // A colour scale read back from the sheet carries its 25 interned step styles in `values`; they are rebuilt from
+    // `colors` whenever rules are set, so a rule list sent back unchanged (add or remove another rule) is accepted.
+    for r in &mut req.rules {
+        if r.kind == "color_scale" {
+            r.values = None;
+        }
+    }
     for r in &req.rules {
         rect("rules.rect", &r.rect)?;
         if let Some(f) = &r.formula {
@@ -1010,6 +1093,131 @@ pub async fn sheet_chart_set(app: AppHandle, req: ChartSetReq) -> ApiResult<()> 
     blocking(move || {
         let store = session(&app)?;
         guarded(|| store.sheet_chart_set(&req.sheet_id, req.chart))
+    })
+    .await
+}
+
+/// `sheet_chart_move` request.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChartMoveReq {
+    sheet_id: String,
+    moves: Vec<ChartMove>,
+}
+
+/// `sheet_chart_move({ sheetId, moves: { id, anchor }[] }) → void`: new cells for one or more charts, one undo step
+/// (a chart moved or resized; a chart that is gone is refused with `NOT_FOUND`, not brought back).
+#[tauri::command]
+pub async fn sheet_chart_move(app: AppHandle, req: ChartMoveReq) -> ApiResult<()> {
+    validate::id("sheetId", &req.sheet_id)?;
+    validate::list_len("moves", req.moves.len(), 64)?;
+    if req.moves.is_empty() {
+        return Err(ApiError::invalid("moves", "no chart to move"));
+    }
+    for m in &req.moves {
+        validate::bounded("moves.id", &m.id, 64)?;
+        rect("moves.anchor", &m.anchor)?;
+    }
+    blocking(move || {
+        let store = session(&app)?;
+        guarded(|| store.sheet_chart_move(&req.sheet_id, req.moves))
+    })
+    .await
+}
+
+// ── fix2: chart data and the sheet filter (SPEC §11.3 addendum)
+
+fn chart_spec(field: &str, spec: &SheetChartSpec) -> ApiResult<()> {
+    validate::formula(field, &spec.range)?;
+    if let Some(t) = &spec.title {
+        validate::bounded(field, t, 200)?;
+    }
+    Ok(())
+}
+
+/// `sheet_chart_data` request.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChartDataReq {
+    sheet_id: String,
+    spec: SheetChartSpec,
+}
+
+/// `sheet_chart_data({ sheetId, spec }) → SheetChartData`: the numbers a chart draws from the current values.
+#[tauri::command]
+pub async fn sheet_chart_data(app: AppHandle, req: ChartDataReq) -> ApiResult<ChartData> {
+    validate::id("sheetId", &req.sheet_id)?;
+    chart_spec("spec", &req.spec)?;
+    blocking(move || {
+        let store = session(&app)?;
+        guarded(|| store.sheet_chart_data(&req.sheet_id, &req.spec))
+    })
+    .await
+}
+
+/// `sheet_chart_suggest({ sheetId, rect }) → SheetChartSpec`: a chart for a selection.
+#[tauri::command]
+pub async fn sheet_chart_suggest(app: AppHandle, req: SheetRectReq) -> ApiResult<SheetChartSpec> {
+    validate::id("sheetId", &req.sheet_id)?;
+    rect("rect", &req.rect)?;
+    blocking(move || {
+        let store = session(&app)?;
+        guarded(|| store.sheet_chart_suggest(&req.sheet_id, req.rect))
+    })
+    .await
+}
+
+/// `sheet_filter_set` request.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FilterSetReq {
+    sheet_id: String,
+    filter: Option<FilterInput>,
+}
+
+/// `sheet_filter_set({ sheetId, filter: { rect, cols? } | null }) → SheetMeta`: turns the filter on (a single cell
+/// grows to its table), changes its conditions, or turns it off.
+#[tauri::command]
+pub async fn sheet_filter_set(app: AppHandle, req: FilterSetReq) -> ApiResult<SheetMeta> {
+    validate::id("sheetId", &req.sheet_id)?;
+    if let Some(f) = &req.filter {
+        rect("filter.rect", &f.rect)?;
+        if let Some(cols) = &f.cols {
+            validate::list_len("filter.cols", cols.len(), 1_000)?;
+            for c in cols {
+                if c.col >= MAX_COLS {
+                    return Err(ApiError::invalid("filter.cols", "outside the grid"));
+                }
+                validate::list_len("filter.cols.hidden", c.hidden.len(), 10_000)?;
+                c.hidden
+                    .iter()
+                    .try_for_each(|t| validate::bounded("filter.cols.hidden", t, 1_024))?;
+            }
+        }
+    }
+    blocking(move || {
+        let store = session(&app)?;
+        guarded(|| store.sheet_filter_set(&req.sheet_id, req.filter))
+    })
+    .await
+}
+
+/// `sheet_filter_values` request.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FilterValuesReq {
+    sheet_id: String,
+    col: u32,
+}
+
+/// `sheet_filter_values({ sheetId, col }) → { values: { text, count }[]; truncated }`.
+#[tauri::command]
+pub async fn sheet_filter_values(app: AppHandle, req: FilterValuesReq) -> ApiResult<FilterValues> {
+    validate::id("sheetId", &req.sheet_id)?;
+    cell("col", 0, req.col)?;
+    blocking(move || {
+        let store = session(&app)?;
+        guarded(|| store.sheet_filter_values(&req.sheet_id, req.col))
     })
     .await
 }
@@ -1373,6 +1581,18 @@ mod tests {
             "Name\tQty\nApples\t3\nA & B\t4"
         );
         assert!(html_table_to_tsv("<p>no table</p>").is_none());
+    }
+
+    #[test]
+    fn csv_files_become_quoted_tsv() {
+        let csv = b"Name,Note\nAna,\"4,2\"\nBen,\"two\nlines\"\nCy,\"say \"\"hi\"\"\"\n";
+        assert_eq!(
+            delimited_file_to_tsv(csv).unwrap(),
+            "Name\tNote\nAna\t4,2\nBen\t\"two\nlines\"\nCy\t\"say \"\"hi\"\"\""
+        );
+        let semi = b"a;b\n1;2\n";
+        assert_eq!(delimited_file_to_tsv(semi).unwrap(), "a\tb\n1\t2");
+        assert!(delimited_file_to_tsv(b"").is_err());
     }
 
     #[test]

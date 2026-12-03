@@ -10,9 +10,11 @@ import {
   ArrowUpAZ,
   Baseline,
   Bold,
+  ChartColumn,
   ChevronDown,
   DollarSign,
   Ellipsis,
+  Funnel,
   Grid2x2,
   Hash,
   Italic,
@@ -50,12 +52,12 @@ export const NUMBER_FORMATS: { label: string; code: string | null; sample: numbe
   { label: 'Number', code: '#,##0.00', sample: 1234.5 },
   { label: 'Currency', code: '$#,##0.00', sample: 1234.5 },
   { label: 'Currency (rounded)', code: '$#,##0', sample: 1234.5 },
-  { label: 'Accounting', code: '_($* #,##0.00_);_($* (#,##0.00);_($* "-"??_);_(@_)', sample: -1234.5 },
-  { label: 'Financial', code: '#,##0.00;(#,##0.00)', sample: -1234.5 },
+  { label: 'Currency, lined up', code: '_($* #,##0.00_);_($* (#,##0.00);_($* "-"??_);_(@_)', sample: -1234.5 },
+  { label: 'Negatives in brackets', code: '#,##0.00;(#,##0.00)', sample: -1234.5 },
   { label: 'Percent', code: '0.00%', sample: 0.1234 },
-  { label: 'Scientific', code: '0.00E+00', sample: 1234.5 },
-  { label: 'Thousands', code: '#,##0.0,"k"', sample: 1234500 },
-  { label: 'Millions', code: '#,##0.0,,"M"', sample: 1234500 },
+  { label: 'Very large or small (1.2E+03)', code: '0.00E+00', sample: 1234.5 },
+  { label: 'In thousands (k)', code: '#,##0.0,"k"', sample: 1234500 },
+  { label: 'In millions (M)', code: '#,##0.0,,"M"', sample: 1234500 },
 ];
 export const DATE_FORMATS: { label: string; code: string; sample: number }[] = [
   { label: 'Date', code: 'yyyy-mm-dd', sample: 46352.5 },
@@ -64,7 +66,7 @@ export const DATE_FORMATS: { label: string; code: string; sample: number }[] = [
   { label: 'Month and year', code: 'mmm yyyy', sample: 46352.5 },
   { label: 'Time', code: 'h:mm AM/PM', sample: 46352.5625 },
   { label: 'Date and time', code: 'yyyy-mm-dd h:mm', sample: 46352.5625 },
-  { label: 'Duration', code: '[h]:mm:ss', sample: 1.5625 },
+  { label: 'Total hours (duration)', code: '[h]:mm:ss', sample: 1.5625 },
 ];
 
 function Sep() {
@@ -78,10 +80,16 @@ export interface ToolbarProps {
   onCfOpenChange: (open: boolean) => void;
 }
 
-/** Trailing groups collapse into the "More" menu in this order as the toolbar narrows (history never collapses). */
-const GROUPS = ['num', 'font', 'align', 'data', 'fx'] as const;
+/** The toolbar's groups after Undo / Redo (which never collapse), in the order they show. */
+const GROUPS = ['num', 'font', 'align', 'data', 'insert', 'fx'] as const;
 type GroupId = (typeof GROUPS)[number];
-const GROUP_LABEL: Record<GroupId, string> = { num: 'Number', font: 'Text', align: 'Layout', data: 'Data', fx: 'Functions' };
+/**
+ * As the toolbar narrows, groups move into the "More" menu in this order: the least-used first (freeze, sort and
+ * conditional formatting; then alignment, borders and merge), so the basics (number formats, bold / italic / colour)
+ * and Σ Functions stay on the bar at a 1280 px window and the text basics stay longest.
+ */
+const COLLAPSE_ORDER: readonly GroupId[] = ['data', 'align', 'insert', 'num', 'fx', 'font'];
+const GROUP_LABEL: Record<GroupId, string> = { num: 'Number', font: 'Text', align: 'Layout', data: 'Data', insert: 'Insert', fx: 'Functions' };
 const FUNCTIONS = ['SUM', 'AVERAGE', 'COUNT', 'MAX', 'MIN'];
 const MORE_W = 46; // separator + square key, used before the More key has been measured
 const GAP = 2; // .emp-sheet-toolbar gap
@@ -98,7 +106,7 @@ export const Toolbar = memo(function Toolbar({ ctrl, cfOpen, onCfOpenChange }: T
     const s = c.activeStyle;
     const fo = s.font;
     // Only what the keys show: moving between cells that look the same doesn't re-render the toolbar.
-    return [s.numFmt ?? '', fo?.b ? 1 : 0, fo?.i ? 1 : 0, fo?.u ? 1 : 0, fo?.s ? 1 : 0, fo?.color ?? '', s.fill ?? '', s.align?.h ?? '', s.align?.wrap ? 1 : 0, p.r1 > p.r0 || p.c1 > p.c0 ? 1 : 0, c.mergeAt(c.active.r, c.active.c) ? 1 : 0, f.rows, f.cols].join('|');
+    return [s.numFmt ?? '', fo?.b ? 1 : 0, fo?.i ? 1 : 0, fo?.u ? 1 : 0, fo?.s ? 1 : 0, fo?.color ?? '', s.fill ?? '', s.align?.h ?? '', s.align?.wrap ? 1 : 0, p.r1 > p.r0 || p.c1 > p.c0 ? 1 : 0, c.mergeAt(c.active.r, c.active.c) ? 1 : 0, f.rows, f.cols, c.filter ? 1 : 0].join('|');
   });
   const st = ctrl.activeStyle;
   const h = st.align?.h;
@@ -106,11 +114,12 @@ export const Toolbar = memo(function Toolbar({ ctrl, cfOpen, onCfOpenChange }: T
   const multi = p.r1 > p.r0 || p.c1 > p.c0;
   const merged = !!ctrl.mergeAt(ctrl.active.r, ctrl.active.c);
   const frozen = ctrl.frozen;
+  const filterOn = !!ctrl.filter;
   const fmtLabel = labelForFormat(st.numFmt);
   const style = (patch: Partial<CellStyle>) => void ctrl.applyStyle(patch).then(() => ctrl.focusGrid?.());
   const setAlign = (to: 'left' | 'center' | 'right') => style({ align: { h: h === to ? (null as unknown as 'left') : to } });
 
-  // ── overflow: how many trailing groups are collapsed into "More"
+  // ── overflow: how many groups (the first of COLLAPSE_ORDER) are collapsed into "More"
   const barRef = useRef<HTMLDivElement | null>(null);
   const headRef = useRef<HTMLDivElement | null>(null);
   const moreRef = useRef<HTMLButtonElement | null>(null);
@@ -122,14 +131,14 @@ export const Toolbar = memo(function Toolbar({ ctrl, cfOpen, onCfOpenChange }: T
     if (!bar || !head) return;
     const cs = getComputedStyle(bar);
     const avail = bar.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - 1;
-    const widths = GROUPS.map((g) => (groupRefs.current[g]?.offsetWidth ?? 0) + GAP);
+    const width = (g: GroupId) => (groupRefs.current[g]?.offsetWidth ?? 0) + GAP;
     const moreW = (moreRef.current?.parentElement?.offsetWidth ?? MORE_W) + GAP;
-    let used = head.offsetWidth + widths.reduce((a, b) => a + b, 0);
+    let used = head.offsetWidth + GROUPS.reduce((a, g) => a + width(g), 0);
     let k = 0;
     if (used > avail) {
       used += moreW;
-      while (k < GROUPS.length && used > avail) {
-        used -= widths[GROUPS.length - 1 - k];
+      while (k < COLLAPSE_ORDER.length && used > avail) {
+        used -= width(COLLAPSE_ORDER[k]);
         k++;
       }
     }
@@ -144,7 +153,7 @@ export const Toolbar = memo(function Toolbar({ ctrl, cfOpen, onCfOpenChange }: T
   }, [measure]);
   // The format label changes the number group's width.
   useLayoutEffect(measure, [measure, fmtLabel]);
-  const hidden = (g: GroupId) => GROUPS.indexOf(g) >= GROUPS.length - collapsed;
+  const hidden = (g: GroupId) => COLLAPSE_ORDER.indexOf(g) < collapsed;
   const groupProps = (g: GroupId) => ({
     ref: (el: HTMLDivElement | null) => {
       groupRefs.current[g] = el;
@@ -216,6 +225,11 @@ export const Toolbar = memo(function Toolbar({ ctrl, cfOpen, onCfOpenChange }: T
         <IconButton size="sm" icon={ArrowDownAZ} label="Sort A → Z" onClick={() => void ctrl.sort('asc')} />
         <IconButton size="sm" icon={ArrowUpAZ} label="Sort Z → A" onClick={() => void ctrl.sort('desc')} />
         <CondFormatPopover ctrl={ctrl} open={cfOpen} onOpenChange={onCfOpenChange} fallbackAnchor={moreRef} />
+      </div>
+      <div {...groupProps('insert')}>
+        <Sep />
+        <IconButton size="sm" icon={Funnel} label={filterOn ? 'Turn filter off' : 'Turn filter on'} shortcut="mod+shift+f" active={filterOn} aria-pressed={filterOn} onClick={() => void ctrl.toggleFilter()} />
+        <IconButton size="sm" icon={ChartColumn} label="Insert chart" onClick={() => void ctrl.insertChart()} />
       </div>
       <div {...groupProps('fx')}>
         <Sep />
@@ -334,6 +348,15 @@ export const Toolbar = memo(function Toolbar({ ctrl, cfOpen, onCfOpenChange }: T
                         Conditional formatting…
                       </MenuItem>
                     </>
+                  ) : g === 'insert' ? (
+                    <>
+                      <MenuCheckboxItem icon={Funnel} shortcut="mod+shift+f" checked={filterOn} keepOpen={false} onCheckedChange={() => void ctrl.toggleFilter()}>
+                        Filter
+                      </MenuCheckboxItem>
+                      <MenuItem icon={ChartColumn} onSelect={() => void ctrl.insertChart()}>
+                        Chart
+                      </MenuItem>
+                    </>
                   ) : (
                     <MenuSub>
                       <MenuSubTrigger icon={Sigma}>Insert function</MenuSubTrigger>
@@ -385,15 +408,21 @@ function FreezeItems({ ctrl }: { ctrl: GridController }) {
 }
 
 function FunctionItems({ ctrl }: { ctrl: GridController }) {
+  // The menu gives focus back to its button as it closes; the cell editor opens after that so Enter commits it.
+  const edit = (text: string) =>
+    void setTimeout(() => {
+      ctrl.focusGrid?.();
+      ctrl.beginEdit({ mode: 'enter', text });
+    }, 30);
   return (
     <>
       {FUNCTIONS.map((fn) => (
-        <MenuItem key={fn} onSelect={() => ctrl.beginEdit({ mode: 'enter', text: ctrl.autoSumFormula(fn) })}>
+        <MenuItem key={fn} onSelect={() => edit(ctrl.autoSumFormula(fn))}>
           {fn.charAt(0) + fn.slice(1).toLowerCase()}
         </MenuItem>
       ))}
       <MenuSeparator />
-      <MenuItem onSelect={() => ctrl.beginEdit({ mode: 'enter', text: '=' })}>More functions…</MenuItem>
+      <MenuItem onSelect={() => edit('=')}>More functions…</MenuItem>
     </>
   );
 }

@@ -1,11 +1,12 @@
 /**
  * Page header (§6.1): a 40px ink glyph (docs/DESIGN.md §8; legacy emoji icons render through the emoji map, unmapped
- * ones show nothing), hover controls (Add icon · Add cover · Style · History), the title in `display` style with an
+ * ones show nothing), hover controls (Add icon · Add cover · History; font, text size, width and lock live in the page's
+ * "…" menu only, so there is one place for them), the title in `display` style with an
  * "Untitled" placeholder, and the backlinks pill. Icons are picked from the curated Lucide set (IconPicker).
  */
-import { AlertCircle, Check, CloudOff, History, ImagePlus, Loader2, Shapes, Type, X } from 'lucide-react';
+import { AlertCircle, Check, CloudOff, History, ImagePlus, Loader2, Shapes, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { Cover as CoverT, PageFlags, PageMeta } from '@/backend/types';
+import type { Cover as CoverT, PageMeta } from '@/backend/types';
 import { PageIcon } from '@/features/shell/PageIcon';
 import { cn } from '@/lib/cn';
 import { notify } from '@/stores/toasts';
@@ -18,7 +19,6 @@ import type { SaverSnapshot } from '../useDocSave';
 import { Backlinks } from './Backlinks';
 import { pickFiles, uploadBlob } from '../lib/assets';
 import { Cover } from './Cover';
-import { PageStyle } from './PageStyle';
 
 export interface PageHeaderProps {
   meta: PageMeta;
@@ -29,7 +29,6 @@ export interface PageHeaderProps {
   /** Removing the icon (null). Picking one writes `{ t: 'lucide' }` through the tree store. */
   onIcon: (emoji: string | null) => void;
   onCover: (c: CoverT | null) => void;
-  onFlags: (patch: Partial<PageFlags>) => void;
   onHistory: () => void;
   /** Backlinks list expanded — owned by PageView so the body below can FLIP when it changes. */
   backlinksOpen: boolean;
@@ -88,7 +87,7 @@ function SaveIndicator({ status }: { status: SaverSnapshot | null }) {
   );
 }
 
-export function PageHeader({ meta, readOnly, status, onTitle, onTitleExit, onIcon, onCover, onFlags, onHistory, backlinksOpen, onBacklinksOpen, titleRef }: PageHeaderProps) {
+export function PageHeader({ meta, readOnly, status, onTitle, onTitleExit, onIcon, onCover, onHistory, backlinksOpen, onBacklinksOpen, titleRef }: PageHeaderProps) {
   const [title, setTitle] = useState(meta.title);
   const localRef = useRef<HTMLTextAreaElement>(null);
   const ref = titleRef ?? localRef;
@@ -107,9 +106,17 @@ export function PageHeader({ meta, readOnly, status, onTitle, onTitleExit, onIco
   };
   useLayoutEffect(resize, [title, meta.flags.font, meta.flags.fullWidth]);
   useEffect(() => {
-    const ro = new ResizeObserver(resize);
+    // Next frame: resizing the title inside the callback would re-trigger the observer ("ResizeObserver loop").
+    let raf = 0;
+    const ro = new ResizeObserver(() => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(resize);
+    });
     if (ref.current) ro.observe(ref.current.parentElement ?? ref.current);
-    return () => ro.disconnect();
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -159,11 +166,6 @@ export function PageHeader({ meta, readOnly, status, onTitle, onTitleExit, onIco
                 <ImagePlus size={14} /> Add cover
               </button>
             ) : null}
-            <PageStyle flags={meta.flags} onChange={onFlags}>
-              <button type="button" className="emp-page-ctl">
-                <Type size={14} /> Style
-              </button>
-            </PageStyle>
             <Tooltip content="Versions and restore">
               <button type="button" className="emp-page-ctl" onClick={onHistory}>
                 <History size={14} /> History

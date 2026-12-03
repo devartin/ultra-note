@@ -113,6 +113,18 @@ describe('Phase 0 ratchets', () => {
     // The first scan walks and parses every source file; under a loaded machine it can exceed vitest's 5s default.
   }, 30_000);
 
+  test('swept areas stay at zero: no gradients, uppercase labels or off-scale weights (1.0 brief §4, GRD-01)', () => {
+    // Areas whose 1.0 visual sweep is finished. A count here is a regression, not a budget: the ratchet alone would let
+    // a file that never had one gain it back to its old maximum.
+    const SWEPT = ['src/features/settings/', 'src/features/vault/', 'src/features/calendar/', 'src/features/integrations/', 'src/features/home/', 'src/features/databases/'];
+    const ZERO = ['gradient', 'uppercase', 'font_weight_off_scale'] as const;
+    const s = scan();
+    const hits = Object.entries(s.style)
+      .filter(([f]) => SWEPT.some((d) => f.startsWith(d)))
+      .flatMap(([f, m]) => ZERO.filter((k) => (m[k] ?? 0) > 0).map((k) => `${f}: ${k} ${m[k]}`));
+    expect(hits).toEqual([]);
+  }, 30_000);
+
   test('copy lint: banned phrases and Title Case labels never rise', () => {
     const s = scan();
     const r = ratchet('src/test/guards/copy-baseline.json', 'Copy lint (PROGRAMME-v3 K6). Per-file offending UI strings; each area reaches 0 when its sweep closes.', COPY_METRICS, s.copy);
@@ -222,7 +234,7 @@ describe('guard matchers', () => {
       we_voice: 1,
     });
     expect(isTitleCase('Open in Google Sheets', nouns)).toBe(false);
-    expect(isTitleCase('Import from Ultra Note', nouns)).toBe(false);
+    expect(isTitleCase('Import from Ultranote', nouns)).toBe(false);
     expect(isTitleCase('New page', nouns)).toBe(false);
     expect(isTitleCase('Create New Page', nouns)).toBe(true);
   });

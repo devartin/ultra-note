@@ -3,9 +3,9 @@
  * templates (`blank`, `budget`, `loan`, `savings`). Conventions (§16.5): inputs use `role:'input'`, outputs are bold,
  * a legend row sits at the top, constants live in named ranges on Inputs, header rows are frozen, dates are ISO.
  */
-import type { CellStyle, CondFormatRule, Rect } from '@/backend/types';
+import type { CellStyle, CondFormatRule, Rect, SheetChartSpec } from '@/backend/types';
 import { generateKeyBetween } from '@/lib/fractional-index';
-import { cellKey, colIndex, parseCell, parseRect } from './addr';
+import { cellKey, cellName, colIndex, keyCol, MAX_COLS, MAX_ROWS, parseCell, parseRect, splitSheetRef } from './addr';
 import { cleanStyle, stableStyleKey, type SheetData, type WorkbookData } from './calc';
 
 export class BookBuilder {
@@ -115,7 +115,38 @@ export class SheetBuilder {
     this.data.cf.push({ id: `cf${this.data.cf.length + 1}`, ...rest, rect: parseRect(range)!, styleId: style ? this.book.style(style) : undefined });
     return this;
   }
+  /**
+   * A template chart in the life-app manifests' flat form (`{type, title, range, stacked}`), added after the sheet's
+   * cells and frozen panes, as the Rust `set_charts` does: it gets the id `c<n>` and a place right of the data, below
+   * the frozen rows (`default_anchor`), unless it names its own cells with `anchor` (a rect inside the grid, as Rust
+   * `chart_from_value` takes it). Its heading and label lines are detected from the cells when it's read. A range on
+   * another sheet is left out.
+   */
+  chart(flat: Pick<SheetChartSpec, 'type' | 'range'> & Partial<Pick<SheetChartSpec, 'title' | 'stacked' | 'legend'>> & { anchor?: Rect }): this {
+    const { sheet, ref } = splitSheetRef(flat.range);
+    if (sheet !== undefined && sheet.toLowerCase() !== this.data.name.toLowerCase()) return this;
+    const rect = parseRect(ref.replace(/\$/g, ''));
+    if (!rect) return this;
+    const charts = (this.data.charts ??= []);
+    let maxC = -1;
+    for (const k of Object.keys(this.data.cells)) maxC = Math.max(maxC, keyCol(Number(k)));
+    const used = Object.keys(this.data.cells).length > 0;
+    const slot = charts.length;
+    const c0 = Math.min(Math.max(used ? maxC + 2 : 1, this.data.frozen.cols), MAX_COLS - 8);
+    const r0 = Math.min(Math.max(this.data.frozen.rows, 1) + slot * 17, MAX_ROWS - 16);
+    const range = rect.r0 === rect.r1 && rect.c0 === rect.c1 ? cellName(rect.r0, rect.c0) : `${cellName(rect.r0, rect.c0)}:${cellName(rect.r1, rect.c1)}`;
+    const spec: SheetChartSpec = { type: flat.type, range };
+    if (flat.title) spec.title = flat.title;
+    if (flat.legend) spec.legend = flat.legend;
+    if (flat.stacked) spec.stacked = true;
+    const a = flat.anchor;
+    const whole = (n: unknown): n is number => Number.isInteger(n) && (n as number) >= 0;
+    const own = a && whole(a.r0) && whole(a.c0) && whole(a.r1) && whole(a.c1) && a.r0 <= a.r1 && a.c0 <= a.c1 && a.r1 < MAX_ROWS && a.c1 < MAX_COLS;
+    charts.push({ id: `c${slot + 1}`, spec, anchor: own ? { r0: a.r0, c0: a.c0, r1: a.r1, c1: a.c1 } : { r0, c0, r1: r0 + 14, c1: c0 + 5 } });
+    return this;
+  }
 }
+
 
 // ───────────────────────────────────────────────────────────────────────────── shared styles
 

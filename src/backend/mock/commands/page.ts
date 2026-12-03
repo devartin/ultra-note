@@ -4,13 +4,17 @@
  * Also wires the Getting Started checklist auto-ticks.
  */
 import { BackendError } from '../../errors';
-import type { Backlink, Id, PageMeta, TipTapDoc } from '../../types';
+import type { Backlink, Id, PageMeta, TipTapDoc, TipTapNode } from '../../types';
 import type { MockCtx, MockHandlers, PageRecord, WorkspaceRecord } from '../ctx';
-import { b, docText, extractBlocks, findBlock, makeDoc, outgoingLinks, outline, regenerateIds, setTodoChecked } from '../lib/doc';
+import { b, docText, extractBlocks, findBlock, inlineText, makeDoc, outgoingLinks, outline, regenerateIds, setTodoChecked } from '../lib/doc';
 import { TITLE_MAX } from '../lib/pages';
 import { byNewest, type VersionRecord } from '../lib/versions';
+import { kvRead, kvWrite } from './kv';
 
-const RECENTS_MAX = 20;
+/** Rust `MAX_RECENTS`. */
+const RECENTS_MAX = 50;
+/** Rust `RECENT_REWRITE_MS`: opening the most recent page again within a minute writes nothing. */
+const RECENT_REWRITE_MS = 60_000;
 const AUTO_VERSION_MIN_AGE = 10 * 60_000;
 const AUTO_VERSION_MIN_CHARS = 64;
 
@@ -22,12 +26,18 @@ function breadcrumbs(ctx: MockCtx, rec: PageRecord) {
   });
 }
 
+/** A visit (Rust `workspace_touch_recent`): the page goes first in the workspace's recents with the time. */
 export function pushRecent(ctx: MockCtx, workspaceId: Id, pageId: Id): void {
   const t = ctx.db.table<WorkspaceRecord>('workspaces');
   const ws = t.get(workspaceId);
-  if (!ws || ws.recents[0] === pageId) return;
+  if (!ws) return;
+  const now = ctx.clock.now();
+  const at = ws.recentAt?.[pageId];
+  if (ws.recents[0] === pageId && at !== undefined && now - at < RECENT_REWRITE_MS) return;
   t.update(workspaceId, (w) => {
     w.recents = [pageId, ...w.recents.filter((r) => r !== pageId)].slice(0, RECENTS_MAX);
+    const kept = new Set(w.recents);
+    w.recentAt = Object.fromEntries(Object.entries({ ...w.recentAt, [pageId]: now }).filter(([id]) => kept.has(id)));
   });
 }
 
@@ -102,11 +112,45 @@ function rewritePageRefs(doc: TipTapDoc, map: Record<string, string>): TipTapDoc
   return doc;
 }
 
+/** A block's text for backlink snippets: page mentions become "@Title"; `at` is where the first link to `target` starts. */
+function snippetText(container: TipTapNode | null, target: Id, ctx: MockCtx): { text: string; at: number | null } {
+  let text = '';
+  let at: number | null = null;
+  const walk = (n: TipTapNode) => {
+    if (n.type === 'mention') {
+      const a = n.attrs as { kind?: string; pageId?: string; label?: string } | undefined;
+      if ((a?.kind === 'page' || a?.pageId) && a?.pageId && !a.label) {
+        if (a.pageId === target && at === null) at = text.length;
+        const p = ctx.pages.get(a.pageId);
+        text += '@' + (p && !p.deletedAt ? p.title || 'Untitled' : 'Deleted page');
+        return;
+      }
+      text += inlineText(n);
+      return;
+    }
+    if (n.type === 'text' || n.type === 'hardBreak' || n.type === 'emoji' || n.type === 'mathInline') {
+      text += inlineText(n);
+      return;
+    }
+    n.content?.forEach(walk);
+  };
+  const content = container?.content?.[0];
+  content?.content?.forEach(walk);
+  return { text, at };
+}
+
 export const handlers: MockHandlers = {
+  // The browser prints the page itself (the desktop app opens the system print dialog).
+  page_print: () => {
+    window.setTimeout(() => window.print(), 50);
+  },
+
+  // As Rust: a page in Trash still opens (read-only, with Restore: ED-23); only a purged one is NOT_FOUND. A read, not
+  // a visit: the shell records visits with workspace_touch_recent.
   page_get: (req, ctx) => {
-    const rec = ctx.pages.require(req.id);
+    const rec = ctx.pages.get(req.id);
+    if (!rec) throw new BackendError('NOT_FOUND', 'Page not found');
     const { doc, rev } = pageDocOrNull(ctx, rec);
-    if (!ctx.seeding && !rec.flags.template) pushRecent(ctx, rec.workspaceId, rec.id);
     return { meta: ctx.pages.toMeta(rec), doc, docRev: rev, breadcrumbs: breadcrumbs(ctx, rec) };
   },
 
@@ -134,8 +178,18 @@ export const handlers: MockHandlers = {
     }
     if (doc) doc = regenerateIds(doc, () => ctx.blockId());
     const ws = ctx.db.table<WorkspaceRecord>('workspaces').require(req.workspaceId, 'Workspace');
-    flags = { font: ws.defaults.font, fullWidth: ws.defaults.fullWidth, smallText: ws.defaults.smallText, ...flags };
+    // New documents start with the workspace's page defaults; only values that differ from the plain default are set
+    // (as Rust's page_create does).
+    if (req.kind === 'doc' && !req.templatePageId) {
+      const d = ws.defaults;
+      flags = { ...(d.font && d.font !== 'sans' ? { font: d.font } : {}), ...(d.fullWidth ? { fullWidth: true } : {}), ...(d.smallText ? { smallText: true } : {}), ...flags };
+    }
     if (req.kind !== 'doc' && req.kind !== 'dashboard') throw new BackendError('INVALID', 'Use db_create or sheet_workbook_create', { field: 'kind' });
+    // Initial flags (brief §3), merged over the defaults like Rust's `PageFlags::apply`; only documents can be projects.
+    if (req.flags) {
+      if (req.flags.project === true && req.kind !== 'doc') throw new BackendError('INVALID', 'only documents can be projects', { field: 'flags' });
+      flags = { ...flags, ...req.flags };
+    }
     const rec = ctx.pages.create({
       workspaceId: req.workspaceId,
       parentId: req.parentId,
@@ -147,8 +201,8 @@ export const handlers: MockHandlers = {
       afterId: req.afterId,
       doc,
     });
-    pushRecent(ctx, rec.workspaceId, rec.id);
-    if (!ctx.seeding) ctx.events.internal('gettingStarted:tick', { item: 'create_page' });
+    // As in Rust: "Write a document" ticks for a document, not a project or a dashboard (r1-shell-x-apps).
+    if (!ctx.seeding && req.kind === 'doc' && req.flags?.project !== true) ctx.events.internal('gettingStarted:tick', { item: 'create_page' });
     return { meta: ctx.pages.toMeta(rec), docRev: ctx.docs.get(rec.id)?.rev ?? 0 };
   },
 
@@ -162,7 +216,10 @@ export const handlers: MockHandlers = {
     if (p.title !== undefined) patch.title = p.title;
     if ('icon' in p) patch.icon = p.icon ?? undefined;
     if ('cover' in p) patch.cover = p.cover ?? undefined;
-    if (p.flags) patch.flags = p.flags as PageRecord['flags'];
+    if (p.flags) {
+      if (p.flags.project === true && ctx.pages.require(req.id).kind !== 'doc') throw new BackendError('INVALID', 'only documents can be projects', { field: 'flags' });
+      patch.flags = p.flags as PageRecord['flags'];
+    }
     return ctx.pages.toMeta(ctx.pages.update(req.id, patch));
   },
 
@@ -171,11 +228,11 @@ export const handlers: MockHandlers = {
       const rec = ctx.pages.require(req.ownerId);
       if (rec.flags.locked) throw new BackendError('INVALID', 'This page is locked. Unlock it to edit.');
       const saved = ctx.docs.save(req.ownerId, 'page', req.doc, req.baseRev);
+      // As Rust: the tree gets the new edited time (touch sends tree:changed) before page:changed.
       ctx.pages.touch(rec.id);
       maybeAutoVersion(ctx, rec.id, saved.doc);
       ctx.events.internal('doc:saved', { ownerId: rec.id, ownerKind: 'page', rev: saved.rev });
       ctx.emit('page:changed', { id: rec.id, docRev: saved.rev });
-      ctx.pages.emitTree(rec.workspaceId, [rec.id]);
       return { rev: saved.rev };
     }
     const saved = ctx.docs.save(req.ownerId, 'row', req.doc, req.baseRev);
@@ -232,8 +289,11 @@ export const handlers: MockHandlers = {
     }
     ctx.docs.save(child.id, 'page', makeDoc(removed));
     const saved = ctx.docs.save(src.id, 'page', doc);
+    // As Rust (`page_turn_into_page`): the source's edited time moves and the tree hears of both pages before
+    // `page:changed` (the top bar's "Edited" follows the tree).
+    ctx.pages.touch(src.id);
+    ctx.pages.emitTree(src.workspaceId, [child.id]);
     ctx.emit('page:changed', { id: src.id, docRev: saved.rev });
-    ctx.pages.emitTree(src.workspaceId, [child.id, src.id]);
     return { meta: ctx.pages.toMeta(child), newSourceRev: saved.rev };
   },
 
@@ -259,9 +319,12 @@ export const handlers: MockHandlers = {
       for (const link of outgoingLinks(d.doc)) {
         if (link.targetPageId !== target.id || seenBlocks.has(link.blockId)) continue;
         seenBlocks.add(link.blockId);
-        const text = link.blockText.replace(/\s+/g, ' ').trim();
-        const start = Math.max(0, link.offset - 60);
-        const end = Math.min(text.length, link.offset + 60);
+        // Page mentions read as "@<current title>", as Rust's page_backlinks writes them (ED-29).
+        const { text: raw, at } = snippetText(findBlock(d.doc, link.blockId), target.id, ctx);
+        const text = raw.replace(/\s+/g, ' ').trim();
+        const offset = at ?? link.offset;
+        const start = Math.max(0, offset - 60);
+        const end = Math.min(text.length, offset + 60);
         const snippet = `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}` || p.title;
         const bl: Backlink = { sourceId: p.id, sourceTitle: p.title || 'Untitled', blockId: link.blockId, snippet };
         if (p.icon) bl.sourceIcon = p.icon;
@@ -285,11 +348,16 @@ export const handlers: MockHandlers = {
   page_set_template: (req, ctx) => ctx.pages.toMeta(ctx.pages.update(req.id, { flags: { template: req.template } })),
 };
 
+/** Checklist items the store records (`TRACKED` in crates/emp-store/src/repo/tour.rs). */
+const GS_TRACKED = new Set(['create_page', 'try_slash', 'open_palette', 'hide_numbers', 'lock', 'add_transaction', 'templates', 'capture', 'import']);
+
 export function setup(ctx: MockCtx): void {
   // Getting Started checklist (§6.2): items tick themselves as the user tries each thing.
   ctx.events.on('gettingStarted:tick', ({ item }) => {
     const gs = ctx.db.meta<{ pageId: Id; items: Record<string, string> }>('gettingStarted');
     if (!gs) return;
+    // Like Rust (`getting_started_tick`): every tracked tick is recorded where Home's checklist reads it.
+    if (GS_TRACKED.has(item) && kvRead(ctx, 'ui.gettingStarted', item) === null) kvWrite(ctx, 'ui.gettingStarted', item, ctx.clock.now());
     const blockId = gs.items[item];
     const rec = ctx.docs.get(gs.pageId);
     const page = ctx.pages.get(gs.pageId);

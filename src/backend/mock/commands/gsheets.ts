@@ -1,14 +1,13 @@
-/** Google Sheets import / export (§17.1): workbook or database import with frozen unsupported functions. */
+/** Google Sheets import / export (§17.1), as Rust does them: link and permission checks first, plain errors, progress. */
 import { BackendError } from '../../errors';
 import type { MockHandlers } from '../ctx';
 import type { DbApi } from './db';
 import { createWorkbook } from './sheet';
-import { gLog, requireAccount, requireOnline, SCOPES } from '@/features/integrations/mock/googleStore';
+import { gLog, requireFeature, requireLink, requireOnline } from '@/features/integrations/mock/googleStore';
 
-const SHEET_RE = /\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/;
 const ROWS: [string, string, number, number][] = [
   ['Flights', 'Travel', 864.4, 3],
-  ['Hotel — 5 nights', 'Travel', 742.15, 3],
+  ['Hotel, 5 nights', 'Travel', 742.15, 3],
   ['Dinner at Taberna', 'Food', 126.8, 3],
   ['Tram passes', 'Transport', 48.6, 2],
   ['Sintra day trip', 'Activities', 154, 3],
@@ -16,17 +15,16 @@ const ROWS: [string, string, number, number][] = [
 
 export const handlers: MockHandlers = {
   gsheets_import: async (req, ctx) => {
+    requireLink(req.url, 'sheet');
+    requireFeature(ctx, req.accountId, 'sheets_import');
+    ctx.progress(0, 2, 'Reading the spreadsheet from Google');
     requireOnline(ctx);
-    const m = SHEET_RE.exec(req.url ?? '');
-    if (!m) throw new BackendError('INVALID', 'Paste a Google Sheets link — it contains /spreadsheets/d/…', { field: 'url' });
-    requireAccount(ctx, req.accountId, SCOPES.sheets_import[0]);
-    ctx.progress(1, 3, 'Reading sheets and formats');
-    gLog(ctx, 'GET', 'sheets.googleapis.com', '/v4/spreadsheets/{spreadsheetId}', 200, 6_400);
-    await ctx.sleep(400, ctx.signal);
-    ctx.progress(2, 3, 'Reading formulas and values');
-    gLog(ctx, 'GET', 'sheets.googleapis.com', '/v4/spreadsheets/{spreadsheetId}/values:batchGet', 200, 21_800);
-    gLog(ctx, 'GET', 'sheets.googleapis.com', '/v4/spreadsheets/{spreadsheetId}/values:batchGet', 200, 18_300);
-    await ctx.sleep(400, ctx.signal);
+    gLog(ctx, 'GET', 'sheets.googleapis.com', '/v4/spreadsheets/{id}', 200, 6_400);
+    gLog(ctx, 'GET', 'sheets.googleapis.com', '/v4/spreadsheets/{id}/values:batchGet', 200, 21_800);
+    gLog(ctx, 'GET', 'sheets.googleapis.com', '/v4/spreadsheets/{id}/values:batchGet', 200, 18_300);
+    await ctx.sleep(600, ctx.signal);
+    ctx.checkCancelled();
+    ctx.progress(1, 2, req.asDatabase ? 'Creating the database' : 'Filling in the sheets');
     if (req.asDatabase) {
       const db = ctx.services.get<DbApi>('db.api');
       if (!db) throw new BackendError('INTERNAL', 'Databases are not available');
@@ -41,7 +39,7 @@ export const handlers: MockHandlers = {
       const p = Object.fromEntries(schema.properties.map((x) => [x.name, x]));
       const opt = (name: string) => ((p.Category.config.options as { id: string; name: string }[]) ?? []).find((o) => o.name === name)?.id ?? null;
       for (const [item, cat, amt, people] of ROWS) db.createRow(ctx, res.db.id, { values: { [p.Item.id]: { t: 'text', v: [{ text: item }] }, [p.Category.id]: { t: 'select', v: opt(cat) }, [p.Amount.id]: { t: 'money', v: amt.toFixed(2), cur: 'USD' }, [p.People.id]: { t: 'number', v: people } } });
-      ctx.progress(3, 3, 'Done');
+      ctx.progress(2, 2, 'Done');
       return { page: res.page, warnings: [] };
     }
     const wb = createWorkbook(ctx, {
@@ -61,21 +59,26 @@ export const handlers: MockHandlers = {
         sh.freeze(1, 0).width('A', 180);
       },
     });
-    ctx.progress(3, 3, 'Done');
-    return { page: wb.page, warnings: ['1 cell used GOOGLETRANSLATE, which Ultra Note doesn’t support — its value was frozen at import (amber corner flag).'] };
+    ctx.progress(2, 2, 'Done');
+    return { page: wb.page, warnings: ['Sheet "Expenses": GOOGLETRANSLATE isn’t supported here, so those cells keep the values they had in Google Sheets.'] };
   },
   gsheets_export: async (req, ctx) => {
+    requireFeature(ctx, req.accountId, 'export');
+    ctx.progress(0, 2, 'Preparing the data');
+    const src = req.source as { workbookId?: string; databaseId?: string };
+    const id = src.workbookId ?? src.databaseId;
+    if (!id) throw new BackendError('INVALID', 'Choose a spreadsheet or a database to export.', { field: 'source' });
+    const page = ctx.pages.require(id);
+    if (page.kind !== (src.workbookId ? 'sheet' : 'database')) throw new BackendError('NOT_FOUND', src.workbookId ? 'Spreadsheet not found' : 'database not found');
     requireOnline(ctx);
-    requireAccount(ctx, req.accountId, SCOPES.export[0]);
-    ctx.progress(1, 3, 'Creating the spreadsheet');
+    await ctx.sleep(300, ctx.signal);
+    ctx.progress(1, 2, 'Uploading to Google Sheets');
     gLog(ctx, 'POST', 'sheets.googleapis.com', '/v4/spreadsheets', 200, 640);
+    gLog(ctx, 'POST', 'sheets.googleapis.com', '/v4/spreadsheets/{id}/values:batchUpdate', 200, 2_100);
+    if (src.databaseId) gLog(ctx, 'POST', 'sheets.googleapis.com', '/v4/spreadsheets/{id}:batchUpdate', 200, 480);
     await ctx.sleep(300, ctx.signal);
-    ctx.progress(2, 3, 'Writing values');
-    gLog(ctx, 'POST', 'sheets.googleapis.com', '/v4/spreadsheets/{spreadsheetId}/values:batchUpdate', 200, 2_100);
-    await ctx.sleep(300, ctx.signal);
-    ctx.progress(3, 3, 'Formatting header, frozen row and widths');
-    gLog(ctx, 'POST', 'sheets.googleapis.com', '/v4/spreadsheets/{spreadsheetId}:batchUpdate', 200, 480);
     const fileId = `1${ctx.id().replace(/-/g, '').slice(0, 32)}`;
+    ctx.progress(2, 2, 'Done');
     return { fileId, webViewLink: `https://docs.google.com/spreadsheets/d/${fileId}/edit` };
   },
 };

@@ -12,6 +12,8 @@ import { notify } from "@/stores/toasts";
 import { useTree } from "@/stores/tree";
 import { useUi } from "@/stores/ui";
 import { useWorkspace } from "@/stores/workspace";
+import { appName } from "@/features/lifeapps/identity";
+import { Button } from "@/ui/Button";
 import { Dialog } from "@/ui/Dialog";
 import { EmptyState } from "@/ui/EmptyState";
 import { Segmented } from "@/ui/Segmented";
@@ -46,8 +48,25 @@ export function TemplatesDialog() {
     };
   }, [open, wsId]);
 
-  const cats = useMemo(() => Array.from(new Set((list ?? []).map((t) => t.category))), [list]);
-  const shown = (list ?? []).filter((t) => cat === "all" || t.category === cat);
+  const lifeapps = useWorkspace((s) => s.lifeapps);
+  const byId = useTree((s) => s.byId);
+  // Templates an app made (Tasks' weekly review, Money's monthly review) are listed under that app, not as yours, and
+  // a built-in template of the same name gives way to the app's own.
+  const entries = useMemo(() => {
+    const appOf = (t: TemplateInfo) => {
+      const inst = t.builtin ? undefined : byId.get(t.id)?.appInstanceId;
+      const app = inst ? lifeapps.find((i) => i.id === inst) : undefined;
+      return app ? appName(app.appId) : null;
+    };
+    const all = (list ?? []).map((t) => {
+      const app = appOf(t);
+      return { t, category: app ?? t.category, label: t.builtin ? t.category : (app ?? "Yours") };
+    });
+    const own = new Set(all.filter((e) => !e.t.builtin).map((e) => e.t.title.trim().toLowerCase()));
+    return all.filter((e) => !e.t.builtin || !own.has(e.t.title.trim().toLowerCase()));
+  }, [list, byId, lifeapps]);
+  const cats = useMemo(() => Array.from(new Set(entries.map((e) => e.category))), [entries]);
+  const shown = entries.filter((e) => cat === "all" || e.category === cat);
   const canNest = !!hereMeta && hereMeta.kind === "doc";
 
   const apply = async (t: TemplateInfo) => {
@@ -67,7 +86,7 @@ export function TemplatesDialog() {
   };
 
   return (
-    <Dialog open={open} onOpenChange={setOpen} size="lg" title="Templates" description="Mark any page as a template from its menu to add it here.">
+    <Dialog open={open} onOpenChange={setOpen} size="lg" title="Templates" description="Start a page from a template. To add your own, choose Use as template in a document's menu.">
       <div className="flex flex-wrap items-center gap-3">
         {cats.length > 1 ? (
           <Segmented size="sm" aria-label="Category" value={cat} onValueChange={setCat} options={[{ value: "all", label: "All" }, ...cats.map((c) => ({ value: c, label: c }))]} />
@@ -98,20 +117,32 @@ export function TemplatesDialog() {
           </ul>
         ) : shown.length ? (
           <ul className="emp-tpl-list">
-            {shown.map((t) => (
-              <li key={t.id}>
-                <button type="button" className="emp-tpl-row" onClick={() => void apply(t)} disabled={!!busy} aria-busy={busy === t.id || undefined}>
+            {shown.map(({ t, label }) => (
+              <li key={t.id} className="flex items-center gap-1">
+                <button type="button" className="emp-tpl-row min-w-0 flex-1" onClick={() => void apply(t)} disabled={!!busy} aria-busy={busy === t.id || undefined}>
                   <span className="tile">
                     <PageIcon icon={t.icon} kind={t.kind} size={16} />
                   </span>
                   <span className="min-w-0 flex-1 truncate text-body text-primary">{t.title}</span>
-                  <span className="flex-none text-caption text-tertiary">{t.builtin ? t.category : "My template"}</span>
+                  <span className="flex-none text-caption text-tertiary">{label}</span>
                 </button>
+                {!t.builtin ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setOpen(false);
+                      navigate({ t: "page", id: t.id });
+                    }}
+                  >
+                    Edit
+                  </Button>
+                ) : null}
               </li>
             ))}
           </ul>
         ) : (
-          <EmptyState icon={LayoutTemplate} title="No templates here" body="Pages you mark as templates appear in this list." />
+          <EmptyState icon={LayoutTemplate} title="No templates here" body="Documents you use as templates appear here." />
         )}
       </div>
     </Dialog>

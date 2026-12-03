@@ -10,13 +10,14 @@
 //!   a window plus a `queryRev`; a matching `knownQueryRev` short-circuits to `notModified`.
 //! * Secret cells store their value in the `secrets` table (provider `emp:row`); rows only keep a mask.
 
-use std::collections::{BTreeMap, HashSet};
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, LazyLock, Weak};
 use std::time::Instant;
 
 use chrono::{Duration, Months};
 use emp_crypto::{SecretString, TableTag};
-use rusqlite::{Connection, params};
+use parking_lot::Mutex;
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
 use crate::codec::{Codec, RecordLoc};
@@ -35,7 +36,8 @@ use crate::query::model::{
     RowUpdate, SecretMask, TemplateValue,
 };
 use crate::repo::databases::{
-    bump, live_properties, load_db, load_world, page_info, save_db, uid_value,
+    bump, bump_edited, live_properties, load_db, load_world_cached, page_info, patch_cached_rows,
+    save_db, uid_value,
 };
 use crate::repo::docs::{insert_or_replace_doc, load_doc};
 use crate::repo::views::load_view;
@@ -59,6 +61,28 @@ pub(crate) fn row_loc(id: &str, rev: i64) -> RecordLoc {
 const ROW_COLS: &str = "r.id, r.sort_key, r.created_at, r.updated_at, r.rev, r.enc, r.payload, \
      EXISTS(SELECT 1 FROM page_docs d WHERE d.owner_id = r.id), r.database_id, r.deleted_at";
 
+/// A row payload, parsed straight from the opened body: going through `serde_json::Value` first (`Codec::decode`)
+/// doubled the parsing, which is most of a cold read of a large database (Money's 20k transactions after unlock or
+/// a write). A payload of an unknown version is refused as `Codec::decode` refuses it; anything else that does not
+/// parse this way takes the general path, which is the one that decides.
+fn decode_row_payload(
+    codec: &Codec,
+    loc: &RecordLoc,
+    enc: i64,
+    payload: &[u8],
+) -> Result<RowPayload> {
+    let body = codec.open_body(loc, enc, payload)?;
+    if let Ok(p) = serde_json::from_slice::<RowPayload>(&body) {
+        if p.v == 0 || u64::from(p.v) > crate::codec::latest_payload_version(TableTag::DbRows) {
+            return Err(StoreError::Unsupported(
+                "payload written by a newer version of Ultranote",
+            ));
+        }
+        return Ok(p);
+    }
+    codec.decode(loc, enc, payload)
+}
+
 fn read_row(codec: &Codec, r: &rusqlite::Row<'_>) -> Result<(RowRec, String, Option<i64>)> {
     let id: String = r.get(0)?;
     let rev: i64 = r.get(4)?;
@@ -66,7 +90,7 @@ fn read_row(codec: &Codec, r: &rusqlite::Row<'_>) -> Result<(RowRec, String, Opt
     let payload: Vec<u8> = r.get(6)?;
     Ok((
         RowRec {
-            payload: codec.decode(&row_loc(&id, rev), enc, &payload)?,
+            payload: decode_row_payload(codec, &row_loc(&id, rev), enc, &payload)?,
             id,
             sort_key: r.get(1)?,
             created_at: r.get(2)?,
@@ -79,19 +103,270 @@ fn read_row(codec: &Codec, r: &rusqlite::Row<'_>) -> Result<(RowRec, String, Opt
     ))
 }
 
-/// Live rows of a database in manual order. Damaged rows are skipped (the integrity check reports them).
-pub(crate) fn load_rows(conn: &Connection, codec: &Codec, db_id: &str) -> Result<Vec<RowRec>> {
-    let mut st = conn.prepare_cached(&format!(
-        "SELECT {ROW_COLS} FROM db_rows r WHERE r.database_id = ?1 AND r.deleted_at IS NULL ORDER BY r.sort_key, r.id"
-    ))?;
-    let mut q = st.query([db_id])?;
-    let mut out = Vec::new();
-    while let Some(r) = q.next()? {
-        match read_row(codec, r) {
-            Ok((row, _, _)) => out.push(row),
-            Err(StoreError::Damaged { .. }) => {}
-            Err(e) => return Err(e),
+/// A row as stored, before its payload is decrypted and parsed.
+struct RawRow {
+    id: String,
+    sort_key: String,
+    created_at: i64,
+    updated_at: i64,
+    rev: i64,
+    enc: i64,
+    payload: Vec<u8>,
+    has_body: bool,
+}
+
+impl RawRow {
+    /// The decoded row; `None` for a damaged one (skipped, as the integrity check reports it).
+    fn decode(self, codec: &Codec) -> Result<Option<RowRec>> {
+        match decode_row_payload(codec, &row_loc(&self.id, self.rev), self.enc, &self.payload) {
+            Ok(payload) => Ok(Some(RowRec {
+                payload,
+                id: self.id,
+                sort_key: self.sort_key,
+                created_at: self.created_at,
+                updated_at: self.updated_at,
+                rev: self.rev,
+                has_body: self.has_body,
+            })),
+            Err(StoreError::Damaged { .. }) => Ok(None),
+            Err(e) => Err(e),
         }
+    }
+}
+
+/// Rows from which decoding is split across threads: below this one thread is quicker than starting more.
+const PARALLEL_DECODE_MIN: usize = 2_000;
+/// Rows per batch handed to a decoding thread while SQLite reads on.
+const DECODE_BATCH: usize = 500;
+
+/// Puts rows read in the index's order (sort key, then rowid) into manual order (sort key, then id): only rows that
+/// share a sort key move, and a stable sort of rows already in sort-key order is one pass.
+fn into_manual_order(rows: &mut [RawRow]) {
+    rows.sort_by(|a, b| a.sort_key.cmp(&b.sort_key).then_with(|| a.id.cmp(&b.id)));
+}
+
+/// Every live row of a database in manual order; damaged rows are skipped (the integrity check reports them).
+/// Reading from SQLite is sequential; decrypting and parsing the payloads (most of the cold cost at 20k rows:
+/// Money's transactions after unlock or a write) is spread over the available cores, keeping the order. Past the
+/// first [`PARALLEL_DECODE_MIN`] rows the two overlap: the decoding threads take batches of rows while SQLite reads
+/// the next ones, so a cold read costs about the longer of the two rather than their sum. Rows come in the index's
+/// order and rows sharing a sort key are put in id order here: `ORDER BY sort_key, id` made SQLite copy every row,
+/// payload included, through a temporary b-tree, ~40% of the read (fix1 r2: Money's cold ledger build).
+///
+/// Whether a row has a body comes with the row, from a probe of `page_docs`' key. A pass of its own before the read
+/// (rows joined to `page_docs`) went through every row's table entry a second time, and with the vault's connection
+/// settings (§10.1: the memory map with `cell_size_check`, which checks a page each time it is fetched) a page fetch
+/// is what reading rows costs: 20,000 Money transactions read in ~40 ms with the probes and ~58 ms with the extra
+/// pass, on the reading thread every cold build waits for (fix 2C, release build).
+pub(crate) fn load_rows(conn: &Connection, codec: &Codec, db_id: &str) -> Result<Vec<RowRec>> {
+    let mut st = conn.prepare_cached(
+        "SELECT r.id, r.sort_key, r.created_at, r.updated_at, r.rev, r.enc, r.payload, \
+         EXISTS (SELECT 1 FROM page_docs d WHERE d.owner_id = r.id) FROM db_rows r \
+         WHERE r.database_id = ?1 AND r.deleted_at IS NULL ORDER BY r.sort_key",
+    )?;
+    let mut q = st.query([db_id])?;
+    let mut read_row = || -> Result<Option<RawRow>> {
+        let Some(r) = q.next()? else {
+            return Ok(None);
+        };
+        Ok(Some(RawRow {
+            id: r.get(0)?,
+            sort_key: r.get(1)?,
+            created_at: r.get(2)?,
+            updated_at: r.get(3)?,
+            rev: r.get(4)?,
+            enc: r.get(5)?,
+            payload: r.get(6)?,
+            has_body: r.get(7)?,
+        }))
+    };
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(8);
+    // The first rows tell whether starting threads is worth it.
+    let mut first = Vec::new();
+    let mut past_first = None;
+    while let Some(r) = read_row()? {
+        if first.len() >= PARALLEL_DECODE_MIN {
+            past_first = Some(r);
+            break;
+        }
+        first.push(r);
+    }
+    let past_first = match past_first {
+        Some(r) if threads >= 2 => r,
+        rest => {
+            first.extend(rest);
+            while let Some(r) = read_row()? {
+                first.push(r);
+            }
+            into_manual_order(&mut first);
+            let mut out = Vec::with_capacity(first.len());
+            for r in first {
+                if let Some(row) = r.decode(codec)? {
+                    out.push(row);
+                }
+            }
+            return Ok(out);
+        }
+    };
+    let (tx, rx) = std::sync::mpsc::channel::<(usize, Vec<RawRow>)>();
+    let rx = Mutex::new(rx);
+    std::thread::scope(|sc| {
+        let rx = &rx;
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                sc.spawn(move || -> Result<Vec<(usize, Vec<RowRec>)>> {
+                    let mut done = Vec::new();
+                    loop {
+                        // The queue's lock is let go before decoding (bound first, not held by a `while let`).
+                        let job = rx.lock().recv();
+                        // Until the reader has handed out its last batch and the queue is empty.
+                        let Ok((i, batch)) = job else {
+                            break;
+                        };
+                        let mut out = Vec::with_capacity(batch.len());
+                        for r in batch {
+                            if let Some(row) = r.decode(codec)? {
+                                out.push(row);
+                            }
+                        }
+                        done.push((i, out));
+                    }
+                    Ok(done)
+                })
+            })
+            .collect();
+        // Batches end between sort keys, so rows sharing one are ordered within a batch.
+        let (mut batch, mut batches, mut err) = (Vec::with_capacity(DECODE_BATCH), 0usize, None);
+        let mut ready = first.into_iter().chain(std::iter::once(past_first));
+        loop {
+            let r = match ready.next() {
+                Some(r) => r,
+                None => match read_row() {
+                    Ok(Some(r)) => r,
+                    Ok(None) => break,
+                    Err(e) => {
+                        err = Some(e);
+                        break;
+                    }
+                },
+            };
+            if batch.len() >= DECODE_BATCH
+                && batch
+                    .last()
+                    .is_some_and(|l: &RawRow| l.sort_key != r.sort_key)
+            {
+                let mut full = std::mem::replace(&mut batch, Vec::with_capacity(DECODE_BATCH));
+                into_manual_order(&mut full);
+                // A send fails only once every decoding thread has stopped on an error, reported below.
+                let _ = tx.send((batches, full));
+                batches += 1;
+            }
+            batch.push(r);
+        }
+        if !batch.is_empty() {
+            into_manual_order(&mut batch);
+            let _ = tx.send((batches, batch));
+            batches += 1;
+        }
+        drop(tx);
+        let mut parts = Vec::with_capacity(batches);
+        for w in workers {
+            match w.join() {
+                Ok(Ok(done)) => parts.extend(done),
+                Ok(Err(e)) => {
+                    err.get_or_insert(e);
+                }
+                Err(_) => {
+                    err.get_or_insert(StoreError::Internal("row decode thread".into()));
+                }
+            }
+        }
+        if let Some(e) = err {
+            return Err(e);
+        }
+        parts.sort_unstable_by_key(|(i, _)| *i);
+        let mut out = Vec::with_capacity(parts.iter().map(|(_, p)| p.len()).sum());
+        for (_, p) in parts {
+            out.extend(p);
+        }
+        Ok(out)
+    })
+}
+
+/// Whether every key of `keys` (ascending) is in `live` (ascending): one pass over both.
+fn keys_within<'a>(keys: impl Iterator<Item = &'a String>, live: &[&str]) -> bool {
+    let mut j = 0;
+    for k in keys {
+        while j < live.len() && live[j] < k.as_str() {
+            j += 1;
+        }
+        if live.get(j) != Some(&k.as_str()) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Every row of database `ord` of `world` as a [`RowDto`], in order. Large databases are materialised on several
+/// threads, one evaluator each (3c perf P1-6: 20,000 Money transactions took ~60-110 ms on one thread, a third of a
+/// cold ledger build).
+fn row_dtos(world: &World, ord: usize, ctx: DateCtx) -> Result<Vec<RowDto>> {
+    const NO_VALUES: &[String] = &[];
+    let d = world.at(ord);
+    let n = d.rows.len();
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(8);
+    // Without derived columns a row's values are exactly its stored ones (secrets are stored masked), so they are
+    // copied as one map rather than looked up and inserted a property at a time; a row that still holds a value of
+    // a deleted property takes the general path (fix1 r2: Money's cold ledger build).
+    let stored_only = d.props.iter().all(|p| {
+        !matches!(
+            p.kind,
+            PropType::Formula | PropType::Rollup | PropType::CreatedTime | PropType::UpdatedTime
+        )
+    });
+    let mut live: Vec<&str> = d.props.iter().map(|p| p.id.as_str()).collect();
+    live.sort_unstable();
+    let live = &live;
+    let range = |from: usize, to: usize| {
+        let ev = Evaluator::new(world, ctx);
+        (from..to)
+            .filter_map(|i| {
+                let values = &d.rows[i].payload.values;
+                if stored_only && keys_within(values.keys(), live) {
+                    let mut dto = ev.row_dto(ord, i, Some(NO_VALUES))?;
+                    dto.values = values.clone();
+                    Some(dto)
+                } else {
+                    ev.row_dto(ord, i, None)
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    if n < PARALLEL_DECODE_MIN || threads < 2 {
+        return Ok(range(0, n));
+    }
+    let per = n.div_ceil(threads);
+    let parts: Vec<Result<Vec<RowDto>>> = std::thread::scope(|sc| {
+        let handles: Vec<_> = (0..threads)
+            .map(|k| (k * per, ((k + 1) * per).min(n)))
+            .filter(|(a, b)| a < b)
+            .map(|(a, b)| sc.spawn(move || range(a, b)))
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| {
+                h.join()
+                    .map_err(|_| StoreError::Internal("row materialise thread".into()))
+            })
+            .collect()
+    });
+    let mut out = Vec::with_capacity(n);
+    for p in parts {
+        out.extend(p?);
     }
     Ok(out)
 }
@@ -155,6 +430,41 @@ fn row_keys(tx: &Connection, db_id: &str) -> Result<Vec<(String, String)>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// The last live row's sort key (one index seek, not a scan of every key).
+fn last_row_key(tx: &Connection, db_id: &str) -> Result<Option<String>> {
+    Ok(tx
+        .prepare_cached(
+            "SELECT sort_key FROM db_rows WHERE database_id = ?1 AND deleted_at IS NULL \
+             ORDER BY sort_key DESC, id DESC LIMIT 1",
+        )?
+        .query_row([db_id], |r| r.get(0))
+        .optional()?)
+}
+
+/// The sort key of the live row right after `(sort_key, id)` in manual order (one index seek).
+fn next_row_key(tx: &Connection, db_id: &str, sort_key: &str, id: &str) -> Result<Option<String>> {
+    Ok(tx
+        .prepare_cached(
+            "SELECT sort_key FROM db_rows WHERE database_id = ?1 AND deleted_at IS NULL \
+             AND (sort_key > ?2 OR (sort_key = ?2 AND id > ?3)) ORDER BY sort_key, id LIMIT 1",
+        )?
+        .query_row(params![db_id, sort_key, id], |r| r.get(0))
+        .optional()?)
+}
+
+/// A key right after the row `(sort_key, id)` (before its next sibling), as [`crate::repo::databases::key_among`]
+/// places a copy, without reading every key of the database.
+fn key_right_after(tx: &Connection, db_id: &str, sort_key: &str, id: &str) -> Result<String> {
+    let next = next_row_key(tx, db_id, sort_key, id)?;
+    match crate::model::sort_key::key_between(Some(sort_key), next.as_deref()) {
+        Ok(k) => Ok(k),
+        Err(_) => {
+            let last = last_row_key(tx, db_id)?;
+            Ok(crate::model::sort_key::key_between(last.as_deref(), None)?)
+        }
+    }
+}
+
 fn count_rows(tx: &Connection, db_id: &str) -> Result<usize> {
     let n: i64 = tx.query_row(
         "SELECT count(*) FROM db_rows WHERE database_id = ?1 AND deleted_at IS NULL",
@@ -164,8 +474,8 @@ fn count_rows(tx: &Connection, db_id: &str) -> Result<usize> {
     Ok(usize::try_from(n).unwrap_or(0))
 }
 
-#[allow(clippy::too_many_arguments)]
 /// Updates the paired property of related rows after `row_id`'s relation `prop` changed from `old` to `new`.
+#[allow(clippy::too_many_arguments)]
 fn sync_dual(
     tx: &Connection,
     codec: &Codec,
@@ -175,6 +485,33 @@ fn sync_dual(
     new: &[String],
     now: i64,
     touched: &mut HashSet<String>,
+) -> Result<()> {
+    sync_dual_tracked(
+        tx,
+        codec,
+        prop,
+        row_id,
+        old,
+        new,
+        now,
+        touched,
+        &mut BTreeMap::new(),
+    )
+}
+
+/// [`sync_dual`], also recording every row it rewrote (`database id → row ids`), so the caller can bring the cached
+/// databases up to date row by row ([`patch_cached_rows`]) instead of decoding them again.
+#[allow(clippy::too_many_arguments)]
+fn sync_dual_tracked(
+    tx: &Connection,
+    codec: &Codec,
+    prop: &Property,
+    row_id: &str,
+    old: &[String],
+    new: &[String],
+    now: i64,
+    touched: &mut HashSet<String>,
+    rewritten: &mut BTreeMap<String, Vec<String>>,
 ) -> Result<()> {
     let rc = prop.relation();
     let Some(dual) = rc.dual_prop() else {
@@ -201,12 +538,17 @@ fn sync_dual(
             if dual_single {
                 // The target row's previous partner loses it.
                 for prev in ids.iter().filter(|x| x.as_str() != row_id) {
-                    if let Some((pr, _, _)) = load_row(tx, codec, prev)? {
+                    if let Some((pr, pdb, _)) = load_row(tx, codec, prev)? {
                         let mut pp = pr.payload.clone();
                         let mut pids = cells::ids(pp.values.get(&prop.id));
                         pids.retain(|x| x != tid);
                         set_relation(&mut pp, &prop.id, pids);
                         save_row_payload(tx, codec, &pr.id, pr.rev, &pp, now)?;
+                        rewritten
+                            .entry(pdb.clone())
+                            .or_default()
+                            .push(pr.id.clone());
+                        touched.insert(pdb);
                     }
                 }
                 ids = vec![row_id.to_owned()];
@@ -219,6 +561,7 @@ fn sync_dual(
         if ids != before {
             set_relation(&mut p, dual, ids);
             save_row_payload(tx, codec, &t.id, t.rev, &p, now)?;
+            rewritten.entry(tdb.clone()).or_default().push(t.id.clone());
             touched.insert(tdb);
         }
     }
@@ -308,8 +651,76 @@ fn resolve_template(
             PropType::Number => Some(CellValue::number(seq as f64)),
             _ => Some(CellValue::text(&seq.to_string())),
         },
+        // Tokens inside text ("Review @today", "Notes by @name") are expanded in place.
+        other if other.contains('@') && matches!(p.kind, PropType::Title | PropType::Text) => {
+            cells::from_text(p, &expand_tokens(other, ctx, profile, seq))
+        }
         other => cells::from_text(p, other),
     }
+}
+
+/// Expands `@today[±N(d|w|m)]`, `@now`, `@name` and `@seq` wherever they appear in a text value.
+fn expand_tokens(text: &str, ctx: &DateCtx, profile: &str, seq: i64) -> String {
+    let today = ctx.today();
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find('@') {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i..];
+        let word_end = tail[1..]
+            .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-')))
+            .map_or(tail.len(), |j| j + 1);
+        let word = &tail[..word_end];
+        let replaced = if word == "@name" {
+            Some(profile.to_owned())
+        } else if word == "@seq" {
+            Some(seq.to_string())
+        } else if word == "@now" {
+            chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ctx.now_ms).map(|d| {
+                d.with_timezone(&ctx.tz)
+                    .format("%Y-%m-%d %H:%M")
+                    .to_string()
+            })
+        } else if let Some(off) = word.strip_prefix("@today") {
+            let d = if off.is_empty() {
+                Some(today)
+            } else {
+                let (sign, body) = match off.as_bytes()[0] {
+                    b'+' => (1i64, &off[1..]),
+                    b'-' => (-1i64, &off[1..]),
+                    _ => (0i64, ""),
+                };
+                let unit = body.chars().last();
+                let n = body
+                    .get(..body.len().saturating_sub(1))
+                    .and_then(|n| n.parse::<i64>().ok())
+                    .map(|n| n.clamp(0, 36_500) * sign);
+                match (unit, n) {
+                    (Some('d'), Some(n)) => Some(today + Duration::days(n)),
+                    (Some('w'), Some(n)) => Some(today + Duration::weeks(n)),
+                    (Some('m'), Some(n)) => {
+                        let m = Months::new(u32::try_from(n.unsigned_abs()).unwrap_or(0));
+                        if n >= 0 {
+                            today.checked_add_months(m)
+                        } else {
+                            today.checked_sub_months(m)
+                        }
+                    }
+                    _ => None,
+                }
+            };
+            d.map(|d| d.format("%Y-%m-%d").to_string())
+        } else {
+            None
+        };
+        match replaced {
+            Some(r) => out.push_str(&r),
+            None => out.push_str(word),
+        }
+        rest = &tail[word_end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Simple `eq` conditions of a view filter used to pre-fill new rows created from that view.
@@ -452,6 +863,59 @@ pub(crate) fn create_row_tx(
     Ok(id)
 }
 
+/// The first six text lines (headings, paragraphs, list items, to-dos, quotes, callouts) and the first image of a
+/// row page, as the browser backend's card preview reads them.
+fn row_preview(doc: &TipTapDoc) -> crate::query::model::RowPreview {
+    use crate::query::model::{PreviewLine, RowPreview};
+    fn walk(nodes: &[crate::model::TipTapNode], out: &mut RowPreview) {
+        for n in nodes {
+            if out.lines.len() >= 6 && out.image_id.is_some() {
+                return;
+            }
+            if n.kind == "image"
+                && out.image_id.is_none()
+                && let Some(a) = n.attr_str("assetId")
+            {
+                out.image_id = Some(a.to_owned());
+            }
+            let kind = match n.kind.as_str() {
+                "heading" => Some("h"),
+                "paragraph" | "quote" | "callout" | "numberedItem" => Some("p"),
+                "bulletItem" => Some("li"),
+                "todoItem" => Some(
+                    if n.attr("checked").and_then(Value::as_bool) == Some(true) {
+                        "done"
+                    } else {
+                        "todo"
+                    },
+                ),
+                _ => None,
+            };
+            if let Some(kind) = kind
+                && out.lines.len() < 6
+            {
+                let text: String = n
+                    .children()
+                    .iter()
+                    .filter_map(|c| c.text.as_deref())
+                    .collect();
+                if !text.is_empty() {
+                    out.lines.push(PreviewLine {
+                        kind: kind.to_owned(),
+                        text: text.chars().take(280).collect(),
+                    });
+                }
+            }
+            if let Some(c) = &n.content {
+                walk(c, out);
+            }
+        }
+    }
+    let mut out = RowPreview::default();
+    walk(&doc.content, &mut out);
+    out
+}
+
 /// The query rev inputs: `(db id, data_rev, schema_rev)` of a database and its related databases.
 fn rev_inputs(conn: &Connection, codec: &Codec, db_id: &str) -> Result<Vec<(String, i64, i64)>> {
     let mut out = Vec::new();
@@ -475,7 +939,109 @@ fn rev_inputs(conn: &Connection, codec: &Codec, db_id: &str) -> Result<Vec<(Stri
     Ok(out)
 }
 
+/// A query result before windowing, valid for one cached world (`Arc` identity) and one query fingerprint.
+struct QueryCached {
+    out: engine::QueryOutput,
+    groups: Option<Vec<crate::query::model::QueryGroup>>,
+}
+
+struct QueryEntry {
+    session: Weak<Session>,
+    key: u64,
+    world: Arc<World>,
+    result: Arc<QueryCached>,
+    used: u64,
+}
+
+/// Cached query results: scrolling, paging and group columns reuse one filter / sort / group pass.
+const MAX_CACHED_QUERIES: usize = 48;
+
+static QUERIES: LazyLock<Mutex<(u64, Vec<QueryEntry>)>> =
+    LazyLock::new(|| Mutex::new((0, Vec::new())));
+
+/// Drops cached query results of ended sessions (and, with `all`, everything).
+pub(crate) fn prune_queries(all: bool) {
+    let mut g = QUERIES.lock();
+    g.1.retain(|e| !all && e.session.strong_count() > 0);
+}
+
+fn cached_query(s: &Arc<Session>, key: u64, world: &Arc<World>) -> Option<Arc<QueryCached>> {
+    let w = Arc::downgrade(s);
+    let mut g = QUERIES.lock();
+    g.0 += 1;
+    let tick = g.0;
+    let e = g
+        .1
+        .iter_mut()
+        .find(|e| e.key == key && Arc::ptr_eq(&e.world, world) && Weak::ptr_eq(&e.session, &w))?;
+    e.used = tick;
+    Some(Arc::clone(&e.result))
+}
+
+fn store_query(s: &Arc<Session>, key: u64, world: &Arc<World>, result: &Arc<QueryCached>) {
+    let w = Arc::downgrade(s);
+    let mut g = QUERIES.lock();
+    g.0 += 1;
+    let tick = g.0;
+    // Results of an older world of the same query are never read again.
+    g.1.retain(|e| e.session.strong_count() > 0 && !(e.key == key && Weak::ptr_eq(&e.session, &w)));
+    if g.1.len() >= MAX_CACHED_QUERIES
+        && let Some(i) =
+            g.1.iter()
+                .enumerate()
+                .min_by_key(|(_, e)| e.used)
+                .map(|(i, _)| i)
+    {
+        g.1.swap_remove(i);
+    }
+    g.1.push(QueryEntry {
+        session: w,
+        key,
+        world: Arc::clone(world),
+        result: Arc::clone(result),
+        used: tick,
+    });
+}
+
+/// The decoded rows of one database at one revision (see [`Store::db_rows_snapshot`]). Opaque; cheap to clone.
+#[derive(Clone, Debug)]
+pub struct RowsMark(Arc<crate::query::compute::DbData>);
+
+impl RowsMark {
+    /// Data revision of the rows.
+    #[must_use]
+    pub fn data_rev(&self) -> i64 {
+        self.0.data_rev
+    }
+
+    /// Schema revision of the rows.
+    #[must_use]
+    pub fn schema_rev(&self) -> i64 {
+        self.0.schema_rev
+    }
+}
+
+/// Rows that changed between two [`RowsMark`]s ([`Store::db_rows_delta`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RowsDelta {
+    /// New and changed rows, with their values, in manual order.
+    pub upserted: Vec<RowDto>,
+    /// Ids of rows that are gone (deleted).
+    pub removed: Vec<String>,
+}
+
 impl Store {
+    /// Updates cached decoded databases after a committed row write (see [`patch_cached_rows`]). The cache is an
+    /// optimisation: a failure here only means the next query decodes the database again.
+    fn patch_cache(&self, s: &Arc<Session>, by_db: &BTreeMap<String, Vec<String>>) {
+        let _ = self.read(|c| {
+            for (db, ids) in by_db {
+                patch_cached_rows(c, s, db, ids)?;
+            }
+            Ok(())
+        });
+    }
+
     fn index_rows(&self, s: &Arc<Session>, world: &World, db_id: &str, ids: &[String]) {
         if !s.index_state.lock().ready {
             return;
@@ -527,6 +1093,24 @@ impl Store {
         }
     }
 
+    /// (Re-)indexes some rows of one database (rows that are gone are dropped from the index).
+    pub(crate) fn db_index_rows_of(&self, db_id: &str, ids: &[String]) -> Result<()> {
+        let s = self.session()?;
+        let world = match self.read(|c| load_world_cached(c, &s, db_id)) {
+            Ok(w) => w,
+            Err(StoreError::NotFound(_)) => {
+                let mut idx = s.search.write();
+                for id in ids {
+                    idx.remove(id);
+                }
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
+        self.index_rows(&s, &world, db_id, ids);
+        Ok(())
+    }
+
     /// Adds every live row of every database to the search index (call after `search:ready`; the page index
     /// build does not include rows).
     pub fn db_index_rows(&self) -> Result<usize> {
@@ -538,7 +1122,7 @@ impl Store {
         })?;
         let mut n = 0;
         for db in dbs {
-            let world = self.read(|c| load_world(c, &s.codec, &db))?;
+            let world = self.read(|c| load_world_cached(c, &s, &db))?;
             let ids: Vec<String> = world
                 .db(&db)
                 .map(|d| d.rows.iter().map(|r| r.id.clone()).collect())
@@ -564,7 +1148,7 @@ impl Store {
                 .iter()
                 .any(|p| matches!(p.kind, PropType::Formula | PropType::Rollup))
             {
-                return load_world(c, &s.codec, db_id);
+                return load_world_cached(c, s, db_id);
             }
             let mut rows = Vec::with_capacity(ids.len());
             for id in ids {
@@ -575,15 +1159,17 @@ impl Store {
                 }
             }
             let db = load_db(c, &s.codec, db_id)?;
-            Ok(World::new(vec![crate::query::compute::DbData::new(
-                db_id.to_owned(),
-                String::new(),
-                db.payload,
-                props,
-                rows,
-                db.data_rev,
-                db.schema_rev,
-            )]))
+            Ok(Arc::new(World::new(vec![
+                crate::query::compute::DbData::new(
+                    db_id.to_owned(),
+                    String::new(),
+                    db.payload,
+                    props,
+                    rows,
+                    db.data_rev,
+                    db.schema_rev,
+                ),
+            ])))
         })?;
         self.index_rows(s, &world, db_id, ids);
         let ev = Evaluator::new(&world, ctx);
@@ -627,7 +1213,7 @@ impl Store {
             .unwrap_or_default();
         let sess = Arc::clone(&s);
         let db_id = req.database_id.clone();
-        let (id, touched, is_txn) = self.write(move |tx| {
+        let (id, touched, is_txn, linked) = self.write(move |tx| {
             let codec = &sess.codec;
             let dbr = load_db(tx, codec, &req.database_id)?;
             let is_txn = dbr.payload.roles.contains_key("txn.amount");
@@ -688,6 +1274,10 @@ impl Store {
             let keys = row_keys(tx, &req.database_id)?;
             let key =
                 crate::repo::databases::key_among(&keys, req.after_id.as_deref(), None, None)?;
+            // Relation values rewrite paired rows too (possibly in this database).
+            let linked = props
+                .iter()
+                .any(|p| p.kind == PropType::Relation && !cells::ids(values.get(&p.id)).is_empty());
             let mut touched = HashSet::new();
             let id = create_row_tx(
                 tx,
@@ -705,10 +1295,14 @@ impl Store {
                 &mut touched,
             )?;
             for d in &touched {
-                bump(tx, d, false, true)?;
+                bump_edited(tx, d, false, true, now)?;
             }
-            Ok((id, touched, is_txn))
+            Ok((id, touched, is_txn, linked))
         })?;
+        if !linked {
+            self.patch_cache(&s, &BTreeMap::from([(db_id.clone(), vec![id.clone()])]));
+        }
+        self.db_edited(&touched);
         self.notify_dbs(touched);
         if is_txn {
             self.tour_tick_quiet("add_transaction");
@@ -718,18 +1312,57 @@ impl Store {
             .ok_or(StoreError::NotFound("row"))
     }
 
+    /// `db_rows_preview`: card previews (the first lines of each row's page and its first image) for up to 500
+    /// rows in one call. Rows without a body are left out.
+    pub fn db_rows_preview(
+        &self,
+        ids: &[String],
+    ) -> Result<BTreeMap<String, crate::query::model::RowPreview>> {
+        if ids.len() > MAX_WINDOW {
+            return Err(StoreError::TooLarge("too many rows"));
+        }
+        let s = self.session()?;
+        self.read(|c| {
+            let mut out = BTreeMap::new();
+            for id in ids {
+                // A damaged body is reported by the integrity check; the card simply has no preview.
+                let Ok(Some((doc, _))) = load_doc(c, &s.codec, id) else {
+                    continue;
+                };
+                out.insert(id.clone(), row_preview(&doc));
+            }
+            Ok(out)
+        })
+    }
+
     /// `db_row_get`: the row, its body document and its neighbours in manual order.
     pub fn db_row_get(&self, id: &str) -> Result<RowGet> {
         let s = self.session()?;
         let (db_id, doc, prev, next) = self.read(|c| {
-            let (_, db, _) = load_row(c, &s.codec, id)?.ok_or(StoreError::NotFound("row"))?;
+            let (r, db, deleted) = load_row(c, &s.codec, id)?.ok_or(StoreError::NotFound("row"))?;
             let doc = load_doc(c, &s.codec, id)?;
-            let keys = row_keys(c, &db)?;
-            let pos = keys.iter().position(|(k, _)| k == id);
-            let prev = pos
-                .and_then(|i| i.checked_sub(1))
-                .map(|i| keys[i].0.clone());
-            let next = pos.and_then(|i| keys.get(i + 1)).map(|k| k.0.clone());
+            // Neighbours in manual order through the (database_id, sort_key) index, not a scan of every key.
+            let (prev, next) = if deleted.is_some() {
+                (None, None)
+            } else {
+                let prev: Option<String> = c
+                    .prepare_cached(
+                        "SELECT id FROM db_rows WHERE database_id = ?1 AND deleted_at IS NULL \
+                         AND (sort_key < ?2 OR (sort_key = ?2 AND id < ?3)) \
+                         ORDER BY sort_key DESC, id DESC LIMIT 1",
+                    )?
+                    .query_row(params![db, r.sort_key, id], |x| x.get(0))
+                    .optional()?;
+                let next: Option<String> = c
+                    .prepare_cached(
+                        "SELECT id FROM db_rows WHERE database_id = ?1 AND deleted_at IS NULL \
+                         AND (sort_key > ?2 OR (sort_key = ?2 AND id > ?3)) \
+                         ORDER BY sort_key, id LIMIT 1",
+                    )?
+                    .query_row(params![db, r.sort_key, id], |x| x.get(0))
+                    .optional()?;
+                (prev, next)
+            };
             Ok((db, doc, prev, next))
         })?;
         let row = match self.rows_dto(&s, &db_id, &[id.to_owned()])?.pop() {
@@ -767,18 +1400,120 @@ impl Store {
     }
 
     /// `db_rows_update` (≤ 1,000): `null` clears a value; `baseRev` gives optimistic concurrency.
+    ///
+    /// Secret cells take a new value as `{ t: 'secret', v: { masked: <value> } }` (an unchanged `••••` mask is
+    /// ignored, `null` clears): the value goes to the secrets table through [`Self::db_row_secret_set`], never into
+    /// the row.
     pub fn db_rows_update(&self, updates: Vec<RowUpdate>) -> Result<Vec<RowDto>> {
         if updates.len() > MAX_BATCH {
             return Err(StoreError::TooLarge("too many rows"));
         }
         let s = self.session()?;
+        // Split secret cells off.
+        let mut secrets: Vec<(String, String, Option<String>)> = Vec::new();
+        let mut updates = updates;
+        self.read(|c| {
+            let mut props_of: BTreeMap<String, Vec<Property>> = BTreeMap::new();
+            for u in &mut updates {
+                let Some((_, db, _)) = load_row(c, &s.codec, &u.id)? else {
+                    continue;
+                };
+                if !props_of.contains_key(&db) {
+                    props_of.insert(db.clone(), live_properties(c, &s.codec, &db)?);
+                }
+                let props = &props_of[&db];
+                let keys: Vec<String> = u
+                    .values
+                    .keys()
+                    .filter(|k| {
+                        props
+                            .iter()
+                            .any(|p| &p.id == *k && p.kind == PropType::Secret)
+                    })
+                    .cloned()
+                    .collect();
+                for k in keys {
+                    let v = u.values.remove(&k).flatten();
+                    match v {
+                        Some(CellValue::Secret { v: Some(m) }) if m.masked.starts_with("••••") =>
+                            {}
+                        Some(CellValue::Secret { v: Some(m) }) if !m.masked.is_empty() => {
+                            secrets.push((u.id.clone(), k, Some(m.masked)));
+                        }
+                        Some(CellValue::Secret { .. }) | None => {
+                            secrets.push((u.id.clone(), k, None))
+                        }
+                        Some(_) => {
+                            return Err(StoreError::invalid_field(
+                                "values",
+                                "invalid secret value",
+                            ));
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        if secrets.is_empty() {
+            return self.rows_update_values(updates);
+        }
+        updates.retain(|u| !u.values.is_empty());
+        let mut out = if updates.is_empty() {
+            Vec::new()
+        } else {
+            self.rows_update_values(updates)?
+        };
+        for (row, prop, v) in secrets {
+            let dto = match v {
+                Some(raw) => self.db_row_secret_set(&row, &prop, &SecretString::from(raw))?,
+                None => self.db_row_secret_clear(&row, &prop)?,
+            };
+            out.retain(|r| r.id != dto.id);
+            out.push(dto);
+        }
+        Ok(out)
+    }
+
+    /// Clears a `secret` cell (its stored value is deleted).
+    pub fn db_row_secret_clear(&self, row_id: &str, property_id: &str) -> Result<RowDto> {
+        let s = self.session()?;
         let now = self.now();
         let sess = Arc::clone(&s);
-        let (by_db, touched, relations_changed) = self.write(move |tx| {
+        let (rid, pid) = (row_id.to_owned(), property_id.to_owned());
+        let db = self.write(move |tx| {
+            let codec = &sess.codec;
+            let (r, db, _) = load_row(tx, codec, &rid)?.ok_or(StoreError::NotFound("row"))?;
+            let mut pl = r.payload.clone();
+            let sid = pl.secrets.remove(&pid);
+            let had = pl.values.remove(&pid).is_some();
+            if sid.is_none() && !had {
+                return Ok(db);
+            }
+            if let Some(sid) = sid {
+                tx.prepare_cached("DELETE FROM secrets WHERE id = ?1")?
+                    .execute([sid])?;
+            }
+            save_row_payload(tx, codec, &rid, r.rev, &pl, now)?;
+            bump_edited(tx, &db, false, true, now)?;
+            Ok(db)
+        })?;
+        self.db_edited([&db]);
+        self.db_changed_rows(&db, Some(vec![row_id.to_owned()]));
+        self.rows_dto(&s, &db, &[row_id.to_owned()])?
+            .pop()
+            .ok_or(StoreError::NotFound("row"))
+    }
+
+    fn rows_update_values(&self, updates: Vec<RowUpdate>) -> Result<Vec<RowDto>> {
+        let s = self.session()?;
+        let now = self.now();
+        let sess = Arc::clone(&s);
+        let (by_db, touched, relations_changed, rewritten) = self.write(move |tx| {
             let codec = &sess.codec;
             let mut by_db: BTreeMap<String, Vec<String>> = BTreeMap::new();
             let mut touched = HashSet::new();
             let mut relations_changed = false;
+            let mut rewritten: BTreeMap<String, Vec<String>> = BTreeMap::new();
             let mut props_cache: BTreeMap<String, Vec<Property>> = BTreeMap::new();
             for u in updates {
                 let (r, db, deleted) =
@@ -820,17 +1555,36 @@ impl Store {
                 save_row_payload(tx, codec, &r.id, r.rev, &p, now)?;
                 for (prop, old, new) in rel_changes {
                     relations_changed = true;
-                    sync_dual(tx, codec, &prop, &r.id, &old, &new, now, &mut touched)?;
+                    sync_dual_tracked(
+                        tx,
+                        codec,
+                        &prop,
+                        &r.id,
+                        &old,
+                        &new,
+                        now,
+                        &mut touched,
+                        &mut rewritten,
+                    )?;
                 }
                 touched.insert(db.clone());
                 by_db.entry(db).or_default().push(r.id);
             }
             for d in &touched {
-                bump(tx, d, false, true)?;
+                bump_edited(tx, d, false, true, now)?;
             }
-            Ok((by_db, touched, relations_changed))
+            Ok((by_db, touched, relations_changed, rewritten))
         })?;
+        // Every database this wrote is bumped once and every row it rewrote is known (the edited rows and the
+        // paired rows of two-way relations), so the cached copies are patched row by row in both cases; a
+        // categorised transaction no longer decodes all 20k transactions again (3c perf P1-6).
+        let mut patch = by_db.clone();
+        for (d, ids) in rewritten {
+            patch.entry(d).or_default().extend(ids);
+        }
+        self.patch_cache(&s, &patch);
         // Relation edits also rewrite paired rows (and rollups elsewhere): those need a full re-query.
+        self.db_edited(&touched);
         self.notify_dbs_rows(touched, (!relations_changed).then_some(&by_db));
         let mut out = Vec::new();
         for (db, ids) in by_db {
@@ -847,8 +1601,8 @@ impl Store {
         let s = self.session()?;
         let now = self.now();
         let ids_v = ids.to_vec();
-        let touched = self.write(move |tx| {
-            let mut touched = HashSet::new();
+        let by_db = self.write(move |tx| {
+            let mut by_db: BTreeMap<String, Vec<String>> = BTreeMap::new();
             for id in ids_v {
                 let db: Option<String> = rusqlite::OptionalExtension::optional(
                     tx.prepare_cached(
@@ -859,19 +1613,25 @@ impl Store {
                 let Some(db) = db else { continue };
                 tx.prepare_cached("UPDATE db_rows SET deleted_at = ?2 WHERE id = ?1")?
                     .execute(params![id, now])?;
-                touched.insert(db);
+                by_db.entry(db).or_default().push(id);
             }
-            for d in &touched {
-                bump(tx, d, false, true)?;
+            for d in by_db.keys() {
+                bump_edited(tx, d, false, true, now)?;
             }
-            Ok(touched)
+            Ok(by_db)
         })?;
+        self.patch_cache(&s, &by_db);
+        let touched: Vec<String> = by_db.into_keys().collect();
         {
             let mut idx = s.search.write();
             for id in ids {
                 idx.remove(id);
             }
         }
+        if !touched.is_empty() {
+            self.search_drop_snapshot(&s);
+        }
+        self.db_edited(&touched);
         self.notify_dbs(touched);
         Ok(())
     }
@@ -882,6 +1642,7 @@ impl Store {
             return Err(StoreError::TooLarge("too many rows"));
         }
         let s = self.session()?;
+        let now = self.now();
         let ids_v = ids.to_vec();
         let by_db: BTreeMap<String, Vec<String>> = self.write(move |tx| {
             let mut by: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -898,10 +1659,12 @@ impl Store {
                 by.entry(db).or_default().push(id);
             }
             for d in by.keys() {
-                bump(tx, d, false, true)?;
+                bump_edited(tx, d, false, true, now)?;
             }
             Ok(by)
         })?;
+        self.patch_cache(&s, &by_db);
+        self.db_edited(by_db.keys());
         let mut out = Vec::new();
         for (db, ids) in by_db {
             self.db_changed(&db);
@@ -994,12 +1757,13 @@ impl Store {
             before_id.map(str::to_owned),
             after_id.map(str::to_owned),
         );
-        let (db, touched) = self.write(move |tx| {
+        let (db, touched, linked) = self.write(move |tx| {
             let codec = &sess.codec;
             let (_, db, _) = load_row(tx, codec, &ids_v[0])?.ok_or(StoreError::NotFound("row"))?;
+            let moving: HashSet<&str> = ids_v.iter().map(String::as_str).collect();
             let keys: Vec<(String, String)> = row_keys(tx, &db)?
                 .into_iter()
-                .filter(|(id, _)| !ids_v.contains(id))
+                .filter(|(id, _)| !moving.contains(id.as_str()))
                 .collect();
             let (lo, hi) = if let Some(a) = &after {
                 let i = keys.iter().position(|(id, _)| id == a).ok_or_else(|| {
@@ -1066,10 +1830,17 @@ impl Store {
                 }
             }
             for d in &touched {
-                bump(tx, d, false, true)?;
+                bump_edited(tx, d, false, true, now)?;
             }
-            Ok((db, touched))
+            let linked = gv
+                .as_ref()
+                .is_some_and(|(p, _)| p.kind == PropType::Relation);
+            Ok((db, touched, linked))
         })?;
+        if !linked {
+            self.patch_cache(&s, &BTreeMap::from([(db.clone(), ids.to_vec())]));
+        }
+        self.db_edited(&touched);
         self.notify_dbs(touched);
         self.rows_dto(&s, &db, ids)
     }
@@ -1088,13 +1859,18 @@ impl Store {
             let codec = &sess.codec;
             let mut by: BTreeMap<String, Vec<String>> = BTreeMap::new();
             let mut touched = HashSet::new();
+            // Properties are decoded once per database and each copy's key comes from two index seeks, so a batch
+            // costs O(batch · log N) instead of re-reading every key of the database per copy.
+            let mut props_of: HashMap<String, Vec<Property>> = HashMap::new();
             for id in ids_v {
                 let Some((r, db, None)) = load_row(tx, codec, &id)? else {
                     continue;
                 };
-                let props = live_properties(tx, codec, &db)?;
-                let keys = row_keys(tx, &db)?;
-                let key = crate::repo::databases::key_among(&keys, Some(&id), None, None)?;
+                if !props_of.contains_key(&db) {
+                    props_of.insert(db.clone(), live_properties(tx, codec, &db)?);
+                }
+                let props = props_of.get(&db).cloned().unwrap_or_default();
+                let key = key_right_after(tx, &db, &r.sort_key, &id)?;
                 let mut values = r.payload.values.clone();
                 values.retain(|k, _| {
                     props.iter().any(|p| {
@@ -1125,10 +1901,14 @@ impl Store {
                 by.entry(db).or_default().push(new);
             }
             for d in &touched {
-                bump(tx, d, false, true)?;
+                bump_edited(tx, d, false, true, now)?;
             }
             Ok((by, touched))
         })?;
+        // The copies join the cached databases row by row (a database copied into is bumped once); databases
+        // whose rows a two-way relation rewrote reload on demand.
+        self.patch_cache(&s, &by_db);
+        self.db_edited(&touched);
         self.notify_dbs(touched);
         let mut out = Vec::new();
         for (db, ids) in by_db {
@@ -1187,8 +1967,9 @@ impl Store {
                 },
             );
             save_row_payload(tx, codec, &rid, r.rev, &pl, now)?;
-            bump(tx, &db2, false, true)
+            bump_edited(tx, &db2, false, true, now)
         })?;
+        self.db_edited([&db]);
         self.db_changed_rows(&db, Some(vec![row_id.to_owned()]));
         self.rows_dto(&s, &db, &[row_id.to_owned()])?
             .pop()
@@ -1255,13 +2036,106 @@ impl Store {
 
     /// `db_query`.
     pub fn db_query(&self, req: QueryRequest) -> Result<QueryResponse> {
-        let started = Instant::now();
         if req.window.limit > MAX_WINDOW {
             return Err(StoreError::invalid_field(
                 "window",
                 "query windows are limited to 500 rows",
             ));
         }
+        self.query_inner(req, false)
+    }
+
+    /// Every matching row of a view (or of the whole database in manual order) in one pass: Rust callers that need
+    /// a whole database (finance ledgers, life apps, exports) use this instead of paging `db_query`.
+    pub fn db_query_all(&self, database_id: &str, view_id: Option<&str>) -> Result<Vec<RowDto>> {
+        match self.query_inner(QueryRequest::new(database_id, view_id, MAX_WINDOW), true)? {
+            QueryResponse::Rows(r) => Ok(r.rows),
+            QueryResponse::NotModified { .. } => Ok(Vec::new()),
+        }
+    }
+
+    /// Every row of a database in manual order (what [`Self::db_query_all`] returns without a view) and the mark
+    /// of the decoded rows they came from, for callers that keep their own copy and later ask
+    /// [`Self::db_rows_delta`] what changed (finance ledgers: 3c perf P1-6).
+    pub fn db_rows_snapshot(&self, database_id: &str) -> Result<(Vec<RowDto>, RowsMark)> {
+        let s = self.session()?;
+        let ctx = self.date_ctx()?;
+        let world = self.read(|c| load_world_cached(c, &s, database_id))?;
+        let ord = world
+            .ord(database_id)
+            .ok_or(StoreError::NotFound("database"))?;
+        let data = Arc::clone(&world.dbs()[ord]);
+        let rows = row_dtos(&world, ord, ctx)?;
+        Ok((rows, RowsMark(data)))
+    }
+
+    /// The rows of a database that changed since `prev` (a mark from [`Self::db_rows_snapshot`] or an earlier
+    /// delta): new and changed rows with their values, and the ids of rows that are gone. Cached databases are
+    /// patched row by row after writes, so unchanged rows keep their identity and finding the changed ones costs
+    /// one pointer comparison per row. `None` when the caller should take a fresh snapshot instead: properties
+    /// changed, the database has formulas or rollups (derived values can move without their row changing), or
+    /// most rows changed.
+    pub fn db_rows_delta(
+        &self,
+        database_id: &str,
+        prev: &RowsMark,
+    ) -> Result<Option<(RowsDelta, RowsMark)>> {
+        let s = self.session()?;
+        let ctx = self.date_ctx()?;
+        let world = self.read(|c| load_world_cached(c, &s, database_id))?;
+        let ord = world
+            .ord(database_id)
+            .ok_or(StoreError::NotFound("database"))?;
+        let data = Arc::clone(&world.dbs()[ord]);
+        let old = &prev.0;
+        if Arc::ptr_eq(&data, old) {
+            return Ok(Some((RowsDelta::default(), RowsMark(data))));
+        }
+        if data.id != old.id
+            || data.schema_rev != old.schema_rev
+            || data.props != old.props
+            || data
+                .props
+                .iter()
+                .any(|p| matches!(p.kind, PropType::Formula | PropType::Rollup))
+        {
+            return Ok(None);
+        }
+        let before: HashSet<*const crate::query::compute::RowRec> =
+            old.rows.iter().map(Arc::as_ptr).collect();
+        let changed: Vec<usize> = data
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| !before.contains(&Arc::as_ptr(r)))
+            .map(|(i, _)| i)
+            .collect();
+        if changed.len() * 4 > data.rows.len().max(64) {
+            return Ok(None);
+        }
+        let added = changed
+            .iter()
+            .filter(|&&i| old.row_index(&data.rows[i].id).is_none())
+            .count();
+        let removed = if old.rows.len() + added == data.rows.len() {
+            Vec::new()
+        } else {
+            old.rows
+                .iter()
+                .filter(|r| data.row_index(&r.id).is_none())
+                .map(|r| r.id.clone())
+                .collect()
+        };
+        let ev = Evaluator::new(&world, ctx);
+        let upserted = changed
+            .into_iter()
+            .filter_map(|i| ev.row_dto(ord, i, None))
+            .collect();
+        Ok(Some((RowsDelta { upserted, removed }, RowsMark(data))))
+    }
+
+    fn query_inner(&self, req: QueryRequest, all: bool) -> Result<QueryResponse> {
+        let started = Instant::now();
         let s = self.session()?;
         let ctx = self.date_ctx()?;
         let (spec, view_json) = self.query_spec(
@@ -1285,55 +2159,64 @@ impl Store {
         } else {
             ctx.today().to_string()
         };
+        // The window-independent part keys the cached result (filter / sort / groups / aggregates).
+        let result_print = serde_json::to_vec(&serde_json::json!({
+            "db": req.database_id, "revs": revs, "view": view_json, "override": req.override_,
+            "clock": clock, "tz": ctx.tz.name(), "ws": ctx.week_start,
+        }))?;
         let fingerprint = serde_json::to_vec(&serde_json::json!({
             "revs": revs, "view": view_json, "override": req.override_, "window": req.window,
             "group": req.group, "props": req.props, "clock": clock, "tz": ctx.tz.name(), "ws": ctx.week_start,
         }))?;
         let query_rev = format!("{:016x}", fnv64(&[&fingerprint]));
-        if req.known_query_rev.as_deref() == Some(query_rev.as_str()) {
+        if !all && req.known_query_rev.as_deref() == Some(query_rev.as_str()) {
             return Ok(QueryResponse::NotModified {
                 req_id: req.req_id,
                 not_modified: true,
             });
         }
-        let world = self.read(|c| load_world(c, &s.codec, &req.database_id))?;
+        let world = self.read(|c| load_world_cached(c, &s, &req.database_id))?;
         let ord = world
             .ord(&req.database_id)
             .ok_or(StoreError::NotFound("database"))?;
         let ev = Evaluator::new(&world, ctx);
-        let out = engine::run(&ev, ord, &spec);
-        let (rows, total) = match (&req.group, &out.groups) {
-            (Some(g), Some(groups)) => {
-                let rows = groups
-                    .iter()
-                    .find(|x| &x.key == g)
-                    .map(|x| x.rows.clone())
-                    .unwrap_or_default();
-                let n = rows.len();
-                (rows, n)
-            }
-            _ => {
-                let n = out.rows.len();
-                (out.rows.clone(), n)
+        let result_key = fnv64(&[&result_print]);
+        let cached = match cached_query(&s, result_key, &world) {
+            Some(c) => c,
+            None => {
+                let out = engine::run(&ev, ord, &spec);
+                let groups = out
+                    .groups
+                    .as_ref()
+                    .map(|g| engine::group_dtos(&ev, ord, g, &spec.aggs));
+                let c = Arc::new(QueryCached { out, groups });
+                store_query(&s, result_key, &world, &c);
+                c
             }
         };
+        let out = &cached.out;
+        let rows: &[usize] = match (&req.group, &out.groups) {
+            (Some(g), Some(groups)) => groups
+                .iter()
+                .find(|x| &x.key == g)
+                .map_or(&[][..], |x| x.rows.as_slice()),
+            _ => out.rows.as_slice(),
+        };
+        let total = rows.len();
+        let take = if all { usize::MAX } else { req.window.limit };
         let window: Vec<RowDto> = rows
             .iter()
             .skip(req.window.offset)
-            .take(req.window.limit)
+            .take(take)
             .filter_map(|&r| ev.row_dto(ord, r, req.props.as_deref()))
             .collect();
-        let groups = out
-            .groups
-            .as_ref()
-            .map(|g| engine::group_dtos(&ev, ord, g, &spec.aggs));
         Ok(QueryResponse::Rows(QueryResult {
             req_id: req.req_id,
             query_rev,
             total,
             rows: window,
-            groups,
-            aggs: out.aggs,
+            groups: cached.groups.clone(),
+            aggs: out.aggs.clone(),
             took_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         }))
     }
@@ -1362,7 +2245,7 @@ impl Store {
             None => range,
         });
         spec.group_by = None;
-        let world = self.read(|c| load_world(c, &s.codec, database_id))?;
+        let world = self.read(|c| load_world_cached(c, &s, database_id))?;
         let ord = world
             .ord(database_id)
             .ok_or(StoreError::NotFound("database"))?;
@@ -1397,7 +2280,7 @@ impl Store {
         let (mut qs, _) = self.query_spec(&s, database_id, view_id, Some(&over))?;
         qs.group_by = None;
         qs.aggs.clear();
-        let world = self.read(|c| load_world(c, &s.codec, database_id))?;
+        let world = self.read(|c| load_world_cached(c, &s, database_id))?;
         let ord = world
             .ord(database_id)
             .ok_or(StoreError::NotFound("database"))?;
@@ -1439,7 +2322,7 @@ impl Store {
             if count_rows(tx, &db)? + rows.len() > MAX_ROWS {
                 return Err(StoreError::TooLarge("rows"));
             }
-            let last = row_keys(tx, &db)?.pop().map(|k| k.1);
+            let last = last_row_key(tx, &db)?;
             let keys = n_keys_between(last.as_deref(), None, rows.len())?;
             let mut touched = HashSet::new();
             let mut ids = Vec::with_capacity(rows.len());
@@ -1462,10 +2345,13 @@ impl Store {
                 )?);
             }
             for d in &touched {
-                bump(tx, d, false, true)?;
+                bump_edited(tx, d, false, true, now)?;
             }
             Ok((ids, touched, is_txn))
         })?;
+        // New rows join the cached copy of the database instead of every row being decoded again.
+        self.patch_cache(&s, &BTreeMap::from([(database_id.to_owned(), ids.clone())]));
+        self.db_edited(&touched);
         self.notify_dbs(touched);
         if is_txn && user_rows {
             self.tour_tick_quiet("add_transaction");
@@ -1513,7 +2399,7 @@ impl Store {
     /// Title of the database page and every live row title (pickers, exports).
     pub fn db_row_titles(&self, database_id: &str) -> Result<Vec<(String, String)>> {
         let s = self.session()?;
-        let world = self.read(|c| load_world(c, &s.codec, database_id))?;
+        let world = self.read(|c| load_world_cached(c, &s, database_id))?;
         let d = world
             .db(database_id)
             .ok_or(StoreError::NotFound("database"))?;
@@ -1521,5 +2407,73 @@ impl Store {
         Ok((0..d.rows.len())
             .map(|i| (d.rows[i].id.clone(), d.row_title(i)))
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod load_rows_tests {
+    use super::*;
+    use emp_crypto::{Dek, VaultId, VaultKeys};
+
+    fn conn() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE db_rows (id TEXT PRIMARY KEY, database_id TEXT NOT NULL, sort_key TEXT NOT NULL, \
+             created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER, \
+             rev INTEGER NOT NULL DEFAULT 0, enc INTEGER NOT NULL, payload BLOB NOT NULL) STRICT; \
+             CREATE INDEX db_rows_db ON db_rows(database_id, sort_key) WHERE deleted_at IS NULL; \
+             CREATE TABLE page_docs (owner_id TEXT PRIMARY KEY, owner_kind TEXT NOT NULL, \
+             rev INTEGER NOT NULL, updated_at INTEGER NOT NULL, enc INTEGER NOT NULL, payload BLOB NOT NULL) STRICT;",
+        )
+        .unwrap();
+        c
+    }
+
+    /// Rows come back in manual order (sort key, then id) however many there are (decoded on this thread, or on
+    /// several while SQLite reads on) and in whatever order they were written: here ids fall as rowids rise, and
+    /// runs of rows share a sort key, one across the first 2,000 rows and others across the 500-row batches.
+    #[test]
+    fn rows_load_in_manual_order_with_shared_sort_keys_ordered_by_id() {
+        let keys = Arc::new(
+            VaultKeys::derive(&Dek::generate(1).unwrap(), &VaultId::generate().unwrap()).unwrap(),
+        );
+        for encrypt in [false, true] {
+            let codec = Codec::new(Arc::clone(&keys), encrypt);
+            for n in [10usize, 2_000, 2_001, 2_600] {
+                let c = conn();
+                let mut expected = Vec::new();
+                for i in 0..n {
+                    let id = format!("r{:05}", n - i);
+                    let key = format!("k{:05}", i / 7 * 7);
+                    let p = RowPayload {
+                        v: 1,
+                        values: BTreeMap::from([("t".to_owned(), CellValue::text(&id))]),
+                        ..RowPayload::default()
+                    };
+                    let e = codec.encode(&row_loc(&id, 1), &p).unwrap();
+                    c.execute(
+                        "INSERT INTO db_rows (id, database_id, sort_key, created_at, updated_at, rev, enc, payload) \
+                         VALUES (?1, 'db', ?2, 0, 0, 1, ?3, ?4)",
+                        params![id, key, e.enc, e.payload],
+                    )
+                    .unwrap();
+                    expected.push((key, id));
+                }
+                expected.sort();
+                let got: Vec<(String, String)> = load_rows(&c, &codec, "db")
+                    .unwrap()
+                    .into_iter()
+                    .map(|r| {
+                        assert_eq!(
+                            r.payload.values.get("t"),
+                            Some(&CellValue::text(&r.id)),
+                            "each row keeps its own payload"
+                        );
+                        (r.sort_key, r.id)
+                    })
+                    .collect();
+                assert_eq!(got, expected, "{n} rows, encrypted: {encrypt}");
+            }
+        }
     }
 }

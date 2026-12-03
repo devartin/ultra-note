@@ -12,9 +12,10 @@
 import { BackendError } from '../../errors';
 import type {
   AggFn, CellValue, ChartData, ChartSpec, DbInfo, DbQueryGroup, DbQueryReq, DbQueryResult, DbSchema, Filter, GroupBy, Icon, Id,
-  PageMeta, Property, PropType, RichText, RowDTO, RowTemplate, Sort, TipTapDoc, View, Layout, BlockColor, SelectOptionInput,
+  PageMeta, Property, PropType, RichText, RowDTO, RowPreview, RowTemplate, Sort, TipTapDoc, TipTapNode, View, Layout, BlockColor, SelectOptionInput,
 } from '../../types';
 import type { MockCtx, MockHandlers } from '../ctx';
+import { mockDayFirst } from '../lib/settings';
 import { fnv1a } from '@/lib/hash';
 import { compareKeys, generateNKeysBetween } from '@/lib/fractional-index';
 import { aggregate, aggregateNumber } from '@/features/databases/engine/aggregate';
@@ -201,12 +202,21 @@ export function schemaOf(ctx: MockCtx, dbId: Id): DbSchema {
   return { database: info, properties: propsOf(ctx, dbId).map(stripProp), views: viewsOf(ctx, dbId).map(stripView) };
 }
 
-/** Databases whose relations point at `dbId` (their rollups depend on it). */
+/**
+ * Databases that read `dbId` through a relation (relation titles, rollups, formulas), transitively — Rust's
+ * `db_dependents_of`.
+ */
 function dependents(ctx: MockCtx, dbId: Id): Id[] {
   const out = new Set<Id>();
-  for (const p of T.props(ctx).values()) {
-    if (p.deletedAt || p.type !== 'relation' || p.databaseId === dbId) continue;
-    if (p.config.targetDatabaseId === dbId) out.add(p.databaseId);
+  const stack = [dbId];
+  while (stack.length) {
+    const target = stack.pop()!;
+    for (const p of T.props(ctx).values()) {
+      if (p.deletedAt || p.type !== 'relation' || p.databaseId === dbId || out.has(p.databaseId)) continue;
+      if (p.config.targetDatabaseId !== target) continue;
+      out.add(p.databaseId);
+      stack.push(p.databaseId);
+    }
   }
   return [...out];
 }
@@ -222,15 +232,24 @@ function bump(ctx: MockCtx, dbId: Id, what: 'data' | 'schema' | 'both', rowIds?:
   if (rowIds) payload.rowIds = rowIds;
   ctx.emit('db:changed', payload);
   if (what !== 'schema') {
+    // As in Rust (SPEC §11.4): the relation fan-out is `dependent`, with the dependent's own revisions unchanged (its
+    // rows did not change; its views re-query, listeners of its own values skip it). Query caches key on the
+    // related databases' revisions (matKey), so nothing is bumped here.
     for (const dep of dependents(ctx, dbId)) {
       const d = T.dbs(ctx).get(dep);
       if (!d) continue;
-      T.dbs(ctx).update(dep, (x) => {
-        x.dataRev += 1;
-      });
-      ctx.emit('db:changed', { databaseId: dep, dataRev: d.dataRev, schemaRev: d.schemaRev });
+      ctx.emit('db:changed', { databaseId: dep, dataRev: d.dataRev, schemaRev: d.schemaRev, dependent: true });
     }
   }
+}
+
+/**
+ * As Rust `bump_edited`: the person changed these databases' rows or columns (not a view, a computed value or seed
+ * data), so each database page's edited time moves and the tree hears it (top bar, project contents, Home's Recent),
+ * as after a document save or a spreadsheet edit. The database id is its page's id.
+ */
+function edited(ctx: MockCtx, ...dbIds: Id[]): void {
+  for (const id of new Set(dbIds)) if (ctx.pages.get(id)) ctx.pages.touch(id);
 }
 
 // ───────────────────────────────────────────────────────────────────────────── computed values
@@ -902,6 +921,7 @@ export function createRow(ctx: MockCtx, dbId: Id, input: CreateRowInput = {}): R
   const doc = input.doc ?? tpl?.doc;
   if (doc) ctx.docs.save(rowId, 'row', structuredClone(doc));
   if (!input.silent) {
+    edited(ctx, dbId, ...touched);
     bump(ctx, dbId, 'data', [rowId]);
     for (const t of touched) if (t !== dbId) bump(ctx, t, 'data');
   }
@@ -943,6 +963,7 @@ function updateRows(ctx: MockCtx, updates: { id: Id; values: Record<Id, CellValu
     list.push(r.id);
     touched.set(r.databaseId, list);
   }
+  edited(ctx, ...touched.keys(), ...extra);
   for (const [dbId, ids] of touched) bump(ctx, dbId, 'data', ids);
   for (const d of extra) if (!touched.has(d)) bump(ctx, d, 'data');
   return updates.map((u) => rowDto(ctx, u.id));
@@ -1053,7 +1074,10 @@ export function createProperty(ctx: MockCtx, dbId: Id, np: NewProp, afterId?: Id
     const t = resultTypeOf(ctx, T.props(ctx).require(rec.id));
     if (t) T.props(ctx).update(rec.id, (x) => void (x.config = { ...x.config, resultType: t }));
   }
-  if (!opts.silent) bump(ctx, dbId, 'schema');
+  if (!opts.silent) {
+    edited(ctx, dbId, ...(np.type === 'relation' && twoWay ? [String(config.targetDatabaseId)] : []));
+    bump(ctx, dbId, 'schema');
+  }
   return T.props(ctx).require(rec.id);
 }
 
@@ -1067,7 +1091,8 @@ export interface NewView {
 function defaultViewFor(ctx: MockCtx, dbId: Id, layout: Layout, base?: View): Omit<View, 'id' | 'name' | 'sortKey'> {
   const props = propsOf(ctx, dbId);
   const primary = T.dbs(ctx).require(dbId).primaryPropId;
-  const visible = base?.visibleProps ?? props.filter((p) => !p.hidden).map((p) => p.id);
+  // As on desktop: tables show every column; other layouts start with the first four properties.
+  const visible = base?.visibleProps ?? props.filter((p) => !p.hidden).slice(0, layout === 'table' ? undefined : 4).map((p) => p.id);
   const v: Omit<View, 'id' | 'name' | 'sortKey'> = {
     layout,
     sorts: base?.sorts ?? [],
@@ -1203,7 +1228,7 @@ export function createDatabase(ctx: MockCtx, input: NewDatabase): { page: PageMe
 
 // ───────────────────────────────────────────────────────────────────────────── conversions (§8.2)
 
-function convertCell(from: PropRecord, to: PropRecord, c: CellValue | undefined): CellValue | null {
+function convertCell(from: PropRecord, to: PropRecord, c: CellValue | undefined, dayFirst = false): CellValue | null {
   if (!c) return null;
   const text = formatCell(c, from);
   switch (to.type) {
@@ -1233,7 +1258,7 @@ function convertCell(from: PropRecord, to: PropRecord, c: CellValue | undefined)
     case 'checkbox':
       return { t: 'check', v: c.t === 'check' ? c.v : parseBool(text) };
     case 'date': {
-      const d = parseDateInput(text);
+      const d = parseDateInput(text, dayFirst);
       return d ? { t: 'date', v: d } : null;
     }
     case 'url':
@@ -1376,7 +1401,7 @@ function importValue(ctx: MockCtx, p: PropRecord, raw: string, optCache: Map<Id,
     case 'checkbox':
       return { t: 'check', v: parseBool(s) };
     case 'date': {
-      const d = parseDateInput(s);
+      const d = parseDateInput(s, mockDayFirst(ctx));
       return d ? { t: 'date', v: d } : null;
     }
     case 'url':
@@ -1449,8 +1474,7 @@ export const handlers: MockHandlers = {
       afterId: req.afterId,
       properties: req.properties?.map((p) => ({ name: p.name, type: p.type, config: p.config })),
     });
-    // A fresh database starts with three empty rows so it's ready to type into.
-    if (!req.properties) for (let i = 0; i < 3; i++) createRow(ctx, db.id, { silent: true });
+    // A fresh database starts empty, as in Rust's db_create ("No rows yet. Press New …").
     bump(ctx, db.id, 'both');
     return { page: ctx.pages.meta(page.id), schema: schemaOf(ctx, db.id) };
   },
@@ -1477,6 +1501,8 @@ export const handlers: MockHandlers = {
       const page = ctx.pages.require(req.id);
       ctx.pages.update(req.id, { flags: { ...page.flags, inline: patch.inline } });
     }
+    // As Rust: the description and row templates are content; hiding empty properties and inline are how it shows.
+    if (patch.description !== undefined || patch.templates !== undefined || patch.defaultTemplateId !== undefined) edited(ctx, req.id);
     bump(ctx, req.id, 'schema');
     return schemaOf(ctx, req.id);
   },
@@ -1564,6 +1590,7 @@ export const handlers: MockHandlers = {
         T.rows(ctx).update(r.id, (x) => void (x.values[p.id] = { t: 'uid', v: prefix ? `${prefix}-${num}` : num }));
       }
     }
+    edited(ctx, p.databaseId);
     bump(ctx, p.databaseId, patch.config ? 'both' : 'schema');
     refreshResultTypes(ctx, p.databaseId);
     return stripProp(T.props(ctx).require(p.id));
@@ -1603,9 +1630,10 @@ export const handlers: MockHandlers = {
     const to = T.props(ctx).require(p.id);
     const total = rows.length;
     let i = 0;
+    const dayFirst = mockDayFirst(ctx);
     for (const r of rows) {
       ctx.checkCancelled();
-      const next = isReadOnlyType(req.to) ? null : convertCell(from, to, r.values[p.id]);
+      const next = isReadOnlyType(req.to) ? null : convertCell(from, to, r.values[p.id], dayFirst);
       T.rows(ctx).update(r.id, (x) => {
         if (next) x.values[p.id] = next;
         else delete x.values[p.id];
@@ -1614,6 +1642,7 @@ export const handlers: MockHandlers = {
     }
     if (req.to === 'unique_id') backfillUids(ctx, T.dbs(ctx).require(p.databaseId), to);
     if (req.to === 'formula' || req.to === 'rollup') T.props(ctx).update(p.id, (x) => void (x.config = { ...x.config, resultType: resultTypeOf(ctx, x) }));
+    edited(ctx, p.databaseId);
     bump(ctx, p.databaseId, 'both');
     return stripProp(T.props(ctx).require(p.id));
   },
@@ -1630,6 +1659,7 @@ export const handlers: MockHandlers = {
         if (req.alsoDual) {
           T.props(ctx).update(dualId, (x) => void (x.deletedAt = now));
         } else T.props(ctx).update(dualId, (x) => void (x.config = { ...x.config, dual: null }));
+        edited(ctx, dual.databaseId);
         bump(ctx, dual.databaseId, 'schema');
       }
     }
@@ -1643,6 +1673,7 @@ export const handlers: MockHandlers = {
         if (x.calendar?.dateProp === p.id) x.calendar = { ...x.calendar, dateProp: '' };
       });
     }
+    edited(ctx, p.databaseId);
     bump(ctx, p.databaseId, 'both');
   },
 
@@ -1658,6 +1689,7 @@ export const handlers: MockHandlers = {
       key = ctx.keyBetween(others[i]?.sortKey ?? null, others[i + 1]?.sortKey ?? null);
     } else key = ctx.keyBetween(others[others.length - 1]?.sortKey ?? null, null);
     T.props(ctx).update(p.id, (x) => void (x.sortKey = key));
+    edited(ctx, p.databaseId);
     bump(ctx, p.databaseId, 'schema');
     return stripProp(T.props(ctx).require(p.id));
   },
@@ -1687,6 +1719,7 @@ export const handlers: MockHandlers = {
       } else opts.push(opt);
     }
     T.props(ctx).update(p.id, (x) => void (x.config = { ...x.config, options: opts }));
+    edited(ctx, p.databaseId);
     bump(ctx, p.databaseId, 'schema');
     return stripProp(T.props(ctx).require(p.id));
   },
@@ -1707,6 +1740,7 @@ export const handlers: MockHandlers = {
         touched.push(r.id);
       }
     }
+    edited(ctx, p.databaseId);
     bump(ctx, p.databaseId, 'both', touched);
     return stripProp(T.props(ctx).require(p.id));
   },
@@ -1748,6 +1782,31 @@ export const handlers: MockHandlers = {
     return out;
   },
 
+  db_rows_preview: (req, ctx) => {
+    if (req.ids.length > 500) throw new BackendError('TOO_LARGE', 'Too many rows');
+    const out: Record<Id, RowPreview> = {};
+    const KINDS = new Set(['paragraph', 'heading', 'bulletItem', 'numberedItem', 'todoItem', 'quote', 'callout']);
+    for (const id of req.ids) {
+      const doc = ctx.docs.get(id)?.doc;
+      if (!doc) continue;
+      const prev: RowPreview = { lines: [] };
+      const walk = (nodes: TipTapNode[] | undefined) => {
+        for (const n of nodes ?? []) {
+          if (prev.lines.length >= 6 && prev.imageId) return;
+          if (n.type === 'image' && !prev.imageId && typeof n.attrs?.assetId === 'string') prev.imageId = n.attrs.assetId as Id;
+          if (KINDS.has(n.type) && prev.lines.length < 6) {
+            const text = (n.content ?? []).map((c) => c.text ?? '').join('');
+            if (text) prev.lines.push({ kind: n.type === 'heading' ? 'h' : n.type === 'todoItem' ? (n.attrs?.checked ? 'done' : 'todo') : n.type === 'bulletItem' ? 'li' : 'p', text: text.slice(0, 280) });
+          }
+          walk(n.content);
+        }
+      };
+      walk(doc.content);
+      out[id] = prev;
+    }
+    return out;
+  },
+
   db_row_create: (req, ctx) => {
     const db = requireDb(ctx, req.databaseId);
     const templateId = req.templateId ?? (req.values ? undefined : db.defaultTemplateId);
@@ -1783,6 +1842,7 @@ export const handlers: MockHandlers = {
       T.rows(ctx).update(id, (x) => void (x.deletedAt = now));
       dbs.set(r.databaseId, [...(dbs.get(r.databaseId) ?? []), id]);
     }
+    edited(ctx, ...dbs.keys());
     for (const [d, ids] of dbs) bump(ctx, d, 'data', ids);
   },
 
@@ -1794,6 +1854,7 @@ export const handlers: MockHandlers = {
       T.rows(ctx).update(id, (x) => void delete x.deletedAt);
       dbs.set(r.databaseId, [...(dbs.get(r.databaseId) ?? []), id]);
     }
+    edited(ctx, ...dbs.keys());
     for (const [d, ids] of dbs) bump(ctx, d, 'data', ids);
     return req.ids.filter((id) => T.rows(ctx).get(id) && !T.rows(ctx).get(id)!.deletedAt).map((id) => rowDto(ctx, id));
   },
@@ -1841,6 +1902,7 @@ export const handlers: MockHandlers = {
         }
       });
     });
+    edited(ctx, dbId, ...touched);
     bump(ctx, dbId, 'data', req.ids);
     for (const t of touched) if (t !== dbId) bump(ctx, t, 'data');
     return req.ids.map((id) => rowDto(ctx, id));
@@ -1865,7 +1927,10 @@ export const handlers: MockHandlers = {
       T.rows(ctx).update(copy.id, (x) => void (x.values = { ...values, ...Object.fromEntries(Object.entries(x.values).filter(([k]) => props.find((p) => p.id === k)?.type === 'unique_id')) }));
       out.push(copy.id);
     }
-    if (dbId) bump(ctx, dbId, 'data', out);
+    if (dbId) {
+      edited(ctx, dbId);
+      bump(ctx, dbId, 'data', out);
+    }
     return out.map((id) => rowDto(ctx, id));
   },
 
@@ -2044,6 +2109,7 @@ export const handlers: MockHandlers = {
       }
     }
     refreshResultTypes(ctx, dbId);
+    if (inserted) edited(ctx, dbId);
     bump(ctx, dbId, 'both');
     return { databaseId: dbId, inserted };
   },
@@ -2152,26 +2218,38 @@ export function setup(ctx: MockCtx): void {
     const r = T.rows(ctx).get(e.ownerId);
     if (!r || r.deletedAt) return;
     T.rows(ctx).update(r.id, (x) => void (x.updatedAt = ctx.clock.now()));
+    edited(ctx, r.databaseId);
     bump(ctx, r.databaseId, 'data', [r.id]);
   });
 
-  // Duplicating a page subtree copies inline databases inside it.
+  // Duplicating a page subtree copies the databases inside it. Ids are remapped across every database of the copy, so
+  // relations between databases copied together (targets, duals, rollups, row links) point at the copies, as the
+  // desktop backend does; relations to databases outside the copy keep pointing at the originals.
   ctx.events.on('page:duplicated', (e) => {
-    for (const [srcId, newId] of Object.entries(e.map)) {
-      const src = T.dbs(ctx).get(srcId);
-      if (!src || T.dbs(ctx).has(newId)) continue;
-      const map = new Map<Id, Id>();
-      const props = propsOf(ctx, srcId);
-      for (const p of props) map.set(p.id, ctx.id());
-      const remap = (s: string) => {
-        let out = s;
-        for (const [a, b] of map) out = out.split(a).join(b);
-        return out;
-      };
+    const copies = Object.entries(e.map).filter(([srcId, newId]) => T.dbs(ctx).get(srcId) && !T.dbs(ctx).has(newId));
+    if (!copies.length) return;
+    const map = new Map<Id, Id>(copies);
+    for (const [srcId] of copies) {
+      for (const p of propsOf(ctx, srcId)) map.set(p.id, ctx.id());
+      for (const v of viewsOf(ctx, srcId)) map.set(v.id, ctx.id());
+      for (const r of liveRows(ctx, srcId)) map.set(r.id, ctx.id());
+    }
+    const remap = <X,>(x: X): X => {
+      let out = JSON.stringify(x);
+      for (const [a, b] of map) out = out.split(a).join(b);
+      return JSON.parse(out) as X;
+    };
+    for (const [srcId, newId] of copies) {
+      const src = T.dbs(ctx).get(srcId)!;
       T.dbs(ctx).insert({ ...structuredClone(src), id: newId, primaryPropId: map.get(src.primaryPropId)!, schemaRev: 1, dataRev: 1, roles: {} });
-      for (const p of props) T.props(ctx).insert({ ...(JSON.parse(remap(JSON.stringify(p))) as PropRecord), id: map.get(p.id)!, databaseId: newId });
-      for (const v of viewsOf(ctx, srcId)) T.views(ctx).insert({ ...(JSON.parse(remap(JSON.stringify(v))) as ViewRecord), id: ctx.id(), databaseId: newId });
-      for (const r of liveRows(ctx, srcId)) T.rows(ctx).insert({ ...(JSON.parse(remap(JSON.stringify(r))) as RowRecord), id: ctx.id(), databaseId: newId, rev: 1 });
+      for (const p of propsOf(ctx, srcId)) {
+        const np = remap(p);
+        // A two-way relation to a database outside the copy becomes one-way (its dual stays with the original).
+        if (np.type === 'relation' && !map.has(String(p.config.targetDatabaseId ?? '')) && p.config.targetDatabaseId !== srcId) np.config = { ...np.config, dual: null };
+        T.props(ctx).insert({ ...np, id: map.get(p.id)!, databaseId: newId });
+      }
+      for (const v of viewsOf(ctx, srcId)) T.views(ctx).insert({ ...remap(v), id: map.get(v.id)!, databaseId: newId });
+      for (const r of liveRows(ctx, srcId)) T.rows(ctx).insert({ ...remap(r), id: map.get(r.id)!, databaseId: newId, rev: 1 });
     }
   });
 
@@ -2195,6 +2273,7 @@ export function setup(ctx: MockCtx): void {
         else delete x.values[pid];
       });
     }
+    edited(ctx, targetId);
     bump(ctx, targetId, 'both');
     return T.dbs(ctx).get(targetId)?.schemaRev ?? 0;
   });

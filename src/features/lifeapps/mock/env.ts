@@ -26,6 +26,13 @@ export interface InstanceRecord {
   /** Touched fields (tune-up conflicts): templateKey → field names the user edited. */
   touched: Record<string, string[]>;
   lastReviewAt?: number;
+  /**
+   * What the app made, as it made it (Rust's generation fingerprints): page id → edited time and title, database id →
+   * title, row id → edited time. A tune-up takes away only records still as made (fix2c-apps r2 #3).
+   */
+  made?: Record<Id, string>;
+  /** What tune-ups took away (page and reminder template keys, `<db>.row:<title>`): a tune-up back brings it again. */
+  removed?: string[];
 }
 
 export const instancesTable = (ctx: MockCtx) => ctx.db.table<InstanceRecord>('lifeapp_instances');
@@ -250,7 +257,8 @@ export function createEnv(input: {
 
 // ───────────────────────────────────────────────────────────────────────────── property builders
 
-type Opt = string | { name: string; color?: string; group?: 'todo' | 'in_progress' | 'complete' };
+/** An option; `id` is its manifest key when code reads it by key (as Rust's generated options are). */
+type Opt = string | { id?: string; name: string; color?: string; group?: 'todo' | 'in_progress' | 'complete' };
 const opts = (list: Opt[]) => list.map((o) => (typeof o === 'string' ? { name: o } : o));
 
 export const P = {

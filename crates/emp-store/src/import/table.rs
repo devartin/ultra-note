@@ -23,7 +23,7 @@ use crate::query::cells::{self, parse_bool, parse_date_text, parse_number, split
 use crate::query::compute::Evaluator;
 use crate::query::engine::{self, QuerySpec};
 use crate::query::model::{CellValue, DbCreate, PropType, Property, PropertySpec, SelectOption};
-use crate::repo::databases::{OPTION_PALETTE, load_world};
+use crate::repo::databases::{OPTION_PALETTE, load_world_cached};
 use crate::repo::views::load_view;
 use crate::{Progress, Result, Store, StoreError};
 
@@ -125,9 +125,26 @@ pub struct Table {
 
 fn is_xlsx(name: &str, bytes: &[u8]) -> bool {
     let l = name.to_ascii_lowercase();
-    l.ends_with(".xlsx")
-        || l.ends_with(".xlsm")
-        || (bytes.starts_with(b"PK\x03\x04") && !l.ends_with(".csv"))
+    emp_sheets::io::legacy_import::detect_legacy(name, bytes).is_none()
+        && (l.ends_with(".xlsx")
+            || l.ends_with(".xlsm")
+            || (bytes.starts_with(b"PK\x03\x04") && !l.ends_with(".csv")))
+}
+
+/// Parses a spreadsheet file (xlsx, xls, ods) or, failing that, CSV into a workbook.
+fn parse_workbook(
+    name: &str,
+    bytes: &[u8],
+    host: Arc<dyn emp_sheets::Host>,
+    opts: &emp_sheets::io::ImportOptions,
+) -> std::result::Result<emp_sheets::io::xlsx_import::ImportResult, emp_sheets::SheetError> {
+    if let Some(f) = emp_sheets::io::legacy_import::detect_legacy(name, bytes) {
+        emp_sheets::io::legacy_import::import_legacy(bytes, f, host, opts)
+    } else if is_xlsx(name, bytes) {
+        emp_sheets::io::xlsx_import::import_xlsx(bytes, host, opts)
+    } else {
+        emp_sheets::io::csv::import_csv(bytes, "Sheet1", host, opts)
+    }
 }
 
 fn sheet_err(e: emp_sheets::SheetError) -> StoreError {
@@ -187,8 +204,11 @@ pub const MAX_TABLE_CELLS: u64 = 5_000_000;
 /// Parses CSV or XLSX bytes into a table (first row = header). `sheet` picks an XLSX sheet by name.
 pub fn read_table(name: &str, bytes: &[u8], sheet: Option<&str>, max_rows: usize) -> Result<Table> {
     contain(|| {
-        if is_xlsx(name, bytes) {
-            let res = emp_sheets::io::xlsx_import::import_xlsx(
+        if is_xlsx(name, bytes)
+            || emp_sheets::io::legacy_import::detect_legacy(name, bytes).is_some()
+        {
+            let res = parse_workbook(
+                name,
                 bytes,
                 Arc::new(CacheHost::new()),
                 &emp_sheets::io::ImportOptions::default(),
@@ -273,7 +293,8 @@ pub fn infer_type(values: &[&str]) -> PropType {
             PropType::Number
         };
     }
-    if all(&|v| parse_date_text(v).is_some()) {
+    // A date in either day/month order ("25/12/2026" too); the values are read in the setting's order on import.
+    if all(&|v| parse_date_text(v).is_some() || cells::parse_date_text_order(v, true).is_some()) {
         return PropType::Date;
     }
     if all(&|v| cells::url_allowed(v) && !v.contains(' ')) {
@@ -419,7 +440,31 @@ fn export_text(ev: &Evaluator<'_>, p: &Property, v: Option<&CellValue>) -> Strin
 }
 
 fn dangerous(s: &str) -> bool {
-    matches!(s.chars().next(), Some('=' | '+' | '-' | '@' | '\t' | '\r'))
+    matches!(s.chars().next(), Some('=' | '+' | '-' | '@' | '\t' | '\r')) && !numberish(s)
+}
+
+/// Negative numbers and phone numbers (`-3.5`, `+1 555 0100`, `-$1,200.00`): digits and number punctuation only,
+/// so a spreadsheet can at most read them as arithmetic, never as a function call. They are exported as is.
+fn numberish(s: &str) -> bool {
+    s.chars().any(|c| c.is_ascii_digit())
+        && s.chars().all(|c| {
+            c.is_ascii_digit()
+                || matches!(
+                    c,
+                    ' ' | '.'
+                        | ','
+                        | '('
+                        | ')'
+                        | '+'
+                        | '-'
+                        | '%'
+                        | '$'
+                        | '€'
+                        | '£'
+                        | '¥'
+                        | '\u{a0}'
+                )
+        })
 }
 
 impl Store {
@@ -531,6 +576,8 @@ impl Store {
                                 specs[0].config.clone(),
                                 None,
                             )?;
+                            // New columns show up in the table views right away.
+                            self.db_show_in_table_views(&database_id, &p.id)?;
                             Some(p.id)
                         }
                         id => {
@@ -548,6 +595,8 @@ impl Store {
             }
         };
         let schema = self.db_get_schema(&db_id)?;
+        // "3/12/2026" is read in the date format setting's day/month order (3 December day first).
+        let day_first = self.vault_settings().is_ok_and(|v| v.day_first());
         let mut inserted = 0usize;
         let mut skipped_values = 0usize;
         for (ci, chunk) in rows.chunks(CHUNK).enumerate() {
@@ -566,7 +615,8 @@ impl Store {
                     {
                         continue;
                     }
-                    match cells::from_text(p, text).map(|v| cells::validate(p, v)) {
+                    match cells::from_text_order(p, text, day_first).map(|v| cells::validate(p, v))
+                    {
                         Some(Ok(Some(v))) => {
                             values.insert(pid.clone(), v);
                         }
@@ -620,7 +670,7 @@ impl Store {
     ) -> Result<(Vec<String>, Vec<ExportRow>)> {
         let s = self.session()?;
         let ctx = self.date_ctx()?;
-        let world = self.read(|c| load_world(c, &s.codec, database_id))?;
+        let world = self.read(|c| load_world_cached(c, &s, database_id))?;
         let view = match view_id {
             Some(v) => Some(self.read(|c| load_view(c, &s.codec, database_id, v))?),
             None => None,
@@ -829,12 +879,7 @@ impl Store {
             progress.progress(0, 1, "parse");
             let opts = emp_sheets::io::ImportOptions::default();
             let host: Arc<dyn emp_sheets::Host> = Arc::new(CacheHost::new());
-            let r = if is_xlsx(name, bytes) {
-                emp_sheets::io::xlsx_import::import_xlsx(bytes, host, &opts)
-            } else {
-                emp_sheets::io::csv::import_csv(bytes, "Sheet1", host, &opts)
-            }
-            .map_err(sheet_err)?;
+            let r = parse_workbook(name, bytes, host, &opts).map_err(sheet_err)?;
             Ok((r.workbook, r.warnings))
         })?;
         let created = self.sheet_workbook_create_from(workspace_id, parent_id, &title, wb)?;

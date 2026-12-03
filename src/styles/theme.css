@@ -269,7 +269,10 @@
   }
   html {
     font-size: var(--ui-base);
-    background: var(--bg-window);
+    /* The theme canvas, like the native window background (src-tauri window_background) and index.html's boot paint,
+       so nothing flashes another grey between the first paint and the first screen. The shell paints its own window
+       paper. */
+    background: var(--bg-canvas);
     color: var(--text-primary);
     font-family: var(--font-ui);
     font-feature-settings: "calt" 1, "tnum" 1;
@@ -292,7 +295,7 @@
     font-size: 1rem;
     line-height: calc(20 / 14);
     letter-spacing: 0;
-    background: var(--bg-window);
+    background: var(--bg-canvas);
     color: var(--text-primary);
   }
   ::selection {
@@ -383,18 +386,6 @@
   }
 }
 
-/* Accent / theme colour crossfade (§3.2): one root View Transition (themeTransition.ts crossfadeColors), composited —
-   no per-element transition overrides, so in-flight transform transitions keep running. */
-:root.emp-vt-crossfade::view-transition-group(*) {
-  animation-duration: var(--emp-switch-ms, 240ms);
-  animation-timing-function: var(--ease-out);
-}
-:root.emp-vt-crossfade::view-transition-old(root),
-:root.emp-vt-crossfade::view-transition-new(root) {
-  animation-duration: var(--emp-switch-ms, 240ms);
-  animation-timing-function: var(--ease-out);
-}
-
 /* ─── Privacy: Hide numbers (§5.10). Real value is also removed from the a11y tree by <Sensitive>. ─── */
 :root[data-privacy="on"] [data-sensitive] {
   position: relative;
@@ -460,19 +451,13 @@
 @keyframes emp-pop-in {
   from {
     opacity: 0;
-    transform: scale(0.97);
+    transform: scale(0.98);
   }
 }
 @keyframes emp-pop-out {
   to {
     opacity: 0;
     transform: scale(0.98);
-  }
-}
-@keyframes emp-tip-in {
-  from {
-    opacity: 0;
-    transform: scale(0.97);
   }
 }
 @keyframes emp-sub-in {
@@ -546,9 +531,24 @@
   z-index: 2;
 }
 
-/* Reduced motion: no transforms anywhere in our keyframes (§4.3) */
-:root[data-motion="reduced"] *,
+/* Reduced motion (1.0 brief §4): everything is instant (or, in a few signature places, an opacity fade of at most
+   80ms set from TS). One clamp covers every stylesheet, including feature CSS and inline transitions; delays stay, so
+   a late reveal still appears late, at once. Loading spinners keep turning: they report work, they don't decorate.
+   motion's JS animations are made instant by MotionProvider (MotionGlobalConfig.instantAnimations). */
+:root[data-motion="reduced"] *:not(.emp-spinner, .emp-spin, .st-job-spin, .animate-spin),
 :root[data-motion="reduced"] *::before,
 :root[data-motion="reduced"] *::after {
+  animation-duration: 0s !important;
+  transition-duration: 0s !important;
   scroll-behavior: auto !important;
+}
+
+/* Theme, accent, contrast and number-colour switches (brief §4, register themeSwitch C0): for the one frame in which
+   the colours change, nothing transitions, so buttons, rows and keycaps flip with the canvas instead of cross-fading
+   over their hover transitions (ui/motion/themeTransition.ts withoutTransitions). */
+:root[data-color-switch],
+:root[data-color-switch] *,
+:root[data-color-switch] *::before,
+:root[data-color-switch] *::after {
+  transition: none !important;
 }

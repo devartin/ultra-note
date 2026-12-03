@@ -3,6 +3,7 @@
  * position and lots, dividends received, and a research note (thesis, what would change my mind, risks, review
  * date) saved per holding in kv `ui.portfolio`.
  */
+import { appName } from "@/features/lifeapps/identity";
 import { ArrowLeft, NotebookPen } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/backend";
@@ -17,10 +18,11 @@ import { PriceFlash } from "@/ui/PriceFlash";
 import { Sensitive } from "@/ui/Sensitive";
 import { Skeleton } from "@/ui/Skeleton";
 import { Textarea } from "@/ui/Textarea";
-import { daysBetween, dayLabel, fmtPct, fmtPrice, fmtPriceMove, fmtQty, num, todayIso, fmtWhole } from "../finance/shared/format";
+import { daysBetween, dayLabel, fmtPct, fmtPrice, fmtPriceMove, fmtQty, num, todayIso, fmtWhole, plural } from "../finance/shared/format";
 import { Disclaimer, FreshnessBadge, MarketStateChip, Section, Signed, Stat } from "../finance/shared/ui";
 import PriceChart from "../markets/CandleChart";
-import { ticker, useSymbolInfo } from "../markets/data";
+import { ticker, useMarketAvailability, useSymbolInfo } from "../markets/data";
+import { useSettings } from "@/stores/settings";
 import "../markets/markets.css";
 import { usePortfolioBook } from "./data";
 import "./portfolio.css";
@@ -35,14 +37,18 @@ interface Note {
 export default function HoldingPage({ instanceId, symbol, summary }: { instanceId: Id; symbol: string; summary?: PortfolioSummary }) {
   const q = useQuote(symbol);
   const info = useSymbolInfo(symbol);
+  // Offline (or no provider) the quote never arrives: say so instead of an endless skeleton (as Markets does).
+  const offlineMode = useSettings((st) => st.vault?.offline ?? false);
+  const market = useMarketAvailability([symbol], offlineMode);
+  const down = market.status === "offline" || market.status === "unavailable";
   const book = usePortfolioBook(instanceId);
   const h = summary?.holdings.find((x) => x.symbol === symbol);
   const lots = useMemo(() => book.lotsFor(symbol), [book, symbol]);
-  const sec = book.secByKey.get(symbol);
-  const divs = useMemo(() => book.txns.filter((t) => t.secId === sec?.id && t.type === "dividend"), [book.txns, sec]);
-  const divTotal = divs.reduce((a, t) => a + Math.abs(t.amount), 0);
-  const price = q?.price ?? h?.price ?? 0;
-  const value = h ? price * num(h.qty) : 0;
+  const divs = useMemo(() => book.income.filter((t) => t.symbol === symbol && t.kind === "dividend"), [book.income, symbol]);
+  const divTotal = divs.reduce((a, t) => a + Math.round(Math.abs(t.amount) * 100), 0) / 100;
+  // Without a quote the holding is valued at cost by the backend (`h.value`); lots then show no gain.
+  const price: number | null = q?.price ?? h?.price ?? null;
+  const value = h ? (price === null ? num(h.value.amount) : price * num(h.qty)) : 0;
   const [experience, setExperience] = useState<string>("advanced");
   useEffect(() => {
     api.kv.get({ ns: "ui.portfolio", key: "experience" }).then((v) => typeof v === "string" && setExperience(v)).catch(() => undefined);
@@ -51,7 +57,7 @@ export default function HoldingPage({ instanceId, symbol, summary }: { instanceI
     <div className="fh-page">
       <div className="flex items-center gap-2 mb-4">
         <Button size="sm" variant="ghost" icon={ArrowLeft} onClick={() => navigate({ t: "app", instanceId, tab: "holdings" })}>
-          Portfolio
+          {appName("portfolio")}
         </Button>
       </div>
       <header className="flex items-start gap-4 mb-5">
@@ -71,6 +77,13 @@ export default function HoldingPage({ instanceId, symbol, summary }: { instanceI
                 <FreshnessBadge freshness={q.freshness} source={q.source} delayedMin={q.delayedMin} />
                 <MarketStateChip state={q.marketState} asOf={q.asOf} />
               </>
+            ) : down ? (
+              <span className="text-body-sm text-tertiary">
+                {market.status === "offline" ? "No price: offline mode is on" : "No price right now"}
+                {h?.price === null || h?.price === undefined ? " · valued at cost" : ""}
+              </span>
+            ) : market.waiting ? (
+              <span className="text-body-sm text-tertiary">No price yet</span>
             ) : (
               <Skeleton width={220} height={30} />
             )}
@@ -82,7 +95,7 @@ export default function HoldingPage({ instanceId, symbol, summary }: { instanceI
       </header>
       <div className="fh-grid">
         <Section className="fh-span-8">
-          <PriceChart symbol={symbol} height={320} defaultRange="1y" defaultMode={experience === "advanced" ? "candles" : "line"} indicators={experience === "advanced"} />
+          <PriceChart symbol={symbol} height={320} defaultRange="1y" defaultMode={experience === "advanced" ? "candles" : "line"} indicators={experience === "advanced"} unavailable={down && !q ? (market.status as "offline" | "unavailable") : undefined} waiting={market.waiting} />
         </Section>
         <div className="fh-span-4 flex flex-col gap-3">
           <div className="fh-card">
@@ -100,9 +113,13 @@ export default function HoldingPage({ instanceId, symbol, summary }: { instanceI
             {h ? (
               <div className="grid grid-cols-2 gap-3 mt-4 pt-3 border-t border-subtle">
                 <Stat label="Cost basis" value={<Sensitive>{fmtWhole(h.costBasis.amount, { currency: h.costBasis.currency })}</Sensitive>} size="sm" />
-                <Stat label="Unrealised" value={<Signed value={value - num(h.costBasis.amount)}><Sensitive>{fmtWhole(value - num(h.costBasis.amount), { signed: true })}</Sensitive></Signed>} sub={fmtPct(num(h.costBasis.amount) ? (value - num(h.costBasis.amount)) / num(h.costBasis.amount) : 0, 1, true)} size="sm" />
+                {price === null ? (
+                  <Stat label="Unrealised" value={<span className="text-tertiary">—</span>} sub="No price yet" size="sm" />
+                ) : (
+                  <Stat label="Unrealised" value={<Signed value={value - num(h.costBasis.amount)}><Sensitive>{fmtWhole(value - num(h.costBasis.amount), { signed: true })}</Sensitive></Signed>} sub={fmtPct(num(h.costBasis.amount) ? (value - num(h.costBasis.amount)) / num(h.costBasis.amount) : 0, 1, true)} size="sm" />
+                )}
                 <Stat label="Avg cost" value={fmtPrice(num(h.costBasis.amount) / Math.max(1e-9, num(h.qty)))} size="sm" />
-                <Stat label="Dividends received" value={<Sensitive>{fmtWhole(divTotal)}</Sensitive>} sub={`${divs.length} payments`} size="sm" />
+                <Stat label="Dividends received" value={<Sensitive>{fmtWhole(divTotal)}</Sensitive>} sub={plural(divs.length, "payment")} size="sm" />
               </div>
             ) : null}
           </div>
@@ -112,50 +129,52 @@ export default function HoldingPage({ instanceId, symbol, summary }: { instanceI
           {book.loading ? (
             <div className="p-4"><Skeleton height={120} /></div>
           ) : (
-            <table className="fh-table">
-              <thead>
-                <tr>
-                  <th>Acquired</th>
-                  <th>Account</th>
-                  <th className="num">Quantity</th>
-                  <th className="num">Cost / share</th>
-                  <th className="num">Basis</th>
-                  <th className="num">Value</th>
-                  <th className="num">Gain</th>
-                  <th>Holding period</th>
-                </tr>
-              </thead>
-              <tbody>
-                {lots.slice().reverse().map((l, i) => {
-                  const g = (price - l.costPerUnit) * l.qty;
-                  const days = daysBetween(l.acquired, todayIso());
-                  return (
-                    <tr key={i}>
-                      <td>{dayLabel(l.acquired, true)}</td>
-                      <td className="text-secondary">{l.accountName}</td>
-                      <td className="num"><Sensitive align="end">{fmtQty(l.qty)}</Sensitive></td>
-                      <td className="num text-secondary">{fmtPrice(l.costPerUnit)}</td>
-                      <td className="num"><Sensitive align="end">{fmtWhole(l.costPerUnit * l.qty)}</Sensitive></td>
-                      <td className="num"><Sensitive align="end">{fmtWhole(price * l.qty)}</Sensitive></td>
-                      <td className="num"><Signed value={g}><Sensitive align="end">{fmtWhole(g, { signed: true })}</Sensitive></Signed></td>
-                      <td>
-                        {l.taxTreatment !== "taxable" ? (
-                          <span className="text-caption text-tertiary">Sheltered account</span>
-                        ) : days > 365 ? (
-                          <Badge tone="neutral">Long-term</Badge>
-                        ) : (
-                          <Badge tone="warning">Short-term · long in {365 - days + 1}d</Badge>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+            <div className="fh-table-scroll">
+              <table className="fh-table">
+                <thead>
+                  <tr>
+                    <th>Acquired</th>
+                    <th>Account</th>
+                    <th className="num">Quantity</th>
+                    <th className="num">Cost / share</th>
+                    <th className="num">Basis</th>
+                    <th className="num">Value</th>
+                    <th className="num">Gain</th>
+                    <th>Holding period</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {lots.slice().reverse().map((l, i) => {
+                    const g = price === null ? null : price * l.qty - l.basis;
+                    const days = daysBetween(l.acquired, todayIso());
+                    return (
+                      <tr key={i}>
+                        <td>{dayLabel(l.acquired, true)}</td>
+                        <td className="text-secondary">{l.accountName}</td>
+                        <td className="num"><Sensitive align="end">{fmtQty(l.qty)}</Sensitive></td>
+                        <td className="num text-secondary">{fmtPrice(l.costPerUnit)}</td>
+                        <td className="num"><Sensitive align="end">{fmtWhole(l.basis)}</Sensitive></td>
+                        <td className="num">{price === null ? <span className="text-tertiary">—</span> : <Sensitive align="end">{fmtWhole(price * l.qty)}</Sensitive>}</td>
+                        <td className="num">{g === null ? <span className="text-tertiary">—</span> : <Signed value={g}><Sensitive align="end">{fmtWhole(g, { signed: true })}</Sensitive></Signed>}</td>
+                        <td>
+                          {l.taxTreatment !== "taxable" ? (
+                            <span className="text-caption text-tertiary">Sheltered account</span>
+                          ) : days > 365 ? (
+                            <Badge tone="neutral">Long-term</Badge>
+                          ) : (
+                            <Badge tone="warning">Short-term · long in {365 - days + 1}d</Badge>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           )}
         </Section>
       </div>
-      <Disclaimer>For your own records and education. Not investment advice. Ultra Note never places trades.</Disclaimer>
+      <Disclaimer>For your own records and education. Not investment advice. Ultranote never places trades.</Disclaimer>
     </div>
   );
 }

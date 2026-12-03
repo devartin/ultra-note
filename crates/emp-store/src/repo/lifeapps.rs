@@ -26,13 +26,13 @@ use crate::lifeapps::build::{
     self, Build, BuildCtx, DbRec, ExtraRow, Fingerprints, ReminderSchedule, WbRec, fp,
 };
 use crate::lifeapps::manifest::{LifeAppManifest, TemplateKind};
-use crate::lifeapps::metrics::{self, DbData, MetricData, MetricProvider, MetricValue, RowData};
+use crate::lifeapps::metrics::{self, DbData, MetricData, MetricProvider, MetricValue};
 use crate::lifeapps::plan::{self, GenerationPlan, PlanDiff, PlanItem, PlanUpdate, Selection};
 use crate::lifeapps::recommend::{self, Recommendation};
 use crate::lifeapps::{self as la, LifeAppSummary, sample};
 use crate::model::sort_key::{key_between, n_keys_between};
 use crate::model::{PageKind, PageMeta, VersionReason, VersionTargetKind, ids::new_id};
-use crate::repo::databases::{db_loc, insert_prop, load_props, load_schema};
+use crate::repo::databases::{db_loc, insert_prop, load_props, load_world_cached};
 use crate::repo::docs::{insert_or_replace_doc, load_doc};
 use crate::repo::pages::{
     decode_page, insert_page, load_meta, load_page, position_key, write_payload,
@@ -125,6 +125,9 @@ pub struct LifeAppInstance {
     pub detached: bool,
     /// Checklist.
     pub checklist: Vec<ChecklistState>,
+    /// Sample rows added by the app (at install or with "Add sample data") are still there: the app menu offers
+    /// "Remove sample data" instead of "Add sample data".
+    pub has_sample_data: bool,
 }
 
 /// `lifeapp_tuneup_apply` result.
@@ -187,6 +190,29 @@ pub struct InstancePayload {
     /// Pack used for `pack.*`.
     #[serde(default)]
     pub pack_id: Option<String>,
+    /// Vault-open upgrade level applied ([`crate::lifeapps::upkeep::UPGRADE_LEVEL`]; 0 = installed before 1.0).
+    #[serde(default)]
+    pub upgraded: u32,
+    /// Tasks: completed recurring task id → the next occurrence the upkeep created for it, so reopening the
+    /// completed one takes the next one back ([`crate::lifeapps::upkeep`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub respawns: BTreeMap<String, Respawn>,
+    /// Spreadsheet Studio: ordinary spreadsheets made from its templates (newest last), read by its lint metrics
+    /// and its "Fill in the inputs" checklist item.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workbooks: Vec<String>,
+}
+
+/// The next occurrence created when a recurring task was completed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Respawn {
+    /// The new task's row id.
+    pub next: String,
+    /// The repeat rule the completed task handed over (a `RecurrenceValue`).
+    pub rule: Value,
+    /// When (ms).
+    pub at: i64,
 }
 
 fn quick() -> Mode {
@@ -227,6 +253,50 @@ static METRIC_CACHE: LazyLock<Mutex<Vec<CacheEntry>>> = LazyLock::new(|| Mutex::
 
 const MAX_CACHE: usize = 64;
 
+/// What metric functions read for one instance, at one signature (see [`Store::metric_data`]).
+struct DataEntry {
+    session: Weak<Session>,
+    instance: String,
+    signature: String,
+    data: Arc<MetricData>,
+}
+
+/// Metric data cache (rows are shared with the database cache): in memory only, tied to the unlocked session.
+static DATA_CACHE: LazyLock<Mutex<Vec<DataEntry>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+
+const MAX_DATA_CACHE: usize = 32;
+
+/// Drops every lifeapps cache of decrypted data: metric values, metric data (rows shared with the database cache)
+/// and the Tasks / Habits views. Call on lock (lock hygiene: nothing decoded outlives the session); entries of an
+/// ended session are otherwise only dropped on the next miss.
+pub fn drop_caches() {
+    METRIC_CACHE.lock().clear();
+    DATA_CACHE.lock().clear();
+    crate::lifeapps::views::drop_cache();
+}
+
+/// Metric functions that read the clock (not only the day): their results move every minute.
+const CLOCK_FNS: &[&str] = &["port.days_since_install"];
+
+/// Apps whose hub is the app itself (Money, Investments, Taxes): they can't be detached (see `lifeapp_detach`).
+const FINANCE_HUBS: &[&str] = &["money-hq", "portfolio", "tax-organizer"];
+
+fn reads_clock(m: &LifeAppManifest) -> bool {
+    m.metrics
+        .iter()
+        .any(|x| x.func.as_deref().is_some_and(|f| CLOCK_FNS.contains(&f)))
+}
+
+/// `(schema_rev, data_rev)` of a live database (`None` when it is gone or in the Trash).
+pub(crate) fn live_db_revs(c: &Connection, id: &str) -> Result<Option<(i64, i64)>> {
+    Ok(c.prepare_cached(
+        "SELECT d.schema_rev, d.data_rev FROM databases d JOIN pages p ON p.id = d.id \
+             WHERE d.id = ?1 AND p.deleted_at IS NULL",
+    )?
+    .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
+    .optional()?)
+}
+
 fn loc(id: &str, rev: i64) -> RecordLoc {
     RecordLoc::row(
         TableTag::LifeappInstances,
@@ -235,16 +305,20 @@ fn loc(id: &str, rev: i64) -> RecordLoc {
     )
 }
 
-struct InstanceRow {
-    id: String,
-    workspace_id: String,
-    app_id: String,
-    installed_at: i64,
-    rev: i64,
-    payload: InstancePayload,
+pub(crate) struct InstanceRow {
+    pub(crate) id: String,
+    pub(crate) workspace_id: String,
+    pub(crate) app_id: String,
+    pub(crate) installed_at: i64,
+    pub(crate) rev: i64,
+    pub(crate) payload: InstancePayload,
 }
 
-fn load_instance(conn: &Connection, codec: &Codec, id: &str) -> Result<Option<InstanceRow>> {
+pub(crate) fn load_instance(
+    conn: &Connection,
+    codec: &Codec,
+    id: &str,
+) -> Result<Option<InstanceRow>> {
     let raw: Option<(String, String, i64, i64, i64, Vec<u8>)> = conn
         .prepare_cached("SELECT workspace_id, app_id, installed_at, rev, enc, payload FROM lifeapp_instances WHERE id = ?1")?
         .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
@@ -262,7 +336,11 @@ fn load_instance(conn: &Connection, codec: &Codec, id: &str) -> Result<Option<In
     .transpose()
 }
 
-fn list_instances(conn: &Connection, codec: &Codec, ws: Option<&str>) -> Result<Vec<InstanceRow>> {
+pub(crate) fn list_instances(
+    conn: &Connection,
+    codec: &Codec,
+    ws: Option<&str>,
+) -> Result<Vec<InstanceRow>> {
     let mut st = conn.prepare_cached(
         "SELECT id, workspace_id FROM lifeapp_instances ORDER BY installed_at, id",
     )?;
@@ -283,7 +361,19 @@ fn list_instances(conn: &Connection, codec: &Codec, ws: Option<&str>) -> Result<
     Ok(out)
 }
 
-fn save_instance(
+/// Whether any of `ids` is a row that is still there (not in Trash, not purged). Stops at the first one.
+fn any_live_row(conn: &Connection, ids: &[String]) -> Result<bool> {
+    let mut st =
+        conn.prepare_cached("SELECT 1 FROM db_rows WHERE id = ?1 AND deleted_at IS NULL")?;
+    for id in ids {
+        if st.exists([id])? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(crate) fn save_instance(
     tx: &Connection,
     codec: &Codec,
     row: &InstanceRow,
@@ -298,13 +388,13 @@ fn save_instance(
     Ok(())
 }
 
-fn manifest_of(app_id: &str) -> Result<&'static LifeAppManifest> {
-    la::manifest(app_id).ok_or(StoreError::NotFound("life app"))
+pub(crate) fn manifest_of(app_id: &str) -> Result<&'static LifeAppManifest> {
+    la::manifest(app_id).ok_or(StoreError::NotFound("app"))
 }
 
 /// Derived pack fields for Tax Organizer: `selectedDocuments` (the pack's document list filtered by the income,
 /// event and deduction answers, with `expectedBy` dates in the filing year) and `estimatedPeriods`.
-fn derive_pack(pack: &Value, answers: &Map<String, Value>) -> Value {
+pub(crate) fn derive_pack(pack: &Value, answers: &Map<String, Value>) -> Value {
     let mut p = pack.clone();
     let chips = |k: &str| -> BTreeSet<String> {
         answers
@@ -381,7 +471,7 @@ fn derive_pack(pack: &Value, answers: &Map<String, Value>) -> Value {
 
 /// The pack of an instance: `answers` are the user's answers; the pack is derived from them after defaults and
 /// recommendations are applied (quick mode leaves most steps unanswered).
-fn pack_for(
+pub(crate) fn pack_for(
     m: &LifeAppManifest,
     user: &Map<String, Value>,
     mode: Mode,
@@ -494,7 +584,7 @@ fn wb_write_rows(tx: &Connection, codec: &Codec, w: &WbRec) -> Result<()> {
     Ok(())
 }
 
-fn wb_insert(
+pub(crate) fn wb_insert(
     tx: &Connection,
     codec: &Codec,
     w: &WbRec,
@@ -547,16 +637,19 @@ fn schedules_of(b: &Build) -> BTreeMap<String, StoredSchedule> {
         .collect()
 }
 
-/// Writes a whole build (fresh install). Returns created page ids.
+/// Writes a whole build (fresh install) with its hub under `root_parent` (top level when `None`). Returns created
+/// page ids.
 fn write_build(
     tx: &Connection,
     codec: &Codec,
     ws: &str,
     b: &Build,
+    root_parent: Option<&str>,
     now: i64,
 ) -> Result<Vec<String>> {
-    // Sort keys: the hub goes after the workspace's last root page; children in manifest order.
-    let root_key = position_key(tx, ws, None, None, None, None)?;
+    // Sort keys: the hub goes after the last page of its parent (or the workspace's last root page); children in
+    // manifest order.
+    let root_key = position_key(tx, ws, root_parent, None, None, None)?;
     let mut keys: BTreeMap<String, String> = BTreeMap::new();
     for children in b.children.values() {
         for (id, k) in children
@@ -566,8 +659,9 @@ fn write_build(
             keys.insert(id.clone(), k);
         }
     }
+    let root_id = b.key_map.get(&b.root_key).cloned();
     let key_of = |id: &str, parent: Option<&String>| -> String {
-        if parent.is_none() {
+        if parent.is_none() || root_id.as_deref() == Some(id) {
             root_key.clone()
         } else {
             keys.get(id).cloned().unwrap_or_else(|| "V".into())
@@ -605,7 +699,7 @@ fn write_build(
 
 // ───────────────────────────────────────────────────────────────────────────── on-disk fingerprints
 
-fn disk_fingerprint(
+pub(crate) fn disk_fingerprint(
     tx: &Connection,
     codec: &Codec,
     b: &Build,
@@ -735,7 +829,303 @@ fn record_ids(b: &Build) -> Vec<(String, String)> {
     v
 }
 
-fn diff(tx: &Connection, codec: &Codec, inst: &InstancePayload, b: &Build) -> Result<Diff> {
+/// Spreadsheets made from Spreadsheet Studio templates that its metrics read (the newest).
+const STUDIO_METRIC_WORKBOOKS: usize = 8;
+
+/// The spreadsheet template Spreadsheet Studio's setup makes for these resolved answers (`intent`, which defaults
+/// to `blank`), or `None` for another app or for "Import a file".
+pub(crate) fn studio_intent(m: &LifeAppManifest, resolved: &Map<String, Value>) -> Option<String> {
+    if m.id != "spreadsheet-studio" {
+        return None;
+    }
+    let intent = resolved.get("intent").and_then(Value::as_str)?;
+    studio_template(m, intent).then(|| intent.to_owned())
+}
+
+/// Adds the spreadsheet Spreadsheet Studio's setup makes (`wb_<intent>`, titled as the template) to a preview plan.
+fn push_studio_sheet(m: &LifeAppManifest, p: &mut GenerationPlan, intent: &str) {
+    let key = format!("wb_{intent}");
+    let Some(title) = m.template(&key).and_then(|t| t.title().ok()) else {
+        return;
+    };
+    p.items.push(PlanItem {
+        key,
+        kind: "sheet".into(),
+        title,
+        parent_key: None,
+        optional: false,
+        enabled: true,
+        count: None,
+    });
+    *p.counts.entry("sheet".into()).or_default() += 1;
+}
+
+/// Whether `intent` names a Spreadsheet Studio spreadsheet template (`wb_<intent>`; "import" is not one).
+pub(crate) fn studio_template(m: &LifeAppManifest, intent: &str) -> bool {
+    intent != "import"
+        && m.step("intent")
+            .and_then(|st| st.options.as_ref())
+            .is_some_and(|o| o.iter().any(|o| o.value == intent))
+        && m.template(&format!("wb_{intent}")).is_some()
+}
+
+/// Generated databases the app cannot work without (non-optional database templates) that are in the Trash or
+/// gone. A tune-up brings them back: trashed ones are restored with their rows, purged ones are created again.
+fn missing_core_dbs(
+    tx: &Connection,
+    m: &LifeAppManifest,
+    b: &Build,
+) -> Result<Vec<(String, String, bool)>> {
+    let mut out = Vec::new();
+    for d in &b.dbs {
+        let core = m
+            .template(&d.key)
+            .is_some_and(|t| t.kind == TemplateKind::Database && !t.optional);
+        if !core {
+            continue;
+        }
+        match load_page(tx, &d.id)? {
+            None => out.push((d.key.clone(), d.id.clone(), false)),
+            Some(r) if r.deleted_at.is_some() => out.push((d.key.clone(), d.id.clone(), true)),
+            Some(_) => {}
+        }
+    }
+    Ok(out)
+}
+
+/// What a tune-up does with a record the new answers no longer make.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gone {
+    /// A page, database or spreadsheet: moved to the Trash (a later tune-up that makes it again restores it).
+    Trash,
+    /// A database row: deleted (a later tune-up that makes it again adds it afresh).
+    Row,
+    /// A reminder still to come: deleted.
+    Reminder,
+}
+
+/// A record the app made for the answers it has that the tune-up's answers no longer make.
+struct Outdated {
+    item: PlanItem,
+    id: String,
+    /// The database of a row.
+    db: Option<String>,
+    /// What the tune-up does with it; `None` when it stays (changed or added to by the user, or used by other items).
+    gone: Option<Gone>,
+}
+
+/// The title a generated row is made with (the text of its database's primary property).
+fn made_row_title(b: &Build, key: &str) -> Option<String> {
+    b.dbs
+        .iter()
+        .find_map(|d| d.rows.iter().find(|r| r.key == key).map(|r| (d, r)))
+        .and_then(|(d, r)| r.payload.values.get(&d.db.primary_prop_id))
+        .map(crate::query::cells::plain_text)
+        .filter(|t| !t.trim().is_empty())
+}
+
+/// Records `old` (a build of the answers the instance has) makes and `new` (the tune-up's answers) does not
+/// (fix2c-apps r2: Taxes tuned up from the United States to Canada kept its IRS deadline reminders, the US deadline
+/// rows, the W-2 and the federal pages). Reminders still to come go (repeating ones too); fired one-off reminders are
+/// history and are left alone. A row, page, database or spreadsheet goes only as the app made it: unchanged since
+/// (its generation fingerprint), with no rows or pages the user added to it, and when no database the app keeps
+/// relates to it (rows of a database other databases link to stay, since items may use them). Everything else that
+/// is still there stays, and the review says so.
+fn outdated(
+    tx: &Connection,
+    codec: &Codec,
+    m: &LifeAppManifest,
+    inst: &InstancePayload,
+    old: &Build,
+    new: &Build,
+) -> Result<Vec<Outdated>> {
+    let made: BTreeSet<String> = record_ids(new).into_iter().map(|(_, id)| id).collect();
+    let as_made = |id: &str, disk: &BTreeMap<String, String>| {
+        inst.fingerprints
+            .get(id)
+            .is_some_and(|g| !g.is_empty() && g.iter().all(|(f, h)| disk.get(f) == Some(h)))
+    };
+    // Databases the kept ones relate to.
+    let linked: BTreeSet<&str> = new
+        .dbs
+        .iter()
+        .flat_map(|d| d.props.iter())
+        .filter_map(|p| {
+            p.payload
+                .config
+                .get("targetDatabaseId")
+                .and_then(Value::as_str)
+        })
+        .collect();
+    // Pages, databases and spreadsheets on their way out (a page whose only sub-pages also go can go).
+    let leaving: BTreeSet<&str> = old
+        .pages
+        .iter()
+        .map(|p| p.id.as_str())
+        .chain(old.dbs.iter().map(|d| d.id.as_str()))
+        .chain(old.workbooks.iter().map(|w| w.id.as_str()))
+        .filter(|id| !made.contains(*id))
+        .collect();
+    let others_inside = |id: &str| -> Result<bool> {
+        let mut st =
+            tx.prepare_cached("SELECT id FROM pages WHERE parent_id = ?1 AND deleted_at IS NULL")?;
+        let kids: Vec<String> = st
+            .query_map([id], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(kids.iter().any(|k| !leaving.contains(k.as_str())))
+    };
+    let title_of = |id: &str, made_title: &str| -> Result<String> {
+        Ok(match load_page(tx, id)? {
+            Some(r) => decode_page(codec, &r)?.title,
+            None => made_title.to_owned(),
+        })
+    };
+    let item = |key: &str, kind: &str, title: String, parent: Option<String>| PlanItem {
+        key: key.to_owned(),
+        kind: kind.to_owned(),
+        title,
+        parent_key: parent,
+        optional: false,
+        enabled: true,
+        count: None,
+    };
+    let mut out = Vec::new();
+    for p in old.pages.iter().filter(|p| !made.contains(&p.id)) {
+        if !inst.fingerprints.contains_key(&p.id) {
+            continue;
+        }
+        let Some(disk) = disk_fingerprint(tx, codec, old, &p.id)? else {
+            continue;
+        };
+        let go = as_made(&p.id, &disk) && !others_inside(&p.id)?;
+        let kind = if p.kind == PageKind::Dashboard {
+            "dashboard"
+        } else {
+            "page"
+        };
+        out.push(Outdated {
+            item: item(&p.key, kind, title_of(&p.id, &p.payload.title)?, None),
+            id: p.id.clone(),
+            db: None,
+            gone: go.then_some(Gone::Trash),
+        });
+    }
+    for w in old.workbooks.iter().filter(|w| !made.contains(&w.id)) {
+        if !inst.fingerprints.contains_key(&w.id) {
+            continue;
+        }
+        let Some(disk) = disk_fingerprint(tx, codec, old, &w.id)? else {
+            continue;
+        };
+        let go = as_made(&w.id, &disk) && !others_inside(&w.id)?;
+        out.push(Outdated {
+            item: item(&w.key, "sheet", title_of(&w.id, &w.page.title)?, None),
+            id: w.id.clone(),
+            db: None,
+            gone: go.then_some(Gone::Trash),
+        });
+    }
+    for d in &old.dbs {
+        if made.contains(&d.id) {
+            // A database the app keeps: the rows the new answers no longer make.
+            for r in d.rows.iter().filter(|r| !made.contains(&r.id)) {
+                if !inst.fingerprints.contains_key(&r.id) {
+                    continue;
+                }
+                let Some(disk) = disk_fingerprint(tx, codec, old, &r.id)? else {
+                    continue;
+                };
+                let title = crate::repo::rows::load_row(tx, codec, &r.id)?
+                    .and_then(|(row, _, _)| {
+                        row.payload
+                            .values
+                            .get(&d.db.primary_prop_id)
+                            .map(crate::query::cells::plain_text)
+                    })
+                    .filter(|t| !t.trim().is_empty())
+                    .or_else(|| made_row_title(old, &r.key))
+                    .unwrap_or_default();
+                let go = as_made(&r.id, &disk) && !linked.contains(d.id.as_str());
+                out.push(Outdated {
+                    item: item(&r.key, "row", title, Some(d.key.clone())),
+                    id: r.id.clone(),
+                    db: Some(d.id.clone()),
+                    gone: go.then_some(Gone::Row),
+                });
+            }
+            continue;
+        }
+        if !inst.fingerprints.contains_key(&d.id) {
+            continue;
+        }
+        let Some(disk) = disk_fingerprint(tx, codec, old, &d.id)? else {
+            continue;
+        };
+        // Every row still in it is one the app made (at setup, or sample data), unchanged.
+        let rows: Vec<String> = {
+            let mut st = tx.prepare_cached(
+                "SELECT id FROM db_rows WHERE database_id = ?1 AND deleted_at IS NULL",
+            )?;
+            st.query_map([&d.id], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let mut own = true;
+        for rid in &rows {
+            let ok = inst.sample_rows.contains(rid)
+                || (d.rows.iter().any(|r| &r.id == rid)
+                    && disk_fingerprint(tx, codec, old, rid)?.is_some_and(|f| as_made(rid, &f)));
+            if !ok {
+                own = false;
+                break;
+            }
+        }
+        let go = own
+            && as_made(&d.id, &disk)
+            && !linked.contains(d.id.as_str())
+            && !others_inside(&d.id)?;
+        out.push(Outdated {
+            item: item(&d.key, "database", title_of(&d.id, &d.page.title)?, None),
+            id: d.id.clone(),
+            db: None,
+            gone: go.then_some(Gone::Trash),
+        });
+    }
+    for r in old.reminders.iter().filter(|r| !made.contains(&r.id)) {
+        let fired: Option<Option<i64>> = tx
+            .prepare_cached("SELECT fired_at FROM reminders WHERE id = ?1")?
+            .query_row([&r.id], |x| x.get(0))
+            .optional()?;
+        let Some(fired) = fired else { continue };
+        let repeats = r.schedule.is_some() || inst.schedules.contains_key(&r.id);
+        if fired.is_some() && !repeats {
+            continue;
+        }
+        let title = m
+            .template(&r.source)
+            .and_then(|t| t.title().ok())
+            .unwrap_or_else(|| r.payload.text.clone());
+        out.push(Outdated {
+            item: item(
+                &format!("reminder:{}", r.key),
+                "reminder",
+                title,
+                Some(r.source.clone()),
+            ),
+            id: r.id.clone(),
+            db: None,
+            gone: Some(Gone::Reminder),
+        });
+    }
+    Ok(out)
+}
+
+fn diff(
+    tx: &Connection,
+    codec: &Codec,
+    m: &LifeAppManifest,
+    inst: &InstancePayload,
+    b: &Build,
+) -> Result<Diff> {
     let new_fp = b.fingerprints();
     let mut out = Diff {
         add: Vec::new(),
@@ -743,10 +1133,22 @@ fn diff(tx: &Connection, codec: &Codec, inst: &InstancePayload, b: &Build) -> Re
         keep: Vec::new(),
         touched: inst.touched.clone(),
     };
+    let missing = missing_core_dbs(tx, m, b)?;
+    // Rows of a core database that is created again come back with it.
+    let recreated: BTreeSet<&str> = missing
+        .iter()
+        .filter(|(_, _, trashed)| !trashed)
+        .map(|(k, _, _)| k.as_str())
+        .collect();
     for (key, id) in record_ids(b) {
         let Some(disk) = disk_fingerprint(tx, codec, b, &id)? else {
-            // Never generated, or deleted by the user: deleted records are only re-created when they are new.
-            if !inst.fingerprints.contains_key(&id) {
+            // Never generated, or deleted by the user: deleted records are only re-created when they are new, or
+            // when they are a database the app needs (and then its generated rows too).
+            let core = missing.iter().any(|(_, mid, _)| *mid == id)
+                || key
+                    .split_once(".row:")
+                    .is_some_and(|(db, _)| recreated.contains(db));
+            if !inst.fingerprints.contains_key(&id) || core {
                 out.add.push(key);
             }
             continue;
@@ -792,7 +1194,7 @@ fn diff(tx: &Connection, codec: &Codec, inst: &InstancePayload, b: &Build) -> Re
 pub type RecommendResult = Recommendation;
 
 impl Store {
-    fn build_ctx(&self, instance_id: &str, pack: Option<Value>) -> Result<BuildCtx> {
+    pub(crate) fn build_ctx(&self, instance_id: &str, pack: Option<Value>) -> Result<BuildCtx> {
         let vs = self.vault_settings()?;
         Ok(BuildCtx {
             instance_id: instance_id.to_owned(),
@@ -800,6 +1202,7 @@ impl Store {
             tz: vs.timezone.parse().unwrap_or(chrono_tz::UTC),
             currency: vs.base_currency.clone(),
             pack,
+            date_fmt: crate::lifeapps::build::sheet_date_format(&vs.date_format).to_owned(),
         })
     }
 
@@ -819,6 +1222,32 @@ impl Store {
     pub fn lifeapps_set_metric_provider(&self, provider: Option<Arc<dyn MetricProvider>>) {
         *PROVIDER.write() = provider;
         METRIC_CACHE.lock().clear();
+    }
+
+    /// Drops the lifeapps caches of decrypted data ([`drop_caches`]); call on lock, next to
+    /// [`Store::sheets_drop_cache`].
+    pub fn lifeapps_drop_cache(&self) {
+        drop_caches();
+    }
+
+    /// Lifeapps cache entries held for this store's unlocked session (metric values, metric data, views); 0 when
+    /// locked. Diagnostics for lock hygiene.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn lifeapps_cached_entries(&self) -> usize {
+        let Ok(s) = self.session() else { return 0 };
+        let w = Arc::downgrade(&s);
+        METRIC_CACHE
+            .lock()
+            .iter()
+            .filter(|e| Weak::ptr_eq(&e.session, &w))
+            .count()
+            + DATA_CACHE
+                .lock()
+                .iter()
+                .filter(|e| Weak::ptr_eq(&e.session, &w))
+                .count()
+            + crate::lifeapps::views::cached_for(&w)
     }
 
     /// `lifeapp_list`: the catalog with installed counts (in `workspace_id`, or overall).
@@ -869,10 +1298,21 @@ impl Store {
         let m = manifest_of(&req.app_id)?;
         let (_, pack) = pack_for(m, &req.answers, req.mode, self.local_today()?);
         let cx = self.build_ctx("00000000-0000-0000-0000-000000000000", pack)?;
-        let mut p = plan::plan(m, &req.answers, req.mode, &req.disabled_keys, &cx)?;
-        if m.sensitivity == crate::lifeapps::manifest::Sensitivity::High && !self.is_encrypted()? {
-            p.warnings
-                .push("This data is sensitive — turn on encryption?".into());
+        let sel = plan::select(
+            m,
+            &req.answers,
+            req.mode,
+            &req.disabled_keys,
+            cx.today(),
+            cx.pack.as_ref(),
+        )?;
+        let b = build::build(m, &sel, &cx)?;
+        let mut p = plan::preview(&sel, &b);
+        // Spreadsheet Studio's first spreadsheet is made next to the hub after the build (as a hub template card makes
+        // one), so it is not one of the app's templates: "What gets created" lists it all the same. An unencrypted
+        // workspace is the person's choice (1.0 brief §2.4): no warning about it here.
+        if let Some(intent) = studio_intent(m, &sel.resolved.answers) {
+            push_studio_sheet(m, &mut p, &intent);
         }
         Ok(p)
     }
@@ -883,7 +1323,33 @@ impl Store {
         req: &LifeappInstall,
         progress: &dyn Progress,
     ) -> Result<InstallResult> {
+        self.lifeapp_install_in(req, None, progress)
+    }
+
+    /// The attached (not detached) instance of `app_id` in `workspace_id`, if any. One instance per app and
+    /// workspace is the rule (Ultranote 1.0 brief §2.2); [`Self::lifeapp_install_in`] refuses a second one.
+    pub fn lifeapp_installed(&self, workspace_id: &str, app_id: &str) -> Result<Option<String>> {
+        let s = self.session()?;
+        let rows = self.read(|c| list_instances(c, &s.codec, Some(workspace_id)))?;
+        Ok(rows
+            .into_iter()
+            .find(|r| r.app_id == app_id && !r.payload.detached)
+            .map(|r| r.id))
+    }
+
+    /// [`Self::lifeapp_install`] with the hub page created under `parent_id` (a live `doc` page of the same
+    /// workspace, e.g. a project) instead of at the top level. A second attached instance of the same app in the
+    /// workspace is refused with `CONFLICT` (the IPC layer words it "… is already set up").
+    pub fn lifeapp_install_in(
+        &self,
+        req: &LifeappInstall,
+        parent_id: Option<&str>,
+        progress: &dyn Progress,
+    ) -> Result<InstallResult> {
         let m = manifest_of(&req.app_id)?;
+        if self.lifeapp_installed(&req.workspace_id, &m.id)?.is_some() {
+            return Err(StoreError::Conflict { current_rev: 0 });
+        }
         let s = self.session()?;
         let instance_id = new_id();
         let (pack_id, pack) = pack_for(m, &req.answers, req.mode, self.local_today()?);
@@ -938,27 +1404,76 @@ impl Store {
             schedules: schedules_of(&b),
             sample_rows,
             pack_id,
+            upgraded: crate::lifeapps::upkeep::UPGRADE_LEVEL,
+            respawns: BTreeMap::new(),
+            workbooks: Vec::new(),
         };
         let now = self.now();
         let ws = req.workspace_id.clone();
         let app_id = m.id.clone();
         let (iid, sess) = (instance_id.clone(), Arc::clone(&s));
-        let b2 = b.clone();
+        let mut b2 = b.clone();
+        let parent = parent_id.map(str::to_owned);
+        if let Some(p) = &parent
+            && let Some(root) = b2.pages.iter_mut().find(|p| p.key == b2.root_key)
+        {
+            root.parent_id = Some(p.clone());
+        }
         let (created, metas) = self.write(move |tx| {
             let codec = &sess.codec;
             let ok: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM workspaces WHERE id = ?1)", [&ws], |r| r.get(0))?;
             if !ok {
                 return Err(StoreError::NotFound("workspace"));
             }
-            let created = write_build(tx, codec, &ws, &b2, now)?;
+            if let Some(pid) = &parent {
+                let row = load_page(tx, pid)?.ok_or(StoreError::NotFound("parent page"))?;
+                if row.deleted_at.is_some() || row.workspace_id != ws {
+                    return Err(StoreError::NotFound("parent page"));
+                }
+                if row.kind != "doc" {
+                    return Err(StoreError::invalid_field("parentId", "apps can only be added to documents and projects"));
+                }
+                let app_parent = decode_page(codec, &row)?.app_instance_id.is_some();
+                if app_parent {
+                    return Err(StoreError::invalid_field("parentId", "apps can't be added inside another app"));
+                }
+            }
+            // One attached instance per app and workspace, checked again inside the write.
+            for other in list_instances(tx, codec, Some(&ws))? {
+                if other.app_id == app_id && !other.payload.detached {
+                    return Err(StoreError::Conflict { current_rev: 0 });
+                }
+            }
+            let created = write_build(tx, codec, &ws, &b2, parent.as_deref(), now)?;
             let e = codec.encode(&loc(&iid, 1), &payload)?;
             tx.prepare_cached("INSERT INTO lifeapp_instances (id, workspace_id, app_id, installed_at, rev, enc, payload) VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6)")?
                 .execute(params![iid, ws, app_id, now, e.enc, e.payload])?;
             let metas: Vec<PageMeta> = created.iter().filter_map(|id| load_meta(tx, codec, id).ok().flatten()).collect();
-            Ok((created, metas))
+            let parent_meta = match &parent {
+                Some(pid) => load_meta(tx, codec, pid)?,
+                None => None,
+            };
+            Ok((created, (metas, parent_meta)))
         })?;
-        progress.progress(2, 3, "Indexing");
+        let (metas, parent_meta) = metas;
+        progress.progress(2, 3, "Updating search");
         self.after_write(&s, &b, &metas);
+        if let Some(pm) = parent_meta {
+            // The parent gained a child: re-announce it so trees update its disclosure.
+            self.emit(StoreEvent::TreeChanged {
+                workspace_id: pm.workspace_id.clone(),
+                upserted: vec![pm],
+                removed: Vec::new(),
+            });
+        }
+        let mut created = created;
+        // Spreadsheet Studio: the spreadsheet picked in the wizard is an ordinary spreadsheet next to the hub, made
+        // exactly as a template card on the hub makes one (it lists under Spreadsheets, not inside the app). The
+        // choice is read from the resolved answers, so a step left as it was (Quick setup) makes the step's default
+        // ("Blank with best-practice structure"), as the wizard shows it.
+        if let Some(intent) = studio_intent(m, &sel.resolved.answers) {
+            created.push(self.lifeapp_add_workbook(&instance_id, &intent)?.id);
+        }
         progress.progress(3, 3, "Done");
         Ok(InstallResult {
             instance_id,
@@ -967,7 +1482,7 @@ impl Store {
         })
     }
 
-    fn after_write(&self, s: &Arc<Session>, b: &Build, metas: &[PageMeta]) {
+    pub(crate) fn after_write(&self, s: &Arc<Session>, b: &Build, metas: &[PageMeta]) {
         for meta in metas {
             let doc = b.pages.iter().find(|p| p.id == meta.id).map(|p| &p.doc);
             self.index_page(s, meta, doc);
@@ -985,13 +1500,26 @@ impl Store {
         }
     }
 
-    /// `lifeapp_instances`.
+    /// `lifeapp_instances`. The first call of an unlocked session (`workspace_open` makes it while the app opens the
+    /// vault) runs the vault-open upgrade of older installs first ([`Store::lifeapp_upgrade_all`]), so roles and
+    /// option keys are in place before anything reads the app databases.
     pub fn lifeapp_instances(&self, workspace_id: &str) -> Result<Vec<LifeAppInstance>> {
         let s = self.session()?;
-        let rows = self.read(|c| list_instances(c, &s.codec, Some(workspace_id)))?;
+        self.lifeapp_ensure_upgraded();
+        // Whether each instance's sample rows are still there: rows deleted by hand don't count, so the app menu
+        // offers "Add sample data" again instead of removing nothing.
+        let rows = self.read(|c| {
+            let rows = list_instances(c, &s.codec, Some(workspace_id))?;
+            let mut out = Vec::with_capacity(rows.len());
+            for r in rows {
+                let live = any_live_row(c, &r.payload.sample_rows)?;
+                out.push((r, live));
+            }
+            Ok(out)
+        })?;
         Ok(rows
             .into_iter()
-            .filter_map(|r| {
+            .filter_map(|(r, has_sample_data)| {
                 let m = la::manifest(&r.app_id)?;
                 Some(LifeAppInstance {
                     id: r.id.clone(),
@@ -1010,6 +1538,7 @@ impl Store {
                             done: r.payload.checklist.contains_key(&c.id),
                         })
                         .collect(),
+                    has_sample_data,
                 })
             })
             .collect())
@@ -1027,7 +1556,7 @@ impl Store {
     pub fn lifeapp_answers(&self, instance_id: &str) -> Result<Map<String, Value>> {
         let s = self.session()?;
         let inst = self.instance(&s, instance_id)?;
-        let m = la::manifest(&inst.app_id).ok_or(StoreError::NotFound("life app"))?;
+        let m = la::manifest(&inst.app_id).ok_or(StoreError::NotFound("app"))?;
         let today = self.local_today()?;
         Ok(
             crate::lifeapps::answers::resolve(m, &inst.payload.answers, inst.payload.mode, today)?
@@ -1041,12 +1570,12 @@ impl Store {
         Ok(self.instance(&s, instance_id)?.payload.answers)
     }
 
-    fn instance(&self, s: &Arc<Session>, id: &str) -> Result<InstanceRow> {
+    pub(crate) fn instance(&self, s: &Arc<Session>, id: &str) -> Result<InstanceRow> {
         self.read(|c| load_instance(c, &s.codec, id))?
-            .ok_or(StoreError::NotFound("life app instance"))
+            .ok_or(StoreError::NotFound("app"))
     }
 
-    fn rebuild(
+    pub(crate) fn rebuild(
         &self,
         inst: &InstanceRow,
         answers: &Map<String, Value>,
@@ -1077,8 +1606,17 @@ impl Store {
         if inst.payload.detached {
             return Err(StoreError::invalid("this app was detached"));
         }
-        let (sel, b, _, _) = self.rebuild(&inst, answers)?;
-        let d = self.read(|c| diff(c, &s.codec, &inst.payload, &b))?;
+        let (sel, b, m, _) = self.rebuild(&inst, answers)?;
+        // What the app made for the answers it has, to find what the new answers no longer make.
+        let before = self.rebuild(&inst, &inst.payload.answers).ok().map(|x| x.1);
+        let (d, gone) = self.read(|c| {
+            let d = diff(c, &s.codec, m, &inst.payload, &b)?;
+            let gone = match &before {
+                Some(old) => outdated(c, &s.codec, m, &inst.payload, old, &b)?,
+                None => Vec::new(),
+            };
+            Ok((d, gone))
+        })?;
         let add: Vec<PlanItem> = sel
             .items
             .iter()
@@ -1091,15 +1629,44 @@ impl Store {
                     .map(|k| PlanItem {
                         key: k.clone(),
                         kind: "row".into(),
-                        title: k.split(".row:").nth(1).unwrap_or_default().to_owned(),
+                        // The row's own title ("Employers furnish Form W-2"), never its key ("w_2").
+                        title: made_row_title(&b, k).unwrap_or_else(|| {
+                            k.split(".row:")
+                                .nth(1)
+                                .unwrap_or_default()
+                                .replace('_', " ")
+                        }),
                         parent_key: k.split(".row:").next().map(str::to_owned),
                         optional: false,
                         enabled: true,
                         count: None,
                     }),
             )
+            // Reminders the new answers set (fix2c-apps r3 #2: a tune-up from Canada back to the United States made 10
+            // deadline reminders the review never named), one item each as `remove` lists them: titled by the
+            // template that sets them ("Deadline reminders"), under its key, so the review groups them alike.
+            .chain(d.add.iter().filter_map(|k| {
+                let rkey = k.strip_prefix("reminder:")?;
+                let r = b.reminders.iter().find(|r| r.key == rkey)?;
+                Some(PlanItem {
+                    key: k.clone(),
+                    kind: "reminder".into(),
+                    title: m
+                        .template(&r.source)
+                        .and_then(|t| t.title().ok())
+                        .unwrap_or_else(|| r.payload.text.clone()),
+                    parent_key: Some(r.source.clone()),
+                    optional: false,
+                    enabled: true,
+                    count: None,
+                })
+            }))
             .collect();
+        let (remove, stay): (Vec<&Outdated>, Vec<&Outdated>) =
+            gone.iter().partition(|o| o.gone.is_some());
         Ok(PlanDiff {
+            remove: remove.into_iter().map(|o| o.item.clone()).collect(),
+            stay: stay.into_iter().map(|o| o.item.clone()).collect(),
             add,
             update: d
                 .changes
@@ -1129,17 +1696,55 @@ impl Store {
         if inst.payload.detached {
             return Err(StoreError::invalid("this app was detached"));
         }
-        let (_, b, _, _) = self.rebuild(&inst, answers)?;
-        progress.progress(0, 2, "Comparing");
+        let (_, b, m, _) = self.rebuild(&inst, answers)?;
+        // What the app made for the answers it has, to take away what the new answers no longer make.
+        let before = self.rebuild(&inst, &inst.payload.answers).ok().map(|x| x.1);
+        progress.progress(0, 2, "Comparing with what you have");
+        // Core databases in the Trash are restored first (with their rows); the diff then sees them as live. So are
+        // pages, databases and spreadsheets an earlier tune-up moved to the Trash that these answers make again (the
+        // app no longer holds their fingerprint, so the diff then brings them up to date).
+        let trashed: Vec<String> = self.read(|c| {
+            let mut ids: Vec<String> = missing_core_dbs(c, m, &b)?
+                .into_iter()
+                .filter(|(_, _, trashed)| *trashed)
+                .map(|(_, id, _)| id)
+                .collect();
+            let d = diff(c, &s.codec, m, &inst.payload, &b)?;
+            for (key, id) in record_ids(&b) {
+                if d.add.contains(&key)
+                    && !ids.contains(&id)
+                    && !inst.payload.fingerprints.contains_key(&id)
+                    && load_page(c, &id)?.is_some_and(|r| r.deleted_at.is_some())
+                {
+                    ids.push(id);
+                }
+            }
+            Ok(ids)
+        })?;
+        let restored = if trashed.is_empty() {
+            Vec::new()
+        } else {
+            self.page_restore(&trashed)?
+                .into_iter()
+                .map(|meta| meta.id)
+                .collect()
+        };
         let now = self.now();
         let accept: BTreeSet<String> = accept_conflicts.iter().cloned().collect();
         let answers = answers.clone();
         let sess = Arc::clone(&s);
         let b2 = b.clone();
-        let (changed, metas, wb_changed) = self.write(move |tx| {
+        let (changed, metas, wb_changed, to_trash, dropped_rows) = self.write(move |tx| {
             let codec = &sess.codec;
-            let d = diff(tx, codec, &inst.payload, &b2)?;
-            let mut changed = Vec::new();
+            let d = diff(tx, codec, m, &inst.payload, &b2)?;
+            let gone: Vec<Outdated> = match &before {
+                Some(old) => outdated(tx, codec, m, &inst.payload, old, &b2)?
+                    .into_iter()
+                    .filter(|o| o.gone.is_some())
+                    .collect(),
+                None => Vec::new(),
+            };
+            let mut changed = restored;
             let mut wb_changed = false;
             let mut fps = inst.payload.fingerprints.clone();
             let new_fp = b2.fingerprints();
@@ -1221,6 +1826,33 @@ impl Store {
                 reminder_insert(tx, codec, r)?;
                 changed.push(r.id.clone());
             }
+            // What the new answers no longer make: reminders and rows go now, pages and databases to the Trash after
+            // this write (with their sub-pages, as moving them by hand does).
+            let mut to_trash = Vec::new();
+            let mut emptied = BTreeSet::new();
+            let mut dropped_rows = Vec::new();
+            for o in &gone {
+                match o.gone {
+                    Some(Gone::Reminder) => {
+                        tx.prepare_cached("DELETE FROM reminders WHERE id = ?1")?
+                            .execute([&o.id])?;
+                    }
+                    Some(Gone::Row) => {
+                        tx.prepare_cached("DELETE FROM db_rows WHERE id = ?1")?
+                            .execute([&o.id])?;
+                        dropped_rows.push(o.id.clone());
+                        if let Some(db) = &o.db {
+                            emptied.insert(db.clone());
+                        }
+                    }
+                    Some(Gone::Trash) => to_trash.push(o.id.clone()),
+                    None => {}
+                }
+            }
+            for db in &emptied {
+                crate::repo::databases::bump(tx, db, false, true)?;
+                changed.push(db.clone());
+            }
             // Updates.
             for c in &d.changes {
                 if c.conflict && !accept.contains(&c.key) {
@@ -1292,17 +1924,40 @@ impl Store {
             for (k, v) in schedules_of(&b2) {
                 p.schedules.insert(k, v);
             }
+            // The app no longer holds what it took away: a later tune-up that makes it again adds it afresh (or
+            // restores it from the Trash) instead of taking it for something the user deleted.
+            for o in &gone {
+                p.fingerprints.remove(&o.id);
+                p.touched.remove(&o.id);
+                p.schedules.remove(&o.id);
+                p.key_map.remove(&o.item.key);
+                if o.item.kind == "database" {
+                    let inner = format!("{}.", o.item.key);
+                    p.key_map.retain(|k, _| !k.starts_with(&inner));
+                }
+            }
             p.manifest_version = manifest_of(&inst.app_id)?.version.clone();
             save_instance(tx, codec, &inst, &p)?;
             changed.sort();
             changed.dedup();
             let metas: Vec<PageMeta> = changed.iter().filter_map(|id| load_meta(tx, codec, id).ok().flatten()).collect();
-            Ok((changed, metas, wb_changed))
+            Ok((changed, metas, wb_changed, to_trash, dropped_rows))
         })?;
+        // Rows taken away leave search too, as rows deleted for good do (`db_rows_purge`): a hit for one would open
+        // "This row doesn't exist" until the next launch rebuilt the index (fix2c-apps r3 #1).
+        if !dropped_rows.is_empty() {
+            let mut idx = s.search.write();
+            for id in &dropped_rows {
+                idx.remove(id);
+            }
+        }
         if wb_changed {
             crate::repo::workbooks::prune_engines(true);
         }
-        progress.progress(1, 2, "Indexing");
+        if !to_trash.is_empty() {
+            self.page_delete(&to_trash)?;
+        }
+        progress.progress(1, 2, "Updating search");
         self.after_write(&s, &b, &metas);
         self.invalidate_metrics(instance_id);
         progress.progress(2, 2, "Done");
@@ -1337,6 +1992,15 @@ impl Store {
     pub fn lifeapp_detach(&self, instance_id: &str) -> Result<()> {
         let s = self.session()?;
         let inst = self.instance(&s, instance_id)?;
+        // The finance hubs are the app itself: they find their databases through the app link this removes, so a
+        // detached Money, Investments or Taxes would be an empty hub for good. Uninstalling with "keep" is how their
+        // pages and databases outlive the app (the app menu offers that instead).
+        if FINANCE_HUBS.contains(&inst.app_id.as_str()) {
+            let name = manifest_of(&inst.app_id).map_or("This app", |m| m.title.as_str());
+            return Err(StoreError::invalid(format!(
+                "{name} can't be detached. To keep its pages and databases without the app, uninstall it and keep them."
+            )));
+        }
         let now = self.now();
         let (sess, iid) = (Arc::clone(&s), instance_id.to_owned());
         let metas = self.write(move |tx| {
@@ -1426,30 +2090,25 @@ impl Store {
         Ok(())
     }
 
-    fn invalidate_metrics(&self, instance_id: &str) {
+    pub(crate) fn invalidate_metrics(&self, instance_id: &str) {
         METRIC_CACHE.lock().retain(|e| e.instance != instance_id);
+        DATA_CACHE.lock().retain(|e| e.instance != instance_id);
     }
 
-    /// Loads everything metric functions read for an instance.
-    fn metric_data(
+    /// Everything metric functions read for an instance, through the session cache.
+    ///
+    /// The cache signature comes first and costs a few indexed reads: today, the instance record's revision, each
+    /// database's `(schema_rev, data_rev)` (and those of other apps' databases when a metric reads them), the
+    /// Spreadsheet Studio counters and, only when a metric reads the clock, the minute. Rows are loaded only on a
+    /// miss, through the database cache (`load_world_cached`: unchanged databases are not decoded again and rows are
+    /// shared, never copied), so a warm call never touches a row and an edit re-decodes only what it changed.
+    pub(crate) fn metric_data(
         &self,
         s: &Arc<Session>,
         inst: &InstanceRow,
         m: &LifeAppManifest,
-    ) -> Result<(MetricData, String)> {
+    ) -> Result<(Arc<MetricData>, String)> {
         let cx = self.build_ctx(&inst.id, None)?;
-        let resolved = crate::lifeapps::answers::resolve(
-            m,
-            &inst.payload.answers,
-            inst.payload.mode,
-            cx.today(),
-        )?;
-        let (_, pack) = pack_for(
-            m,
-            &inst.payload.answers,
-            inst.payload.mode,
-            self.local_today()?,
-        );
         let db_keys: Vec<String> = m
             .templates
             .iter()
@@ -1457,26 +2116,150 @@ impl Store {
             .map(|t| t.key.clone())
             .collect();
         let key_map = inst.payload.key_map.clone();
-        let mut signature = format!("{}|{}", cx.today(), cx.now_ms / 60_000);
-        let load = |c: &Connection,
-                    km: &BTreeMap<String, String>,
-                    keys: &[String],
-                    sig: &mut String|
-         -> Result<BTreeMap<String, DbData>> {
-            let mut out = BTreeMap::new();
-            for k in keys {
-                let Some(id) = km.get(k) else { continue };
-                let Some(row) = load_page(c, id)? else {
-                    continue;
-                };
-                if row.deleted_at.is_some() {
+        let needs_others = m
+            .metrics
+            .iter()
+            .any(|x| x.func.as_deref() == Some("tax.taxes_fund"));
+        // Spreadsheet Studio's spreadsheets: generated ones (installs before 1.0) and the ones made from its
+        // templates (the newest few, to bound the work).
+        let mut studio: Vec<String> = m
+            .templates
+            .iter()
+            .filter(|t| t.kind == TemplateKind::Workbook)
+            .filter_map(|t| key_map.get(&t.key).cloned())
+            .collect();
+        studio.extend(
+            inst.payload
+                .workbooks
+                .iter()
+                .rev()
+                .take(STUDIO_METRIC_WORKBOOKS)
+                .cloned(),
+        );
+        let mut signature = format!("{}|{}|i{}", cx.today(), cx.tz.name(), inst.rev);
+        if reads_clock(m) {
+            signature.push_str(&format!("|m{}", cx.now_ms / 60_000));
+        }
+        // Which databases the metrics read: (template key, id) of this instance, and of the others when needed.
+        let others_of: Vec<(String, BTreeMap<String, String>, Vec<String>)> = if needs_others {
+            self.read(|c| list_instances(c, &s.codec, Some(&inst.workspace_id)))?
+                .into_iter()
+                .filter(|o| o.id != inst.id && !o.payload.detached)
+                .filter_map(|o| {
+                    let om = la::manifest(&o.app_id)?;
+                    let keys: Vec<String> = om
+                        .templates
+                        .iter()
+                        .filter(|t| t.kind == TemplateKind::Database)
+                        .map(|t| t.key.clone())
+                        .collect();
+                    Some((o.app_id.clone(), o.payload.key_map.clone(), keys))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let is_studio = m.id == "spreadsheet-studio";
+        let ws = inst.workspace_id.clone();
+        let (live, live_others, workbook_count, studio_live, inputs_filled) = self.read(|c| {
+            let revs = |km: &BTreeMap<String, String>,
+                        keys: &[String],
+                        sig: &mut String|
+             -> Result<Vec<(String, String, i64)>> {
+                let mut out = Vec::new();
+                for k in keys {
+                    let Some(id) = km.get(k) else { continue };
+                    let Some((schema_rev, data_rev)) = live_db_revs(c, id)? else {
+                        continue;
+                    };
+                    sig.push_str(&format!("|{id}:{schema_rev}:{data_rev}"));
+                    out.push((k.clone(), id.clone(), data_rev));
+                }
+                Ok(out)
+            };
+            let mut sig = String::new();
+            let live = revs(&key_map, &db_keys, &mut sig)?;
+            let mut live_others = Vec::new();
+            for (app, km, keys) in &others_of {
+                sig.push_str(&format!("|{app}"));
+                live_others.push((app.clone(), revs(km, keys, &mut sig)?));
+            }
+            let workbook_count: u32 = if is_studio {
+                c.query_row(
+                    "SELECT COUNT(*) FROM pages WHERE workspace_id = ?1 AND kind = 'sheet' AND deleted_at IS NULL",
+                    [&ws],
+                    |r| r.get(0),
+                )?
+            } else {
+                0
+            };
+            let mut studio_live = Vec::new();
+            let mut filled = 0u32;
+            for id in &studio {
+                if !load_page(c, id)?.is_some_and(|r| r.deleted_at.is_none() && r.kind == "sheet") {
                     continue;
                 }
-                let schema = load_schema(c, &s.codec, id)?;
-                sig.push_str(&format!(
-                    "|{id}:{}:{}",
-                    schema.database.schema_rev, schema.database.data_rev
-                ));
+                // The first tab holds the inputs; a band rewritten after the build means someone typed there.
+                let rev: Option<i64> = c
+                    .query_row(
+                        "SELECT MAX(b.rev) FROM sheet_bands b WHERE b.sheet_id = (SELECT s.id FROM sheets s WHERE s.workbook_id = ?1 ORDER BY s.sort_key, s.id LIMIT 1)",
+                        [id],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+                if rev.is_some_and(|r| r > 1) {
+                    filled += 1;
+                }
+                // Lint reads every cell: its inputs change when any band of the spreadsheet is rewritten.
+                let (max_rev, bands): (i64, i64) = c.query_row(
+                    "SELECT COALESCE(MAX(b.rev), 0), COUNT(*) FROM sheet_bands b JOIN sheets s ON s.id = b.sheet_id WHERE s.workbook_id = ?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                sig.push_str(&format!("|wb:{id}:{max_rev}:{bands}"));
+                studio_live.push(id.clone());
+            }
+            sig.push_str(&format!("|sheets:{workbook_count}|inputs:{filled}"));
+            Ok((
+                (live, sig),
+                live_others,
+                workbook_count,
+                studio_live,
+                filled,
+            ))
+        })?;
+        let (live, db_sig) = live;
+        signature.push_str(&db_sig);
+        let weak = Arc::downgrade(s);
+        {
+            let cache = DATA_CACHE.lock();
+            if let Some(e) = cache.iter().find(|e| {
+                e.instance == inst.id && e.signature == signature && Weak::ptr_eq(&e.session, &weak)
+            }) {
+                return Ok((Arc::clone(&e.data), signature));
+            }
+        }
+        // Miss: resolve the answers and load the databases (shared rows from the database cache).
+        let resolved = crate::lifeapps::answers::resolve(
+            m,
+            &inst.payload.answers,
+            inst.payload.mode,
+            cx.today(),
+        )?;
+        let (_, pack) = pack_for(m, &inst.payload.answers, inst.payload.mode, cx.today());
+        let load = |c: &Connection,
+                    km: &BTreeMap<String, String>,
+                    live: &[(String, String, i64)]|
+         -> Result<BTreeMap<String, DbData>> {
+            let mut out = BTreeMap::new();
+            for (k, id, data_rev) in live {
+                let world = match load_world_cached(c, s, id) {
+                    Ok(w) => w,
+                    Err(StoreError::NotFound(_)) => continue,
+                    Err(e) => return Err(e),
+                };
+                let Some(d) = world.db(id) else { continue };
                 let prefix = format!("{k}.prop:");
                 let by_key = km
                     .iter()
@@ -1484,115 +2267,110 @@ impl Store {
                         kk.strip_prefix(&prefix).map(|p| (p.to_owned(), v.clone()))
                     })
                     .collect();
-                let rows = load_rows(c, &s.codec, id)?
-                    .into_iter()
-                    .map(|r| RowData {
-                        id: r.id,
-                        values: r.payload.values,
-                        created_at: r.created_at,
-                    })
-                    .collect();
                 out.insert(
                     k.clone(),
                     DbData {
                         id: id.clone(),
-                        props: schema.properties,
+                        props: d.props.clone(),
                         by_key,
-                        roles: schema.database.roles,
-                        rows,
+                        roles: d.info.roles.clone(),
+                        rows: d.rows.clone(),
+                        data_rev: *data_rev,
+                        tz: cx.tz,
                     },
                 );
             }
             Ok(out)
         };
-        let needs_others = m
-            .metrics
-            .iter()
-            .any(|x| x.func.as_deref() == Some("tax.taxes_fund"));
         let (dbs, others) = self.read(|c| {
-            let dbs = load(c, &key_map, &db_keys, &mut signature)?;
+            let dbs = load(c, &key_map, &live)?;
             let mut others = BTreeMap::new();
-            if needs_others {
-                for o in list_instances(c, &s.codec, Some(&inst.workspace_id))? {
-                    if o.id == inst.id || o.payload.detached {
-                        continue;
-                    }
-                    let Some(om) = la::manifest(&o.app_id) else {
-                        continue;
-                    };
-                    let keys: Vec<String> = om
-                        .templates
-                        .iter()
-                        .filter(|t| t.kind == TemplateKind::Database)
-                        .map(|t| t.key.clone())
-                        .collect();
-                    others.insert(
-                        o.app_id.clone(),
-                        load(c, &o.payload.key_map, &keys, &mut signature)?,
-                    );
-                }
+            for ((app, km, _), (_, lo)) in others_of.iter().zip(&live_others) {
+                others.insert(app.clone(), load(c, km, lo)?);
             }
             Ok((dbs, others))
         })?;
         let mut lint = BTreeMap::new();
-        for t in m
-            .templates
-            .iter()
-            .filter(|t| t.kind == TemplateKind::Workbook)
-        {
-            if let Some(id) = key_map.get(&t.key)
-                && let Ok(items) = self.sheet_lint(id)
-            {
+        for id in &studio_live {
+            if let Ok(items) = self.sheet_lint(id) {
                 for i in items {
                     *lint.entry(i.rule).or_insert(0u32) += 1;
                 }
-                signature.push_str(&format!("|wb:{id}"));
             }
         }
-        Ok((
-            MetricData {
-                app_id: m.id.clone(),
-                instance_id: inst.id.clone(),
-                answers: resolved.answers,
-                today: cx.today(),
-                now_ms: cx.now_ms,
-                installed_at: inst.installed_at,
-                currency: cx.currency,
-                pack,
-                dbs,
-                others,
-                lint,
-            },
-            signature,
-        ))
+        let data = Arc::new(MetricData {
+            app_id: m.id.clone(),
+            instance_id: inst.id.clone(),
+            answers: resolved.answers,
+            today: cx.today(),
+            tz: cx.tz,
+            now_ms: cx.now_ms,
+            installed_at: inst.installed_at,
+            currency: cx.currency,
+            pack,
+            dbs,
+            others,
+            lint,
+            workbook_count,
+            inputs_filled,
+        });
+        {
+            let mut cache = DATA_CACHE.lock();
+            cache.retain(|e| {
+                e.session.strong_count() > 0
+                    && !(e.instance == inst.id && Weak::ptr_eq(&e.session, &weak))
+            });
+            if cache.len() >= MAX_DATA_CACHE {
+                cache.remove(0);
+            }
+            cache.push(DataEntry {
+                session: weak,
+                instance: inst.id.clone(),
+                signature: signature.clone(),
+                data: Arc::clone(&data),
+            });
+        }
+        Ok((data, signature))
     }
 
     fn compute_metrics(
         &self,
         s: &Arc<Session>,
         inst: &InstanceRow,
-    ) -> Result<(BTreeMap<String, MetricValue>, MetricData)> {
+    ) -> Result<(BTreeMap<String, MetricValue>, Arc<MetricData>)> {
         let m = manifest_of(&inst.app_id)?;
         let (data, mut sig) = self.metric_data(s, inst, m)?;
-        // The provider's values are computed on every pass (they read data outside this instance's databases, e.g.
-        // Portfolio and market prices) and are part of the cache signature, so a cached pass never serves stale ones.
+        let weak = Arc::downgrade(s);
+        let cached = |sig: &str| {
+            METRIC_CACHE
+                .lock()
+                .iter()
+                .find(|e| {
+                    e.instance == inst.id && e.signature == sig && Weak::ptr_eq(&e.session, &weak)
+                })
+                .map(|e| e.values.clone())
+        };
+        // The provider's values read data outside this instance's databases (e.g. Portfolio and market prices). A
+        // provider that names what they read (`cache_key`) is asked only on a miss; one that does not is asked on
+        // every pass, and its values are part of the signature, so a cached pass never serves stale ones.
         let provider = PROVIDER.read().clone();
+        let key = provider.as_deref().and_then(|p| p.cache_key(self, &data));
+        if let Some(k) = &key {
+            sig.push_str(&format!("|pk:{k}"));
+            if let Some(values) = cached(&sig) {
+                return Ok((values, data));
+            }
+        }
         let overrides = provider
             .as_deref()
             .map(|p| p.overrides(self, &data))
             .unwrap_or_default();
-        if !overrides.is_empty() {
+        if key.is_none() {
             for (k, v) in &overrides {
                 sig.push_str(&format!("|ov:{k}={}", v.value));
             }
-        }
-        let weak = Arc::downgrade(s);
-        {
-            let cache = METRIC_CACHE.lock();
-            if let Some(e) = cache.iter().find(|e| {
-                e.instance == inst.id && e.signature == sig && Weak::ptr_eq(&e.session, &weak)
-            }) {
-                return Ok((e.values.clone(), data));
+            if let Some(values) = cached(&sig) {
+                return Ok((values, data));
             }
         }
         let values = metrics::compute_all(m, &data, &overrides);
@@ -1640,12 +2418,11 @@ impl Store {
         Ok(())
     }
 
-    fn tick(&self, s: &Arc<Session>, instance_id: &str, items: &[String]) -> Result<()> {
+    pub(crate) fn tick(&self, s: &Arc<Session>, instance_id: &str, items: &[String]) -> Result<()> {
         let now = self.now();
         let (sess, iid, items) = (Arc::clone(s), instance_id.to_owned(), items.to_vec());
         self.write(move |tx| {
-            let inst = load_instance(tx, &sess.codec, &iid)?
-                .ok_or(StoreError::NotFound("life app instance"))?;
+            let inst = load_instance(tx, &sess.codec, &iid)?.ok_or(StoreError::NotFound("app"))?;
             let mut p = inst.payload.clone();
             for i in &items {
                 p.checklist.entry(i.clone()).or_insert(now);
@@ -1702,6 +2479,7 @@ impl Store {
                 &values,
                 &inst.payload.key_map,
                 &inst.payload.muted,
+                self.now(),
             ));
         }
         advisor::rank(&mut out);
@@ -1723,8 +2501,7 @@ impl Store {
         }
         let (sess, iid, rid) = (Arc::clone(&s), instance_id.to_owned(), rule_id.to_owned());
         self.write(move |tx| {
-            let inst = load_instance(tx, &sess.codec, &iid)?
-                .ok_or(StoreError::NotFound("life app instance"))?;
+            let inst = load_instance(tx, &sess.codec, &iid)?.ok_or(StoreError::NotFound("app"))?;
             let mut p = inst.payload.clone();
             match until {
                 Some(t) => {
@@ -1800,15 +2577,21 @@ impl Store {
                 let mut n = 0;
                 let mut dbs = BTreeSet::new();
                 for id in &inst.payload.sample_rows {
-                    let db: Option<String> = tx
-                        .query_row("SELECT database_id FROM db_rows WHERE id = ?1", [id], |r| {
-                            r.get(0)
-                        })
+                    let row: Option<(String, Option<i64>)> = tx
+                        .query_row(
+                            "SELECT database_id, deleted_at FROM db_rows WHERE id = ?1",
+                            [id],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )
                         .optional()?;
-                    if let Some(db) = db {
-                        n += tx
+                    if let Some((db, deleted_at)) = row {
+                        // A sample row already in Trash goes too, but only the rows still there are counted.
+                        let gone = tx
                             .prepare_cached("DELETE FROM db_rows WHERE id = ?1")?
                             .execute([id])?;
+                        if deleted_at.is_none() {
+                            n += gone;
+                        }
                         dbs.insert(db);
                     }
                 }
@@ -1822,6 +2605,11 @@ impl Store {
             })?;
             self.invalidate_metrics(instance_id);
             return Ok(SampleResult { rows: n });
+        }
+        // Sample rows are already there: adding again would double them (the mock answers the same way). When they
+        // were all deleted by hand, new ones are added (the ids of the old ones are replaced below).
+        if self.read(|c| any_live_row(c, &inst.payload.sample_rows))? {
+            return Ok(SampleResult { rows: 0 });
         }
         let m = manifest_of(&inst.app_id)?;
         let (_, pack) = pack_for(
@@ -1853,13 +2641,22 @@ impl Store {
                 let mut last = rows.iter().map(|r| r.sort_key.clone()).max();
                 let mut changed = false;
                 for r in d.rows.iter().filter(|r| r.source == "sample") {
-                    let present: bool = tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM db_rows WHERE id = ?1)",
-                        [&r.id],
-                        |x| x.get(0),
-                    )?;
-                    if present {
-                        continue;
+                    // Sample ids are the same every time: one still there is kept; one the person moved to Trash is
+                    // replaced by a fresh copy (it was sample data, never theirs).
+                    let deleted_at: Option<Option<i64>> = tx
+                        .query_row(
+                            "SELECT deleted_at FROM db_rows WHERE id = ?1",
+                            [&r.id],
+                            |x| x.get(0),
+                        )
+                        .optional()?;
+                    match deleted_at {
+                        Some(None) => continue,
+                        Some(Some(_)) => {
+                            tx.prepare_cached("DELETE FROM db_rows WHERE id = ?1")?
+                                .execute([&r.id])?;
+                        }
+                        None => {}
                     }
                     let k = key_between(last.as_deref(), None)?;
                     insert_row(tx, codec, &d.id, &r.id, &k, &r.payload, now)?;

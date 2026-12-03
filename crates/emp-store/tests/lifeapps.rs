@@ -74,8 +74,15 @@ fn install_all(encrypted: bool) {
     let e = env(encrypted);
     register_tax_pack(&e.store);
     let ws = e.workspace();
+    // One instance per app and workspace: guided installs go to a second workspace.
+    let ws2 = e.store.workspace_create("Second", None).unwrap().id;
     for m in catalog() {
         for mode in [Mode::Quick, Mode::Guided] {
+            let target = if mode == Mode::Quick {
+                ws.clone()
+            } else {
+                ws2.clone()
+            };
             let a = answers(&m.id);
             let plan = e
                 .store
@@ -96,7 +103,7 @@ fn install_all(encrypted: bool) {
                         answers: a,
                         mode,
                         disabled_keys: vec![],
-                        workspace_id: ws.clone(),
+                        workspace_id: target.clone(),
                         sample_data: true,
                     },
                     &NoProgress,
@@ -130,10 +137,25 @@ fn install_all(encrypted: bool) {
             }
         }
     }
-    let inst = e.store.lifeapp_instances(&ws).unwrap();
-    assert_eq!(inst.len(), catalog().len() * 2);
-    let list = e.store.lifeapp_list(Some(&ws)).unwrap();
-    assert!(list.iter().all(|s| s.installed == 2));
+    for w in [&ws, &ws2] {
+        let inst = e.store.lifeapp_instances(w).unwrap();
+        assert_eq!(inst.len(), catalog().len());
+        let list = e.store.lifeapp_list(Some(w)).unwrap();
+        assert!(list.iter().all(|s| s.installed == 1));
+    }
+    // A second instance of an installed app is refused.
+    let again = e.store.lifeapp_install(
+        &LifeappInstall {
+            app_id: "habits".into(),
+            answers: answers("habits"),
+            mode: Mode::Quick,
+            disabled_keys: vec![],
+            workspace_id: ws.clone(),
+            sample_data: false,
+        },
+        &NoProgress,
+    );
+    assert_eq!(again.unwrap_err().code(), "CONFLICT");
 }
 
 #[test]
@@ -410,15 +432,21 @@ fn uninstall_without_content_trashes_and_detach_unlinks() {
 }
 
 #[test]
-fn ids_are_deterministic_per_instance_and_locked_vault_refuses() {
-    let e = env(true);
+fn finance_hubs_refuse_detach_and_keep_their_link() {
+    let e = env(false);
     let ws = e.workspace();
-    let mk = || {
-        e.store
+    register_tax_pack(&e.store);
+    for (app, name) in [
+        ("money-hq", "Money"),
+        ("portfolio", "Investments"),
+        ("tax-organizer", "Taxes"),
+    ] {
+        let r = e
+            .store
             .lifeapp_install(
                 &LifeappInstall {
-                    app_id: "spreadsheet-studio".into(),
-                    answers: answers("spreadsheet-studio"),
+                    app_id: app.into(),
+                    answers: answers(app),
                     mode: Mode::Quick,
                     disabled_keys: vec![],
                     workspace_id: ws.clone(),
@@ -426,10 +454,49 @@ fn ids_are_deterministic_per_instance_and_locked_vault_refuses() {
                 },
                 &NoProgress,
             )
+            .unwrap();
+        let err = e.store.lifeapp_detach(&r.instance_id).unwrap_err();
+        assert_eq!(err.code(), "INVALID", "{app}");
+        let msg = err.to_string();
+        assert!(msg.contains(&format!("{name} can't be detached")), "{msg}");
+        assert!(msg.contains("uninstall it and keep them"), "{msg}");
+        // Nothing changed: still attached, its hub still linked to it.
+        let inst = e.store.lifeapp_instances(&ws).unwrap();
+        assert!(inst.iter().any(|i| i.id == r.instance_id && !i.detached));
+        assert_eq!(
+            e.store
+                .page_get(&r.root_page_id)
+                .unwrap()
+                .meta
+                .app_instance_id
+                .as_deref(),
+            Some(r.instance_id.as_str())
+        );
+    }
+}
+
+#[test]
+fn ids_are_deterministic_per_instance_and_locked_vault_refuses() {
+    let e = env(true);
+    let ws = e.workspace();
+    let ws2 = e.store.workspace_create("Second", None).unwrap().id;
+    let mk = |w: &String| {
+        e.store
+            .lifeapp_install(
+                &LifeappInstall {
+                    app_id: "spreadsheet-studio".into(),
+                    answers: answers("spreadsheet-studio"),
+                    mode: Mode::Quick,
+                    disabled_keys: vec![],
+                    workspace_id: w.clone(),
+                    sample_data: false,
+                },
+                &NoProgress,
+            )
             .unwrap()
     };
-    let a = mk();
-    let b = mk();
+    let a = mk(&ws);
+    let b = mk(&ws2);
     assert_ne!(a.root_page_id, b.root_page_id);
     let g = emp_store::lifeapps::ids::IdGen::new(&a.instance_id).unwrap();
     assert_eq!(g.id("studio"), a.root_page_id);

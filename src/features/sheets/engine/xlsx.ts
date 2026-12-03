@@ -1,9 +1,10 @@
 /**
  * Minimal xlsx IO for the browser mock (§14.5; the desktop app uses calamine / rust_xlsxwriter). Reads values,
  * formulas (shared formulas expanded), number formats, bold / italic, solid fills, column widths, row heights,
- * merges, freeze panes, hidden sheets and defined names. Writes the same back as a valid OOXML package (stored zip).
+ * merges, freeze panes, hidden sheets, defined names and the autofilter range. Writes the same back as a valid OOXML
+ * package (stored zip), plus the sheet's charts (native DrawingML charts reading the same cells) and its autofilter.
  */
-import { cellKey, cellName, colIndex, parseRect, rectName } from './addr';
+import { cellKey, cellName, colIndex, colName, parseRect, quoteSheet, rectName } from './addr';
 import { BUILTIN_FORMATS } from './numfmt';
 import { shiftFormula } from './refs';
 
@@ -177,6 +178,8 @@ export interface XlsxSheet {
   rowHeights: Map<number, number>;
   merges: { r0: number; c0: number; r1: number; c1: number }[];
   frozen: { rows: number; cols: number };
+  /** The autofilter's range (its conditions are not read: the filter comes back on with every row shown). */
+  autoFilter?: { r0: number; c0: number; r1: number; c1: number };
 }
 
 export interface XlsxBook {
@@ -289,6 +292,9 @@ export async function readXlsx(bytes: Uint8Array, onProgress?: (done: number, to
       const rect = parseRect(attrs(m[0]).ref ?? '');
       if (rect) sheet.merges.push(rect);
     }
+    const af = /<autoFilter\b[^>]*>/.exec(xml);
+    const afRect = af ? parseRect((attrs(af[0]).ref ?? '').replace(/\$/g, '')) : null;
+    if (afRect) sheet.autoFilter = afRect;
     const sharedF = new Map<string, { formula: string; r: number; c: number }>();
     for (const row of xml.matchAll(/<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g)) {
       const ra = attrs(row[1]);
@@ -336,6 +342,7 @@ export async function readXlsx(bytes: Uint8Array, onProgress?: (done: number, to
     sheets.push(sheet);
   }
   if (!sheets.length) warnings.push('The workbook has no sheets.');
+  if ([...files.keys()].some((n) => n.startsWith('xl/charts/'))) warnings.push('Charts in this file aren’t imported in the browser preview.');
   onProgress?.(sheetTags.length, sheetTags.length);
   return { sheets, names, date1904, warnings };
 }
@@ -360,7 +367,86 @@ export interface XlsxWriteSheet {
   rowHeights: [number, number][];
   merges: { r0: number; c0: number; r1: number; c1: number }[];
   frozen: { rows: number; cols: number };
+  /** The autofilter: its range, the values each filtered column shows, and the rows it hides now. */
+  autoFilter?: { rect: XlsxRect; shown: { col: number; values: string[]; blanks: boolean }[]; hiddenRows: number[] };
+  charts?: XlsxWriteChart[];
 }
+
+type XlsxRect = { r0: number; c0: number; r1: number; c1: number };
+
+/** A chart reading cells of its own sheet, placed over `anchor`. */
+export interface XlsxWriteChart {
+  type: 'line' | 'bar' | 'area' | 'pie' | 'scatter';
+  stacked: boolean;
+  title?: string;
+  legend: 'bottom' | 'right' | 'none';
+  anchor: XlsxRect;
+  categories: XlsxRect | null;
+  series: { name: { r: number; c: number } | null; values: XlsxRect }[];
+}
+
+const NS_C = 'http://schemas.openxmlformats.org/drawingml/2006/chart';
+const NS_A = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+const NS_R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+
+function absRef(sheet: string, r: XlsxRect): string {
+  const a = `$${colName(r.c0)}$${r.r0 + 1}`;
+  const b = `$${colName(r.c1)}$${r.r1 + 1}`;
+  return `${quoteSheet(sheet)}!${a === b ? a : `${a}:${b}`}`;
+}
+
+/** One `c:chartSpace` part (Excel's column, line, area, pie and scatter-with-markers charts). */
+function chartXml(sheet: string, ch: XlsxWriteChart): string {
+  const f = (r: XlsxRect) => `<c:f>${xmlEncode(absRef(sheet, r))}</c:f>`;
+  const series = (ch.type === 'pie' ? ch.series.slice(0, 1) : ch.series)
+    .map((s, i) => {
+      const tx = s.name ? `<c:tx><c:strRef>${f({ r0: s.name.r, c0: s.name.c, r1: s.name.r, c1: s.name.c })}</c:strRef></c:tx>` : '';
+      if (ch.type === 'scatter') {
+        const xs = ch.categories ? `<c:xVal><c:numRef>${f(ch.categories)}</c:numRef></c:xVal>` : '';
+        return `<c:ser><c:idx val="${i}"/><c:order val="${i}"/>${tx}<c:spPr><a:ln w="19050"><a:noFill/></a:ln></c:spPr><c:marker><c:symbol val="circle"/></c:marker>${xs}<c:yVal><c:numRef>${f(s.values)}</c:numRef></c:yVal><c:smooth val="0"/></c:ser>`;
+      }
+      const cat = ch.categories ? `<c:cat><c:strRef>${f(ch.categories)}</c:strRef></c:cat>` : '';
+      const extra = ch.type === 'bar' ? '<c:invertIfNegative val="0"/>' : ch.type === 'line' ? '<c:marker><c:symbol val="none"/></c:marker>' : '';
+      const tail = ch.type === 'line' ? '<c:smooth val="0"/>' : '';
+      return `<c:ser><c:idx val="${i}"/><c:order val="${i}"/>${tx}${extra}${cat}<c:val><c:numRef>${f(s.values)}</c:numRef></c:val>${tail}</c:ser>`;
+    })
+    .join('');
+  const axes = (xNum: boolean) =>
+    `${xNum ? '<c:valAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="2"/></c:valAx>' : '<c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="2"/></c:catAx>'}<c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines/><c:crossAx val="1"/></c:valAx>`;
+  const ids = '<c:axId val="1"/><c:axId val="2"/>';
+  const plot =
+    ch.type === 'bar'
+      ? `<c:barChart><c:barDir val="col"/><c:grouping val="${ch.stacked ? 'stacked' : 'clustered'}"/><c:varyColors val="0"/>${series}${ch.stacked ? '<c:overlap val="100"/>' : ''}${ids}</c:barChart>${axes(false)}`
+      : ch.type === 'line'
+        ? `<c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/>${series}<c:marker val="1"/>${ids}</c:lineChart>${axes(false)}`
+        : ch.type === 'area'
+          ? `<c:areaChart><c:grouping val="${ch.stacked ? 'stacked' : 'standard'}"/><c:varyColors val="0"/>${series}${ids}</c:areaChart>${axes(false)}`
+          : ch.type === 'pie'
+            ? `<c:pieChart><c:varyColors val="1"/>${series}<c:firstSliceAng val="0"/></c:pieChart>`
+            : `<c:scatterChart><c:scatterStyle val="lineMarker"/><c:varyColors val="0"/>${series}${ids}</c:scatterChart>${axes(true)}`;
+  const title = ch.title
+    ? `<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>${xmlEncode(ch.title)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title><c:autoTitleDeleted val="0"/>`
+    : '<c:autoTitleDeleted val="1"/>';
+  const legend = ch.legend === 'none' ? '' : `<c:legend><c:legendPos val="${ch.legend === 'right' ? 'r' : 'b'}"/><c:overlay val="0"/></c:legend>`;
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<c:chartSpace xmlns:c="${NS_C}" xmlns:a="${NS_A}" xmlns:r="${NS_R}"><c:chart>${title}<c:plotArea><c:layout/>${plot}</c:plotArea>${legend}<c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/></c:chart></c:chartSpace>`;
+}
+
+/** The drawing part holding a sheet's charts (its rels list them in order as rId1…). Each moves and sizes with its
+ *  cells (a two-cell anchor's default, as the desktop writes them and the app draws them). */
+function drawingXml(charts: XlsxWriteChart[]): string {
+  const anchors = charts
+    .map((ch, i) => {
+      const a = ch.anchor;
+      return `<xdr:twoCellAnchor><xdr:from><xdr:col>${a.c0}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${a.r0}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>${a.c1 + 1}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${a.r1 + 1}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="${i + 2}" name="Chart ${i + 1}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="${NS_C}"><c:chart xmlns:c="${NS_C}" xmlns:r="${NS_R}" r:id="rId${i + 1}"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>`;
+    })
+    .join('');
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="${NS_A}">${anchors}</xdr:wsDr>`;
+}
+
+const relsXml = (rels: { type: string; target: string }[]) =>
+  `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels
+    .map((r, i) => `<Relationship Id="rId${i + 1}" Type="${NS_R}/${r.type}" Target="${r.target}"/>`)
+    .join('')}</Relationships>`;
 
 export function writeXlsx(sheets: XlsxWriteSheet[], names: { name: string; ref: string }[]): Uint8Array {
   const enc = new TextEncoder();
@@ -386,6 +472,9 @@ export function writeXlsx(sheets: XlsxWriteSheet[], names: { name: string; ref: 
     }
     const rowHeights = new Map(sh.rowHeights);
     for (const r of rowHeights.keys()) if (!rows.has(r)) rows.set(r, []);
+    // Excel doesn't re-run a filter on open: the rows it hides are written hidden.
+    const hiddenRows = new Set(sh.autoFilter?.hiddenRows ?? []);
+    for (const r of hiddenRows) if (!rows.has(r)) rows.set(r, []);
     const rowXml = [...rows.keys()]
       .sort((a, b) => a - b)
       .map((r) => {
@@ -411,7 +500,7 @@ export function writeXlsx(sheets: XlsxWriteSheet[], names: { name: string; ref: 
             return `<c r="${ref}"${sAttr} t="inlineStr"><is><t xml:space="preserve">${xmlEncode(String(cell.value))}</t></is></c>`;
           })
           .join('');
-        return `<row r="${r + 1}"${ht ? ` ht="${(ht * 0.75).toFixed(2)}" customHeight="1"` : ''}>${cx}</row>`;
+        return `<row r="${r + 1}"${ht ? ` ht="${(ht * 0.75).toFixed(2)}" customHeight="1"` : ''}${hiddenRows.has(r) ? ' hidden="1"' : ''}>${cx}</row>`;
       })
       .join('');
     const cols = sh.colWidths.length
@@ -426,7 +515,14 @@ export function writeXlsx(sheets: XlsxWriteSheet[], names: { name: string; ref: 
         ? `<pane${fc ? ` xSplit="${fc}"` : ''}${fr ? ` ySplit="${fr}"` : ''} topLeftCell="${cellName(fr, fc)}" activePane="${fr && fc ? 'bottomRight' : fr ? 'bottomLeft' : 'topRight'}" state="frozen"/>`
         : '';
     const merges = sh.merges.length ? `<mergeCells count="${sh.merges.length}">${sh.merges.map((m) => `<mergeCell ref="${rectName(m)}"/>`).join('')}</mergeCells>` : '';
-    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetViews><sheetView workbookViewId="0">${pane}</sheetView></sheetViews><sheetFormatPr defaultRowHeight="18"/>${cols}<sheetData>${rowXml}</sheetData>${merges}</worksheet>`;
+    const af = sh.autoFilter;
+    const autoFilter = af
+      ? `<autoFilter ref="${cellName(af.rect.r0, af.rect.c0)}:${cellName(af.rect.r1, af.rect.c1)}">${af.shown
+          .map((s) => `<filterColumn colId="${s.col - af.rect.c0}"><filters${s.blanks ? ' blank="1"' : ''}>${s.values.map((v) => `<filter val="${xmlEncode(v)}"/>`).join('')}</filters></filterColumn>`)
+          .join('')}</autoFilter>`
+      : '';
+    const drawing = sh.charts?.length ? '<drawing r:id="rId1"/>' : '';
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetPr${af ? ' filterMode="1"' : ''}/><sheetViews><sheetView workbookViewId="0">${pane}</sheetView></sheetViews><sheetFormatPr defaultRowHeight="18"/>${cols}<sheetData>${rowXml}</sheetData>${autoFilter}${merges}${drawing}</worksheet>`;
   });
   // Styles
   const fmtIds = new Map<string, number>();
@@ -466,7 +562,29 @@ export function writeXlsx(sheets: XlsxWriteSheet[], names: { name: string; ref: 
   });
   const numFmtXml = fmtIds.size ? `<numFmts count="${fmtIds.size}">${[...fmtIds].map(([code, id]) => `<numFmt numFmtId="${id}" formatCode="${xmlEncode(code)}"/>`).join('')}</numFmts>` : '';
   const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${numFmtXml}<fonts count="${fontXml.length}">${fontXml.join('')}</fonts><fills count="${fillXml.length}">${fillXml.join('')}</fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="${xfXml.length}">${xfXml.join('')}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
-  const definedNames = names.length ? `<definedNames>${names.map((n) => `<definedName name="${xmlEncode(n.name)}">${xmlEncode(n.ref.replace(/^=/, ''))}</definedName>`).join('')}</definedNames>` : '';
+  const filterNames = sheets.flatMap((s, i) => (s.autoFilter ? [`<definedName name="_xlnm._FilterDatabase" localSheetId="${i}" hidden="1">${xmlEncode(absRef(s.name, s.autoFilter.rect))}</definedName>`] : []));
+  const allNames = [...names.map((n) => `<definedName name="${xmlEncode(n.name)}">${xmlEncode(n.ref.replace(/^=/, ''))}</definedName>`), ...filterNames];
+  const definedNames = allNames.length ? `<definedNames>${allNames.join('')}</definedNames>` : '';
+  // Charts: one drawing per sheet with charts, one chart part per chart (numbered across the workbook).
+  const objectParts: { name: string; data: string }[] = [];
+  const objectTypes: string[] = [];
+  let drawingNo = 0;
+  let chartNo = 0;
+  sheets.forEach((sh, i) => {
+    if (!sh.charts?.length) return;
+    drawingNo++;
+    objectParts.push({ name: `xl/worksheets/_rels/sheet${i + 1}.xml.rels`, data: relsXml([{ type: 'drawing', target: `../drawings/drawing${drawingNo}.xml` }]) });
+    objectParts.push({ name: `xl/drawings/drawing${drawingNo}.xml`, data: drawingXml(sh.charts) });
+    objectTypes.push(`<Override PartName="/xl/drawings/drawing${drawingNo}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>`);
+    const chartRels: { type: string; target: string }[] = [];
+    for (const ch of sh.charts) {
+      chartNo++;
+      chartRels.push({ type: 'chart', target: `../charts/chart${chartNo}.xml` });
+      objectParts.push({ name: `xl/charts/chart${chartNo}.xml`, data: chartXml(sh.name, ch) });
+      objectTypes.push(`<Override PartName="/xl/charts/chart${chartNo}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>`);
+    }
+    objectParts.push({ name: `xl/drawings/_rels/drawing${drawingNo}.xml.rels`, data: relsXml(chartRels) });
+  });
   const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView/></bookViews><sheets>${sheets
     .map((s, i) => `<sheet name="${xmlEncode(s.name)}" sheetId="${i + 1}"${s.hidden ? ' state="hidden"' : ''} r:id="rId${i + 1}"/>`)
     .join('')}</sheets>${definedNames}<calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>`;
@@ -475,9 +593,9 @@ export function writeXlsx(sheets: XlsxWriteSheet[], names: { name: string; ref: 
     .join('')}<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`;
   const contentTypes = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${sheets
     .map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`)
-    .join('')}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>`;
+    .join('')}${objectTypes.join('')}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>`;
   const rootRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/></Relationships>`;
-  const app = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>Ultra Note</Application></Properties>`;
+  const app = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>Ultranote</Application></Properties>`;
   return zipStore([
     { name: '[Content_Types].xml', data: enc.encode(contentTypes) },
     { name: '_rels/.rels', data: enc.encode(rootRels) },
@@ -486,6 +604,7 @@ export function writeXlsx(sheets: XlsxWriteSheet[], names: { name: string; ref: 
     { name: 'xl/_rels/workbook.xml.rels', data: enc.encode(wbRels) },
     { name: 'xl/styles.xml', data: enc.encode(stylesXml) },
     ...sheetXml.map((x, i) => ({ name: `xl/worksheets/sheet${i + 1}.xml`, data: enc.encode(x) })),
+    ...objectParts.map((p) => ({ name: p.name, data: enc.encode(p.data) })),
   ]);
 }
 

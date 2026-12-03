@@ -1,10 +1,12 @@
 /* App shell (§5.8 sidebar, §6.1 layout). Tokens only. */
 
-/* Live sidebar width during a resize drag; set on .emp-main only and not inherited, so a drag frame restyles one element. */
+/* Live sidebar width during a resize drag; set on .emp-main only and not inherited, so a drag frame restyles one element.
+   Universal syntax on purpose (K4): WebKit applies the root's `zoom` to a registered <length> when it computes it and
+   again where it is used, so at 120% the main column sat 60px off the sidebar. A "*" value stays a token list and is
+   zoomed once, like the sidebar's own width; with no initial value the var() fallback (--sb-w) applies until set. */
 @property --sb-live-w {
-  syntax: "<length>";
+  syntax: "*";
   inherits: false;
-  initial-value: 248px;
 }
 
 .emp-shell {
@@ -41,11 +43,54 @@
   box-shadow: var(--elev-3);
   overflow: hidden;
 }
+/* Hide / show (brief §2.1, §4): the resting position is this state, never the end of an animation. The transition
+   only exists while the motion gate is open (shellMotion.ts), so a change made while the window is hidden lands at
+   rest. Hidden, the sheet is off-canvas and invisible (inert + aria-hidden keep it out of focus and the a11y tree). */
+.emp-sidebar[data-state="closed"] {
+  transform: translateX(-104%);
+  visibility: hidden;
+}
+.emp-sidebar[data-motion] {
+  transition:
+    transform var(--dur-sidebar) var(--ease-out),
+    visibility 0s linear 0s;
+}
+.emp-sidebar[data-motion][data-state="closed"] {
+  transition:
+    transform var(--dur-sidebar) var(--ease-out),
+    visibility 0s linear var(--dur-sidebar);
+}
 .emp-sidebar-inner {
   display: flex;
   flex-direction: column;
   height: 100%;
   min-height: 0;
+}
+.emp-sidebar[data-state="closed"] .emp-sidebar-inner {
+  opacity: 0;
+}
+/* motion: sidebarToggle (the contents fade in 140ms after a 30ms start while the panel slides, and out in 100ms) */
+.emp-sidebar[data-motion] .emp-sidebar-inner {
+  transition: opacity var(--dur-base) var(--ease-out) 30ms;
+}
+.emp-sidebar[data-motion][data-state="closed"] .emp-sidebar-inner {
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+.emp-sb-frame {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  padding-top: 4px;
+}
+.emp-sb-frame[data-traffic-lights] {
+  padding-top: 40px;
+}
+.emp-sb-traffic {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 40px;
 }
 .emp-sidebar-sep {
   position: absolute;
@@ -144,13 +189,76 @@
   color: inherit;
   background: var(--bg-surface-2);
 }
+/* The name has the whole row but the Hide button: a default "Alexandra's workspace" shows in full at 248px. */
 .emp-ws-button .name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 1rem;
+  font-size: calc(13rem / 14);
   font-weight: 600;
+}
+.emp-ws-button .chev {
+  width: 12px;
+  height: 12px;
+  margin-left: -4px;
+}
+
+/* The rows above the sections: "+ New ▾", then Search / Home / Calendar. Favorites' drop zone lays over them while a
+   row is dragged and there are no favourites yet. */
+.emp-sb-top {
+  position: relative;
+  flex: none;
+}
+.emp-sb-newrow {
+  padding: 0 2px 1px 8px;
+  overflow: hidden;
+  scrollbar-gutter: stable;
+}
+/* "+ New ▾": a row like the ones under it, with a caret that turns while its menu is open. */
+.emp-sb-row.emp-sb-new .label {
+  flex: none;
+}
+.emp-sb-new .caret {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  margin-left: -2px;
+  color: var(--text-tertiary);
+  transition: transform var(--dur-caret) var(--ease-out);
+}
+.emp-sb-new[data-state="open"] {
+  background: var(--state-hover);
+  color: var(--text-primary);
+}
+.emp-sb-new[data-state="open"] .caret {
+  transform: rotate(180deg);
+}
+.emp-sb-favdrop {
+  position: absolute;
+  inset: 0 2px 6px 8px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 6px;
+  background: var(--bg-window);
+  outline: 1px solid var(--border);
+  outline-offset: -1px;
+  color: var(--text-tertiary);
+  font-size: calc(13rem / 14);
+  font-weight: 500;
+  animation: emp-fade-in var(--dur-menu) var(--ease-out) both; /* motion: favoritesDropZone */
+}
+.emp-sb-favdrop svg {
+  width: 15px;
+  height: 15px;
+}
+.emp-sb-favdrop[data-active] {
+  background: var(--state-selected);
+  outline-color: var(--text-tertiary);
+  color: var(--text-primary);
 }
 
 /* Rows (28px, compact 24) */
@@ -172,9 +280,41 @@
   width: 100%;
   text-align: left;
 }
+/* Hover fades in over 100ms (brief §4); everything else — leaving hover, selection, the current page, keyboard
+   focus moving down the list — changes at once (keyboard navigation in lists is instant). */
 .emp-sb-row:hover {
   background: var(--state-hover);
   color: var(--text-primary);
+  transition:
+    background-color var(--dur-hover) var(--ease-out),
+    color var(--dur-hover) var(--ease-out);
+}
+.emp-sb-row:active {
+  background: var(--state-active);
+  transition: none;
+}
+/* A row that just appeared (a new page, an expanded parent's children): 160ms fade + 4px (register: rowInsert). */
+.emp-sb-row[data-fresh] {
+  --drop: 4px;
+  animation: emp-slab-settle var(--dur-row) var(--ease-out) both;
+}
+/* A row moved to Trash fades out and lifts 4px before it goes (register: rowRemove). */
+.emp-sb-row[data-leaving] {
+  opacity: 0;
+  transform: translateY(-4px);
+  pointer-events: none;
+  transition:
+    opacity var(--dur-row) var(--ease-out),
+    transform var(--dur-row) var(--ease-out);
+}
+.emp-sb-glyph {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
 }
 .emp-sb-row:focus-visible {
   outline: 1.5px solid var(--ring);
@@ -185,6 +325,7 @@
 .emp-sb-row[aria-selected="true"] {
   background: var(--state-selected);
   color: var(--text-primary);
+  transition: none;
 }
 .emp-sb-row[aria-current="page"]:hover,
 .emp-sb-row[aria-selected="true"]:hover {
@@ -306,6 +447,9 @@
   width: 14px;
   height: 14px;
 }
+.emp-sb-chevron svg {
+  transition: transform var(--dur-caret) var(--ease-out);
+}
 .emp-sb-chevron[data-open] svg {
   transform: rotate(90deg);
 }
@@ -357,42 +501,144 @@
   padding: 0 4px;
   margin-left: -4px;
   border-radius: 4px;
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
 }
 .emp-sb-head > button:first-child:hover {
   color: var(--text-secondary);
   background: var(--state-hover);
 }
-.emp-sb-head .caret {
-  width: 10px;
-  height: 10px;
-  opacity: 0;
+.emp-sb-head > button:first-child:focus-visible {
+  outline: 1.5px solid var(--ring);
+  outline-offset: -1px;
 }
-.emp-sb-head:hover .caret {
+/* The caret points down when open and right when collapsed (120ms turn). It shows on hover, and always while the
+   section is collapsed so a closed section reads as closed. */
+.emp-sb-head .caret {
+  width: 11px;
+  height: 11px;
+  opacity: 0;
+  transform: rotate(90deg);
+  transition:
+    transform var(--dur-caret) var(--ease-out),
+    opacity var(--dur-fast) var(--ease-out);
+}
+.emp-sb-head:hover .caret,
+.emp-sb-head:focus-within .caret,
+.emp-sb-head[data-collapsed] .caret {
   opacity: 1;
 }
 .emp-sb-head[data-collapsed] .caret {
-  transform: rotate(-90deg);
+  transform: rotate(0deg);
 }
+/* "+" is always there (quiet), brighter on hover. */
 .emp-sb-head .actions {
   margin-left: auto;
   display: flex;
   gap: 2px;
+}
+.emp-sb-head .actions .emp-sb-mini {
+  color: var(--text-disabled);
+}
+.emp-sb-head:hover .actions .emp-sb-mini,
+.emp-sb-head .actions .emp-sb-mini:focus-visible {
+  color: var(--text-tertiary);
+}
+.emp-sb-head .actions .emp-sb-mini:hover {
+  color: var(--text-primary);
+}
+/* Expand / collapse: 160ms height (grid rows) + opacity (register: sectionExpand). Collapsed bodies unmount after. */
+.emp-sb-sec-body {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows var(--dur-expand) var(--ease-out),
+    opacity var(--dur-expand) var(--ease-out);
+}
+.emp-sb-sec-body[data-closed],
+.emp-sb-sec-body[data-entering] {
+  grid-template-rows: 0fr;
   opacity: 0;
 }
-.emp-sb-head:hover .actions,
-.emp-sb-head:focus-within .actions {
-  opacity: 1;
+.emp-sb-sec-body[data-entering] {
+  transition: none;
+}
+.emp-sb-sec-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-height: 0;
+  overflow: hidden;
+}
+/* An empty section: one quiet line saying how to add one and what goes there; a click adds one. At a narrow width the
+   sentence wraps instead of losing its end. */
+.emp-sb-empty {
+  height: auto;
+  min-height: var(--row-sidebar);
+  align-items: flex-start;
+  padding-top: 5px;
+  padding-bottom: 5px;
+  color: var(--text-tertiary);
+  font-weight: 400;
+}
+.emp-sb-empty .label {
+  white-space: normal;
+  overflow: visible;
+}
+.emp-sb-empty .ico {
+  color: var(--text-disabled);
+}
+.emp-sb-empty:hover .ico {
+  color: var(--text-secondary);
 }
 
-/* Footer (40px) */
+/* Footer: Trash and Settings, then the status line with the lock. */
 .emp-sb-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 10px 8px 8px;
+  border-top: 1px solid var(--border-subtle);
+  flex: none;
+}
+.emp-sb-foot-row {
   display: flex;
   align-items: center;
   gap: 2px;
-  height: 42px;
-  padding: 0 8px 0 12px;
-  border-top: 1px solid var(--border-subtle);
-  flex: none;
+}
+.emp-sb-foot-row > .emp-sb-row {
+  width: auto;
+  flex: 1 1 0;
+  min-width: 0;
+}
+.emp-sb-status {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding-left: 2px;
+}
+.emp-sb-status-btn {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  text-align: left;
+  font-size: calc(12rem / 14);
+  color: var(--text-tertiary);
+  transition: color var(--dur-fast) var(--ease-out);
+}
+.emp-sb-status-btn:hover {
+  color: var(--text-secondary);
+}
+.emp-sb-status-btn:focus-visible {
+  outline: 1.5px solid var(--ring);
+  outline-offset: -1px;
 }
 .emp-status-dot {
   position: relative;
@@ -493,10 +739,19 @@
   overflow: auto;
   overscroll-behavior: contain;
 }
+/* Pages in the centred reading column (Home, documents) always keep the scrollbar's width, so the column never shifts
+   sideways when the page grows past the window and Home and a document share one left edge (VIS-04, VIS-13).
+   WebKitGTK computes scrollbar-gutter: stable but reserves nothing, so the bar is always there instead: its track is
+   transparent (theme.css) and a short page shows no thumb. Trash and the app gallery use the same column. Full-width
+   pages (databases, spreadsheets, Calendar) scroll inside themselves and are left alone. */
+.emp-content:has(.hm-page, .emp-page, .la-gallery, .emp-route[data-route="trash"], .edb-rowpage:not(.is-peek)) { overflow-y: scroll; scrollbar-gutter: stable; }
 .emp-route {
   min-height: 100%;
   display: flex;
   flex-direction: column;
+  /* Route change (brief §4, register routeChange): the new content fades in over 120ms (--dur-route) once it is there
+     (app/routes.tsx RouteOutlet → ui/motion/steadyFade.ts fadeInOnContent); nothing slides, the old route is already
+     gone. */
 }
 .emp-route > * {
   flex: 1 0 auto;
@@ -533,6 +788,10 @@
   flex: 1;
   min-width: 12px;
   align-self: stretch;
+}
+/* "Show sidebar" arrives with a 160ms fade + 4px (an animation's resting state is its final style). */
+.emp-sb-show[data-motion] {
+  animation: emp-sub-in var(--dur-row) var(--ease-out) both; /* motion: showSidebarButton */
 }
 .emp-edited {
   font-size: calc(12rem / 14);
@@ -714,9 +973,10 @@
   height: 16px;
   color: var(--text-secondary);
 }
-/* Route skeletons fade in only if loading outlasts 120ms, so fast routes never flash a skeleton. */
+/* Route skeletons fade in (120ms, register skeletonSwap) only if loading outlasts 120ms, so fast routes never flash a
+   skeleton. */
 .emp-route-skeleton {
-  animation: emp-skel-in 220ms var(--ease-out) 120ms both;
+  animation: emp-skel-in var(--dur-skeleton) var(--ease-out) var(--dur-skeleton) both;
 }
 @keyframes emp-skel-in {
   from {
@@ -816,4 +1076,29 @@ button.emp-tpl-row:focus-visible {
   .emp-topbar {
     padding-left: 4px;
   }
+}
+
+/* Reduced motion (brief §4): the shell's micro-motion is instant. The sidebar's own transitions only exist behind the
+   motion gate, which is closed under reduced motion. */
+:root[data-motion="reduced"] .emp-sb-row,
+:root[data-motion="reduced"] .emp-sb-new,
+:root[data-motion="reduced"] .emp-sb-head > button:first-child,
+:root[data-motion="reduced"] .emp-sb-head .caret,
+:root[data-motion="reduced"] .emp-sb-chevron svg,
+:root[data-motion="reduced"] .emp-sb-sec-body,
+:root[data-motion="reduced"] .emp-sb-status-btn {
+  transition: none;
+}
+:root[data-motion="reduced"] .emp-sb-row[data-leaving] {
+  transition: none;
+}
+:root[data-motion="reduced"] .emp-sb-row[data-fresh],
+:root[data-motion="reduced"] .emp-sb-show[data-motion] {
+  animation: none;
+}
+:root[data-motion="reduced"] .emp-sb-new .caret {
+  transition: none;
+}
+:root[data-motion="reduced"] .emp-sb-favdrop {
+  animation: none;
 }

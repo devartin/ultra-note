@@ -4,7 +4,7 @@
  */
 import type { MockCtx } from '../ctx';
 import { syncAccount } from '../commands/gcal';
-import { icsEvents } from '../commands/calendar';
+import { icsCalendars, icsEvents } from '../commands/calendar';
 import { logNetwork } from '../commands/network';
 import { G, SCOPES } from '@/features/integrations/mock/googleStore';
 import { SAMPLE_CALENDARS } from '@/features/integrations/mock/sampleCalendar';
@@ -43,9 +43,10 @@ export async function seed(ctx: MockCtx): Promise<void> {
     [74, 'Spring half marathon expo', '10:00', '18:00', 'Convention Center'],
     [75, 'Spring half marathon', '07:30', '10:30', 'Start: City Hall'],
   ];
+  const races = icsCalendars(ctx).insert({ id: ctx.id(), name: 'Race calendar', color: 'orange', importedAt: now - 20 * DAY });
   for (const [d, title, s, e, loc] of ics) {
     const day = localDay(base + d * DAY);
-    icsEvents(ctx).insert({ id: ctx.id(), calendarId: 'ics:Race calendar', title, start: s ? `${day}T${s}:00` : day, end: e ? `${day}T${e}:00` : day, allDay: !s, location: loc || undefined, recurring: false });
+    icsEvents(ctx).insert({ id: ctx.id(), uid: `race-${d}@example.com`, calendarId: races.id, title, start: s ? `${day}T${s}:00` : day, end: e ? `${day}T${e}:00` : day, allDay: !s, location: loc || undefined, recurring: false });
   }
 
   // Past Google syncs in the network log (every few hours over the last days).

@@ -1,8 +1,11 @@
-/** Mock-only: Life OS generator (§16.6): the Life OS hub, Tasks / Projects / Areas / Daily notes databases, views. */
+/**
+ * Mock-only: Tasks generator (§16.6, app id `life-os`): the Tasks hub, "How Tasks works", the weekly review, the Tasks /
+ * Lists / Areas / Daily notes (and Resources) databases and their views, and the four rituals, keyed as in life-os.json.
+ */
 import type { Id } from '@/backend/types';
-import { createReminder } from '@/backend/mock/commands/reminder';
 import { LIFE_AREAS } from '../engine/manifests';
 import { md } from './content';
+import { ritualReminders } from './rituals';
 import { c, DAY, F, isoDay, lucide, multi, P, prng, sel, type DbHandle, type Env } from './env';
 
 export const TASK_STATUSES = [
@@ -14,10 +17,10 @@ export const TASK_STATUSES = [
   { name: 'Done', color: 'green', group: 'complete' as const },
 ];
 const PRIORITIES = [
-  { name: 'P1', color: 'red' },
-  { name: 'P2', color: 'orange' },
-  { name: 'P3', color: 'blue' },
-  { name: 'P4', color: 'gray' },
+  { id: 'p1', name: '1 · Today', color: 'red' },
+  { id: 'p2', name: '2 · This week', color: 'orange' },
+  { id: 'p3', name: '3 · Soon', color: 'blue' },
+  { id: 'p4', name: '4 · Whenever', color: 'gray' },
 ];
 const QUADRANTS = [
   { name: 'Do now', color: 'red' },
@@ -42,11 +45,13 @@ const AREA_STANDARD: Record<string, string> = {
 
 export async function installLifeOs(env: Env): Promise<void> {
   const { ctx, answers } = env;
-  const priority = String(answers.priority ?? 'p1p4');
-  const areas = (Array.isArray(answers.areas) ? (answers.areas as string[]) : ['Work', 'Health', 'Home']).filter((a) => typeof a === 'string').slice(0, 20);
+  const priority = String(answers.priority ?? 'p1_p4');
+  // life-os.json's Areas rows: one per picked area key ("side_project"), named and ordered as the app lists them.
+  const picked = new Set((Array.isArray(answers.areas) ? (answers.areas as unknown[]) : ['work', 'health', 'home']).filter((a): a is string => typeof a === 'string').map(areaKey));
+  const areas = LIFE_AREAS.filter((a) => picked.has(areaKey(a)));
 
   await env.step('Setting up Areas');
-  const areasDb = env.database('areas_db', {
+  const areasDb = env.database('areas', {
     title: 'Areas',
     icon: lucide('compass'),
     props: [P.title('Name', 'area.name'), P.text('Standard', 'area.standard'), P.text('Icon')],
@@ -57,7 +62,7 @@ export async function installLifeOs(env: Env): Promise<void> {
 
   await env.step('Creating Projects');
   const projects = env.database('projects', {
-    title: 'Projects',
+    title: 'Lists',
     icon: lucide('target'),
     props: [
       P.title('Name', 'project.name'),
@@ -105,8 +110,10 @@ export async function installLifeOs(env: Env): Promise<void> {
     visibleProps: F.visible(tasks, ['Title', prioName, 'Due', 'Scheduled', 'Project']),
   });
   env.view(tasks, 'Upcoming', 'calendar', { calendar: { dateProp: tasks.props.Due.id, showWeekends: true } });
-  env.view(tasks, 'Board', 'board', { groupBy: { prop: tasks.props.Status.id }, filter: F.noneOf(tasks, 'Status', ['Done']) });
-  if (env.on('eisenhower')) env.view(tasks, 'Eisenhower', 'board', { groupBy: { prop: tasks.props.Quadrant?.id ?? tasks.props.Status.id }, filter: F.noneOf(tasks, 'Status', ['Done']) });
+  // As in life-os.json: the boards keep a Done column (a ticked card moves there) and leave Source off the cards (VIS-10).
+  const boardProps = F.visible(tasks, ['Title', 'Status', prioName, 'Due', 'Scheduled', 'Estimate (min)', 'Area', 'Project', 'Context', 'Energy', 'Repeat', 'Waiting on', 'Completed at', 'Top 3']);
+  env.view(tasks, 'Board', 'board', { groupBy: { prop: tasks.props.Status.id }, visibleProps: boardProps });
+  if (priority === 'eisenhower') env.view(tasks, 'Urgent and important', 'board', { groupBy: { prop: tasks.props.Quadrant?.id ?? tasks.props.Status.id }, visibleProps: boardProps });
   env.view(tasks, 'Someday', 'list', { filter: F.eq(tasks, 'Status', 'Someday') });
   env.view(tasks, 'Waiting', 'table', { filter: F.eq(tasks, 'Status', 'Waiting'), visibleProps: F.visible(tasks, ['Title', 'Waiting on', 'Due', 'Project']) });
   env.view(tasks, 'Completed', 'table', { filter: F.eq(tasks, 'Status', 'Done'), sorts: [F.sort(tasks, 'Completed at', 'desc')], visibleProps: F.visible(tasks, ['Title', 'Completed at', 'Project', 'Area']) });
@@ -131,15 +138,8 @@ export async function installLifeOs(env: Env): Promise<void> {
     firstView: { name: 'Recent', layout: 'table' },
   });
 
-  let goals: DbHandle | null = null;
-  if (env.on('goals')) {
-    goals = env.database('goals', {
-      title: 'Goals',
-      icon: lucide('mountain'),
-      props: [P.title('Goal', 'goal.name'), P.rel('Area', areasDb.id, undefined, 'one'), P.date('Target date', 'goal.date'), P.progress('Progress', 'goal.progress'), P.select('Status', [{ name: 'On track', color: 'green' }, { name: 'At risk', color: 'orange' }, { name: 'Achieved', color: 'blue' }])],
-      firstView: { name: 'Goals', layout: 'gallery' },
-    });
-  }
+  await env.step('Writing “How Tasks works”');
+  env.page('method', { title: 'How Tasks works', icon: lucide('brain'), blocks: md(methodText(priority)) });
 
   await env.step('Writing your weekly review');
   env.page('weekly', {
@@ -164,27 +164,51 @@ export async function installLifeOs(env: Env): Promise<void> {
 3. `),
   });
 
-  if (env.on('ritual_rem')) {
-    await env.step('Scheduling your rituals');
-    const root = env.inst.rootPageId;
-    const base = startOfDayMs(env.now);
-    const mk = (offsetDays: number, hhmm: string, text: string, everyDays: number) => {
-      const [h, m] = hhmm.split(':').map(Number);
-      let fire = base + offsetDays * DAY + (h * 60 + m) * 60_000;
-      while (fire <= env.now) fire += everyDays * DAY;
-      createReminder(ctx, { fireAt: fire, targetKind: 'page', targetId: root, text, instanceId: env.inst.id, everyMs: everyDays * DAY });
-    };
-    mk(0, ritualTime(answers, 'daily', '08:30'), 'Plan your day: pick today’s Top 3', 1);
-    mk(0, ritualTime(answers, 'shutdown', '17:30'), 'Shutdown: capture loose ends and plan tomorrow', 1);
-    mk(daysUntil(env.now, 5), ritualTime(answers, 'weekly', '16:00'), 'Weekly review', 7);
-    mk(daysUntilMonthStart(env.now), ritualTime(answers, 'monthly', '09:00'), 'Monthly reset', 30);
-  }
+  // The four rituals (life-os.json `daily_plan`, `shutdown`, `weekly_ritual`, `monthly_reset`), each its own item.
+  if (['daily_plan', 'shutdown', 'weekly_ritual', 'monthly_reset'].some((k) => env.on(k))) await env.step('Scheduling your rituals');
+  const root = env.inst.rootPageId;
+  const weekday = { rrule: 'FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR', time: '08:30' };
+  ritualReminders(env, [
+    { key: 'daily_plan', ritual: 'daily', text: "Plan your day: pick today's top 3", targetId: root, fallback: weekday },
+    { key: 'shutdown', ritual: 'shutdown', text: "Shutdown: process the inbox and choose tomorrow's top 3", targetId: root, fallback: { ...weekday, time: '17:30' } },
+    { key: 'weekly_ritual', ritual: 'weekly', text: 'Time for your weekly review', targetId: env.inst.keyMap.weekly ?? root, fallback: { rrule: 'FREQ=WEEKLY;BYDAY=FR', time: '16:00' } },
+    { key: 'monthly_reset', ritual: 'monthly', text: 'Monthly reset: review areas and lists', targetId: projects.id, fallback: { rrule: 'FREQ=MONTHLY;BYMONTHDAY=1', time: '09:00' } },
+  ]);
 
   if (env.sample) {
     await env.step('Adding example tasks');
-    sampleLifeOs(env, { tasks, projects, areasDb, daily, goals, resources, areaIds, prioName });
+    sampleLifeOs(env, { tasks, projects, areasDb, daily, resources, areaIds, prioName });
   }
-  for (const h of [areasDb, projects, tasks, daily, ...(resources ? [resources] : []), ...(goals ? [goals] : [])]) if (!ctx.seeding) env.db.emitChanged(ctx, h.id);
+  for (const h of [areasDb, projects, tasks, daily, ...(resources ? [resources] : [])]) if (!ctx.seeding) env.db.emitChanged(ctx, h.id);
+}
+
+/** life-os.json `method`: how the lists work, with the paragraph for the chosen way of prioritising. */
+function methodText(priority: string): string {
+  const prio =
+    priority === 'eisenhower'
+      ? 'You chose urgent and important: do what is both now, schedule what is important, hand off what is only urgent and drop the rest. The Tasks database has an *Urgent and important* board that groups tasks this way.'
+      : priority === 'top3'
+        ? 'You chose Top 3 per day: pick the three tasks that would make today a success in your morning plan; everything else is a bonus.'
+        : 'You chose four priority levels: 1 is for today, 2 for this week, 3 for soon and 4 for whenever. Keep level 1 to a handful.';
+  return `## Capture everything
+Anything on your mind goes to the **Inbox**. Quick add understands dates like “tomorrow 3pm” and tags like \`#home\`. Capturing is not committing; it gets things out of your head.
+
+## Clarify and organise
+When you process the inbox, decide for each item:
+- **Is it actionable?** No → delete it, file it as a resource, or move it to *Someday*.
+- **Takes under two minutes?** Do it now.
+- **Waiting on someone?** Status *Waiting*, and note who.
+- **Has a date?** Give it a *Due* date only when there is a real deadline; use *Scheduled* for when you plan to do it.
+- **More than one step?** It is a **list**: give it an outcome and one *Next* action.
+
+## Prioritise
+${prio}
+
+## Plan the day, then shut down
+Each morning look at **Due** in Tasks, choose your top 3 and give focus work a time block. At the end of the day run the shutdown checklist so work stays at work.
+
+## Weekly review
+Once a week: get clear (inbox to zero), get current (calendar, lists without a next action, waiting list) and get creative (someday list). This is what keeps the system trusted.`;
 }
 
 function setViewFilter(env: Env, h: DbHandle, viewName: string, filter: ReturnType<typeof F.eq>, sorts: ReturnType<typeof F.sort>[]) {
@@ -196,11 +220,6 @@ function setViewFilter(env: Env, h: DbHandle, viewName: string, filter: ReturnTy
   });
 }
 
-function ritualTime(answers: Record<string, unknown>, key: string, fallback: string): string {
-  const r = answers.rituals as Record<string, { time?: string }> | undefined;
-  const t = r?.[key]?.time;
-  return typeof t === 'string' && /^\d{2}:\d{2}$/.test(t) ? t : fallback;
-}
 function ritualLabel(answers: Record<string, unknown>, key: string, fallback: string): string {
   const r = answers.rituals as Record<string, { rrule?: string; time?: string }> | undefined;
   const rr = r?.[key];
@@ -211,28 +230,18 @@ function ritualLabel(answers: Record<string, unknown>, key: string, fallback: st
   const hh = ((h + 11) % 12) + 1;
   return `${day ? names[day] ?? 'Friday' : 'Friday'} ${hh}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
 }
-const startOfDayMs = (ms: number) => Math.floor(ms / DAY) * DAY;
-function daysUntil(now: number, weekday: number): number {
-  const d = new Date(now).getUTCDay();
-  return (weekday - d + 7) % 7;
-}
-function daysUntilMonthStart(now: number): number {
-  const d = new Date(now);
-  const next = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
-  return Math.round((next - startOfDayMs(now)) / DAY);
-}
 
 // ───────────────────────────────────────────────────────────────────────────── sample data
 
 export function sampleLifeOs(
   env: Env,
-  h: { tasks: DbHandle; projects: DbHandle; areasDb: DbHandle; daily: DbHandle; goals: DbHandle | null; resources: DbHandle | null; areaIds: Record<string, Id>; prioName: string },
+  h: { tasks: DbHandle; projects: DbHandle; areasDb: DbHandle; daily: DbHandle; resources: DbHandle | null; areaIds: Record<string, Id>; prioName: string },
 ) {
   const { tasks, projects, daily, areaIds, prioName } = h;
   const rnd = prng(606);
   const day = (n: number) => isoDay(env.now + n * DAY);
   const area = (name: string) => areaIds[name] ?? areaIds[Object.keys(areaIds)[0]] ?? null;
-  const pr = (p: 1 | 2 | 3 | 4) => (prioName === 'Quadrant' ? sel(['Do now', 'Schedule', 'Delegate', 'Drop'][p - 1]) : sel(`P${p}`));
+  const pr = (p: 1 | 2 | 3 | 4) => (prioName === 'Quadrant' ? sel(['Do now', 'Schedule', 'Delegate', 'Drop'][p - 1]) : sel(PRIORITIES[p - 1].name));
 
   const proj = (name: string, areaName: string, status: string, outcome: string, deadline: number | null, icon: string) =>
     env.row(projects, { Name: c.text(name), Area: c.rel([area(areaName)]), Status: sel(status), Outcome: c.text(outcome), Deadline: deadline === null ? null : c.date(day(deadline)), 'Review date': c.date(day(3)) }, { icon: lucide(icon) });
@@ -312,13 +321,13 @@ export function sampleLifeOs(
     const label = new Date(d).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' });
     env.row(daily, { Day: c.text(label), Date: c.date(isoDay(d)), 'Top 3': c.text(i === 0 ? 'Homepage copy · Case studies · Easy run' : 'Plan · Build · Move'), Gratitude: c.text(grat[i]), 'Shutdown done': c.check(i > 0) });
   }
-  if (h.goals) {
-    env.row(h.goals, { Goal: c.text('Run a sub-2:05 half marathon'), Area: c.rel([area('Health')]), 'Target date': c.date(day(120)), Progress: c.progress(0.35), Status: sel('On track') }, { icon: lucide('footprints') });
-    env.row(h.goals, { Goal: c.text('Hold a conversation in Portuguese'), Area: c.rel([area('Learning')]), 'Target date': c.date(day(95)), Progress: c.progress(0.2), Status: sel('At risk') }, { icon: lucide('languages') });
-  }
   if (h.resources) {
     env.row(h.resources, { Name: c.text('Shape Up — Basecamp'), Type: sel('Book'), Link: c.url('https://basecamp.com/shapeup'), Area: c.rel([area('Work')]) });
     env.row(h.resources, { Name: c.text('Half marathon 12-week plan'), Type: sel('Reference'), Area: c.rel([area('Health')]) });
   }
-  void LIFE_AREAS;
+}
+
+/** An area's answer key ("Side project" and "side_project" are both `side_project`). */
+function areaKey(a: string): string {
+  return a.trim().toLowerCase().replace(/\s+/g, '_');
 }

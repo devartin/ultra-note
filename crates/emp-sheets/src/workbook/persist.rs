@@ -2,6 +2,7 @@
 //! encrypted) payload. Cached values are kept, so opening a workbook only evaluates volatile cells and
 //! cells that read external data (SPEC §14.2 "On open").
 
+use super::objects::AutoFilter;
 use super::packed::Frozen;
 use super::recalc::Seeds;
 use super::sheet::{Cell, CellInput, CondFormatRule, Sheet};
@@ -71,9 +72,12 @@ pub struct SheetFile {
     /// Conditional formats.
     #[serde(default)]
     pub cond_formats: Vec<CondFormatRule>,
-    /// Charts.
+    /// Charts (`SheetChart`s; flat life-app specs are accepted when loading).
     #[serde(default)]
     pub charts: Vec<serde_json::Value>,
+    /// The sheet's filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<AutoFilter>,
 }
 
 /// A defined name.
@@ -150,7 +154,12 @@ impl Workbook {
                     col_widths: s.col_widths.iter().map(|(k, v)| (*k, *v)).collect(),
                     merges: s.merges.clone(),
                     cond_formats: s.cond_formats.clone(),
-                    charts: s.charts.clone(),
+                    charts: s
+                        .charts
+                        .iter()
+                        .filter_map(|c| serde_json::to_value(c).ok())
+                        .collect(),
+                    filter: s.filter.clone(),
                 }
             })
             .collect();
@@ -226,7 +235,7 @@ impl Workbook {
             s.col_widths = sf.col_widths.iter().copied().collect();
             s.merges = sf.merges.clone();
             s.cond_formats = sf.cond_formats.clone();
-            s.charts = sf.charts.clone();
+            s.filter = sf.filter.clone();
             max_id = max_id.max(sf.id);
             if wb.sheet(sf.id).is_some() {
                 return Err(SheetError::Invalid(format!("duplicate sheet id {}", sf.id)));
@@ -303,6 +312,13 @@ impl Workbook {
             },
             None,
         );
+        // Charts last: a chart without a series layout reads it from the (recalculated) cells.
+        for sf in &file.sheets {
+            let charts = wb.charts_from_values(sf.id, &sf.charts);
+            if let Some(s) = wb.sheet_mut(sf.id) {
+                s.charts = charts;
+            }
+        }
         Ok(wb)
     }
 }

@@ -13,6 +13,7 @@ import { navigate } from '@/app/router';
 import { cn } from '@/lib/cn';
 import { spring } from '@/ui/motion/tokens';
 import { PageGlyph } from '@/ui/icons/Icon';
+import { readableSnippet } from '../lib/dateText';
 
 export function Backlinks({ pageId, open, onOpenChange }: { pageId: Id; open: boolean; onOpenChange: (open: boolean) => void }) {
   const [links, setLinks] = useState<Backlink[] | null>(null);
@@ -66,7 +67,7 @@ export function Backlinks({ pageId, open, onOpenChange }: { pageId: Id; open: bo
                       {l.sourceTitle}
                       <ArrowUpRight size={12} className="emp-backlink-arrow" />
                     </span>
-                    <span className="emp-backlink-snippet">{l.snippet}</span>
+                    <span className="emp-backlink-snippet">{readableSnippet(l.snippet)}</span>
                   </span>
                 </button>
               </li>

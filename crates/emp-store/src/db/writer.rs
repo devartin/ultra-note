@@ -7,6 +7,7 @@
 
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::JoinHandle;
 
 use crossbeam_channel::{Sender, bounded};
@@ -28,6 +29,23 @@ pub enum Durability {
     Normal,
     /// `synchronous = FULL` for this transaction, then `wal_checkpoint(TRUNCATE)` (keyslot / vault_meta writes).
     Full,
+}
+
+/// Bumped after every job a writer ran (of any store in the process; a commit, a pragma) and when a session starts or
+/// ends: while it is unchanged, nothing any store holds has changed, so callers that derive state from the vault
+/// (the finance ledger's database layout, 3c perf) can keep it without reading anything ([`write_stamp`]).
+static WRITE_STAMP: AtomicU64 = AtomicU64::new(1);
+
+/// The current write stamp (see [`WRITE_STAMP`]). Read it **before** reading the state derived from it: a write that
+/// commits meanwhile then leaves a newer stamp, and the derived state is recomputed on the next call.
+#[must_use]
+pub fn write_stamp() -> u64 {
+    WRITE_STAMP.load(Ordering::SeqCst)
+}
+
+/// Moves the write stamp on (a write committed, or a session started or ended).
+pub(crate) fn bump_write_stamp() {
+    WRITE_STAMP.fetch_add(1, Ordering::SeqCst);
 }
 
 /// Handle on the writer thread.
@@ -82,7 +100,10 @@ impl Writer {
     {
         let (rtx, rrx) = bounded::<Result<R>>(1);
         let job: Job = Box::new(move |conn| {
-            let _ = rtx.send(f(conn));
+            let out = f(conn);
+            // After the commit, before the caller sees the result (conservatively also for failed and read-only jobs).
+            bump_write_stamp();
+            let _ = rtx.send(out);
         });
         {
             let guard = self.tx.lock();

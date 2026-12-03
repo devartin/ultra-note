@@ -12,8 +12,26 @@ export interface FuzzyResult {
   ranges: [number, number][];
 }
 
-export function fold(s: string): string {
+function foldRaw(s: string): string {
   return s.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase();
+}
+
+/**
+ * Folded strings by original (1.0 brief §5 "palette title folding cached"): the palette matches every page title on
+ * every keystroke, and folding (NFKD, accent strip, lower case) was most of that cost — 2–3 ms per keystroke at
+ * 5,000 titles uncached, ~0.1–0.3 ms cached. Bounded: cleared when it grows past the limit (titles change rarely).
+ */
+const folded = new Map<string, string>();
+const FOLD_CACHE_MAX = 20_000;
+
+export function fold(s: string): string {
+  let f = folded.get(s);
+  if (f === undefined) {
+    f = foldRaw(s);
+    if (folded.size >= FOLD_CACHE_MAX) folded.clear();
+    folded.set(s, f);
+  }
+  return f;
 }
 
 const isWordStart = (text: string, i: number): boolean => {
@@ -111,4 +129,85 @@ export function fuzzyAny(query: string, title: string, keywords: readonly string
     if (r && (!best || r.match * 0.82 > best.match)) best = { match: r.match * 0.82, ranges: main?.ranges ?? [] };
   }
   return best;
+}
+
+/** Optimal string alignment distance (Damerau–Levenshtein with adjacent swaps), stopping early past `max`. */
+function editDistance(a: string, b: string, max: number): number {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let prev2: number[] = [];
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    let rowMin = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let d = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d = Math.min(d, prev2[j - 2] + 1);
+      cur.push(d);
+      rowMin = Math.min(rowMin, d);
+    }
+    if (rowMin > max) return max + 1;
+    prev2 = prev;
+    prev = cur;
+  }
+  return prev[b.length];
+}
+
+/**
+ * Whether a typed word is a slip of the keys away from a word of the title, or from the start of one (one wrong,
+ * missing, extra or swapped letter; two in words of eight letters or more): "contributons" → "contributions",
+ * "dentst" → "Dentist", "mortage" → "Mortgage", "contribtu" → "contributions" while still typing.
+ */
+function nearWord(token: string, words: string[]): boolean {
+  if (token.length < 4) return false;
+  const max = token.length >= 8 ? 2 : 1;
+  return words.some((w) => {
+    for (let len = Math.max(1, token.length - max); len <= Math.min(w.length, token.length + max); len++) {
+      if (editDistance(token, w.slice(0, len), max) <= max) return true;
+    }
+    return false;
+  });
+}
+
+/**
+ * A title the query names with a slip of the keys: every typed word has four letters or more and is a letter or two
+ * away from a word of the title or its start ("taxs" → Taxes, "mony" → Money, "txaes" → Taxes, "estimted payment" →
+ * Estimated payments). The palette keeps these pages although the letters alone read as a scattered short match, or
+ * as no match at all; they rank below a clean match.
+ */
+export function typoMatch(query: string, title: string): FuzzyResult | null {
+  const tokens = fold(query).split(/\s+/).filter(Boolean);
+  if (!tokens.length || tokens.some((t) => t.length < 4)) return null;
+  const words = fold(title).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  if (!words.length || !tokens.every((t) => nearWord(t, words))) return null;
+  return { match: 0.5, ranges: [] };
+}
+
+/**
+ * How the palette matches a page title: the fuzzy match, except that a very scattered match on a short query is noise
+ * ("lis" → "Life OS") unless the query is a typo of a title word ("taxs" → Taxes, "mony" → Money). A typo also finds a
+ * title the letters alone miss ("txaes" → Taxes). Null when the page should not be listed.
+ */
+export function pageMatch(query: string, title: string): FuzzyResult | null {
+  const r = fuzzy(query, title);
+  if (r && !(r.ranges.length > 1 && query.trim().length <= 4 && r.match < 0.45)) return r;
+  const typo = typoMatch(query, title);
+  return typo ? { match: Math.max(typo.match, r?.match ?? 0), ranges: r?.ranges ?? [] } : null;
+}
+
+/**
+ * A title that matches the query only as a loose subsequence: a weak score, more matched pieces than words typed, and
+ * some piece starting mid-word ("lisbon" → "Last day for 2026 IRA and HSA contributions" picks l·i·s·b·o·n out of
+ * five words). Search results the backend found by title alone (no content snippet) drop these. Initials stay
+ * ("hsa" → Health Savings Account: every piece starts a word), and so does a title that does not hold the query as a
+ * subsequence at all (a stemmed full-text match: "moving costs" → "Moving cost"). So does a typo: every typed word
+ * is within a letter or two of a title word ("contributons" → "IRA contributions"), as pages are matched.
+ */
+export function looseTitleMatch(query: string, title: string): boolean {
+  const r = fuzzy(query, title);
+  if (!r || r.match >= 0.45) return false;
+  const tokens = fold(query).split(/\s+/).filter(Boolean);
+  if (r.ranges.length <= tokens.length || r.ranges.every(([start]) => isWordStart(title, start))) return false;
+  const words = fold(title).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  return !tokens.every((t) => nearWord(t, words));
 }

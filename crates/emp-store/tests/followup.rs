@@ -154,7 +154,32 @@ fn db_changed_events_name_rows_and_dependents() {
             Some(CellValue::number(4.0)),
         )])
         .unwrap();
-    let changes = e.events.db_changes();
+    let ev = e.events.take();
+    // The related database's event is marked `dependent` (its own rows did not change); the edited one is not.
+    let dependent: Vec<(String, bool)> = ev
+        .iter()
+        .filter_map(|x| match x {
+            StoreEvent::DbChanged {
+                database_id,
+                dependent,
+                ..
+            } => Some((database_id.clone(), *dependent)),
+            _ => None,
+        })
+        .collect();
+    assert!(dependent.contains(&(tdb.clone(), false)));
+    assert!(dependent.contains(&(pdb.clone(), true)));
+    let changes: Vec<(String, Option<Vec<String>>)> = ev
+        .into_iter()
+        .filter_map(|x| match x {
+            StoreEvent::DbChanged {
+                database_id,
+                row_ids,
+                ..
+            } => Some((database_id, row_ids)),
+            _ => None,
+        })
+        .collect();
     assert!(changes.contains(&(tdb.clone(), Some(vec![task.id.clone()]))));
     assert!(changes.contains(&(pdb.clone(), None)));
     assert_eq!(changes.len(), 2);
@@ -164,7 +189,7 @@ fn db_changed_events_name_rows_and_dependents() {
     let schema = e.store.db_get_schema(&tdb).unwrap();
     let ev = e.events.take();
     assert!(ev.iter().any(|x| matches!(x,
-        StoreEvent::DbChanged { database_id, data_rev, schema_rev, row_ids: None }
+        StoreEvent::DbChanged { database_id, data_rev, schema_rev, row_ids: None, dependent: false }
             if *database_id == tdb && *data_rev == schema.database.data_rev && *schema_rev == schema.database.schema_rev)));
     // `page:changed` is still emitted for the database page.
     assert!(
@@ -450,20 +475,43 @@ fn starter_tour_is_created_and_ticks_itself() {
     assert_eq!(
         kids,
         vec![
-            "Writing in Ultra Note",
+            "Writing in Ultranote",
             "Keyboard shortcuts",
             "Privacy & encryption",
-            "Money & life apps"
+            "Apps in Ultranote"
         ]
     );
-    assert_eq!(
-        e.store.workspace_get(&w).unwrap().favorites,
-        vec![gs.clone()]
-    );
+    // Not pinned: Getting Started lists once, under Documents (1.0 brief §2.1).
+    assert!(e.store.workspace_get(&w).unwrap().favorites.is_empty());
+    // Only items a new workspace can do; this one is encrypted, so "Lock" is listed last.
     let items = checklist(&e, &gs);
-    assert_eq!(items.len(), 7);
+    assert_eq!(items.len(), 5);
     assert!(items.iter().all(|(c, _)| !c));
-    assert!(items[0].1.starts_with("Create a page"));
+    assert!(items[0].1.starts_with("Write a document"));
+    // One checklist: the same items Home lists (no "Hide numbers" in a workspace that may have no money).
+    assert!(items[2].1.starts_with("Add a task or a note"));
+    assert!(!items.iter().any(|(_, t)| t.starts_with("Hide numbers")));
+    assert!(items[4].1.starts_with("Lock Ultranote"));
+    // Home reads the page's to-dos (ticked by hand too) through the published item → block map.
+    let tour = e
+        .store
+        .kv_get("ui.gettingStarted", "tour")
+        .unwrap()
+        .expect("the tour map is published for Home");
+    assert_eq!(tour["pageId"], json!(gs));
+    for key in [
+        "create_page",
+        "try_slash",
+        "capture",
+        "open_palette",
+        "lock",
+    ] {
+        assert_eq!(
+            tour["items"][key],
+            json!(st.items[key]),
+            "{key} maps to its to-do block"
+        );
+    }
     // Guide pages are linked from Getting Started (wikilinks resolved to mentions of the real pages).
     assert!(!e.store.backlinks_of(&e, &gs).is_empty());
     // Creating the tour again returns the same one.
@@ -496,14 +544,56 @@ fn starter_tour_is_created_and_ticks_itself() {
     e.store.db_set_roles(&db.page.id, roles).unwrap();
     e.store.db_row_create(RowCreate::new(&db.page.id)).unwrap();
     let done: Vec<bool> = checklist(&e, &gs).into_iter().map(|(c, _)| c).collect();
-    assert_eq!(done, vec![true, true, false, true, false, false, false]);
+    assert_eq!(done, vec![true, true, false, false, false]);
+    // Every tick (listed on the page or not) is recorded where Home's checklist reads it.
+    for item in ["create_page", "try_slash", "add_transaction"] {
+        assert!(
+            e.store.kv_get("ui.gettingStarted", item).unwrap().is_some(),
+            "{item}"
+        );
+    }
+    assert!(
+        e.store
+            .kv_get("ui.gettingStarted", "open_palette")
+            .unwrap()
+            .is_none()
+    );
+    // The editor's slash menu recording a block ticks "Add a heading, list or table".
+    e.store
+        .kv_set("ui.editor", "slashRecent", json!(["heading"]))
+        .unwrap();
     // Ticking again is a no-op; unknown items are ignored.
     assert!(!e.store.getting_started_tick("try_slash").unwrap());
     assert!(!e.store.getting_started_tick("nonsense").unwrap());
+    assert!(
+        e.store
+            .kv_get("ui.gettingStarted", "nonsense")
+            .unwrap()
+            .is_none()
+    );
     // Locking ticks "lock" before the keys go.
     e.store.lock().unwrap();
     e.store.unlock(&pw(PASSWORD)).unwrap();
-    assert!(checklist(&e, &gs)[5].0);
+    assert!(checklist(&e, &gs)[4].0);
+    assert!(
+        e.store
+            .kv_get("ui.gettingStarted", "lock")
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn plain_workspaces_list_no_lock_item_and_slash_ticks_try_slash() {
+    let e = env_with(false, true);
+    let st = e.store.getting_started_state().unwrap().unwrap();
+    let items = checklist(&e, &st.page_id);
+    assert_eq!(items.len(), 4);
+    assert!(!items.iter().any(|(_, t)| t.starts_with("Lock")));
+    e.store
+        .kv_set("ui.editor", "slashRecent", json!(["todo"]))
+        .unwrap();
+    assert!(checklist(&e, &st.page_id)[1].0);
 }
 
 #[test]
@@ -588,4 +678,32 @@ fn markdown_export_writes_databases_as_csv_and_row_files() {
     assert!(first.contains(&format!("id: {}", row.id)));
     assert!(first.contains("Spice must flow"));
     assert!(out.path().join("Reading list").join("Dune (2).md").exists());
+}
+
+#[test]
+fn daily_notes_do_not_tick_create_page() {
+    // Opening today's note (Home, Ctrl+Alt+D) makes the Journal and the note for the user; only a page they create
+    // ticks Getting Started's "Write a document".
+    let e = env_with(false, true);
+    let w = ws(&e);
+    e.store.daily_note_open("2026-11-26").unwrap();
+    e.store.daily_note_open("2026-11-27").unwrap();
+    let st = e.store.getting_started_state().unwrap().unwrap();
+    assert!(!st.done.iter().any(|d| d == "create_page"), "{:?}", st.done);
+    assert!(
+        e.store
+            .kv_get("ui.gettingStarted", "create_page")
+            .unwrap()
+            .is_none()
+    );
+    e.store
+        .page_create(emp_store::model::PageCreate::new(
+            &w,
+            None,
+            emp_store::model::PageKind::Doc,
+            "Mine",
+        ))
+        .unwrap();
+    let st = e.store.getting_started_state().unwrap().unwrap();
+    assert!(st.done.iter().any(|d| d == "create_page"));
 }

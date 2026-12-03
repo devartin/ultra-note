@@ -39,10 +39,15 @@ export interface SelectProps<V extends string = string> {
   listWidth?: number;
   id?: string;
   "aria-label"?: string;
+  /**
+   * The full list, built only when the list opens: for long lists that are costly to build (time zones, regions), so
+   * the form they sit in renders at once. `options` then needs only the selected option, for the trigger.
+   */
+  loadOptions?: () => SelectOption<V>[];
 }
 
 /**
- * Select (docs/DESIGN.md §6.2): the trigger is a full-width secondary slab (latched while open); the list is glass-1 with
+ * Select (docs/DESIGN.md §6.2): the trigger is a full-width secondary slab (latched while open); the list is layer-1 with
  * origin-aware open, a gliding highlight plate and a drawn check; matches the trigger width (min 200);
  * typeahead filtering above 8 options; optional "Create '…'" row. Keyboard: ↑↓ ↵ Esc, type to filter.
  */
@@ -62,28 +67,33 @@ export function Select<V extends string = string>({
   className,
   listWidth,
   id,
+  loadOptions,
   ...aria
 }: SelectProps<V>) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  /** `loadOptions()`'s list, built when the list opens. */
+  const [loaded, setLoaded] = useState<SelectOption<V>[] | null>(null);
   const z = floatingZ(useInOverlay());
-  const selected = options.find((o) => o.value === value) ?? null;
-  const search = searchable ?? (options.length > 8 || !!onCreate);
+  const list = loadOptions && loaded ? loaded : options;
+  const selected = options.find((o) => o.value === value) ?? list.find((o) => o.value === value) ?? null;
+  const search = searchable ?? (list.length > 8 || !!onCreate || !!loadOptions);
   const groups = useMemo(() => {
     const map = new Map<string, SelectOption<V>[]>();
-    for (const o of options) {
+    for (const o of list) {
       const g = o.group ?? "";
       if (!map.has(g)) map.set(g, []);
       map.get(g)!.push(o);
     }
     return [...map.entries()];
-  }, [options]);
-  const exact = options.some((o) => o.label.toLowerCase() === query.trim().toLowerCase());
+  }, [list]);
+  const exact = list.some((o) => o.label.toLowerCase() === query.trim().toLowerCase());
 
   const trigger = (ids: { id?: string; describedBy?: string; invalid: boolean }) => (
     <RP.Root
       open={open}
       onOpenChange={(o) => {
+        if (o && loadOptions) setLoaded(loadOptions());
         setOpen(o);
         if (!o) setQuery("");
       }}
@@ -104,6 +114,7 @@ export function Select<V extends string = string>({
           onKeyDown={(e) => {
             if (e.key === "ArrowDown" || e.key === "ArrowUp") {
               e.preventDefault();
+              if (loadOptions) setLoaded(loadOptions());
               setOpen(true);
             }
           }}

@@ -506,9 +506,11 @@ impl Store {
                             self.db_rows_update(chunk.to_vec())?;
                         }
                         if misses > 0 {
+                            // "1 link", "3 links" (fv-ee#11).
+                            let links = if misses == 1 { "link" } else { "links" };
                             report
                                 .warnings
-                                .push(format!("{misses} links in {name} could not be resolved."));
+                                .push(format!("{misses} {links} in {name} could not be resolved."));
                         }
                     }
                     None => {

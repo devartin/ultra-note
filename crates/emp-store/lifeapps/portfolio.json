@@ -1,7 +1,7 @@
 {
   "id": "portfolio",
   "version": "1.0.0",
-  "title": "Portfolio",
+  "title": "Investments",
   "tagline": "Holdings and allocation across accounts.",
   "icon": "candlestick-chart",
   "color": "ocean",
@@ -196,7 +196,7 @@
         },
         {
           "value": "hybrid",
-          "label": "Hybrid (default)",
+          "label": "Hybrid",
           "description": "Check on a schedule, trade only outside the bands."
         }
       ],
@@ -227,11 +227,13 @@
       "options": [
         {
           "value": "keyless",
-          "label": "Keyless (default)"
+          "label": "Free prices, no key needed",
+          "description": "Stock and fund prices from the end of each trading day, and crypto prices. Nothing to set up."
         },
         {
           "value": "keys",
-          "label": "Use my provider keys"
+          "label": "Add my own keys",
+          "description": "A free Finnhub or Tiingo key gives live stock prices, symbol search and dividends."
         }
       ]
     },
@@ -268,6 +270,13 @@
           "label": "A symbol (e.g. VT)"
         }
       ]
+    },
+    {
+      "id": "finish",
+      "kind": "review",
+      "title": "Review and create",
+      "quick": true,
+      "skippable": false
     }
   ],
   "templates": [
@@ -276,9 +285,9 @@
       "kind": "dashboard",
       "optional": false,
       "spec": {
-        "title": "Portfolio",
+        "title": "Investments",
         "icon": "lucide:candlestick-chart",
-        "subtitle": "Holdings, allocation, performance and dividends. Ultra Note never places trades.",
+        "subtitle": "Holdings, allocation, performance and dividends. Ultranote never places trades.",
         "tabs": [
           "Overview",
           "Holdings",
@@ -439,7 +448,7 @@
         "blocks": [
           {
             "t": "md",
-            "md": "## How rebalancing bands work\nEach asset class has a **target** and two bands. A class is *outside its band* when its drift (current % − target %) is more than:\n- the **absolute band**: {{answers.rebalance_bandabs}} percentage points, or\n- the **relative band**: {{answers.rebalance_bandrel}}% of the target (for a 20% target, 5 points).\n\nWith this \"5/25\" rule small drifts are left alone, which keeps trading and taxes low.\n\n## Steps, in order\n1. **New cash first.** Put contributions and dividends into the most underweight classes.\n2. **Tax-advantaged accounts next.** Trades inside IRAs and 401(k)s do not create taxable gains.\n3. **Taxable sells last**, and only if you allow them: losses first, then the highest-basis lots.\n4. Skip trades smaller than **{{fmt_money(coalesce(answers.rebalance_mintrade, 50))}}**.\n\nUltra Note suggests trades; it never places them."
+            "md": "## How rebalancing bands work\nEach asset class has a **target** and two bands. A class is *outside its band* when its drift (current % − target %) is more than:\n- the **absolute band**: {{answers.rebalance_bandabs}} percentage points, or\n- the **relative band**: {{answers.rebalance_bandrel}}% of the target (for a 20% target, 5 points).\n\nWith this \"5/25\" rule small drifts are left alone, which keeps trading and taxes low.\n\n## Steps, in order\n1. **New cash first.** Put contributions and dividends into the most underweight classes.\n2. **Tax-advantaged accounts next.** Trades inside IRAs and 401(k)s do not create taxable gains.\n3. **Taxable sells last**, and only if you allow them: losses first, then the highest-basis lots.\n4. Skip trades smaller than **{{fmt_money(coalesce(answers.rebalance_mintrade, 50))}}**.\n\nUltranote suggests trades; it never places them."
           },
           {
             "t": "database",
@@ -490,22 +499,26 @@
           {
             "key": "name",
             "name": "Name",
-            "type": "title"
+            "type": "title",
+            "role": "iacct.name"
           },
           {
             "key": "broker",
             "name": "Broker",
-            "type": "text"
+            "type": "text",
+            "role": "iacct.broker"
           },
           {
             "key": "currency",
             "name": "Currency",
-            "type": "text"
+            "type": "text",
+            "role": "iacct.currency"
           },
           {
             "key": "type",
             "name": "Type",
             "type": "select",
+            "role": "iacct.type",
             "options": [
               {
                 "key": "401k",
@@ -553,6 +566,7 @@
             "key": "tax_treatment",
             "name": "Tax treatment",
             "type": "select",
+            "role": "iacct.tax",
             "options": [
               {
                 "key": "taxable",
@@ -574,7 +588,8 @@
           {
             "key": "notes",
             "name": "Notes",
-            "type": "text"
+            "type": "text",
+            "role": "iacct.notes"
           }
         ],
         "rows": [
@@ -603,7 +618,8 @@
           {
             "key": "name",
             "name": "Name",
-            "type": "title"
+            "type": "title",
+            "role": "sec.name"
           },
           {
             "key": "ticker",
@@ -668,6 +684,7 @@
             "key": "region",
             "name": "Region",
             "type": "select",
+            "role": "sec.region",
             "options": [
               {
                 "key": "us",
@@ -691,6 +708,7 @@
             "key": "type",
             "name": "Type",
             "type": "select",
+            "role": "sec.type",
             "options": [
               {
                 "key": "etf",
@@ -721,7 +739,8 @@
           {
             "key": "currency",
             "name": "Currency",
-            "type": "text"
+            "type": "text",
+            "role": "sec.currency"
           },
           {
             "key": "expense_ratio",
@@ -733,17 +752,20 @@
           {
             "key": "last_price",
             "name": "Last price",
-            "type": "computed"
+            "type": "computed",
+            "role": "sec.price"
           },
           {
             "key": "day_pct",
             "name": "Day %",
-            "type": "computed"
+            "type": "computed",
+            "role": "sec.day_pct"
           },
           {
             "key": "price_as_of",
             "name": "Price as-of",
-            "type": "date"
+            "type": "date",
+            "role": "sec.price_as_of"
           }
         ],
         "views": [
@@ -793,7 +815,8 @@
           {
             "key": "name",
             "name": "Name",
-            "type": "title"
+            "type": "title",
+            "role": "inv.name"
           },
           {
             "key": "date",
@@ -927,17 +950,19 @@
       "spec": {
         "title": "Lots",
         "icon": "lucide:brick-wall",
-        "description": "Computed by Ultra Note from investment transactions (read-only).",
+        "description": "Computed by Ultranote from investment transactions (read-only).",
         "properties": [
           {
             "key": "name",
             "name": "Name",
-            "type": "title"
+            "type": "title",
+            "role": "lot.name"
           },
           {
             "key": "security",
             "name": "Security",
             "type": "relation",
+            "role": "lot.security",
             "relation": {
               "db": "securities",
               "limit": "one"
@@ -947,6 +972,7 @@
             "key": "account",
             "name": "Account",
             "type": "relation",
+            "role": "lot.account",
             "relation": {
               "db": "inv_accounts",
               "limit": "one"
@@ -955,27 +981,32 @@
           {
             "key": "acquired",
             "name": "Acquired",
-            "type": "date"
+            "type": "date",
+            "role": "lot.acquired"
           },
           {
             "key": "qty",
             "name": "Quantity",
-            "type": "computed"
+            "type": "computed",
+            "role": "lot.qty"
           },
           {
             "key": "basis",
             "name": "Cost basis",
-            "type": "computed"
+            "type": "computed",
+            "role": "lot.basis"
           },
           {
             "key": "term",
             "name": "Term",
-            "type": "computed"
+            "type": "computed",
+            "role": "lot.term"
           },
           {
             "key": "unrealized",
             "name": "Unrealised",
-            "type": "computed"
+            "type": "computed",
+            "role": "lot.unrealized"
           }
         ]
       }
@@ -992,12 +1023,14 @@
           {
             "key": "name",
             "name": "Name",
-            "type": "title"
+            "type": "title",
+            "role": "hold.name"
           },
           {
             "key": "security",
             "name": "Security",
             "type": "relation",
+            "role": "hold.security",
             "relation": {
               "db": "securities",
               "limit": "one"
@@ -1006,22 +1039,26 @@
           {
             "key": "qty",
             "name": "Quantity",
-            "type": "computed"
+            "type": "computed",
+            "role": "hold.qty"
           },
           {
             "key": "value",
             "name": "Value",
-            "type": "computed"
+            "type": "computed",
+            "role": "hold.value"
           },
           {
             "key": "weight",
             "name": "Weight",
-            "type": "computed"
+            "type": "computed",
+            "role": "hold.weight"
           },
           {
             "key": "day",
             "name": "Today",
-            "type": "computed"
+            "type": "computed",
+            "role": "hold.day"
           }
         ]
       }
@@ -1037,7 +1074,8 @@
           {
             "key": "name",
             "name": "Asset class",
-            "type": "title"
+            "type": "title",
+            "role": "alloc.name"
           },
           {
             "key": "class",
@@ -1113,17 +1151,20 @@
           {
             "key": "current",
             "name": "Current %",
-            "type": "computed"
+            "type": "computed",
+            "role": "alloc.current"
           },
           {
             "key": "drift",
             "name": "Drift",
-            "type": "computed"
+            "type": "computed",
+            "role": "alloc.drift"
           },
           {
             "key": "status",
             "name": "Status",
             "type": "formula",
+            "role": "alloc.status",
             "formula": "if(prop(\"Target %\") > 0, \"Target set\", \"No target\")"
           }
         ],
@@ -1313,29 +1354,34 @@
           {
             "key": "name",
             "name": "Name",
-            "type": "title"
+            "type": "title",
+            "role": "watch.name"
           },
           {
             "key": "ticker",
             "name": "Ticker",
-            "type": "ticker"
+            "type": "ticker",
+            "role": "watch.ticker"
           },
           {
             "key": "alert_above",
             "name": "Alert above",
             "type": "money",
+            "role": "watch.alert_above",
             "currency": "USD"
           },
           {
             "key": "alert_below",
             "name": "Alert below",
             "type": "money",
+            "role": "watch.alert_below",
             "currency": "USD"
           },
           {
             "key": "alert_pct",
             "name": "Alert % move",
-            "type": "number"
+            "type": "number",
+            "role": "watch.alert_pct"
           }
         ],
         "rows": [
@@ -1364,17 +1410,20 @@
           {
             "key": "name",
             "name": "Name",
-            "type": "title"
+            "type": "title",
+            "role": "div.name"
           },
           {
             "key": "date",
             "name": "Date",
-            "type": "date"
+            "type": "date",
+            "role": "div.date"
           },
           {
             "key": "security",
             "name": "Security",
             "type": "relation",
+            "role": "div.security",
             "relation": {
               "db": "securities",
               "limit": "one"
@@ -1384,6 +1433,7 @@
             "key": "account",
             "name": "Account",
             "type": "relation",
+            "role": "div.account",
             "relation": {
               "db": "inv_accounts",
               "limit": "one"
@@ -1393,12 +1443,14 @@
             "key": "amount",
             "name": "Amount",
             "type": "money",
+            "role": "div.amount",
             "currency": "USD"
           },
           {
             "key": "kind",
             "name": "Kind",
             "type": "select",
+            "role": "div.kind",
             "options": [
               {
                 "key": "qualified",
@@ -1625,7 +1677,7 @@
       "when": "metrics.out_of_band_count > 0",
       "severity": "warn",
       "title": "{{metrics.out_of_band_count}} {{if(metrics.out_of_band_count == 1, \"asset class\", \"asset classes\")}} drifted outside the band",
-      "body": "Max drift is {{metrics.max_drift}} percentage points. Put new contributions into the underweight class first.",
+      "body": "Max drift is {{round(metrics.max_drift, 1)}} percentage points. Put new contributions into the underweight class first.",
       "mathMetrics": [
         "max_drift",
         "out_of_band_count"
@@ -1720,10 +1772,10 @@
     },
     {
       "id": "harvest-review",
-      "when": "metrics.month == 12 and metrics.taxable_losses < 0",
+      "when": "metrics.month == 12 and metrics.taxable_losses < 0 and metrics.price_age_days <= 30",
       "severity": "info",
       "title": "Tax-loss harvesting check",
-      "body": "Taxable accounts hold {{fmt_money(metrics.taxable_losses)}} of unrealised losses. Losses realised before year-end can offset gains; wash-sale rules apply.",
+      "body": "Taxable accounts hold {{fmt_money(abs(metrics.taxable_losses))}} of unrealised losses. Losses realised before year-end can offset gains; wash-sale rules apply.",
       "mathMetrics": [
         "taxable_losses"
       ],

@@ -280,6 +280,64 @@ fn is_markdown_name(name: &str) -> bool {
     l.ends_with(".md") || l.ends_with(".markdown") || l.ends_with(".mdown")
 }
 
+/// A zip entry a folder import would not see: hidden files and folders (`.obsidian/`, `.trash/`) and macOS's
+/// `__MACOSX/` resource forks.
+fn hidden_zip_entry(path: &str) -> bool {
+    path.split(['/', '\\'])
+        .any(|c| c.starts_with('.') || c == "__MACOSX")
+}
+
+/// `(files, markdown files)` of the zip at `path`, counted from its entry list (hidden entries left out); `None`
+/// when it is not a readable zip.
+fn zip_markdown_count(path: &Path) -> Option<(usize, usize)> {
+    let names = emp_store::import::zipfs::path_file_names(path, caps::MARKDOWN_FOLDER_FILES + 1)?;
+    let files: Vec<&String> = names.iter().filter(|n| !hidden_zip_entry(n)).collect();
+    let md = files.iter().filter(|n| is_markdown_name(n)).count();
+    Some((files.len(), md))
+}
+
+/// The files of a zip of Markdown (an Obsidian vault or any folder of notes, zipped), read as that folder would be:
+/// everything lands under one top page, the zip's own folder when all its entries are in one, else a page named after
+/// the zip. Hidden entries and files too big for a page are left out, as a folder import leaves them out.
+fn zip_markdown_files(name: &str, bytes: &[u8]) -> ApiResult<Vec<ImportFile>> {
+    let zip = emp_store::import::zipfs::ZipFs::open(bytes, &ZipLimits::DEFAULT)?;
+    let too_large = || ApiError::new(ErrorCode::TooLarge, "This zip is too large");
+    let mut total = 0u64;
+    let mut out = Vec::new();
+    for (path, data) in zip.files {
+        if hidden_zip_entry(&path) || data.len() as u64 > caps::MARKDOWN_FILE * 4 {
+            continue;
+        }
+        total += data.len() as u64;
+        if total > caps::MARKDOWN_FOLDER || out.len() >= caps::MARKDOWN_FOLDER_FILES {
+            return Err(too_large());
+        }
+        out.push(ImportFile { path, bytes: data });
+    }
+    let top_of = |p: &str| p.split_once('/').map(|(t, _)| t.to_owned());
+    let root = out.first().and_then(|f| top_of(&f.path));
+    let in_one_folder = root
+        .as_ref()
+        .is_some_and(|r| out.iter().all(|f| top_of(&f.path).as_ref() == Some(r)));
+    if !in_one_folder {
+        let stem = name.trim();
+        let stem = stem
+            .strip_suffix(".zip")
+            .or_else(|| stem.strip_suffix(".ZIP"))
+            .unwrap_or(stem)
+            .trim();
+        let stem = if stem.is_empty() || stem == "." || stem == ".." {
+            "Imported notes"
+        } else {
+            stem
+        };
+        for f in &mut out {
+            f.path = format!("{stem}/{}", f.path);
+        }
+    }
+    Ok(out)
+}
+
 /// Walks a folder (no symlinks, bounded) and returns relative paths of the regular files in it.
 pub fn walk_folder(root: &Path, max_files: usize) -> ApiResult<Vec<(String, PathBuf)>> {
     let mut out = Vec::new();
@@ -352,6 +410,25 @@ pub async fn import_detect(app: AppHandle, req: GrantReq) -> ApiResult<DetectDto
         if kind == ImportKind::Unknown && is_markdown_name(&name) {
             kind = ImportKind::Markdown;
         }
+        // A Notion export whose first entry is a plain folder: look through the whole entry list.
+        if kind == ImportKind::Unknown
+            && head.starts_with(b"PK\x03\x04")
+            && emp_store::import::zipfs::path_looks_like_notion(&path)
+        {
+            kind = ImportKind::NotionZip;
+        }
+        // Any other zip: a zipped folder of Markdown files (an Obsidian vault, say) imports as that folder would;
+        // `details.zip` with `markdownFiles: 0` lets the dialog say what such a zip is missing.
+        if kind == ImportKind::Unknown && head.starts_with(b"PK\x03\x04") {
+            let (files, md) = zip_markdown_count(&path).unwrap_or((0, 0));
+            if md > 0 {
+                kind = ImportKind::MarkdownFolder;
+            }
+            return Ok(DetectDto {
+                kind: kind_name(kind),
+                details: json!({ "name": name, "size": size, "zip": true, "files": files, "markdownFiles": md }),
+            });
+        }
         Ok(DetectDto {
             kind: kind_name(kind),
             details: json!({ "name": name, "size": size }),
@@ -379,17 +456,31 @@ pub struct MarkdownDto {
     pages: usize,
     warnings: Vec<String>,
     import_id: String,
+    /// The pages made at the top of the import (one for a single file: the dialog offers to open it).
+    root_ids: Vec<String>,
 }
 
 fn markdown_files(state: &AppState, grant_id: &str) -> ApiResult<Vec<ImportFile>> {
     let (path, name) = take_path(state, grant_id)?;
     if path.is_file() {
+        // A zipped folder of Markdown files (`import_detect` reports it as `markdown_folder`).
+        if read_head(&path, 4)?.starts_with(b"PK\x03\x04") {
+            return zip_markdown_files(&name, &read_capped(&path, caps::NOTION_ZIP)?);
+        }
         let bytes = read_capped(&path, caps::MARKDOWN_FILE)?;
         return Ok(vec![ImportFile { path: name, bytes }]);
     }
     let mut total = 0u64;
     let mut out = Vec::new();
+    // The folder itself becomes the top page, named after it, with its notes and sub-folders under it (as a Notion
+    // import lands as one page): a vault of hundreds of notes doesn't spill into the top of Documents.
+    let top = name.trim().trim_matches('/');
     for (rel, p) in walk_folder(&path, caps::MARKDOWN_FOLDER_FILES)? {
+        let rel = if top.is_empty() || top == "." || top == ".." {
+            rel
+        } else {
+            format!("{top}/{rel}")
+        };
         let len = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
         total += len;
         if total > caps::MARKDOWN_FOLDER {
@@ -450,6 +541,7 @@ pub async fn import_markdown(
                 pages: r.pages,
                 warnings: r.warnings,
                 import_id: r.import_id,
+                root_ids: r.root_ids,
             })
         });
     remember_job(&job, cell);
@@ -689,6 +781,59 @@ mod tests {
         write_atomic(&p, b"a,b").unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), b"a,b");
         assert!(!dir.path().join(".out.csv.emp-tmp").exists());
+    }
+
+    #[test]
+    fn a_zipped_markdown_folder_reads_like_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        std::fs::create_dir_all(vault.join("Garden plan/.obsidian")).unwrap();
+        std::fs::create_dir_all(vault.join("Garden plan/Beds")).unwrap();
+        std::fs::write(vault.join("Garden plan/Welcome.md"), b"# Welcome").unwrap();
+        std::fs::write(vault.join("Garden plan/Beds/Tomatoes.md"), b"# Tomatoes").unwrap();
+        std::fs::write(vault.join("Garden plan/Beds/bed.png"), b"png").unwrap();
+        std::fs::write(vault.join("Garden plan/.obsidian/app.json"), b"{}").unwrap();
+        let zip = dir.path().join("Garden plan.zip");
+        emp_store::import::zipfs::zip_dir(&vault, &zip).unwrap();
+
+        // The entry list alone says what it is: 3 files, 2 of them Markdown (the hidden settings don't count).
+        assert_eq!(zip_markdown_count(&zip), Some((3, 2)));
+        // All entries sit in one folder: that folder is the top page.
+        let files = zip_markdown_files("Garden plan.zip", &std::fs::read(&zip).unwrap()).unwrap();
+        let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "Garden plan/Beds/Tomatoes.md",
+                "Garden plan/Beds/bed.png",
+                "Garden plan/Welcome.md"
+            ]
+        );
+
+        // Loose notes at the top of the zip go under a page named after the zip.
+        let loose = dir.path().join("loose");
+        std::fs::create_dir_all(&loose).unwrap();
+        std::fs::write(loose.join("a.md"), b"# A").unwrap();
+        std::fs::write(loose.join("b.md"), b"# B").unwrap();
+        let zip2 = dir.path().join("Notes.zip");
+        emp_store::import::zipfs::zip_dir(&loose, &zip2).unwrap();
+        let files = zip_markdown_files("Notes.zip", &std::fs::read(&zip2).unwrap()).unwrap();
+        let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, vec!["Notes/a.md", "Notes/b.md"]);
+
+        // A zip without Markdown counts none; a file that is not a zip is not counted at all.
+        let other = dir.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("photo.jpg"), b"jpg").unwrap();
+        let zip3 = dir.path().join("Photos.zip");
+        emp_store::import::zipfs::zip_dir(&other, &zip3).unwrap();
+        assert_eq!(zip_markdown_count(&zip3), Some((1, 0)));
+        assert_eq!(
+            zip_markdown_count(&vault.join("Garden plan/Welcome.md")),
+            None
+        );
+        assert!(hidden_zip_entry("__MACOSX/Garden plan/._Welcome.md"));
+        assert!(!hidden_zip_entry("Garden plan/Welcome.md"));
     }
 
     #[test]

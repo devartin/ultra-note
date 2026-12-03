@@ -72,6 +72,21 @@ pub fn display(c: &CellValue, p: &Property) -> String {
     }
 }
 
+/// A bare host with an optional path (`example.com`, `www.example.com/a?b`): letters, digits and hyphens in at
+/// least two dot-separated labels before the first `/`, `?` or `#`.
+fn looks_like_host(u: &str) -> bool {
+    let host = u.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.split(':').next().unwrap_or("");
+    let labels: Vec<&str> = host.split('.').collect();
+    labels.len() >= 2
+        && labels
+            .iter()
+            .all(|l| !l.is_empty() && l.chars().all(|c| c.is_alphanumeric() || c == '-'))
+        && labels
+            .last()
+            .is_some_and(|t| t.chars().all(char::is_alphabetic))
+}
+
 /// Shortest round-trip formatting of a number (integers without a fraction).
 #[must_use]
 pub fn fmt_num(n: f64) -> String {
@@ -81,6 +96,20 @@ pub fn fmt_num(n: f64) -> String {
         let s = format!("{n}");
         if s == "-0" { "0".into() } else { s }
     }
+}
+
+/// A formula's number as shown: at most 4 decimals below 1 and 2 from 1 up, trailing zeros dropped, so
+/// `Price / Pages` reads 0.0491 rather than 0.04906976744186046 (the value keeps full precision for sorting,
+/// filters and money formats). The browser engine's `toComputed` rounds the same way.
+#[must_use]
+pub fn fmt_computed_num(n: f64) -> String {
+    if !n.is_finite() || n.fract() == 0.0 {
+        return fmt_num(n);
+    }
+    let places = if n.abs() < 1.0 { 4 } else { 2 };
+    let s = format!("{n:.places$}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" { "0".into() } else { s.to_owned() }
 }
 
 fn date_display(d: &DateValue) -> String {
@@ -316,12 +345,21 @@ pub fn validate(p: &Property, v: CellValue) -> Result<Option<CellValue>> {
         }
         (T::Checkbox, C::Check { v }) => C::Check { v },
         (T::Url, C::Url { v }) => {
-            if let Some(u) = &v {
+            let mut v = v.map(|u| u.trim().to_owned());
+            if let Some(u) = &mut v {
                 if u.len() > 4096 {
                     return Err(StoreError::TooLarge("url"));
                 }
+                // "example.com" and "www.example.com/x" mean https.
+                if !u.is_empty()
+                    && !u.contains("://")
+                    && !u.starts_with("mailto:")
+                    && looks_like_host(u)
+                {
+                    u.insert_str(0, "https://");
+                }
                 if !u.is_empty() && !url_allowed(u) {
-                    return Err(bad("only http, https and mailto links are allowed"));
+                    return Err(bad("Links start with http://, https:// or mailto:"));
                 }
             }
             C::Url { v }
@@ -463,25 +501,38 @@ pub fn parse_number(s: &str) -> Option<f64> {
 }
 
 /// Parses a date written by a person or exported by Notion (`2026-11-26`, `11/26/2026`,
-/// `November 26, 2026`, `November 26, 2026 3:00 PM`, `A → B` ranges).
+/// `November 26, 2026`, `November 26, 2026 3:00 PM`, `A → B` ranges), month first.
 #[must_use]
 pub fn parse_date_text(s: &str) -> Option<DateValue> {
+    parse_date_text_order(s, false)
+}
+
+/// [`parse_date_text`] with the day/month order of `3/12/2026`: `day_first` reads it as 3 December (the date
+/// format setting, `VaultSettings::day_first`), otherwise as 12 March. Unambiguous dates read the same either way.
+#[must_use]
+pub fn parse_date_text_order(s: &str, day_first: bool) -> Option<DateValue> {
     let s = s.trim();
     if s.is_empty() {
         return None;
     }
     if let Some((a, b)) = s.split_once('→') {
-        let a = parse_date_text(a)?;
-        let b = parse_date_text(b)?;
+        let a = parse_date_text_order(a, day_first)?;
+        let b = parse_date_text_order(b, day_first)?;
         return Some(DateValue {
             end: Some(b.start),
             time: a.time && b.time,
             ..a
         });
     }
+    let slash: [&str; 2] = if day_first {
+        ["%d/%m/%Y", "%m/%d/%Y"]
+    } else {
+        ["%m/%d/%Y", "%d/%m/%Y"]
+    };
     for f in [
         "%Y-%m-%d",
-        "%m/%d/%Y",
+        slash[0],
+        slash[1],
         "%B %d, %Y",
         "%b %d, %Y",
         "%d.%m.%Y",
@@ -540,6 +591,12 @@ pub fn parse_bool(s: &str) -> Option<bool> {
 /// `None`.
 #[must_use]
 pub fn from_text(p: &Property, s: &str) -> Option<CellValue> {
+    from_text_order(p, s, false)
+}
+
+/// [`from_text`] reading `3/12/2026`-style dates in the given day/month order (`day_first`: 3 December).
+#[must_use]
+pub fn from_text_order(p: &Property, s: &str, day_first: bool) -> Option<CellValue> {
     let t = s.trim();
     let v = match p.kind {
         PropType::Title | PropType::Text => CellValue::Text { v: rich(s) },
@@ -579,7 +636,7 @@ pub fn from_text(p: &Property, s: &str) -> Option<CellValue> {
             CellValue::Multi { v }
         }
         PropType::Date => CellValue::Date {
-            v: Some(parse_date_text(t)?),
+            v: Some(parse_date_text_order(t, day_first)?),
         },
         PropType::Checkbox => CellValue::Check { v: parse_bool(t)? },
         PropType::Url => {
@@ -748,7 +805,7 @@ pub fn computed_from_row(v: &RowValue, display: &str) -> CellValue {
         RowValue::Empty | RowValue::Text(_) | RowValue::Row(_) => ComputedKind::Text,
     };
     let display = match v {
-        RowValue::Number(n) => fmt_num(*n),
+        RowValue::Number(n) => fmt_computed_num(*n),
         _ => display.to_owned(),
     };
     CellValue::Computed {
@@ -885,6 +942,21 @@ mod tests {
         let r = parse_date_text("November 1, 2026 → November 3, 2026").unwrap();
         assert_eq!(r.end.as_deref(), Some("2026-11-03"));
         assert_eq!(parse_date_text("11/26/2026").unwrap().start, "2026-11-26");
+        // The day/month order of the date format setting decides an ambiguous date; an unambiguous one reads the
+        // same either way.
+        assert_eq!(parse_date_text("3/12/2026").unwrap().start, "2026-03-12");
+        assert_eq!(
+            parse_date_text_order("3/12/2026", true).unwrap().start,
+            "2026-12-03"
+        );
+        assert_eq!(
+            parse_date_text_order("11/26/2026", true).unwrap().start,
+            "2026-11-26"
+        );
+        assert_eq!(
+            parse_date_text_order("26/11/2026", false).unwrap().start,
+            "2026-11-26"
+        );
         assert_eq!(parse_bool("Yes"), Some(true));
     }
 
@@ -899,5 +971,16 @@ mod tests {
         let c = computed_from_row(&RowValue::Number(4.0), "4");
         assert_eq!(number(Some(&c)), Some(4.0));
         assert_eq!(plain_text(&c), "4");
+    }
+
+    #[test]
+    fn computed_numbers_read_rounded_and_keep_their_value() {
+        let c = computed_from_row(&RowValue::Number(0.049_069_767_441_860_46), "");
+        assert_eq!(plain_text(&c), "0.0491");
+        assert_eq!(number(Some(&c)), Some(0.049_069_767_441_860_46));
+        assert_eq!(fmt_computed_num(1234.5678), "1234.57");
+        assert_eq!(fmt_computed_num(2.5), "2.5");
+        assert_eq!(fmt_computed_num(-0.00001), "0");
+        assert_eq!(fmt_computed_num(1e20), "100000000000000000000");
     }
 }

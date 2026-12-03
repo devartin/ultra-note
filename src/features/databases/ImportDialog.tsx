@@ -4,9 +4,10 @@
  */
 import { ArrowRight, FileSpreadsheet } from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { api, errorMessage, hasCode } from '@/backend';
 import type { DbImportPreview, FileGrant, Id } from '@/backend/types';
+import { useDesktopDrop } from '@/features/shell/ImportDialog';
 import { notify } from '@/stores/toasts';
 import { Button } from '@/ui/Button';
 import { Dialog } from '@/ui/Dialog';
@@ -33,9 +34,19 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
 
   const pick = async () => {
     try {
-      const grants = await api.file.pick({ purpose: 'import', filters: [{ name: 'Spreadsheets', extensions: ['csv', 'tsv', 'xlsx'] }], multiple: false });
-      const g = grants[0];
-      if (!g) return;
+      const grants = await api.file.pick({ purpose: 'import', filters: [{ name: 'Spreadsheets', extensions: ['csv', 'tsv', 'xlsx', 'xls', 'ods'] }], multiple: false });
+      if (grants[0]) await read(grants[0]);
+    } catch (e) {
+      setPhase({ t: 'error', message: errorMessage(e) || "Couldn't read that file" });
+    }
+  };
+
+  // Files dropped on the dialog from the OS (desktop).
+  const zoneRef = useRef<HTMLDivElement>(null);
+  useDesktopDrop(zoneRef, open && (phase.t === 'pick' || phase.t === 'error') ? (grants) => void read(grants[0]) : null);
+
+  const read = async (g: FileGrant) => {
+    try {
       setPhase({ t: 'reading' });
       const preview = await api.db.importPreview({ grantId: g.grantId });
       const m: Record<string, Id | 'new' | 'skip'> = {};
@@ -79,7 +90,7 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
       dismissible={!busy}
       size={phase.t === 'map' ? 'lg' : 'md'}
       title={`Import into ${schema.database.title || 'this database'}`}
-      description="CSV, TSV or Excel (.xlsx). Files are read on this device; formulas in spreadsheets are never run."
+      description="CSV, TSV, Excel or OpenDocument. Files are read on this device; formulas in spreadsheets are never run."
       footer={
         phase.t === 'map' ? (
           <>
@@ -100,7 +111,9 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
       <AnimatePresence mode="wait" initial={false}>
         <m.div key={phase.t} initial={{ opacity: 0 }} animate={{ opacity: 1, transition: { duration: 0.16 } }} exit={{ opacity: 0, transition: { duration: 0.1 } }}>
           {phase.t === 'pick' || phase.t === 'reading' ? (
-            <FileDropZone title="Choose a CSV or Excel file" hint="Click to browse · .csv, .tsv or .xlsx up to 50 MB" onBrowse={() => void pick()} onFiles={() => void pick()} />
+            <div ref={zoneRef}>
+              <FileDropZone title="Drop a CSV or spreadsheet here, or click to choose" hint=".csv, .tsv, .xlsx, .xls or .ods up to 50 MB" onBrowse={() => void pick()} onFiles={() => void pick()} />
+            </div>
           ) : phase.t === 'map' ? (
             <div className="edb-import">
               <div className="edb-import-meta">

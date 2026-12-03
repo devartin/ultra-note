@@ -11,6 +11,7 @@ import { manifestById } from '../engine/manifests';
 import { streakStats, addDays } from '../engine/habitMath';
 import { readHabits } from './habits';
 import { cellBool, cellDate, cellNum, cellOpt, cellRel, cellText, DAY, isoDay, type InstanceRecord } from './env';
+import { dayOf } from '../cells';
 
 type MaybePromise<T> = T | Promise<T>;
 
@@ -61,22 +62,23 @@ function lifeOsMetrics(ctx: MockCtx, db: DbApi, inst: InstanceRecord): Raw {
   const status = (r: RowDTO) => cellOpt(r, t.role('task.status'));
   const open = t.rows.filter((r) => status(r) !== 'Done');
   const inbox = open.filter((r) => status(r) === 'Inbox').length;
+  // Timed dates count on their day in the Settings time zone, as in Rust.
   const overdue = open.filter((r) => {
-    const d = cellDate(r, t.role('task.due'))?.start;
-    return !!d && d.slice(0, 10) < today;
+    const d = dayOf(cellDate(r, t.role('task.due')));
+    return !!d && d < today;
   }).length;
-  const dueToday = open.filter((r) => cellDate(r, t.role('task.due'))?.start?.slice(0, 10) === today).length;
+  const dueToday = open.filter((r) => dayOf(cellDate(r, t.role('task.due'))) === today).length;
   let schedMin = 0;
   for (const r of open) {
     const s = cellDate(r, t.role('task.scheduled'));
-    if (!s?.start || s.start.slice(0, 10) !== today) continue;
+    if (!s?.start || dayOf(s) !== today) continue;
     const est = cellNum(r, t.role('task.estimate'));
     if (est) schedMin += est;
     else if (s.end) schedMin += Math.max(0, (Date.parse(s.end) - Date.parse(s.start)) / 60_000);
   }
   const done7 = t.rows.filter((r) => {
-    const d = cellDate(r, t.role('task.completed'))?.start;
-    return status(r) === 'Done' && !!d && d.slice(0, 10) >= addDays(today, -6);
+    const d = dayOf(cellDate(r, t.role('task.completed')));
+    return status(r) === 'Done' && !!d && d >= addDays(today, -6);
   }).length;
   const p = table(ctx, db, inst, 'projects');
   let noNext = 0;
@@ -266,7 +268,7 @@ function portfolioMetrics(ctx: MockCtx, db: DbApi, inst: InstanceRecord): Raw {
   const out: Raw = {};
   const secs = table(ctx, db, inst, 'securities');
   const tx = table(ctx, db, inst, 'inv_txns');
-  const tg = table(ctx, db, inst, 'targets_db');
+  const tg = table(ctx, db, inst, 'targets');
   const dv = table(ctx, db, inst, 'dividends');
   if (!secs || !tx) return out;
   const qty = new Map<Id, number>();
@@ -293,7 +295,9 @@ function portfolioMetrics(ctx: MockCtx, db: DbApi, inst: InstanceRecord): Raw {
   let day = 0;
   for (const r of secs.rows) {
     const q = qty.get(r.id) ?? 0;
-    const price = cellNum(r, secs.role('sec.price')) ?? 0;
+    // As Rust (metrics.rs `holdings`) and portfolio_summary: without a price yet, a holding counts at its average cost.
+    const last = cellNum(r, secs.role('sec.price'));
+    const price = last !== undefined && last !== null && last > 0 ? last : q ? (cost.get(r.id) ?? 0) / q : 0;
     const v = q * price;
     value += v;
     basis += cost.get(r.id) ?? 0;
@@ -322,10 +326,10 @@ function portfolioMetrics(ctx: MockCtx, db: DbApi, inst: InstanceRecord): Raw {
 function taxMetrics(ctx: MockCtx, db: DbApi, inst: InstanceRecord): Raw {
   const out: Raw = {};
   const today = isoDay(ctx.clock.now());
-  const docs = table(ctx, db, inst, 'documents_db');
-  const dl = table(ctx, db, inst, 'deadlines_db');
-  const ded = table(ctx, db, inst, 'deductions_db');
-  const est = table(ctx, db, inst, 'estimates_db');
+  const docs = table(ctx, db, inst, 'documents');
+  const dl = table(ctx, db, inst, 'deadlines');
+  const ded = table(ctx, db, inst, 'deductions');
+  const est = table(ctx, db, inst, 'estimates');
   if (docs) {
     const relevant = docs.rows.filter((r) => cellOpt(r, docs.role('doc.status', 'taxdoc.status')) !== 'N/A');
     const got = relevant.filter((r) => ['Received', 'Reviewed', 'Sent to preparer'].includes(cellOpt(r, docs.role('doc.status', 'taxdoc.status')) ?? '')).length;

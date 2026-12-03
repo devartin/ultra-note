@@ -5,6 +5,7 @@
 //! implementation can never take the host process down (D-15).
 
 pub mod deps;
+pub mod objects;
 pub mod ops;
 pub mod packed;
 pub mod persist;
@@ -464,7 +465,17 @@ impl Workbook {
                 }
                 Value::Number(n) => {
                     let fmt = self.styles.num_fmt(cell.style).unwrap_or("");
-                    if crate::numfmt::is_date_format(fmt) {
+                    if crate::numfmt::is_date_format(fmt) && (0.0..1.0).contains(n) {
+                        // A time of day (no date part) edits as a time: "15:30" / "15:30:20", never
+                        // "1900-01-00T15:30:00".
+                        let secs = (n * 86_400.0).round() as u64;
+                        let (h, m, sec) = (secs / 3600 % 24, secs / 60 % 60, secs % 60);
+                        if sec == 0 {
+                            format!("{h:02}:{m:02}")
+                        } else {
+                            format!("{h:02}:{m:02}:{sec:02}")
+                        }
+                    } else if crate::numfmt::is_date_format(fmt) {
                         crate::datetime::serial_to_iso(*n, self.calc.date1904)
                             .unwrap_or_else(|| crate::value::number_to_text(*n))
                     } else {
@@ -492,7 +503,7 @@ impl Workbook {
         };
         let v = s.value_at(row, col);
         let style = self.effective_style(s, row, col);
-        self.format_display(&v, style)
+        self.display_at(s, row, col, &v, style)
     }
 
     pub(crate) fn effective_style(&self, s: &Sheet, row: u32, col: u32) -> u32 {
@@ -508,6 +519,22 @@ impl Workbook {
     pub(crate) fn format_display(&self, v: &Value, style: u32) -> String {
         let fmt = self.styles.num_fmt(style).unwrap_or("");
         format_value(v, fmt, &self.locale, self.calc.date1904).text
+    }
+
+    /// [`Self::format_display`] for the cell at `(r, c)`: a number from a date function (`=DATE(…)`, `=TODAY()`,
+    /// `=EDATE(…)`, `=NOW()`, `=TIME(…)` …) in a cell left on General shows as a date or time, as in Excel.
+    pub(crate) fn display_at(&self, s: &Sheet, r: u32, c: u32, v: &Value, style: u32) -> String {
+        let general = self
+            .styles
+            .num_fmt(style)
+            .is_none_or(|f| f.is_empty() || f.eq_ignore_ascii_case("general"));
+        if general
+            && matches!(v, Value::Number(_))
+            && let Some(code) = s.cell(r, c).and_then(implicit_format)
+        {
+            return format_value(v, code, &self.locale, self.calc.date1904).text;
+        }
+        self.format_display(v, style)
     }
 
     /// Evaluate a formula against the workbook without storing it (`sheet_eval`). `sheet` gives the
@@ -710,6 +737,28 @@ impl Grid for WbGrid<'_> {
     }
     fn date1904(&self) -> bool {
         self.wb.calc.date1904
+    }
+}
+
+/// The number format a formula implies when its cell is left on General (Excel's automatic date formats).
+fn implicit_format(cell: &crate::workbook::sheet::Cell) -> Option<&'static str> {
+    let crate::workbook::sheet::CellInput::Formula(f) = &cell.input else {
+        return None;
+    };
+    let mut e = &f.expr;
+    while let crate::ast::Expr::Paren(inner) = e {
+        e = inner;
+    }
+    let crate::ast::Expr::Call { name, .. } = e else {
+        return None;
+    };
+    match name.as_str() {
+        "DATE" | "TODAY" | "EDATE" | "EOMONTH" | "DATEVALUE" | "WORKDAY" | "WORKDAY.INTL" => {
+            Some("yyyy-mm-dd")
+        }
+        "NOW" => Some("yyyy-mm-dd hh:mm"),
+        "TIME" | "TIMEVALUE" => Some("h:mm"),
+        _ => None,
     }
 }
 

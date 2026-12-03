@@ -12,6 +12,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '@/backend';
 import type { Layout } from '@/backend/types';
 import { navigate } from '@/app/router';
+import { ensureReauth } from '@/features/settings/reauthStore';
 import { cn } from '@/lib/cn';
 import { notify } from '@/stores/toasts';
 import { Button } from '@/ui/Button';
@@ -37,20 +38,20 @@ import { useController } from './ViewController';
 import { RollingNumber } from '@/ui/motion/RollingNumber';
 import { PageGlyph } from '@/ui/icons/Icon';
 
-function ToolButton({ icon, label, active, count, children, onClick }: { icon: ReactNode; label: string; active?: boolean; count?: number; children?: ReactNode; onClick?: () => void }) {
+function ToolButton({ icon, label, active, count, children, onClick, iconOnly }: { icon: ReactNode; label: string; active?: boolean; count?: number; children?: ReactNode; onClick?: () => void; iconOnly?: boolean }) {
   return (
-    // idle = a ghost icon button; active = an ink wash with its label and count
+    // A labelled ghost button (DB-N02: "Filter", "Sort", "Group", "Properties"; the label hides when the bar is narrow);
+    // active = an ink wash with its summary and count.
     <button
       type="button"
       className={cn('edb-tool', active && 'is-active edb-tool-chip')}
-      data-icon-only={active ? undefined : ''}
       aria-pressed={!!active}
       onClick={onClick}
       aria-label={label}
       title={label}
     >
       {icon}
-      {active ? <span className="edb-tool-label">{children ?? label}</span> : null}
+      {active || !iconOnly ? <span className="edb-tool-label">{active ? (children ?? label) : label}</span> : null}
       {count ? (
         <span className="edb-tool-count">
           <RollingNumber value={count} />
@@ -213,7 +214,7 @@ function SettingsButton() {
     <Popover>
       <PopoverTrigger asChild>
         <span>
-          <ToolButton icon={<Settings2 size={16} aria-hidden />} label="View settings" />
+          <ToolButton icon={<Settings2 size={16} aria-hidden />} label="View settings" iconOnly />
         </span>
       </PopoverTrigger>
       <PopoverContent align="end" className="edb-panel edb-settings">
@@ -360,6 +361,8 @@ function MoreMenu({ onImport }: { onImport: () => void }) {
   const exportAs = async (format: 'csv' | 'xlsx') => {
     try {
       const name = `${schema.database.title || 'Database'}${view.name ? ' – ' + view.name : ''}.${format}`;
+      // Encrypted workspace: the password first, then the save dialog (the exported file isn't encrypted).
+      if (!(await ensureReauth('save an unencrypted copy of this database'))) return;
       const grant = await api.file.saveGrant({ purpose: 'export', suggestedName: name, filters: [{ name: format.toUpperCase(), extensions: [format] }] });
       if (!grant) return;
       const job = await api.db.export({ databaseId, viewId: view.id, format, grantId: grant.grantId });

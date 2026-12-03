@@ -539,12 +539,13 @@ impl TaxPack {
 
     /// The persistent disclaimer.
     pub fn disclaimer(&self) -> String {
-        let date = self
-            .verified_on
-            .map_or_else(|| "unverified".to_string(), |d| d.to_string());
+        let checked = self.verified_on.map_or_else(
+            || ", not checked against official figures".to_string(),
+            |d| format!(", checked on {d}"),
+        );
         format!(
-            "Estimates for planning only, based on {} v{} verified {}. Not tax advice. Verify with official sources or a qualified professional.",
-            self.name, self.version, date
+            "Estimates for planning only, using the {} rules{checked}. Not tax advice: check important figures with official sources or a tax professional.",
+            self.name
         )
     }
 }
@@ -596,8 +597,9 @@ mod tests {
         assert!(us.is_stale(2025, v));
         assert!(us.is_stale(2026, v.checked_add_months(Months::new(14)).unwrap()));
         assert!(
-            us.disclaimer()
-                .starts_with("Estimates for planning only, based on US Federal v")
+            us.disclaimer().starts_with(
+                "Estimates for planning only, using the US Federal rules, checked on "
+            )
         );
         let g = builtin("generic").unwrap();
         assert!(!g.is_stale(2031, v));

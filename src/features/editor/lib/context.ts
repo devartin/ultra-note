@@ -37,7 +37,3 @@ export function editorContext(editor: Editor): EmpEditorContext {
 export function setEditorContext(editor: Editor, patch: Partial<EmpEditorContext>): void {
   Object.assign(editorContext(editor), patch);
 }
-
-export function prefersReducedMotion(): boolean {
-  return typeof document !== 'undefined' && document.documentElement.getAttribute('data-motion') === 'reduced';
-}

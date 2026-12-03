@@ -22,6 +22,7 @@ import {
   type VaultRecord,
 } from '../lib/vault';
 import { createStarterWorkspace } from '../seed/core';
+import { strongEnough } from './password';
 
 const PW_MAX_BYTES = 1024;
 const IDLE_OPTIONS = [1, 5, 15, 30, 60, 240];
@@ -35,9 +36,11 @@ function normalisePassword(pw: unknown, field = 'password'): string {
   return n;
 }
 
-function validateNewPassword(pw: unknown, field = 'password'): string {
+/** emp-crypto `check_new_password`: ≥ 10 characters, zxcvbn ≥ 3 and about a month or more to guess. */
+async function validateNewPassword(pw: unknown, field = 'password'): Promise<string> {
   const n = normalisePassword(pw, field);
   if ([...n].length < 10) throw new BackendError('INVALID', 'Use at least 10 characters', { field });
+  if (!(await strongEnough(n))) throw new BackendError('INVALID', 'This password is too easy to guess. Add more words or characters', { field });
   return n;
 }
 
@@ -94,7 +97,7 @@ function markUnlocked(ctx: MockCtx, v: VaultRecord) {
 }
 
 function requireUnlocked(v: VaultRecord) {
-  if (v.state !== 'unlocked') throw new BackendError('LOCKED', 'Ultra Note is locked');
+  if (v.state !== 'unlocked') throw new BackendError('LOCKED', 'Ultranote is locked');
 }
 
 function emitStatus(ctx: MockCtx) {
@@ -106,12 +109,12 @@ export const handlers: MockHandlers = {
 
   vault_create: async (req, ctx) => {
     const v = vaultRecord(ctx);
-    if (v.state !== 'uninitialized') throw new BackendError('INVALID', 'Ultra Note is already set up');
+    if (v.state !== 'uninitialized') throw new BackendError('INVALID', 'Ultranote is already set up');
     const autoLock = validateAutoLock(req.autoLock ?? DEFAULT_AUTOLOCK);
     const encrypted = typeof req.password === 'string' && req.password.length > 0;
     let recoveryWords: string[] | undefined;
     if (encrypted) {
-      v.password = validateNewPassword(req.password);
+      v.password = await validateNewPassword(req.password);
       const params = req.profile === 'high' ? KDF_HIGH : KDF_STANDARD;
       v.kdf = { ...params, estMs: req.profile === 'high' ? 2400 : 900 };
       v.profile = req.profile;
@@ -128,7 +131,7 @@ export const handlers: MockHandlers = {
     v.integrity = 'ok';
     v.createdAt = ctx.clock.now();
     markUnlocked(ctx, v);
-    createStarterWorkspace(ctx);
+    createStarterWorkspace(ctx, { encrypted });
     if (encrypted) ctx.vault.securityLog('enc_on');
     ctx.vault.securityLog('unlock_ok');
     return recoveryWords ? { status: statusOf(ctx), recoveryWords } : { status: statusOf(ctx) };
@@ -136,7 +139,7 @@ export const handlers: MockHandlers = {
 
   vault_unlock: async (req, ctx) => {
     const v = vaultRecord(ctx);
-    if (v.state === 'uninitialized') throw new BackendError('INVALID', 'Set up Ultra Note first');
+    if (v.state === 'uninitialized') throw new BackendError('INVALID', 'Set up Ultranote first');
     if (v.state === 'unlocked') return statusOf(ctx);
     checkLockout(ctx, v);
     const pw = normalisePassword(req.password);
@@ -153,7 +156,7 @@ export const handlers: MockHandlers = {
     checkLockout(ctx, v);
     const words = (req.words ?? []).map((w) => String(w).trim().toLowerCase());
     if (words.length !== 24) throw new BackendError('INVALID', 'Enter all 24 words', { field: 'words' });
-    const newPassword = validateNewPassword(req.newPassword, 'newPassword');
+    const newPassword = await validateNewPassword(req.newPassword, 'newPassword');
     await kdf(ctx);
     if (words.join(' ') !== v.recoveryWords.join(' ')) {
       v.failedAttempts += 1;
@@ -171,7 +174,7 @@ export const handlers: MockHandlers = {
 
   vault_lock: async (_req, ctx) => {
     const v = vaultRecord(ctx);
-    if (!v.encrypted) throw new BackendError('UNSUPPORTED', 'Turn on encryption to lock Ultra Note');
+    if (!v.encrypted) throw new BackendError('UNSUPPORTED', 'Turn on encryption to lock Ultranote');
     await ctx.vault.lock('manual');
     ctx.events.internal('gettingStarted:tick', { item: 'lock' });
   },
@@ -230,7 +233,7 @@ export const handlers: MockHandlers = {
     const v = vaultRecord(ctx);
     if (!v.encrypted) throw new BackendError('UNSUPPORTED', 'Encryption is off');
     if (normalisePassword(req.oldPassword, 'oldPassword') !== v.password) recordFailure(ctx, v);
-    const next = validateNewPassword(req.newPassword, 'newPassword');
+    const next = await validateNewPassword(req.newPassword, 'newPassword');
     if (next === v.password) throw new BackendError('INVALID', 'Choose a different password', { field: 'newPassword' });
     await kdf(ctx);
     v.password = next;
@@ -243,7 +246,7 @@ export const handlers: MockHandlers = {
   vault_enable_encryption: async (req, ctx) => {
     const v = vaultRecord(ctx);
     if (v.encrypted) throw new BackendError('INVALID', 'Encryption is already on');
-    const pw = validateNewPassword(req.password);
+    const pw = await validateNewPassword(req.password);
     const tables = ctx.db.tableNames().filter((n) => !n.startsWith('_'));
     const total = Math.max(1, tables.reduce((n, name) => n + ctx.db.table(name).size, 0));
     let done = 0;

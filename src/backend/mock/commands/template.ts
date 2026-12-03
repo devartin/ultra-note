@@ -4,7 +4,6 @@ import type { TemplateInfo } from '../../types';
 import type { MockHandlers } from '../ctx';
 import { regenerateIds } from '../lib/doc';
 import { BUILTIN_TEMPLATES, findBuiltin } from '../lib/templates';
-import { pushRecent } from './page';
 
 export const handlers: MockHandlers = {
   template_list: (req, ctx) => {
@@ -40,7 +39,6 @@ export const handlers: MockHandlers = {
         icon: builtin.icon,
         doc: builtin.doc(),
       });
-      pushRecent(ctx, req.workspaceId, rec.id);
       return ctx.pages.toMeta(rec);
     }
     const tpl = ctx.pages.get(req.templateId);
@@ -57,7 +55,6 @@ export const handlers: MockHandlers = {
       flags: { ...tpl.flags, template: false },
       doc: d ? regenerateIds(d.doc, () => ctx.blockId()) : undefined,
     });
-    pushRecent(ctx, req.workspaceId, rec.id);
     return ctx.pages.toMeta(rec);
   },
 };

@@ -5,7 +5,7 @@
  */
 import { addDays, addMonths, differenceInCalendarDays, format as dfmt, isSameMonth, isToday, startOfDay, startOfMonth, startOfWeek } from 'date-fns';
 import { AnimatePresence, m } from 'motion/react';
-import { ChevronLeft, ChevronRight, Plus } from 'lucide-react';
+import { CalendarDays, ChevronLeft, ChevronRight, Plus } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, listen } from '@/backend';
 import type { CellValue, DateValue, Id, Property, RowDTO } from '@/backend/types';
@@ -13,13 +13,16 @@ import { cn } from '@/lib/cn';
 import { getWeekStart } from '@/lib/dates';
 import { notify } from '@/stores/toasts';
 import { Button } from '@/ui/Button';
+import { EmptyState } from '@/ui/EmptyState';
 import { IconButton } from '@/ui/IconButton';
 import { Popover, PopoverAnchor, PopoverContent } from '@/ui/Popover';
 import { useDbView } from '../context';
 import { cellFor } from '../engine/filter';
-import { isDateLike } from '../engine/schema';
+import { defaultConfig, isDateLike } from '../engine/schema';
+import { reloadSchema } from '../store';
 import { cellDateRange, isoDayOf, optionById, plainText } from '../engine/values';
 import { RowIcon } from '../properties/CellView';
+import { swallowDragClick } from '@/lib/swallowClick';
 
 const LANE_H = 22;
 const MAX_LANES = 5;
@@ -162,7 +165,7 @@ export function CalendarView() {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
       if (!started) return;
-      window.addEventListener('click', (c) => c.stopPropagation(), { capture: true, once: true });
+      swallowDragClick();
       const to = dayAt(pe.clientX, pe.clientY);
       setDrag(null);
       if (!to) return;
@@ -182,17 +185,41 @@ export function CalendarView() {
   };
 
   if (!dateProp) {
+    // Offer the date properties there are, or add one when there is none (never a dead end, as the board does).
     const dateProps = schema.properties.filter((p) => isDateLike(p));
+    const addDate = async () => {
+      try {
+        const taken = new Set(schema.properties.map((p) => p.name.toLowerCase()));
+        const name = ['Date', 'Due', 'When'].find((n) => !taken.has(n.toLowerCase())) ?? 'Date 2';
+        const p = await api.db.propertyCreate({ databaseId: schema.database.id, name, type: 'date', config: defaultConfig('date') });
+        patchView({ calendar: { dateProp: p.id, showWeekends: true } });
+        await reloadSchema(schema.database.id);
+      } catch (e) {
+        notify.fromError(e, "Couldn't add the date property");
+      }
+    };
     return (
-      <div className="edb-empty-view">
-        <span>Show rows on a calendar by one of their dates.</span>
-        <div className="flex gap-2 flex-wrap justify-center">
-          {dateProps.map((p) => (
-            <Button key={p.id} size="sm" variant="secondary" onClick={() => patchView({ calendar: { dateProp: p.id, showWeekends: true } })}>
-              Use {p.name}
-            </Button>
-          ))}
-        </div>
+      <div className="edb-empty-rows">
+        <EmptyState
+          icon={CalendarDays}
+          title="Show rows on a calendar"
+          body={dateProps.length ? 'Choose which date places each row.' : 'A calendar places each row on its date. Add a date property to start.'}
+          actions={
+            readOnly
+              ? undefined
+              : dateProps.length
+                ? dateProps.slice(0, 4).map((p) => (
+                    <Button key={p.id} size="sm" variant="secondary" onClick={() => patchView({ calendar: { dateProp: p.id, showWeekends: true } })}>
+                      Use {p.name}
+                    </Button>
+                  ))
+                : (
+                    <Button size="sm" variant="secondary" icon={Plus} onClick={() => void addDate()}>
+                      Add a date property
+                    </Button>
+                  )
+          }
+        />
       </div>
     );
   }
@@ -233,7 +260,11 @@ export function CalendarView() {
               return (
                 <div key={c.i} className={cn('edb-cal-day', !isSameMonth(d, month) && 'is-outside', c.weekend && 'is-weekend', drag?.overDay === key && 'is-drop')} data-day={key} onDoubleClick={() => !readOnly && void create(d)}>
                   <div className="edb-cal-daynum">
-                    <span className={cn(isToday(d) && 'emp-month-today edb-today')}>{d.getDate() === 1 ? dfmt(d, 'MMM d') : d.getDate()}</span>
+                    <span className="edb-cal-date">
+                      {/* The 1st names its month beside the number, outside the today circle (it holds two digits at most). */}
+                      {d.getDate() === 1 ? <span className="edb-cal-mon">{dfmt(d, 'MMM')}</span> : null}
+                      <span className={cn(isToday(d) && 'emp-month-today edb-today')}>{d.getDate()}</span>
+                    </span>
                     {!readOnly && dateProp.type === 'date' ? (
                       <button type="button" className="edb-cal-add" aria-label={`New on ${dfmt(d, 'MMM d')}`} onClick={() => void create(d)}>
                         <Plus size={12} aria-hidden />

@@ -4,15 +4,138 @@
 use crate::address::{SheetId, sanitize_sheet_name};
 use crate::printer::{PrintOptions, SheetNames, print};
 use crate::value::Value;
+use crate::workbook::objects::{ChartKind, LegendPos, REF_ERROR};
 use crate::workbook::sheet::CellInput;
+use crate::workbook::sheet::Sheet;
 use crate::workbook::style::{BorderStyle, CellStyle, HAlign, VAlign};
 use crate::workbook::{SheetError, Workbook};
 use rust_xlsxwriter::{
-    Color, ConditionalFormatCell, ConditionalFormatCellRule, ConditionalFormatDataBar,
-    ConditionalFormatFormula, Format, FormatAlign, FormatBorder, FormatUnderline, Formula,
-    Workbook as XlsxBook, XlsxError,
+    Chart, ChartLegendPosition, ChartType, Color, ConditionalFormatCell, ConditionalFormatCellRule,
+    ConditionalFormatDataBar, ConditionalFormatFormula, FilterCondition, Format, FormatAlign,
+    FormatBorder, FormatUnderline, Formula, ObjectMovement, Workbook as XlsxBook, Worksheet,
+    XlsxError,
 };
 use std::collections::HashMap;
+
+/// Excel's default column width and row height in pixels (what a column without a custom size gets in Excel).
+const XL_COL_PX: f64 = 64.0;
+const XL_ROW_PX: f64 = 20.0;
+
+/// The sheet's filter as an xlsx autofilter: each filtered column lists the values it shows, and the rows the filter
+/// hides are written hidden (Excel does not re-run a filter when it opens a file).
+fn write_filter(wb: &Workbook, s: &Sheet, ws: &mut Worksheet) -> Result<(), SheetError> {
+    let Some(f) = &s.filter else {
+        return Ok(());
+    };
+    let r = f.rect;
+    ws.autofilter(r.r0, r.c0 as u16, r.r1, r.c1 as u16)
+        .map_err(xe)?;
+    if f.cols.is_empty() {
+        return Ok(());
+    }
+    ws.filter_automatic_off();
+    for fc in &f.cols {
+        let Ok((values, _)) = wb.column_values(s.id, fc.col, false) else {
+            continue;
+        };
+        let mut cond = FilterCondition::new();
+        let mut any = false;
+        for v in values.iter().filter(|v| !fc.hidden.contains(&v.text)) {
+            cond = if v.text.is_empty() {
+                cond.add_list_blanks_filter()
+            } else {
+                cond.add_list_filter(v.text.as_str())
+            };
+            any = true;
+        }
+        if any {
+            ws.filter_column(fc.col as u16, &cond).map_err(xe)?;
+        }
+    }
+    for (a, b) in wb.filter_hidden_rows(s.id) {
+        for row in a..=b {
+            ws.set_row_hidden(row).map_err(xe)?;
+        }
+    }
+    Ok(())
+}
+
+/// The sheet's charts as native xlsx charts reading the same cells, placed over their anchor cells.
+fn write_charts(
+    wb: &Workbook,
+    s: &Sheet,
+    sheet_name: &str,
+    ws: &mut Worksheet,
+) -> Result<(), SheetError> {
+    for c in &s.charts {
+        if c.spec.range == REF_ERROR {
+            continue;
+        }
+        let Some(layout) = wb.chart_layout(s.id, c) else {
+            continue;
+        };
+        let stacked = c.spec.stacked;
+        let mut chart = Chart::new(match (c.spec.kind, stacked) {
+            (ChartKind::Bar, false) => ChartType::Column,
+            (ChartKind::Bar, true) => ChartType::ColumnStacked,
+            (ChartKind::Line, _) => ChartType::Line,
+            (ChartKind::Area, false) => ChartType::Area,
+            (ChartKind::Area, true) => ChartType::AreaStacked,
+            (ChartKind::Pie, _) => ChartType::Pie,
+            (ChartKind::Scatter, _) => ChartType::ScatterStraightWithMarkers,
+        });
+        // A pie shows one series.
+        let take = if c.spec.kind == ChartKind::Pie {
+            1
+        } else {
+            layout.series.len()
+        };
+        for (name, v) in layout.series.iter().take(take) {
+            let series = chart.add_series();
+            series.set_values((sheet_name, v.r0, v.c0 as u16, v.r1, v.c1 as u16));
+            if let Some(k) = layout.categories {
+                series.set_categories((sheet_name, k.r0, k.c0 as u16, k.r1, k.c1 as u16));
+            }
+            if let Some((r, col)) = name {
+                series.set_name((sheet_name, *r, *col as u16));
+            }
+        }
+        match &c.spec.title {
+            Some(t) if !t.is_empty() => {
+                chart.title().set_name(t);
+            }
+            // Without a title, Excel names a one-series chart after its series; keep it blank like the app.
+            _ => {
+                chart.title().set_hidden();
+            }
+        }
+        match c.spec.legend.unwrap_or_default() {
+            LegendPos::None => {
+                chart.legend().set_hidden();
+            }
+            LegendPos::Right => {
+                chart.legend().set_position(ChartLegendPosition::Right);
+            }
+            LegendPos::Bottom => {
+                chart.legend().set_position(ChartLegendPosition::Bottom);
+            }
+        }
+        let a = c.anchor;
+        let width: f64 = (a.c0..=a.c1)
+            .map(|col| s.col_widths.get(&col).copied().unwrap_or(XL_COL_PX))
+            .sum();
+        let height: f64 = (a.r0..=a.r1)
+            .map(|row| s.row_heights.get(&row).copied().unwrap_or(XL_ROW_PX))
+            .sum();
+        chart.set_width(width.clamp(64.0, 8_000.0) as u32);
+        chart.set_height(height.clamp(40.0, 8_000.0) as u32);
+        // Move and size with cells (as the app draws it), sized over the anchor's rows as stored: rows the filter hides
+        // count their height, so the chart's cells in the file are its anchor (Excel then shrinks it as the app does).
+        chart.set_object_movement(ObjectMovement::MoveAndSizeWithCellsAfter);
+        ws.insert_chart(a.r0, a.c0 as u16, &chart).map_err(xe)?;
+    }
+    Ok(())
+}
 
 fn xe(e: XlsxError) -> SheetError {
     SheetError::Io(e.to_string())
@@ -209,6 +332,34 @@ fn export_inner(wb: &Workbook) -> Result<Vec<u8>, SheetError> {
                             &f,
                         )
                         .map_err(xe)?;
+                        // The other cells of the spill carry their cached values (readers that don't
+                        // recalculate would otherwise see 0).
+                        if let Value::Array(a) = &cell.value {
+                            for rr in rect.r0..=rect.r1 {
+                                for cc in rect.c0..=rect.c1 {
+                                    if (rr, cc) == (r, c) {
+                                        continue;
+                                    }
+                                    let v = a.get((rr - r) as usize, (cc - c) as usize);
+                                    let col = cc as u16;
+                                    match v {
+                                        Value::Number(n) => {
+                                            ws.write_number_with_format(rr, col, *n, &f)
+                                                .map_err(xe)?;
+                                        }
+                                        Value::Text(t) => {
+                                            ws.write_string_with_format(rr, col, &**t, &f)
+                                                .map_err(xe)?;
+                                        }
+                                        Value::Bool(b) => {
+                                            ws.write_boolean_with_format(rr, col, *b, &f)
+                                                .map_err(xe)?;
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
                     } else if formula.dynamic {
                         ws.write_dynamic_array_formula_with_format(r, col, r, col, fx, &f)
                             .map_err(xe)?;
@@ -321,6 +472,9 @@ fn export_inner(wb: &Workbook) -> Result<Vec<u8>, SheetError> {
                 _ => {}
             }
         }
+        let sheet_name = names.get(&s.id).cloned().unwrap_or_else(|| "Sheet".into());
+        write_filter(wb, s, ws)?;
+        write_charts(wb, s, &sheet_name, ws)?;
     }
     for (name, reference) in wb.named_ranges() {
         let key = name.to_uppercase();

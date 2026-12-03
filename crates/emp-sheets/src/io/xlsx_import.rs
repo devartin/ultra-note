@@ -1,5 +1,6 @@
 //! xlsx import (calamine for values and formulas, `xlsx_styles` for formats and layout).
 
+use super::xlsx_objects::{apply_filter, read_charts};
 use super::xlsx_styles::{SheetExtras, parse_sheet, parse_styles, parse_workbook};
 use super::{ImportOptions, prescan_zip, read_entry};
 use crate::address::{CellKey, Rect, sanitize_sheet_name};
@@ -77,7 +78,7 @@ fn import_inner(
         .map(|x| parse_styles(&x))
         .unwrap_or_default();
     if z.by_name("xl/vbaProject.bin").is_ok() {
-        warnings.push("Macros were removed; Ultra Note never runs macros.".to_string());
+        warnings.push("Macros were removed; Ultranote never runs macros.".to_string());
     }
     let mut xl: Xlsx<_> = Xlsx::new(Cursor::new(bytes))
         .map_err(|e| SheetError::Io(format!("could not read xlsx: {e}")))?;
@@ -136,6 +137,15 @@ fn import_inner(
     let mut total_cells = 0usize;
     let mut total_styled = 0usize;
     let mut unsupported: BTreeSet<String> = BTreeSet::new();
+    // Per sheet: id, name in the file, part path, autofilter, drawing relationship (read once values are known).
+    type Objects = (
+        crate::address::SheetId,
+        String,
+        Option<String>,
+        Option<(Rect, Vec<(u32, Vec<String>, bool)>)>,
+        Option<String>,
+    );
+    let mut objects: Vec<Objects> = Vec::new();
     for (idx, (orig_name, _)) in metas.iter().enumerate() {
         opts.check_cancel()?;
         let sid = ids[idx];
@@ -253,13 +263,23 @@ fn import_inner(
             }
         }
         // Layout and styles from the sheet XML.
-        let extras = info
+        let part = info
             .sheets
             .iter()
             .find(|(n, _, _)| n == orig_name)
-            .and_then(|(_, path, _)| read_entry(&mut z, path))
+            .map(|(_, path, _)| path.clone());
+        let mut extras = part
+            .as_deref()
+            .and_then(|path| read_entry(&mut z, path))
             .map(|xml| parse_sheet(&xml, opts.max_cells.saturating_sub(total_styled)))
             .unwrap_or_else(SheetExtras::default);
+        objects.push((
+            sid,
+            orig_name.clone(),
+            part,
+            extras.autofilter.take(),
+            extras.drawing.take(),
+        ));
         // Styled empty cells become cells too: bound them across the whole workbook.
         total_styled += extras.cell_styles.len();
         let Some(sheet) = wb.sheet_mut(sid) else {
@@ -304,39 +324,20 @@ fn import_inner(
     {
         s.hidden = false;
     }
-    // Keep cached values for comparison, then recalculate.
-    let cached: Vec<(CellKey, Value)> = if cfg!(debug_assertions) {
-        wb.sheets
-            .iter()
-            .flat_map(|s| {
-                s.positions()
-                    .into_iter()
-                    .filter_map(|(r, c)| {
-                        s.cell(r, c)
-                            .filter(|x| x.input.is_formula())
-                            .map(|x| (CellKey::new(s.id, r, c), x.value.clone()))
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    // Recalculate (cached values from the file are only a fallback for formulas we can't read).
     wb.rebuild_deps();
     let _ = wb.recalc_all();
     adopt_spill_children(&mut wb);
-    if cfg!(debug_assertions) {
-        let mismatches = cached
-            .iter()
-            .filter(|(k, v)| {
-                let now = wb.value(k.sheet(), k.row(), k.col());
-                !values_close(v, &now)
-            })
-            .count();
-        if mismatches > 0 {
-            warnings.push(format!(
-                "debug: {mismatches} formula results differ from the cached values in the file"
-            ));
+    // Filters and charts read the recalculated values (a filter keeps the values it hides).
+    for (sid, name, part, filter, drawing) in objects {
+        if let Some((rect, cols)) = filter {
+            apply_filter(&mut wb, sid, rect, &cols, &name, &mut warnings)?;
+        }
+        if let (Some(part), Some(rid)) = (part, drawing) {
+            let charts = read_charts(&mut z, &part, &rid, &name, &mut warnings);
+            if let Some(s) = wb.sheet_mut(sid) {
+                s.charts = charts;
+            }
         }
     }
     cap_warnings(&mut warnings);
@@ -355,13 +356,6 @@ pub(crate) fn cap_warnings(warnings: &mut Vec<String>) {
         let more = warnings.len() - MAX_WARNINGS;
         warnings.truncate(MAX_WARNINGS);
         warnings.push(format!("… and {more} more warning(s)."));
-    }
-}
-
-fn values_close(a: &Value, b: &Value) -> bool {
-    match (a.scalar(), b.scalar()) {
-        (Value::Number(x), Value::Number(y)) => (x - y).abs() <= 1e-9 * y.abs().max(1.0),
-        (x, y) => x == y || (x.is_empty() && matches!(y, Value::Number(n) if *n == 0.0)),
     }
 }
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { spanLabel, summarizeSeries } from "./a11y";
+import { spanLabel, summarizeSeries, xColumnLabel } from "./a11y";
 
 const short = (v: unknown) => String(v).slice(5, 7);
 
@@ -30,5 +30,17 @@ describe("summarizeSeries", () => {
   it("uses the span when given", () => {
     const s = summarizeSeries("Net worth", [1, 2], String, undefined, undefined, spanLabel("2025-12", "2026-11", short));
     expect(s).toMatch(/^Net worth from .*2025.* to .*2026/);
+  });
+});
+
+describe("xColumnLabel (r1-fin-r4#3)", () => {
+  it("never heads a chart table with a raw one-letter key", () => {
+    expect(xColumnLabel("t")).toBe("Date");
+    expect(xColumnLabel("m")).toBe("Month");
+    expect(xColumnLabel("week")).toBe("Week");
+    expect(xColumnLabel("x")).toBe("Label");
+    expect(xColumnLabel("habit")).toBe("Habit");
+    expect(xColumnLabel("Sales month")).toBe("Sales month");
+    expect(xColumnLabel("t", "Month")).toBe("Month");
   });
 });

@@ -94,7 +94,7 @@ export function blockLabel(content: ContentLike): string {
   if (t) return t.label;
   const names: Record<string, string> = {
     divider: 'Divider', mathBlock: 'Equation', pageRef: 'Page', pageLink: 'Link to page', image: 'Image', file: 'File', toc: 'Table of contents',
-    databaseView: 'Database', chart: 'Chart', kpi: 'KPI', sheetEmbed: 'Spreadsheet', watchlist: 'Watchlist', table: 'Table', columnList: 'Columns',
+    databaseView: 'Database', chart: 'Chart', kpi: 'Key number', sheetEmbed: 'Spreadsheet', watchlist: 'Watchlist', table: 'Table', columnList: 'Columns',
   };
   return names[content.type.name] ?? 'Block';
 }

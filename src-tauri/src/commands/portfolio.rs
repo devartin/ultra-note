@@ -6,6 +6,7 @@
 //! rebalancing, dividends and realised gains. `portfolio_rebuild` writes the lots back into the *Lots* database.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, LazyLock};
 
 use chrono::{Datelike, NaiveDate};
 use emp_finance::Decimal;
@@ -22,13 +23,15 @@ use serde_json::{Value, json};
 use tauri::{AppHandle, Manager, State, Webview};
 
 use super::finance::{
-    InstanceDb, MoneyDto, amount, date, dec, fin_err, load_instance, local_today, norm, rel, text,
+    InstanceDb, MoneyDto, OptionKeys, amount, date, dec, fin_err, instance_layout, load_instance,
+    local_today, norm, option_cell, option_for_key, option_key, rel, text,
 };
 use super::job_sink;
 use crate::error::{ApiError, ApiResult};
 use crate::jobs::JobRef;
 use crate::state::{AppState, blocking};
 use crate::validate;
+use parking_lot::Mutex;
 
 /// Symbols valued per request.
 pub const MAX_SYMBOLS: usize = 200;
@@ -54,6 +57,105 @@ pub struct PortfolioData {
     pub lots_db: Option<InstanceDb>,
     /// Security row id → symbol key.
     pub symbol_of: HashMap<String, String>,
+    /// Investment accounts in database order.
+    pub accounts: Vec<PfAccount>,
+    /// Database ids by key (`inv_accounts`, `securities`, `investments`, `allocation`, `lots`).
+    pub db_ids: BTreeMap<String, String>,
+}
+
+/// An investment account.
+#[derive(Clone, Debug)]
+pub struct PfAccount {
+    /// Row id.
+    pub id: String,
+    /// Name.
+    pub name: String,
+    /// Account type key (`taxable`, `roth_ira`, `401k`, …).
+    pub kind: String,
+    /// Tax treatment.
+    pub treatment: TaxTreatment,
+}
+
+/// Investment account types.
+pub const IACCT_TYPES: OptionKeys = &[
+    ("401k", &["401(k)"]),
+    ("403b", &["403(b)"]),
+    ("ira", &["Traditional IRA", "IRA"]),
+    ("roth_ira", &["Roth IRA"]),
+    ("hsa", &["HSA"]),
+    ("taxable", &["Taxable brokerage", "Brokerage"]),
+    ("529", &["529 plan"]),
+    ("crypto", &[]),
+    ("pension", &[]),
+    ("other", &[]),
+];
+/// Tax treatments.
+pub const TREATMENTS: OptionKeys = &[
+    ("taxable", &[]),
+    ("deferred", &["Tax-deferred", "Tax deferred"]),
+    ("free", &["Tax-free", "Tax free"]),
+];
+/// Asset classes.
+pub const ASSET_CLASSES: OptionKeys = &[
+    ("us_equity", &["US stocks"]),
+    ("intl_developed", &["International"]),
+    ("emerging", &["Emerging markets"]),
+    ("bonds", &[]),
+    ("inflation_linked", &[]),
+    ("reit", &[]),
+    ("cash", &[]),
+    ("crypto", &[]),
+    ("other", &[]),
+];
+/// Investment transaction types.
+pub const INV_TYPES: OptionKeys = &[
+    ("buy", &[]),
+    ("sell", &[]),
+    ("dividend", &[]),
+    ("reinvest", &["Reinvested dividend"]),
+    ("fee", &[]),
+    ("split", &[]),
+    ("transfer_in", &[]),
+    ("transfer_out", &[]),
+    ("return_of_capital", &[]),
+    ("interest", &[]),
+];
+
+/// Revision fingerprint of a Portfolio instance (see `Ledger::load`).
+type PfKey = (Vec<(String, String, i64, i64)>, String);
+
+/// Cached Portfolio data by instance id.
+type PfCache = HashMap<String, (PfKey, Arc<PortfolioData>)>;
+
+/// Portfolio data built this session, by instance id; valid while the instance's databases are unchanged.
+static PORTFOLIOS: LazyLock<Mutex<PfCache>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Build gates of [`PortfolioData::load`].
+static PORTFOLIO_GATES: super::finance::BuildGates = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Drops every cached Portfolio (vault lock). Ends the cache epoch first (`finance::cache_epoch`), so a build still
+/// running from before the lock does not store its data afterwards.
+pub fn clear_portfolio_cache() {
+    super::finance::bump_cache_epoch();
+    PORTFOLIOS.lock().clear();
+}
+
+fn treatment_of_key(k: &str) -> TaxTreatment {
+    match k {
+        "deferred" => TaxTreatment::Deferred,
+        "free" => TaxTreatment::Free,
+        _ => TaxTreatment::Taxable,
+    }
+}
+
+/// The key of a tax treatment.
+#[must_use]
+pub fn treatment_key(t: TaxTreatment) -> &'static str {
+    match t {
+        TaxTreatment::Taxable => "taxable",
+        TaxTreatment::Deferred => "deferred",
+        TaxTreatment::Free => "free",
+    }
 }
 
 fn inv_type(name: &str) -> Option<InvTxnType> {
@@ -84,14 +186,72 @@ pub fn symbol_key(raw: &str) -> Option<String> {
 }
 
 impl PortfolioData {
-    /// Loads the Portfolio instance `instance_id`.
-    pub fn load(store: &Store, instance_id: &str) -> ApiResult<Self> {
-        let (_, mut dbs) = load_instance(store, instance_id)?;
-        let mut p = PortfolioData {
-            currency: store
+    /// The Portfolio instance `instance_id`, from the session cache while its databases are unchanged.
+    pub fn load(store: &Store, instance_id: &str) -> ApiResult<Arc<Self>> {
+        // Read before any data: a lock while this builds ends the epoch, and the build is not cached (K1).
+        let epoch = super::finance::cache_epoch();
+        let fingerprint = || -> ApiResult<(String, PfKey)> {
+            let lay = instance_layout(store, instance_id)?;
+            let currency = store
                 .vault_settings()
                 .map(|v| v.base_currency)
-                .unwrap_or_else(|_| "USD".into()),
+                .unwrap_or_else(|_| "USD".into());
+            let key: PfKey = (
+                lay.dbs
+                    .iter()
+                    .map(|(k, s, _)| {
+                        (
+                            k.clone(),
+                            s.database.id.clone(),
+                            s.database.data_rev,
+                            s.database.schema_rev,
+                        )
+                    })
+                    .collect(),
+                currency.clone(),
+            );
+            Ok((currency, key))
+        };
+        let cached = |key: &PfKey| {
+            PORTFOLIOS
+                .lock()
+                .get(instance_id)
+                .filter(|(k, _)| k == key)
+                .map(|(_, d)| Arc::clone(d))
+        };
+        let (_, key) = fingerprint()?;
+        if let Some(d) = cached(&key) {
+            return Ok(d);
+        }
+        // Single flight, as `Ledger::load`.
+        let gate = super::finance::build_gate(&PORTFOLIO_GATES, instance_id);
+        let _building = gate.lock();
+        let (currency, key) = fingerprint()?;
+        if let Some(d) = cached(&key) {
+            return Ok(d);
+        }
+        let (_, dbs) = load_instance(store, instance_id)?;
+        let d = Arc::new(Self::build(dbs, currency));
+        let mut cache = PORTFOLIOS.lock();
+        if !super::finance::epoch_current(epoch) {
+            return Ok(d);
+        }
+        if cache.len() >= 8 && !cache.contains_key(instance_id) {
+            cache.clear();
+        }
+        cache.insert(instance_id.to_owned(), (key, Arc::clone(&d)));
+        Ok(d)
+    }
+
+    /// Builds the Portfolio inputs from loaded databases.
+    #[must_use]
+    pub fn build(mut dbs: BTreeMap<String, InstanceDb>, currency: String) -> Self {
+        let mut p = PortfolioData {
+            currency,
+            db_ids: dbs
+                .iter()
+                .map(|(k, d)| (k.clone(), d.id().to_owned()))
+                .collect(),
             ..PortfolioData::default()
         };
         if let Some(d) = dbs.get("securities") {
@@ -120,12 +280,20 @@ impl PortfolioData {
             let tt = d.keyed("tax_treatment", &["Tax treatment"]);
             let ty = d.keyed("type", &["Type"]);
             for r in &d.rows {
-                let t = d
-                    .option_name(r, tt)
-                    .map(|n| treatment(Some(&n)))
+                let t = option_key(r, tt, TREATMENTS)
+                    .map(|k| treatment_of_key(&k))
+                    .or_else(|| d.option_name(r, tt).map(|n| treatment(Some(&n))))
                     .or_else(|| treatment_of_type(d.option_name(r, ty).as_deref()))
                     .unwrap_or_default();
                 p.treatment.insert(r.id.clone(), t);
+                p.accounts.push(PfAccount {
+                    id: r.id.clone(),
+                    name: Some(d.title(r))
+                        .filter(|n| !n.trim().is_empty())
+                        .unwrap_or_else(|| "Account".into()),
+                    kind: option_key(r, ty, IACCT_TYPES).unwrap_or_else(|| "taxable".into()),
+                    treatment: t,
+                });
             }
         }
         if let Some(d) = dbs.get("investments") {
@@ -199,7 +367,7 @@ impl PortfolioData {
             }
         }
         p.lots_db = dbs.remove("lots");
-        Ok(p)
+        p
     }
 
     /// Rebuilds the lot book (FIFO, US long-term threshold).
@@ -246,11 +414,16 @@ fn price_map(quotes: &[Quote]) -> HashMap<String, PriceQuote> {
         .collect()
 }
 
+/// The Portfolio data with the quotes of its holdings. `wait`: wait (within the first-fetch deadline) for quotes
+/// not cached yet, as a rebalance plan needs; otherwise answer at once with the cached quotes (holdings without one
+/// are valued at cost) while the missing ones are fetched in the background — the summary is local data first
+/// (walk-enc#12, walk-plain#11: the first visit after unlock and the first trade waited seconds on the network).
 async fn load_with_quotes(
     app: &AppHandle,
     instance_id: &str,
+    wait: bool,
 ) -> ApiResult<(
-    PortfolioData,
+    Arc<PortfolioData>,
     LotBook,
     HashMap<String, PriceQuote>,
     NaiveDate,
@@ -273,7 +446,8 @@ async fn load_with_quotes(
         .take(MAX_SYMBOLS)
         .collect();
     let quotes = match router {
-        Some(r) if !symbols.is_empty() => super::market::quotes_for(&r, &symbols).await,
+        Some(r) if !symbols.is_empty() && wait => super::market::quotes_for(&r, &symbols).await,
+        Some(r) if !symbols.is_empty() => super::market::quotes_cached_refreshing(&r, &symbols),
         _ => Vec::new(),
     };
     Ok((data, book, price_map(&quotes), today, store))
@@ -467,6 +641,12 @@ pub struct SummaryDto {
     div_fwd12m: MoneyDto,
     max_drift: f64,
     fees_per_year: MoneyDto,
+    /// Cash in the accounts (sale proceeds, income and deposits not yet invested); part of `totalValue`.
+    cash: MoneyDto,
+    /// Money put in, net of money taken out (deposits, and buys paid from outside the accounts), as of today.
+    contributed: MoneyDto,
+    /// The holdings' cost basis, summed here in decimals (3c perf P2-13).
+    total_cost: MoneyDto,
     holdings: Vec<HoldingDto>,
     allocation: Vec<Value>,
     as_of: i64,
@@ -482,28 +662,45 @@ pub fn summarize(
     now_ms: i64,
 ) -> SummaryDto {
     let cur = data.currency.as_str();
-    let v: Valuation =
+    let mut v: Valuation =
         emp_finance::portfolio::holdings::value(book, prices, &data.securities, today);
+    // Sale proceeds, income and deposits stay in the accounts as cash: part of the value (and of Net worth).
+    let cash_book = emp_finance::portfolio::cash::replay(&data.txns);
+    let cash = cash_book.total();
+    v.total_value += cash;
+    if !v.total_value.is_zero() {
+        for h in &mut v.holdings {
+            h.weight = to_f64(h.value / v.total_value);
+        }
+    }
     let mut by_class: BTreeMap<String, Decimal> = BTreeMap::new();
     for h in &v.holdings {
         *by_class.entry(h.asset_class.clone()).or_default() += h.value;
     }
+    if cash > Decimal::ZERO {
+        *by_class.entry("Cash".into()).or_default() += cash;
+    }
     let alloc = emp_finance::portfolio::alloc::allocation(&by_class, &data.targets);
     let held = PortfolioData::held(book);
     let div = emp_finance::portfolio::dividends::summary(&book.income, &held, today);
-    let contribs = emp_finance::portfolio::perf::contributions(&data.txns);
+    let contribs = cash_book.daily_flows();
+    let contributed: Decimal = cash_book.flows.iter().map(|(_, _, a)| *a).sum();
     let total = to_f64(v.total_value);
     let xirr_all = emp_finance::portfolio::perf::portfolio_xirr(&contribs, None, total, today);
     let ytd_start = NaiveDate::from_ymd_opt(today.year(), 1, 1);
     let start_value = ytd_start.map(|d| {
-        // Value at the start of the year approximated by cost basis of lots acquired before it.
-        let b: Decimal = book
-            .lots
-            .iter()
-            .filter(|l| l.acquired < d)
-            .map(|l| l.basis)
-            .sum();
-        (d, to_f64(b))
+        // The value on Jan 1: the positions held at the end of Dec 31 at their cost (no closes here), plus the cash
+        // then. Lots are rebuilt from the earlier transactions, so shares sold since still count.
+        let before: Vec<InvTxn> = data.txns.iter().filter(|t| t.date < d).cloned().collect();
+        let open = emp_finance::portfolio::lots::rebuild(
+            &before,
+            &RebuildOptions {
+                long_term_days: emp_finance::portfolio::US_LONG_TERM_DAYS,
+                ..RebuildOptions::default()
+            },
+        );
+        let b: Decimal = open.lots.iter().map(|l| l.basis).sum();
+        (d, to_f64(b + cash_book.total_on(d.pred_opt().unwrap_or(d))))
     });
     let xirr_ytd = start_value.filter(|(_, v0)| *v0 > 0.0).and_then(|s| {
         emp_finance::portfolio::perf::portfolio_xirr(&contribs, Some(s), total, today)
@@ -520,6 +717,9 @@ pub fn summarize(
         div_fwd12m: MoneyDto::of(div.forward_12m, cur),
         max_drift: emp_finance::portfolio::alloc::max_drift(&alloc),
         fees_per_year: MoneyDto::of(v.fees_per_year, cur),
+        cash: MoneyDto::of(cash, cur),
+        contributed: MoneyDto::of(contributed, cur),
+        total_cost: MoneyDto::of(v.total_basis, cur),
         holdings: v
             .holdings
             .iter()
@@ -550,7 +750,8 @@ pub fn summarize(
 #[tauri::command]
 pub async fn portfolio_summary(app: AppHandle, req: InstanceReq) -> ApiResult<SummaryDto> {
     validate::id("instanceId", &req.instance_id)?;
-    let (data, book, prices, today, store) = load_with_quotes(&app, &req.instance_id).await?;
+    let (data, book, prices, today, store) =
+        load_with_quotes(&app, &req.instance_id, false).await?;
     Ok(summarize(&data, &book, &prices, today, store.now()))
 }
 
@@ -611,6 +812,10 @@ pub fn positions_by_day(txns: &[InvTxn], days: &[NaiveDate]) -> Vec<HashMap<Stri
     for d in days {
         while i < txns.len() && txns[i].date <= *d {
             let t = &txns[i];
+            if t.security.is_empty() {
+                i += 1;
+                continue;
+            }
             let q = t.qty.unwrap_or_default();
             let e = pos.entry(t.security.clone()).or_default();
             match t.kind {
@@ -685,10 +890,12 @@ pub async fn portfolio_performance(
         return Ok(PerformanceDto::default());
     }
     let positions = positions_by_day(&data.txns, &days);
+    let cash_book = emp_finance::portfolio::cash::replay(&data.txns);
     let mut last: HashMap<&str, f64> = HashMap::new();
     let mut values = Vec::with_capacity(days.len());
     for (d, pos) in days.iter().zip(&positions) {
-        let mut v = 0.0;
+        // Account cash (sale proceeds, income) is part of the value; only deposits and withdrawals are flows.
+        let mut v = to_f64(cash_book.total_on(*d));
         for (sym, q) in pos {
             if let Some(c) = closes.get(sym).and_then(|m| m.get(d)) {
                 last.insert(sym.as_str(), *c);
@@ -699,7 +906,8 @@ pub async fn portfolio_performance(
         }
         values.push((*d, v));
     }
-    let flows: Vec<(NaiveDate, f64)> = emp_finance::portfolio::perf::contributions(&data.txns)
+    let flows: Vec<(NaiveDate, f64)> = cash_book
+        .daily_flows()
         .into_iter()
         .filter(|(d, _)| *d >= from && *d <= today)
         .collect();
@@ -773,6 +981,9 @@ pub struct RebalanceReq {
     allow_taxable_sells: bool,
     min_trade: String,
     fractional: bool,
+    /// The investment account that receives the new cash (default: the first taxable account, else the first).
+    #[serde(default)]
+    cash_account_id: Option<String>,
 }
 
 /// `portfolio_rebalance_plan({ instanceId, newCash, allowTaxableSells, minTrade, fractional }) → { trades, after,
@@ -782,7 +993,23 @@ pub async fn portfolio_rebalance_plan(app: AppHandle, req: RebalanceReq) -> ApiR
     validate::id("instanceId", &req.instance_id)?;
     let new_cash = dec("newCash", &req.new_cash)?;
     let min_trade = dec("minTrade", &req.min_trade)?;
-    let (data, book, prices, _, _) = load_with_quotes(&app, &req.instance_id).await?;
+    validate::opt_id("cashAccountId", req.cash_account_id.as_deref())?;
+    let (data, book, prices, _, _) = load_with_quotes(&app, &req.instance_id, true).await?;
+    let cash_account = match &req.cash_account_id {
+        Some(id) if data.accounts.iter().any(|a| &a.id == id) => Some(id.clone()),
+        Some(_) => {
+            return Err(ApiError::invalid(
+                "cashAccountId",
+                "unknown investment account",
+            ));
+        }
+        None => data
+            .accounts
+            .iter()
+            .find(|a| a.treatment == TaxTreatment::Taxable)
+            .or(data.accounts.first())
+            .map(|a| a.id.clone()),
+    };
     let mut by: BTreeMap<(String, String), Vec<emp_finance::portfolio::lots::Lot>> =
         BTreeMap::new();
     for l in &book.lots {
@@ -793,7 +1020,13 @@ pub async fn portfolio_rebalance_plan(app: AppHandle, req: RebalanceReq) -> ApiR
     let positions: Vec<_> = by
         .into_iter()
         .filter_map(|((account_id, symbol), lots)| {
-            let price = prices.get(&symbol).map(|p| p.price)?;
+            // Without a quote (offline), a position is valued at its average cost, as `portfolio_summary` does.
+            let qty: Decimal = lots.iter().map(|l| l.qty).sum();
+            let basis: Decimal = lots.iter().map(|l| l.basis).sum();
+            let price = prices
+                .get(&symbol)
+                .map(|p| p.price)
+                .or_else(|| (qty > Decimal::ZERO).then(|| basis / qty))?;
             Some(emp_finance::portfolio::rebalance::RebalancePosition {
                 asset_class: data
                     .securities
@@ -807,28 +1040,111 @@ pub async fn portfolio_rebalance_plan(app: AppHandle, req: RebalanceReq) -> ApiR
             })
         })
         .collect();
+    // Cash already in the receiving account (sale proceeds, dividends) is invested with the new cash: the summary
+    // counts it as a Cash class, so a plan that ignored it could never bring the allocation back to target.
+    let cash_book = emp_finance::portfolio::cash::replay(&data.txns);
+    let idle = cash_account
+        .as_ref()
+        .and_then(|a| cash_book.balances.get(a))
+        .copied()
+        .unwrap_or_default()
+        .max(Decimal::ZERO);
+    // Idle cash in the other accounts is part of the portfolio the targets describe (the allocation counts it as
+    // Cash), so it counts in the plan's total; the plan only invests the receiving account's cash.
+    let held_cash: Decimal = cash_book
+        .balances
+        .iter()
+        .filter(|(a, _)| Some(*a) != cash_account.as_ref())
+        .map(|(_, v)| (*v).max(Decimal::ZERO))
+        .sum();
     let opts = emp_finance::portfolio::rebalance::RebalanceOptions {
-        new_cash,
-        cash_account: None,
+        new_cash: new_cash + idle,
+        cash_account: cash_account.clone(),
         allow_taxable_sells: req.allow_taxable_sells,
         min_trade,
         fractional: req.fractional,
         class_proxies: BTreeMap::new(),
         proxy_prices: BTreeMap::new(),
+        held_cash,
     };
     let plan =
         emp_finance::portfolio::rebalance::plan(&positions, &data.treatment, &data.targets, &opts)
             .map_err(fin_err)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut notes: Vec<String> = plan
+        .notes
+        .iter()
+        .filter(|n| seen.insert(n.as_str()))
+        .cloned()
+        .collect();
+    if idle > Decimal::ZERO {
+        let name = cash_account
+            .as_ref()
+            .and_then(|a| data.accounts.iter().find(|x| &x.id == a))
+            .map_or("the account", |a| a.name.as_str());
+        notes.insert(0, format!("Includes the cash already in {name}"));
+    }
+    let after = after_with_cash(&positions, &plan.trades, cash_book.total() + new_cash);
     Ok(json!({
         "trades": plan.trades.iter().map(|t| json!({
             "accountId": t.account_id, "symbol": t.symbol, "side": t.side, "qty": t.qty.normalize().to_string(),
             "amount": t.amount.round_dp(2).to_string(),
             "estRealizedGain": t.est_realized_gain.map(|g| g.round_dp(2).to_string()),
         })).collect::<Vec<_>>(),
-        "after": plan.after,
+        "after": after,
         "estRealizedGain": plan.est_realized_gain.round_dp(2).to_string(),
         "stillOutside": plan.still_outside,
+        "cashLeft": plan.cash_left.round_dp(2).to_string(),
+        "notes": notes,
     }))
+}
+
+/// The allocation after a plan, over the whole portfolio as `portfolio_summary` counts it: every class's positions
+/// after the trades, plus a Cash class for the cash left in the accounts (`cash` = cash held now plus new cash).
+pub fn after_with_cash(
+    positions: &[emp_finance::portfolio::rebalance::RebalancePosition],
+    trades: &[emp_finance::portfolio::rebalance::Trade],
+    cash: Decimal,
+) -> Vec<Value> {
+    use emp_finance::portfolio::rebalance::Side;
+    let mut by: Vec<(String, Decimal)> = Vec::new();
+    let mut add = |class: &str, v: Decimal| match by.iter_mut().find(|(c, _)| c == class) {
+        Some((_, x)) => *x += v,
+        None => by.push((class.to_owned(), v)),
+    };
+    for p in positions {
+        add(&p.asset_class, p.qty * p.price);
+    }
+    let class_of = |sym: &str| {
+        positions
+            .iter()
+            .find(|p| p.symbol == sym)
+            .map_or("Other", |p| p.asset_class.as_str())
+    };
+    let mut spent = Decimal::ZERO;
+    for t in trades {
+        let v = match t.side {
+            Side::Buy => t.amount,
+            Side::Sell => -t.amount,
+        };
+        spent += v;
+        add(class_of(&t.symbol), v);
+    }
+    let left = (cash - spent).max(Decimal::ZERO);
+    if left > Decimal::ZERO {
+        add("Cash", left);
+    }
+    let total: Decimal = by.iter().map(|(_, v)| *v).sum();
+    by.into_iter()
+        .map(|(c, v)| {
+            let pct = if total.is_zero() {
+                0.0
+            } else {
+                (to_f64(v / total) * 10_000.0).round() / 100.0
+            };
+            json!({ "assetClass": c, "pct": pct })
+        })
+        .collect()
 }
 
 // ───────────────────────────────────────────────────────────────────────────── dividends, realised
@@ -894,6 +1210,786 @@ pub async fn portfolio_realized(app: AppHandle, req: YearReq) -> ApiResult<Value
             })
             .collect();
         Ok(json!({ "lots": lots, "totals": { "short": short.round_dp(2).to_string(), "long": long.round_dp(2).to_string() } }))
+    })
+    .await
+}
+
+// ───────────────────────────────────────────────────────────────────────────── book view and trades (ULTRANOTE-1.0 §5)
+
+/// Investment transactions listed by [`portfolio_book`] (newest first).
+pub const MAX_BOOK_TXNS: usize = 500;
+
+/// `PortfolioBook.dbs`.
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookDbsDto {
+    accounts: Option<String>,
+    securities: Option<String>,
+    transactions: Option<String>,
+    targets: Option<String>,
+}
+
+/// An investment account of the book.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookAccountDto {
+    id: String,
+    name: String,
+    #[serde(rename = "type")]
+    kind: String,
+    tax: &'static str,
+}
+
+/// A security of the book.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookSecurityDto {
+    id: String,
+    symbol: String,
+    name: String,
+    asset_class: String,
+}
+
+/// An open tax lot.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookLotDto {
+    symbol: String,
+    account_id: String,
+    account_name: String,
+    tax_treatment: &'static str,
+    acquired: String,
+    qty: String,
+    cost_per_unit: String,
+    basis: String,
+}
+
+/// A dividend or interest payment.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookIncomeDto {
+    id: String,
+    date: String,
+    symbol: String,
+    account_id: String,
+    amount: String,
+    kind: String,
+    reinvested: bool,
+    tax_treatment: &'static str,
+}
+
+/// An investment transaction.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookTxnDto {
+    id: String,
+    date: String,
+    #[serde(rename = "type")]
+    kind: String,
+    symbol: String,
+    name: String,
+    account_id: String,
+    qty: Option<String>,
+    price: Option<String>,
+    amount: Option<String>,
+    fees: String,
+}
+
+/// `portfolio_book` result.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookDto {
+    currency: String,
+    dbs: BookDbsDto,
+    accounts: Vec<BookAccountDto>,
+    securities: Vec<BookSecurityDto>,
+    lots: Vec<BookLotDto>,
+    income: Vec<BookIncomeDto>,
+    txns: Vec<BookTxnDto>,
+    warnings: Vec<String>,
+}
+
+fn kind_key(k: InvTxnType) -> String {
+    serde_json::to_value(k)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+fn dp(d: Decimal, places: u32) -> String {
+    d.round_dp(places).normalize().to_string()
+}
+
+/// Money with exactly two decimals ("2000.00"), as the browser mock's `centsToStr`.
+fn m2(d: Decimal) -> String {
+    let mut d = d.round_dp(2);
+    d.rescale(2);
+    d.to_string()
+}
+
+/// `portfolio_book` over loaded data (pure): accounts, securities, open FIFO lots, income and the latest
+/// transactions — what the Holdings, holding page, rebalance and Taxes views read instead of whole databases.
+#[must_use]
+pub fn book_view(data: &PortfolioData) -> BookDto {
+    let book = data.book();
+    let acct: HashMap<&str, &PfAccount> =
+        data.accounts.iter().map(|a| (a.id.as_str(), a)).collect();
+    let tax = |id: &str| treatment_key(data.treatment.get(id).copied().unwrap_or_default());
+    let sec_name = |k: &str| {
+        data.securities
+            .get(k)
+            .map(|s| s.name.clone())
+            .unwrap_or_default()
+    };
+    let mut securities: Vec<BookSecurityDto> = data
+        .symbol_of
+        .iter()
+        .filter_map(|(id, key)| {
+            let s = data.securities.get(key)?;
+            Some(BookSecurityDto {
+                id: id.clone(),
+                symbol: key.clone(),
+                name: s.name.clone(),
+                asset_class: s.asset_class.clone(),
+            })
+        })
+        .collect();
+    securities.sort_by(|a, b| a.symbol.cmp(&b.symbol));
+    BookDto {
+        currency: data.currency.clone(),
+        dbs: BookDbsDto {
+            accounts: data.db_ids.get("inv_accounts").cloned(),
+            securities: data.db_ids.get("securities").cloned(),
+            transactions: data.db_ids.get("investments").cloned(),
+            targets: data.db_ids.get("allocation").cloned(),
+        },
+        accounts: data
+            .accounts
+            .iter()
+            .map(|a| BookAccountDto {
+                id: a.id.clone(),
+                name: a.name.clone(),
+                kind: a.kind.clone(),
+                tax: treatment_key(a.treatment),
+            })
+            .collect(),
+        securities,
+        lots: book
+            .lots
+            .iter()
+            .filter(|l| l.qty > Decimal::ZERO)
+            .map(|l| BookLotDto {
+                symbol: l.security.clone(),
+                account_id: l.account_id.clone(),
+                account_name: acct
+                    .get(l.account_id.as_str())
+                    .map(|a| a.name.clone())
+                    .unwrap_or_default(),
+                tax_treatment: tax(&l.account_id),
+                acquired: l.acquired.to_string(),
+                qty: dp(l.qty, 8),
+                cost_per_unit: dp(l.unit_basis(), 4),
+                basis: m2(l.basis),
+            })
+            .collect(),
+        income: book
+            .income
+            .iter()
+            .map(|i| BookIncomeDto {
+                id: i.txn_id.clone(),
+                date: i.date.to_string(),
+                symbol: i.security.clone(),
+                account_id: i.account_id.clone(),
+                amount: m2(i.amount),
+                kind: kind_key(i.kind),
+                reinvested: i.reinvested,
+                tax_treatment: tax(&i.account_id),
+            })
+            .collect(),
+        txns: data
+            .txns
+            .iter()
+            .rev()
+            .take(MAX_BOOK_TXNS)
+            .map(|t| BookTxnDto {
+                id: t.id.clone(),
+                date: t.date.to_string(),
+                kind: kind_key(t.kind),
+                symbol: t.security.clone(),
+                name: sec_name(&t.security),
+                account_id: t.account_id.clone(),
+                qty: t.qty.or(t.ratio).map(|q| dp(q, 8)),
+                price: t.price.map(|p| dp(p, 4)),
+                amount: t.amount.map(m2),
+                fees: m2(t.fees),
+            })
+            .collect(),
+        warnings: book.warnings,
+    }
+}
+
+/// `portfolio_book({ instanceId }) → PortfolioBook`.
+#[tauri::command]
+pub async fn portfolio_book(app: AppHandle, req: InstanceReq) -> ApiResult<BookDto> {
+    validate::id("instanceId", &req.instance_id)?;
+    blocking(move || {
+        let store = app.state::<AppState>().session()?;
+        let data = PortfolioData::load(&store, &req.instance_id)?;
+        Ok(book_view(&data))
+    })
+    .await
+}
+
+/// `portfolio_trade` request.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TradeReq {
+    instance_id: String,
+    /// The transaction to change (absent: a new one).
+    #[serde(default)]
+    id: Option<String>,
+    date: String,
+    /// `buy`, `sell`, `dividend`, `interest`, `reinvest`, `fee`, `deposit` or `withdraw` (cash into or out of the
+    /// account, stored as a transfer without a security).
+    #[serde(rename = "type")]
+    kind: String,
+    /// Ticker (`VTI`, `VTI:ARCX`); optional for interest, fees, deposits and withdrawals.
+    #[serde(default)]
+    symbol: Option<String>,
+    /// Name for a new security.
+    #[serde(default)]
+    name: Option<String>,
+    /// Asset-class key for a new security (default `us_equity`).
+    #[serde(default)]
+    asset_class: Option<String>,
+    /// Investment account (default: the first one, created as "Brokerage" when there is none).
+    #[serde(default)]
+    account_id: Option<String>,
+    #[serde(default)]
+    qty: Option<String>,
+    #[serde(default)]
+    price: Option<String>,
+    /// Cash amount (dividends, interest, fees, deposits, withdrawals; trades default to quantity × price).
+    #[serde(default)]
+    amount: Option<String>,
+    #[serde(default)]
+    fees: Option<String>,
+}
+
+/// `portfolio_trade` result.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TradeDto {
+    /// The transaction row.
+    pub id: String,
+    /// The account it went into.
+    pub account_id: String,
+    /// The security row (none for interest, fees and cash moves without a ticker).
+    pub security_id: Option<String>,
+}
+
+fn money_cell(d: Decimal, cur: &str) -> CellValue {
+    CellValue::Money {
+        v: Some(d.round_dp(4).normalize().to_string()),
+        cur: cur.to_owned(),
+    }
+}
+
+/// Rows of `txns` the book cannot honour, by transaction id with a message: a sale or share transfer out of more
+/// shares than the account held on its date (replayed in date order, shares in before shares out within a day), or
+/// a withdrawal of more cash than the account held.
+#[must_use]
+pub fn book_problems(txns: &[InvTxn], data: &PortfolioData) -> Vec<(String, String)> {
+    let name = |id: &str| {
+        data.accounts
+            .iter()
+            .find(|a| a.id == id)
+            .map_or_else(|| "this account".to_owned(), |a| a.name.clone())
+    };
+    let label = |k: &str| k.split(':').next().unwrap_or(k).to_owned();
+    let out_of = |t: &InvTxn| {
+        matches!(t.kind, InvTxnType::Sell | InvTxnType::TransferOut) && !t.security.is_empty()
+    };
+    let mut idx: Vec<&InvTxn> = txns.iter().collect();
+    idx.sort_by(|a, b| {
+        a.date
+            .cmp(&b.date)
+            .then_with(|| out_of(a).cmp(&out_of(b)))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let mut held: HashMap<(&str, &str), Decimal> = HashMap::new();
+    let mut out = Vec::new();
+    for t in idx {
+        if t.security.is_empty() {
+            continue;
+        }
+        let q = t.qty.unwrap_or_default().abs();
+        let e = held
+            .entry((t.account_id.as_str(), t.security.as_str()))
+            .or_default();
+        match t.kind {
+            InvTxnType::Buy | InvTxnType::Reinvest | InvTxnType::TransferIn => *e += q,
+            InvTxnType::Split => {
+                if let Some(r) = t.ratio.filter(|r| *r > Decimal::ZERO) {
+                    *e *= r;
+                }
+            }
+            InvTxnType::Sell | InvTxnType::TransferOut => {
+                if q > *e {
+                    let verb = if t.kind == InvTxnType::Sell {
+                        "a sale"
+                    } else {
+                        "a transfer"
+                    };
+                    out.push((
+                        t.id.clone(),
+                        format!(
+                            "on {} {} held {} {}: {verb} of {} is more than that",
+                            t.date,
+                            name(&t.account_id),
+                            e.normalize(),
+                            label(&t.security),
+                            q.normalize()
+                        ),
+                    ));
+                    *e = Decimal::ZERO;
+                } else {
+                    *e -= q;
+                }
+            }
+            _ => {}
+        }
+    }
+    let cash = emp_finance::portfolio::cash::replay(txns);
+    for id in cash.overdrawn {
+        if let Some(t) = txns.iter().find(|t| t.id == id) {
+            out.push((
+                id.clone(),
+                format!(
+                    "on {} {} had less than {} in cash to withdraw",
+                    t.date,
+                    name(&t.account_id),
+                    m2(emp_finance::portfolio::cash::gross(t))
+                ),
+            ));
+        }
+    }
+    out
+}
+
+/// Refuses a change to the transactions (`after` instead of `data.txns`) that leaves a row uncovered that was not
+/// before (older inconsistent data does not block unrelated edits).
+fn check_book(data: &PortfolioData, after: &[InvTxn], field: &str) -> ApiResult<()> {
+    let before: std::collections::HashSet<String> = book_problems(&data.txns, data)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    match book_problems(after, data)
+        .into_iter()
+        .find(|(id, _)| !before.contains(id))
+    {
+        Some((_, msg)) => {
+            let mut m = msg;
+            if let Some(c) = m.get_mut(0..1) {
+                c.make_ascii_uppercase();
+            }
+            Err(ApiError::invalid(field, m))
+        }
+        None => Ok(()),
+    }
+}
+
+/// Creates an investment account row (`type` key, its tax treatment derived); returns its id.
+fn create_account(
+    store: &Store,
+    dbs: &BTreeMap<String, InstanceDb>,
+    name: &str,
+    kind: &str,
+) -> ApiResult<String> {
+    let d = dbs
+        .get("inv_accounts")
+        .ok_or_else(|| ApiError::not_found("investment accounts database"))?;
+    let tax = match kind {
+        "401k" | "403b" | "ira" | "pension" => "deferred",
+        "roth_ira" | "hsa" | "529" => "free",
+        _ => "taxable",
+    };
+    let mut v = BTreeMap::new();
+    v.insert(d.title_id().to_owned(), CellValue::text(name));
+    if let Some(p) = d.keyed("type", &["Type"])
+        && let Some(o) = option_for_key(p, kind, IACCT_TYPES)
+    {
+        v.insert(p.id.clone(), option_cell(p, o));
+    }
+    if let Some(p) = d.keyed("tax_treatment", &["Tax treatment"])
+        && let Some(o) = option_for_key(p, tax, TREATMENTS)
+    {
+        v.insert(p.id.clone(), option_cell(p, o));
+    }
+    store
+        .db_rows_insert_bulk(d.id(), vec![v], None)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| ApiError::internal("account not created"))
+}
+
+/// Placeholder account id while validating a trade into an account that does not exist yet.
+const NEW_ACCOUNT: &str = "#new-account";
+
+/// `portfolio_trade` (testable body): records a new transaction, or replaces `req.id`.
+pub fn trade(store: &Store, req: &TradeReq) -> ApiResult<TradeDto> {
+    let kind = req.kind.as_str();
+    if ![
+        "buy", "sell", "dividend", "interest", "reinvest", "fee", "deposit", "withdraw",
+    ]
+    .contains(&kind)
+    {
+        return Err(ApiError::invalid(
+            "type",
+            "must be buy, sell, dividend, interest, reinvest, fee, deposit or withdraw",
+        ));
+    }
+    let day = validate::ymd("date", &req.date)?;
+    let opt_dec = |field: &str, v: &Option<String>| -> ApiResult<Option<Decimal>> {
+        v.as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| dec(field, s))
+            .transpose()
+    };
+    let qty = opt_dec("qty", &req.qty)?;
+    let price = opt_dec("price", &req.price)?;
+    let cash = opt_dec("amount", &req.amount)?;
+    let fees = opt_dec("fees", &req.fees)?.unwrap_or_default();
+    if fees < Decimal::ZERO {
+        return Err(ApiError::invalid("fees", "must not be negative"));
+    }
+    let trades = matches!(kind, "buy" | "sell" | "reinvest");
+    let cash_move = matches!(kind, "deposit" | "withdraw");
+    if trades && !qty.is_some_and(|q| q > Decimal::ZERO) {
+        return Err(ApiError::invalid("qty", "enter how many shares"));
+    }
+    if trades && !price.is_some_and(|p| p >= Decimal::ZERO) {
+        return Err(ApiError::invalid("price", "enter the price per share"));
+    }
+    if !trades && !cash.is_some_and(|a| a > Decimal::ZERO) {
+        return Err(ApiError::invalid("amount", "enter the amount"));
+    }
+    let symbol = req
+        .symbol
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !cash_move);
+    let key = match symbol {
+        Some(s) => {
+            Some(symbol_key(s).ok_or_else(|| ApiError::invalid("symbol", "not a ticker symbol"))?)
+        }
+        None if matches!(kind, "interest" | "fee" | "deposit" | "withdraw") => None,
+        None => return Err(ApiError::invalid("symbol", "enter a ticker symbol")),
+    };
+    let data = PortfolioData::load(store, &req.instance_id)?;
+    let (_, dbs) = load_instance(store, &req.instance_id)?;
+    let cur = data.currency.clone();
+    let inv = dbs
+        .get("investments")
+        .ok_or_else(|| ApiError::not_found("investment transactions database"))?;
+    if let Some(id) = &req.id
+        && !inv.rows.iter().any(|r| &r.id == id)
+    {
+        return Err(ApiError::not_found("investment transaction"));
+    }
+    // The account (validated before anything is written).
+    let account = match &req.account_id {
+        Some(id) => {
+            if !data.accounts.iter().any(|a| &a.id == id) {
+                return Err(ApiError::invalid("accountId", "unknown investment account"));
+            }
+            Some(id.clone())
+        }
+        None => data.accounts.first().map(|a| a.id.clone()),
+    };
+    let gross = if trades {
+        cash.unwrap_or_else(|| qty.unwrap_or_default() * price.unwrap_or_default())
+    } else {
+        cash.unwrap_or_default()
+    };
+    let stored_kind = match kind {
+        "deposit" => InvTxnType::TransferIn,
+        "withdraw" => InvTxnType::TransferOut,
+        k => inv_type(k).ok_or_else(|| ApiError::invalid("type", "unknown type"))?,
+    };
+    // The book after the change: every sale needs the shares on its date, every withdrawal the cash.
+    let candidate = InvTxn {
+        id: req.id.clone().unwrap_or_else(|| "#new".into()),
+        date: day,
+        kind: stored_kind,
+        account_id: account.clone().unwrap_or_else(|| NEW_ACCOUNT.into()),
+        security: key.clone().unwrap_or_default(),
+        qty: if trades { qty } else { None },
+        price: if trades { price } else { None },
+        amount: Some(gross),
+        fees,
+        ratio: None,
+        acquired: None,
+        basis: None,
+    };
+    let mut after: Vec<InvTxn> = data
+        .txns
+        .iter()
+        .filter(|t| Some(&t.id) != req.id.as_ref())
+        .cloned()
+        .collect();
+    after.push(candidate);
+    check_book(&data, &after, if trades { "qty" } else { "amount" })?;
+    let account_id = match account {
+        Some(a) => a,
+        None => create_account(store, &dbs, "Brokerage", "taxable")?,
+    };
+    // The security.
+    let security_id = match &key {
+        None => None,
+        Some(k) => match data.symbol_of.iter().find(|(_, v)| *v == k) {
+            Some((id, _)) => Some(id.clone()),
+            None => {
+                let d = dbs
+                    .get("securities")
+                    .ok_or_else(|| ApiError::not_found("securities database"))?;
+                let raw = symbol.unwrap_or_default().to_uppercase();
+                let mut v = BTreeMap::new();
+                let name = req
+                    .name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or(&raw)
+                    .to_owned();
+                validate::title("name", &name)?;
+                v.insert(d.title_id().to_owned(), CellValue::text(&name));
+                if let Some(p) = d.col_id("sec.ticker", &["Ticker"]) {
+                    v.insert(
+                        p,
+                        CellValue::Ticker {
+                            v: Some(raw.clone()),
+                        },
+                    );
+                }
+                let class = req.asset_class.as_deref().unwrap_or("us_equity");
+                if let Some(p) = d.col("sec.class", &["Asset class"])
+                    && let Some(o) = option_for_key(p, class, ASSET_CLASSES)
+                {
+                    v.insert(p.id.clone(), option_cell(p, o));
+                }
+                store
+                    .db_rows_insert_bulk(d.id(), vec![v], None)?
+                    .into_iter()
+                    .next()
+            }
+        },
+    };
+    let c = |role: &str, n: &str| inv.col_id(role, &[n]);
+    let mut v: BTreeMap<String, Option<CellValue>> = BTreeMap::new();
+    let label = key
+        .as_deref()
+        .map(|k| k.split(':').next().unwrap_or(k).to_owned())
+        .unwrap_or_else(|| "cash".into());
+    let title = match kind {
+        "buy" => format!("Buy {label}"),
+        "sell" => format!("Sell {label}"),
+        "dividend" => format!("Dividend {label}"),
+        "interest" => format!("Interest {label}"),
+        "reinvest" => format!("Reinvest {label}"),
+        "deposit" => "Cash deposit".to_owned(),
+        "withdraw" => "Cash withdrawal".to_owned(),
+        _ => format!("Fee {label}"),
+    };
+    v.insert(inv.title_id().to_owned(), Some(CellValue::text(&title)));
+    if let Some(p) = c("inv.date", "Date") {
+        v.insert(
+            p,
+            Some(CellValue::Date {
+                v: Some(emp_store::dbmodel::DateValue {
+                    start: day.to_string(),
+                    end: None,
+                    time: false,
+                    tz: None,
+                }),
+            }),
+        );
+    }
+    if let Some(p) = inv.col("inv.type", &["Type"]) {
+        let o = option_for_key(p, &kind_key(stored_kind), INV_TYPES)
+            .ok_or_else(|| ApiError::invalid("type", "the Type column has no option for this"))?;
+        v.insert(p.id.clone(), Some(option_cell(p, o)));
+    }
+    if let Some(p) = c("inv.security", "Security") {
+        v.insert(
+            p,
+            Some(CellValue::Relation {
+                v: security_id.iter().cloned().collect(),
+            }),
+        );
+    }
+    if let Some(p) = c("inv.account", "Account") {
+        v.insert(
+            p,
+            Some(CellValue::Relation {
+                v: vec![account_id.clone()],
+            }),
+        );
+    }
+    if let Some(p) = c("inv.qty", "Quantity") {
+        v.insert(
+            p,
+            Some(CellValue::Number {
+                v: qty.filter(|_| trades).map(to_f64),
+            }),
+        );
+    }
+    if let Some(p) = c("inv.price", "Price") {
+        v.insert(p, price.filter(|_| trades).map(|x| money_cell(x, &cur)));
+    }
+    if let Some(p) = c("inv.amount", "Amount") {
+        v.insert(p, Some(money_cell(gross, &cur)));
+    }
+    if let Some(p) = c("inv.fees", "Fees") {
+        v.insert(p, Some(money_cell(fees, &cur)));
+    }
+    let id = match &req.id {
+        Some(id) => {
+            store.db_rows_update(vec![emp_store::dbmodel::RowUpdate {
+                id: id.clone(),
+                values: v,
+                base_rev: None,
+            }])?;
+            id.clone()
+        }
+        None => store
+            .db_rows_insert_bulk(
+                inv.id(),
+                vec![
+                    v.into_iter()
+                        .filter_map(|(k, c)| c.map(|c| (k, c)))
+                        .collect(),
+                ],
+                None,
+            )?
+            .into_iter()
+            .next()
+            .ok_or_else(|| ApiError::internal("transaction not created"))?,
+    };
+    refresh_lots(store, &req.instance_id)?;
+    Ok(TradeDto {
+        id,
+        account_id,
+        security_id,
+    })
+}
+
+/// Keeps the Lots database in step with the transactions.
+fn refresh_lots(store: &Store, instance_id: &str) -> ApiResult<()> {
+    let data = PortfolioData::load(store, instance_id)?;
+    if let Some(db) = &data.lots_db {
+        let book = data.book();
+        write_lots(store, db, &data, &book, local_today(store))?;
+    }
+    Ok(())
+}
+
+/// `portfolio_trade({ instanceId, id?, date, type, symbol?, name?, assetClass?, accountId?, qty?, price?, amount?,
+/// fees? }) → { id, accountId, securityId }`: records (or, with `id`, replaces) a buy, sell, dividend, interest,
+/// reinvestment, fee, cash deposit or withdrawal (adding the security, and a "Brokerage" account when there is
+/// none) and refreshes the Lots database. Refused when a sale would need shares the account did not hold on its
+/// date, or a withdrawal more cash than it had.
+#[tauri::command]
+pub async fn portfolio_trade(app: AppHandle, req: TradeReq) -> ApiResult<TradeDto> {
+    validate::id("instanceId", &req.instance_id)?;
+    validate::opt_id("id", req.id.as_deref())?;
+    validate::opt_id("accountId", req.account_id.as_deref())?;
+    if let Some(s) = &req.symbol {
+        validate::bounded("symbol", s, 40)?;
+    }
+    if let Some(c) = &req.asset_class
+        && !ASSET_CLASSES.iter().any(|(k, _)| k == c)
+    {
+        return Err(ApiError::invalid("assetClass", "unknown asset class"));
+    }
+    blocking(move || {
+        let store = app.state::<AppState>().session()?;
+        trade(&store, &req)
+    })
+    .await
+}
+
+/// `portfolio_trade_delete` request.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TradeDeleteReq {
+    instance_id: String,
+    id: String,
+}
+
+/// `portfolio_trade_delete` (testable body).
+pub fn trade_delete(store: &Store, instance_id: &str, id: &str) -> ApiResult<()> {
+    let data = PortfolioData::load(store, instance_id)?;
+    let (_, dbs) = load_instance(store, instance_id)?;
+    let inv = dbs
+        .get("investments")
+        .ok_or_else(|| ApiError::not_found("investment transactions database"))?;
+    if !inv.rows.iter().any(|r| r.id == id) {
+        return Err(ApiError::not_found("investment transaction"));
+    }
+    let after: Vec<InvTxn> = data.txns.iter().filter(|t| t.id != id).cloned().collect();
+    check_book(&data, &after, "id")?;
+    store.db_rows_delete(&[id.to_owned()])?;
+    refresh_lots(store, instance_id)
+}
+
+/// `portfolio_trade_delete({ instanceId, id })`: deletes an investment transaction and refreshes the Lots database;
+/// refused while a later sale or withdrawal depends on it.
+#[tauri::command]
+pub async fn portfolio_trade_delete(app: AppHandle, req: TradeDeleteReq) -> ApiResult<()> {
+    validate::id("instanceId", &req.instance_id)?;
+    validate::id("id", &req.id)?;
+    blocking(move || {
+        let store = app.state::<AppState>().session()?;
+        trade_delete(&store, &req.instance_id, &req.id)
+    })
+    .await
+}
+
+/// `portfolio_account_create` request.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AccountCreateReq {
+    instance_id: String,
+    name: String,
+    /// Account type key (`taxable`, `ira`, `roth_ira`, `401k`, `403b`, `hsa`, `529`, `crypto`, `pension`, `other`);
+    /// the tax treatment follows from it.
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+/// An `{ id }` result.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdDto {
+    id: String,
+}
+
+/// `portfolio_account_create({ instanceId, name, type }) → { id }`: adds an investment account (an IRA, a 401(k), a
+/// brokerage account…) with the tax treatment of its type.
+#[tauri::command]
+pub async fn portfolio_account_create(app: AppHandle, req: AccountCreateReq) -> ApiResult<IdDto> {
+    validate::id("instanceId", &req.instance_id)?;
+    validate::non_empty("name", &req.name, 200)?;
+    if !IACCT_TYPES.iter().any(|(k, _)| *k == req.kind) {
+        return Err(ApiError::invalid("type", "unknown account type"));
+    }
+    blocking(move || {
+        let store = app.state::<AppState>().session()?;
+        let (_, dbs) = load_instance(&store, &req.instance_id)?;
+        Ok(IdDto {
+            id: create_account(&store, &dbs, req.name.trim(), &req.kind)?,
+        })
     })
     .await
 }
@@ -1026,5 +2122,219 @@ mod tests {
                 book.lots.len()
             );
         }
+    }
+
+    fn empty_portfolio(store: &Store) -> String {
+        let ws = store.workspace_list().unwrap().remove(0).id;
+        let req: emp_store::LifeappInstall = serde_json::from_value(json!({
+            "appId": "portfolio", "answers": {}, "mode": "quick", "disabledKeys": [], "workspaceId": ws, "sampleData": false
+        }))
+        .unwrap();
+        store
+            .lifeapp_install(&req, &emp_store::NoProgress)
+            .unwrap()
+            .instance_id
+    }
+
+    fn trade_req(v: Value) -> TradeReq {
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn trades_build_lots_income_and_realised_gains() {
+        let (_dir, store) = super::super::finance::test_support::temp_store();
+        let inst = empty_portfolio(&store);
+        let buy = trade(
+            &store,
+            &trade_req(json!({ "instanceId": inst, "date": "2026-01-15", "type": "buy", "symbol": "VTI", "name": "Total market", "qty": "10", "price": "200" })),
+        )
+        .unwrap();
+        assert!(buy.security_id.is_some());
+        let b = book_view(&PortfolioData::load(&store, &inst).unwrap());
+        assert_eq!(b.lots.len(), 1);
+        assert_eq!(
+            (
+                b.lots[0].qty.as_str(),
+                b.lots[0].basis.as_str(),
+                b.lots[0].cost_per_unit.as_str()
+            ),
+            ("10", "2000.00", "200")
+        );
+        assert_eq!(b.securities[0].asset_class, "US equity");
+        assert!(b.accounts.iter().any(|a| a.id == buy.account_id));
+
+        trade(&store, &trade_req(json!({ "instanceId": inst, "date": "2026-03-20", "type": "dividend", "symbol": "VTI", "amount": "30", "accountId": buy.account_id }))).unwrap();
+        trade(&store, &trade_req(json!({ "instanceId": inst, "date": "2026-06-15", "type": "sell", "symbol": "VTI", "qty": "4", "price": "250", "accountId": buy.account_id }))).unwrap();
+        let err = trade(&store, &trade_req(json!({ "instanceId": inst, "date": "2026-07-01", "type": "sell", "symbol": "VTI", "qty": "7", "price": "250", "accountId": buy.account_id }))).unwrap_err();
+        assert!(err.message.contains("held 6 VTI"), "{}", err.message);
+        assert!(trade(&store, &trade_req(json!({ "instanceId": inst, "date": "2026-07-01", "type": "buy", "symbol": "VTI", "price": "250" }))).is_err(), "a buy needs shares");
+
+        let data = PortfolioData::load(&store, &inst).unwrap();
+        let b = book_view(&data);
+        assert_eq!(
+            (b.lots[0].qty.as_str(), b.lots[0].basis.as_str()),
+            ("6", "1200.00")
+        );
+        assert_eq!(b.income.len(), 1);
+        assert_eq!(
+            (b.income[0].amount.as_str(), b.income[0].tax_treatment),
+            ("30.00", "taxable")
+        );
+        assert_eq!(b.txns.len(), 3);
+        assert_eq!(b.txns[0].kind, "sell", "newest first");
+        let book = data.book();
+        assert_eq!(book.realized.len(), 1);
+        assert_eq!(book.realized[0].gain, Decimal::from(200), "4 × (250 − 200)");
+        assert_eq!(
+            book.realized[0].term,
+            emp_finance::portfolio::lots::Term::Short
+        );
+        // The Lots database follows the trades.
+        let lots_db = data.lots_db.as_ref().unwrap();
+        assert_eq!(
+            super::super::db::all_rows(&store, lots_db.id(), None)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn sales_need_the_shares_on_their_date_and_cash_stays_in_the_account() {
+        let (_dir, store) = super::super::finance::test_support::temp_store();
+        let inst = empty_portfolio(&store);
+        let t = |v: Value| trade(&store, &trade_req(v));
+        let buy = t(json!({ "instanceId": inst, "date": "2026-02-02", "type": "buy", "symbol": "BND", "qty": "20", "price": "70" })).unwrap();
+        let acct = buy.account_id.clone();
+        // A sale dated before the buy is refused (the reviewer's probe C: it used to corrupt activity and XIRR).
+        let err = t(json!({ "instanceId": inst, "date": "2025-01-02", "type": "sell", "symbol": "BND", "qty": "5", "price": "60", "accountId": acct })).unwrap_err();
+        assert!(
+            err.message.contains("On 2025-01-02") && err.message.contains("held 0 BND"),
+            "{}",
+            err.message
+        );
+        // The day after, a sale is fine.
+        t(json!({ "instanceId": inst, "date": "2026-02-03", "type": "sell", "symbol": "BND", "qty": "5", "price": "70", "accountId": acct })).unwrap();
+        // Proceeds (5 × 70 = 350) stay as cash; withdrawing more than that is refused, less is fine.
+        let data = PortfolioData::load(&store, &inst).unwrap();
+        assert_eq!(
+            emp_finance::portfolio::cash::replay(&data.txns).total(),
+            Decimal::from(350)
+        );
+        assert!(t(json!({ "instanceId": inst, "date": "2026-03-01", "type": "withdraw", "amount": "400", "accountId": acct })).is_err());
+        let w = t(json!({ "instanceId": inst, "date": "2026-03-01", "type": "withdraw", "amount": "300", "accountId": acct })).unwrap();
+        assert!(w.security_id.is_none());
+        let b = book_view(&PortfolioData::load(&store, &inst).unwrap());
+        assert_eq!(
+            (b.txns[0].kind.as_str(), b.txns[0].symbol.as_str()),
+            ("transfer_out", "")
+        );
+        // Editing the buy down to 4 shares would leave the 5-share sale uncovered: refused. Deleting it too.
+        let edit = t(
+            json!({ "instanceId": inst, "id": buy.id, "date": "2026-02-02", "type": "buy", "symbol": "BND", "qty": "4", "price": "70", "accountId": acct }),
+        );
+        assert!(edit.is_err());
+        assert!(trade_delete(&store, &inst, &buy.id).is_err());
+        // Editing it to 30 shares works and the lots follow.
+        t(json!({ "instanceId": inst, "id": buy.id, "date": "2026-02-02", "type": "buy", "symbol": "BND", "qty": "30", "price": "70", "accountId": acct })).unwrap();
+        let data = PortfolioData::load(&store, &inst).unwrap();
+        assert_eq!(
+            data.book().positions()[&(acct.clone(), "BND:XNAS".to_string())],
+            Decimal::from(25)
+        );
+        // Deleting the withdrawal is fine.
+        trade_delete(&store, &inst, &w.id).unwrap();
+        assert_eq!(PortfolioData::load(&store, &inst).unwrap().txns.len(), 2);
+    }
+
+    #[test]
+    fn new_investment_accounts_take_the_treatment_of_their_type() {
+        let (_dir, store) = super::super::finance::test_support::temp_store();
+        let inst = empty_portfolio(&store);
+        let (_, dbs) = load_instance(&store, &inst).unwrap();
+        let roth = create_account(&store, &dbs, "Roth IRA", "roth_ira").unwrap();
+        let ira = create_account(&store, &dbs, "Rollover IRA", "ira").unwrap();
+        let data = PortfolioData::load(&store, &inst).unwrap();
+        assert_eq!(data.treatment[&roth], TaxTreatment::Free);
+        assert_eq!(data.treatment[&ira], TaxTreatment::Deferred);
+        let b = book_view(&data);
+        assert!(
+            b.accounts
+                .iter()
+                .any(|a| a.id == roth && a.kind == "roth_ira" && a.tax == "free")
+        );
+    }
+
+    #[test]
+    fn the_summary_counts_account_cash_and_the_ytd_start_uses_the_shares_then_held() {
+        // Bought 10 at 100 last year, sold 4 at 150 this year: the value is 6 shares + 600 cash; the Jan 1 value is the
+        // 10 shares then held (at cost, 1,000), not the 6 still open.
+        let txns = vec![
+            txn("1", "2025-06-01", InvTxnType::Buy, "10", "100"),
+            txn("2", "2026-03-02", InvTxnType::Sell, "4", "150"),
+        ];
+        let data = PortfolioData {
+            currency: "USD".into(),
+            txns,
+            ..PortfolioData::default()
+        };
+        let book = data.book();
+        let prices: HashMap<String, PriceQuote> = [(
+            "VTI:ARCX".to_string(),
+            PriceQuote {
+                price: Decimal::from(150),
+                prev_close: None,
+                as_of: d("2026-06-01"),
+            },
+        )]
+        .into();
+        let s = summarize(&data, &book, &prices, d("2026-06-01"), 0);
+        assert_eq!(s.total_value.amount, "1500", "6 × 150 + 600 cash");
+        assert_eq!(s.cash.amount, "600");
+        // YTD: from 1,000 on Jan 1 to 1,500 on Jun 1 with no flows.
+        let ytd = s.xirr_ytd.unwrap();
+        let expect = 1.5f64.powf(365.0 / 151.0) - 1.0;
+        assert!((ytd - expect).abs() < 1e-3, "{ytd} vs {expect}");
+    }
+
+    #[test]
+    fn xirr_and_twr_match_hand_calculations() {
+        // 10 shares at 100 on 2025-01-01; 10 more at 110 on 2025-07-02 (value had risen 10%); 121 a share on
+        // 2026-01-01. Each half-period gains 10%, so TWR = 1.1 × 1.1 − 1 = 21%.
+        let txns = vec![
+            txn("1", "2025-01-01", InvTxnType::Buy, "10", "100"),
+            txn("2", "2025-07-02", InvTxnType::Buy, "10", "110"),
+        ];
+        let flows = emp_finance::portfolio::perf::contributions(&txns);
+        assert_eq!(
+            flows,
+            vec![(d("2025-01-01"), 1000.0), (d("2025-07-02"), 1100.0)]
+        );
+        let values = vec![
+            (d("2025-01-01"), 1000.0),
+            (d("2025-07-02"), 2200.0),
+            (d("2026-01-01"), 2420.0),
+        ];
+        let twr = emp_finance::portfolio::perf::twr(&values, &flows);
+        assert!(
+            (twr.twr.last().unwrap() - 0.21).abs() < 1e-9,
+            "{:?}",
+            twr.twr
+        );
+        // XIRR: the rate r with −1000 − 1100/(1+r)^(182/365) + 2420/(1+r)^(365/365) = 0.
+        let r = emp_finance::portfolio::perf::portfolio_xirr(&flows, None, 2420.0, d("2026-01-01"))
+            .unwrap();
+        let npv = -1000.0 - 1100.0 / (1.0 + r).powf(182.0 / 365.0) + 2420.0 / (1.0 + r);
+        assert!(npv.abs() < 1e-6, "r = {r}, npv = {npv}");
+        assert!((r - 0.2098).abs() < 0.0005, "r = {r}");
+        // One buy held a year at +10%: XIRR = TWR = 10%.
+        let one = emp_finance::portfolio::perf::portfolio_xirr(
+            &[(d("2025-01-01"), 1000.0)],
+            None,
+            1100.0,
+            d("2026-01-01"),
+        )
+        .unwrap();
+        assert!((one - 0.10).abs() < 1e-6, "{one}");
     }
 }

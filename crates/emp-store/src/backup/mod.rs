@@ -4,6 +4,7 @@
 //!   backups (blobs packed into the single file), with D-22 retention.
 //! * [`restore`]: verification and restore into a **new** vault directory (never in place).
 //! * [`export`]: Markdown / HTML / JSON page export.
+//! * [`vaults`]: the vault directories on this computer (the one open and the ones restores created).
 //!
 //! ## Container format
 //! ```text
@@ -22,6 +23,7 @@
 pub mod export;
 pub mod restore;
 pub mod snapshot;
+pub mod vaults;
 
 use serde::{Deserialize, Serialize};
 

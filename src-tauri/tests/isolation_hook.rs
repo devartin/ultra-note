@@ -42,6 +42,9 @@ fn hook_rejects_oversized_and_malformed_messages() {
         ['not_a_command', { req: {} }],
         ['vault_unlock', { req: { password: 'correct horse battery staple' } }],
         ['vault_unlock', { req: { password: 'correct horse battery staple' } }],
+        ['plugin:notification|is_permission_granted', {}],
+        ['plugin:notification|notify', { options: { title: 'x' } }],
+        ['plugin:notification|request_permission', {}],
     ]";
     let Some(out) = run_hook(cases) else {
         eprintln!("node is not installed; skipping the isolation hook test");
@@ -62,6 +65,11 @@ fn hook_rejects_oversized_and_malformed_messages() {
             REJECTED,
             "vault_unlock",
             // A second unlock within the double-submit window.
+            REJECTED,
+            // The notification plugin's page-load check is read-only and goes through (it used to be refused on
+            // every load, an unhandled rejection); sending and asking for permission stay refused.
+            "plugin:notification|is_permission_granted",
+            REJECTED,
             REJECTED,
         ]
     );

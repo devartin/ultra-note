@@ -72,7 +72,7 @@ export function OptionEditMenu({ databaseId, prop, opt, onDeleted }: { databaseI
             ))}
           </>
         ) : null}
-        <div className="emp-menu-header">Colour</div>
+        <div className="emp-menu-header">Color</div>
         {BLOCK_COLORS.map((c) => (
           <button key={c} type="button" className="emp-menu-item w-full" onClick={() => save({ color: c })}>
             <span className="edb-swatch" style={{ background: `var(--block-${c}-bg)`, borderColor: `var(--block-${c}-text)` }} />

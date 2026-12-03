@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { cn } from "@/lib/cn";
 import { useInOverlay } from "./layer";
 
-/** Popover (docs/DESIGN.md §6.3): glass-1 (opaque inside dialogs), origin-aware scale+fade, padding 12 (16 for forms), radius 12. */
+/** Popover (docs/DESIGN.md §6.3): an opaque layer-1 surface, origin-aware .98 → 1 + fade in 120ms, padding 12 (16 for forms), radius 12. */
 export const Popover = RP.Root;
 export const PopoverTrigger = RP.Trigger;
 export const PopoverAnchor = RP.Anchor;

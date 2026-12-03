@@ -85,6 +85,21 @@ impl PageResolver for Resolver<'_> {
     }
 }
 
+/// Databases and spreadsheets a document embeds (their blocks are not links, so the link index does not list them).
+fn embedded_ids(doc: &TipTapDoc) -> Vec<String> {
+    let mut out = Vec::new();
+    crate::doc::walk::for_each_block(doc, &mut |b| {
+        if let Some(id) = b
+            .content
+            .attr_str("databaseId")
+            .or_else(|| b.content.attr_str("workbookId"))
+        {
+            out.push(id.to_owned());
+        }
+    });
+    out
+}
+
 fn front_matter(meta: &PageMeta) -> String {
     let created = chrono::DateTime::from_timestamp_millis(meta.created_at)
         .map(|d| d.to_rfc3339())
@@ -222,17 +237,34 @@ impl Store {
                 parent_dir.join(format!("{name}.{}", opts.format.ext())),
             );
         }
-        let titles: HashMap<String, String> = metas
+        let mut titles: HashMap<String, String> = metas
             .iter()
             .map(|m| (m.id.clone(), m.title.clone()))
             .collect();
         // Docs and assets.
         let mut docs: HashMap<String, TipTapDoc> = HashMap::new();
         let mut asset_ids: HashSet<String> = HashSet::new();
+        let mut linked: HashSet<String> = HashSet::new();
         for m in &metas {
             if let Some((d, _)) = self.doc_get(&m.id)? {
-                asset_ids.extend(crate::doc::index::extract(&d).assets);
+                let x = crate::doc::index::extract(&d);
+                asset_ids.extend(x.assets);
+                linked.extend(x.links.into_iter().map(|l| l.target));
+                linked.extend(embedded_ids(&d));
                 docs.insert(m.id.clone(), d);
+            }
+        }
+        // Pages mentioned or embedded but not exported keep their titles (ED-14: "Link to [Plan](emp://page/…)", not
+        // "Untitled"); their links stay `emp://` so a re-import can resolve them.
+        let outside: Vec<String> = linked
+            .into_iter()
+            .filter(|id| !titles.contains_key(id))
+            .collect();
+        for chunk in outside.chunks(500) {
+            for m in self.page_get_meta(chunk)? {
+                if m.deleted_at.is_none() {
+                    titles.insert(m.id.clone(), m.title.clone());
+                }
             }
         }
         let mut assets: HashMap<String, String> = HashMap::new();

@@ -7,7 +7,7 @@ import type { NodeViewProps } from '@tiptap/react';
 import { NodeSelection } from '@tiptap/pm/state';
 import { AlignCenter, AlignLeft, AlignRight, ArrowUpRight, Globe, ImagePlus, Link2, Loader2, RefreshCw, Upload } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { api } from '@/backend';
+import { api, hasCode } from '@/backend';
 import type { AssetDTO } from '@/backend/types';
 import { cn } from '@/lib/cn';
 import { notify } from '@/stores/toasts';
@@ -32,6 +32,12 @@ export default function ImageView({ node, updateAttributes, editor, getPos, sele
   const remotePolicy = useSettings((s) => s.vault?.remoteImages ?? 'ask');
 
   useEffect(() => setCaptionDraft(caption), [caption]);
+  // Each keystroke goes into the document at once (ED-18): the page's autosave then keeps it like any other text,
+  // so leaving with Ctrl+N or Ctrl+[ right after typing loses nothing (a pause timer here died with the page).
+  const setCaption = (v: string) => {
+    setCaptionDraft(v);
+    updateAttributes({ caption: v.slice(0, 500) });
+  };
 
   useEffect(() => {
     let live = true;
@@ -99,7 +105,9 @@ export default function ImageView({ node, updateAttributes, editor, getPos, sele
       updateAttributes({ assetId: a.id, pendingUrl: null });
       setLinkMode(false);
     } catch (e) {
-      notify.fromError(e, "Couldn't load that image");
+      // Network failures carry resolver text ("DNS lookup failed: …"); say what to do instead (ED-24).
+      if (hasCode(e, 'NETWORK')) notify.error("Couldn't load that image", { description: "Ultranote couldn't reach that address. Check the link and your connection, or upload the image instead." });
+      else notify.fromError(e, "Couldn't load that image");
     } finally {
       setBusy(false);
     }
@@ -250,8 +258,7 @@ export default function ImageView({ node, updateAttributes, editor, getPos, sele
           value={captionDraft}
           readOnly={readOnly}
           placeholder="Write a caption…"
-          onChange={(e) => setCaptionDraft(e.target.value)}
-          onBlur={() => captionDraft !== caption && updateAttributes({ caption: captionDraft.slice(0, 500) })}
+          onChange={(e) => setCaption(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' || e.key === 'Escape') {
               e.preventDefault();

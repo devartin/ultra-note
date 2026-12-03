@@ -177,11 +177,13 @@ export function createPagesService(ctx: MockCtx): PagesService {
     return rec;
   };
 
+  /** An edit moved the page's edited time (a document save, a spreadsheet edit): as Rust, the tree hears of it. */
   const touch: PagesService['touch'] = (id) => {
     const rec = get(id);
     if (!rec) return;
     rec.updatedAt = ctx.clock.now();
     ctx.db.table<PageRecord>('pages').put(rec);
+    if (!rec.deletedAt) emitTree(rec.workspaceId, [id]);
   };
 
   const move: PagesService['move'] = (id, parentId, opts = {}) => {
@@ -207,6 +209,21 @@ export function createPagesService(ctx: MockCtx): PagesService {
     return rec;
   };
 
+  /** Pages leaving the workspace: out of its favourites and, when `recents`, out of its recents with their times. */
+  const forgetInWorkspace = (workspaceId: Id, ids: Id[], recents: boolean) => {
+    type WsRow = { id: Id; favorites: Id[]; recents: Id[]; recentAt?: Record<Id, number> };
+    const ws = ctx.db.table<WsRow>('workspaces').get(workspaceId);
+    if (!ws) return;
+    const gone = new Set(ids);
+    if (!ws.favorites.some((f) => gone.has(f)) && !(recents && ws.recents.some((f) => gone.has(f)))) return;
+    ctx.db.table<WsRow>('workspaces').update(ws.id, (w) => {
+      w.favorites = w.favorites.filter((f) => !gone.has(f));
+      if (!recents) return;
+      w.recents = w.recents.filter((f) => !gone.has(f));
+      if (w.recentAt) w.recentAt = Object.fromEntries(Object.entries(w.recentAt).filter(([id]) => !gone.has(id)));
+    });
+  };
+
   const trash: PagesService['trash'] = (ids) => {
     const now = ctx.clock.now();
     const byWs = new Map<Id, { removed: Id[]; parents: Set<Id> }>();
@@ -224,17 +241,9 @@ export function createPagesService(ctx: MockCtx): PagesService {
       if (!entry) byWs.set(rec.workspaceId, (entry = { removed: [], parents: new Set() }));
       entry.removed.push(...subtree.map((p) => p.id));
       if (rec.parentId) entry.parents.add(rec.parentId);
-      // Unfavourite and drop from recents.
-      const ws = ctx.db.table<{ id: Id; favorites: Id[]; recents: Id[] }>('workspaces').get(rec.workspaceId);
-      if (ws) {
-        const gone = new Set(subtree.map((p) => p.id));
-        if (ws.favorites.some((f) => gone.has(f)) || ws.recents.some((f) => gone.has(f))) {
-          ctx.db.table<{ id: Id; favorites: Id[]; recents: Id[] }>('workspaces').update(ws.id, (w) => {
-            w.favorites = w.favorites.filter((f) => !gone.has(f));
-            w.recents = w.recents.filter((f) => !gone.has(f));
-          });
-        }
-      }
+      // As Rust: unfavourite. Recents keep the page (workspace_open and Home leave it out while it is in Trash), so a
+      // restored page is back in Recent; purging drops it.
+      forgetInWorkspace(rec.workspaceId, subtree.map((p) => p.id), false);
     }
     for (const [ws, { removed, parents }] of byWs) {
       emitTree(ws, Array.from(parents), removed);
@@ -289,7 +298,10 @@ export function createPagesService(ctx: MockCtx): PagesService {
       const list = byWs.get(rec.workspaceId) ?? [];
       list.push(...subtree.map((p) => p.id));
       byWs.set(rec.workspaceId, list);
-      if (!rec.deletedAt && rec.parentId) emitTree(rec.workspaceId, [rec.parentId], subtree.map((p) => p.id));
+      forgetInWorkspace(rec.workspaceId, subtree.map((p) => p.id), true);
+      // As Rust (`page_purge`): the purged pages are always reported removed, also from Trash (a block showing one says
+      // it was deleted); a live parent is sent again (it lost a child).
+      emitTree(rec.workspaceId, !rec.deletedAt && rec.parentId ? [rec.parentId] : [], subtree.map((p) => p.id));
     }
     for (const [ws, list] of byWs) ctx.events.internal('page:purged', { ids: list, workspaceId: ws });
   };

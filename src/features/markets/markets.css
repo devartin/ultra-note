@@ -2,11 +2,11 @@
 /* Indices: one ruled strip (hairlines above, below and between), not a row of identical cards (DESIGN §5, §9). */
 .mk-indices { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--border-subtle); border-bottom: 1px solid var(--border-subtle); }
 .mk-indices > div + div { border-left: 1px solid var(--border-subtle); }
-@media (max-width: 1100px) { .mk-indices { grid-template-columns: repeat(2, minmax(0, 1fr)); } .mk-indices > div:nth-child(3) { border-left: 0; } }
+@container fh-page (max-width: 760px) { .mk-indices { grid-template-columns: repeat(2, minmax(0, 1fr)); } .mk-indices > div:nth-child(3) { border-left: 0; } }
 
 .mk-tile { display: flex; flex-direction: column; width: 100%; padding: 12px 14px; border-radius: 6px; text-align: left; background: transparent; }
 .mk-tile:hover:not(.is-selected) { background: var(--state-hover); }
-.mk-tile.is-selected { background: var(--state-selected); }
+.mk-tile.is-selected { background: var(--state-selected); transition-duration: 0ms; }
 .mk-tile:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .mk-tile-ticker { font-size: calc(13rem / 14); font-weight: 600; color: var(--text-primary); }
 .mk-tile-name { font-size: calc(12rem / 14); color: var(--text-tertiary); max-width: 150px; }
@@ -15,8 +15,8 @@
 .mk-watch { display: flex; flex-direction: column; }
 .mk-watch-rows { position: relative; max-height: 640px; overflow: auto; padding: 0 8px 8px; }
 .mk-watch-rows > div { position: relative; z-index: 1; }
-.mk-row { position: relative; display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 6px 8px 6px 10px; border-radius: 6px; cursor: default; transition: background-color 120ms var(--ease-out); }
-.mk-row:hover:not(.is-selected) { background: var(--ghost-hover); transition-duration: 0ms; }
+.mk-row { position: relative; display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 6px 8px 6px 10px; border-radius: 6px; cursor: default; transition: background-color var(--dur-hover-out) var(--ease-out); }
+.mk-row:hover:not(.is-selected) { background: var(--ghost-hover); transition-duration: var(--dur-hover); }
 .mk-row:active:not(.is-selected) { background: var(--ghost-press); }
 .mk-row:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 /* fallback when the glide plate isn't mounted */
@@ -34,7 +34,8 @@
   position: absolute; z-index: 40; top: calc(100% + 6px); left: 0; right: 0; min-width: 320px; margin: 0; padding: 4px; list-style: none; border-radius: 10px; transform-origin: top;
   background: var(--bg-overlay); box-shadow: var(--elev-2);
 }
-.mk-search-item { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 8px; border-radius: 6px; font-size: calc(13rem / 14); color: var(--text-primary); cursor: default; transition: background-color 100ms var(--ease-out); }
+.mk-search-item { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 8px; border-radius: 6px; font-size: calc(13rem / 14); color: var(--text-primary); cursor: default; }
+/* The highlighted result follows the pointer and the arrow keys: instant (register rowSelect C0). */
 .mk-search-item[data-hi] { background: var(--ghost-hover);  }
 .mk-search-ticker { min-width: 56px; font-weight: 600; }
 
@@ -45,7 +46,7 @@
 .mk-ohlc i { font-style: normal; color: var(--text-tertiary); margin-right: 3px; }
 .mk-sma { display: inline-flex; gap: 2px; padding: 2px; border-radius: 6px; background: var(--well-bg); }
 .mk-sma button { position: relative; height: 24px; padding: 0 8px; border-radius: 4px; font-size: calc(12rem / 14); font-weight: 500; color: var(--text-tertiary); transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out); }
-.mk-sma button:hover:not([data-on]) { color: var(--text-secondary); background: var(--ghost-hover); }
+.mk-sma button:hover:not([data-on]) { color: var(--text-secondary); background: var(--ghost-hover); transition-duration: var(--dur-hover); }
 /* The on state is a paper thumb with ink text; the series colour shows as a 6px dot (DESIGN §2.2: colour only inside charts and as dots). */
 .mk-sma button[data-on] { color: var(--text-primary); background: var(--key-paper); box-shadow: var(--dome-shadow); }
 .mk-sma button::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 9999px; vertical-align: 1px; background: var(--text-disabled); }
@@ -55,15 +56,15 @@
 .mk-sma button:focus-visible { outline: 2px solid var(--ring); }
 
 .mk-stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)) 2fr; margin-top: 16px; border-top: 1px solid var(--border-subtle); }
-@media (max-width: 1100px) { .mk-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@container fh-page (max-width: 760px) { .mk-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .mk-stat { display: flex; flex-direction: column; padding: 10px 12px 0 0; min-width: 0; }
 .mk-stat-label { font-size: calc(12rem / 14); font-weight: 400; color: var(--text-tertiary); }
 .mk-stat-value { margin-top: 2px; font-size: calc(14rem / 14); font-weight: 500; color: var(--text-primary); }
 .mk-range { position: relative; flex: 1; height: 4px; border-radius: 4px; background: var(--bg-surface-3);  }
 .mk-range i { position: absolute; top: 50%; width: 2px; height: 12px; margin: -6px 0 0 -1px; border-radius: 0; background: var(--text-primary); }
 
-.mk-position { display: flex; flex-direction: column; gap: 2px; width: 100%; margin-top: 12px; padding: 12px 0; border-top: 1px solid var(--border); text-align: left; background: transparent; transition: background-color 120ms var(--ease-out); }
-.mk-position:hover { background: var(--ghost-hover); transition-duration: 0ms; }
+.mk-position { display: flex; flex-direction: column; gap: 2px; width: 100%; margin-top: 12px; padding: 12px 0; border-top: 1px solid var(--border); text-align: left; background: transparent; transition: background-color var(--dur-hover-out) var(--ease-out); }
+.mk-position:hover { background: var(--ghost-hover); transition-duration: var(--dur-hover); }
 .mk-position:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 
 /* Doc watchlist block */
@@ -71,3 +72,12 @@
 .mk-block-head { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px 0 16px; border-bottom: 1px solid var(--border); font-size: calc(12rem / 14); color: var(--text-tertiary); }
 
 .mk-indices { padding-bottom: 2px; }
+
+/* Prices unavailable (offline mode, no connection): one plain message above the strip. */
+.mk-unavailable {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  margin-bottom: 16px;
+}

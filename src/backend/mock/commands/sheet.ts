@@ -15,6 +15,8 @@ import type {
   PageMeta,
   Rect,
   SheetCellInfo,
+  SheetChart,
+  SheetChartSpec,
   SheetLintIssue,
   SheetMeta,
   SheetRange,
@@ -36,7 +38,7 @@ import {
   parseRect,
 } from '@/features/sheets/engine/addr';
 import { autoFormatFor, Calc, cleanStyle, type CellRec, type CellView, type Changed, type SheetData, type WorkbookData, evalScalar } from '@/features/sheets/engine/calc';
-import { functionDocs } from '@/features/sheets/engine/functions';
+import { arityError, functionDocs } from '@/features/sheets/engine/functions';
 import { formatScalar } from '@/features/sheets/engine/numfmt';
 import { applyStructural, fillEdits, mergeRects, parseDelimited, pasteClipEdits, pasteTextEdits, sortEdits, toTSV, type CellEdit, type ClipPayload } from '@/features/sheets/engine/ops';
 import { FormulaParseError, parseFormula } from '@/features/sheets/engine/parser';
@@ -45,7 +47,27 @@ import { tokenize, sheetPrefixText } from '@/features/sheets/engine/lexer';
 import { BookBuilder, TEMPLATES } from '@/features/sheets/engine/templates';
 import { isArr, isErr, toPlain } from '@/features/sheets/engine/values';
 import { scalar } from '@/features/sheets/engine/functions';
-import { readXlsx, sniffDelimiter, writeXlsx, type XlsxCellStyle, type XlsxWriteSheet } from '@/features/sheets/engine/xlsx';
+import { readXlsx, sniffDelimiter, writeXlsx, type XlsxCellStyle, type XlsxWriteChart, type XlsxWriteSheet } from '@/features/sheets/engine/xlsx';
+import {
+  chartData,
+  chartLayout,
+  columnValues,
+  currentRegion,
+  filterHiddenRows,
+  filterRegion,
+  formatRect,
+  looksLikeHeader,
+  MAX_CHARTS,
+  MAX_TITLE,
+  normalizeFilter,
+  ObjectError,
+  parseChartRange,
+  rectInGrid,
+  resolveFlags,
+  rewriteObjects,
+  sheetCells,
+  suggestChart,
+} from '@/features/sheets/engine/objects';
 
 const WB = 'sheet_workbooks';
 const SH = 'sheet_sheets';
@@ -59,7 +81,7 @@ const engines = new WeakMap<WorkbookData, Calc>();
 const revs = new Map<Id, number>();
 const lastSheetOf = new Map<Id, Id>();
 
-type Snapshot = Pick<SheetData, 'cells' | 'colWidths' | 'rowHeights' | 'merges' | 'cf' | 'frozen'>;
+type Snapshot = Pick<SheetData, 'cells' | 'colWidths' | 'rowHeights' | 'merges' | 'cf' | 'frozen' | 'charts' | 'filter'>;
 type UndoEntry =
   | { kind: 'cells'; sheetId: Id; before: [number, CellRec | null][]; after: [number, CellRec | null][] }
   | { kind: 'book'; before: Record<Id, Snapshot>; after: Record<Id, Snapshot>; namesBefore: WorkbookData['namedRanges']; namesAfter: WorkbookData['namedRanges'] }
@@ -111,7 +133,7 @@ function requireWorkbook(ctx: MockCtx, id: Id): WorkbookData {
   if (!wb) {
     const page = ctx.pages.get(id);
     if (page && page.kind === 'sheet' && !page.deletedAt) return createWorkbookData(ctx, id, 'blank').wb;
-    throw new BackendError('NOT_FOUND', 'Workbook not found');
+    throw new BackendError('NOT_FOUND', 'workbook not found');
   }
   const page = ctx.pages.get(id);
   if (page?.deletedAt) throw new BackendError('NOT_FOUND', 'This workbook is in Trash');
@@ -130,7 +152,7 @@ function engineFor(ctx: MockCtx, workbookId: Id): Calc {
 
 function requireSheet(ctx: MockCtx, sheetId: Id): { sheet: SheetData; calc: Calc; wb: WorkbookData } {
   const sheet = shTable(ctx).get(sheetId);
-  if (!sheet) throw new BackendError('NOT_FOUND', 'Sheet not found');
+  if (!sheet) throw new BackendError('NOT_FOUND', 'sheet not found');
   const calc = engineFor(ctx, sheet.workbookId);
   return { sheet, calc, wb: calc.wb };
 }
@@ -148,6 +170,8 @@ function sheetMeta(calc: Calc | null, s: SheetData): SheetMeta {
   const ext = calc ? calc.extent(s.id) : { r: -1, c: -1 };
   const meta: SheetMeta = { id: s.id, name: s.name, hidden: s.hidden, frozen: { ...s.frozen }, maxRow: Math.max(0, ext.r), maxCol: Math.max(0, ext.c), sortKey: s.sortKey };
   if (s.color) meta.color = s.color;
+  if (s.charts?.length) meta.charts = structuredClone(s.charts);
+  if (s.filter) meta.filter = { ...structuredClone(s.filter), hiddenRows: calc ? filterHiddenRows(sheetCells(calc, s.id), s.filter) : [] };
   return meta;
 }
 
@@ -254,7 +278,17 @@ function applyEdits(ctx: MockCtx, calc: Calc, sheet: SheetData, edits: CellEdit[
 }
 
 function snapshotSheet(s: SheetData): Snapshot {
-  return structuredClone({ cells: s.cells, colWidths: s.colWidths, rowHeights: s.rowHeights, merges: s.merges, cf: s.cf, frozen: s.frozen });
+  return structuredClone({ cells: s.cells, colWidths: s.colWidths, rowHeights: s.rowHeights, merges: s.merges, cf: s.cf, frozen: s.frozen, charts: s.charts, filter: s.filter });
+}
+
+/** Runs object maths, turning a broken rule into the `INVALID` error the desktop returns. */
+function objects<T>(fn: () => T): T {
+  try {
+    return fn();
+  } catch (e) {
+    if (e instanceof ObjectError) throw new BackendError('INVALID', e.message);
+    throw e;
+  }
 }
 
 function bookChange(ctx: MockCtx, workbookId: Id, label: string, fn: () => void): void {
@@ -365,7 +399,9 @@ function validateInput(input: string | null): string | null {
   if (input === null) return null;
   if (isFormula(input)) {
     if (input.length > MAX_FORMULA) throw new FormulaParseError('Formulas are limited to 8,192 characters', 0);
-    parseFormula(input);
+    // Like the desktop, a call with the wrong number of arguments is refused as it is typed.
+    const arity = arityError(parseFormula(input));
+    if (arity) throw new FormulaParseError(arity, 0);
     return input;
   }
   return input.length > MAX_TEXT ? input.slice(0, MAX_TEXT) : input;
@@ -641,6 +677,9 @@ export const handlers: MockHandlers = {
     bookChange(ctx, sheet.workbookId, req.axis === 'rows' ? 'Insert rows' : 'Insert columns', () => {
       const calc = engineFor(ctx, sheet.workbookId);
       applyStructural(calc.wb, sheetsOf(ctx, sheet.workbookId), sheet, req.axis, req.at, req.count);
+      const next = rewriteObjects(sheet.name, sheet.charts, sheet.filter, req.axis, req.at, req.count);
+      sheet.charts = next.charts;
+      sheet.filter = next.filter;
     });
     emitChanged(ctx, sheet.workbookId, [], { sheetId: sheet.id, rect: { r0: 0, c0: 0, r1: MAX_ROWS - 1, c1: MAX_COLS - 1 } });
     return { rev: revs.get(sheet.id) ?? 1 };
@@ -652,6 +691,9 @@ export const handlers: MockHandlers = {
     bookChange(ctx, sheet.workbookId, req.axis === 'rows' ? 'Delete rows' : 'Delete columns', () => {
       const calc = engineFor(ctx, sheet.workbookId);
       applyStructural(calc.wb, sheetsOf(ctx, sheet.workbookId), sheet, req.axis, req.at, -req.count);
+      const next = rewriteObjects(sheet.name, sheet.charts, sheet.filter, req.axis, req.at, -req.count);
+      sheet.charts = next.charts;
+      sheet.filter = next.filter;
     });
     emitChanged(ctx, sheet.workbookId, [], { sheetId: sheet.id, rect: { r0: 0, c0: 0, r1: MAX_ROWS - 1, c1: MAX_COLS - 1 } });
     return { rev: revs.get(sheet.id) ?? 1 };
@@ -752,8 +794,18 @@ export const handlers: MockHandlers = {
     return { tsv: toTSV(rows), html: `<meta charset="utf-8"><table>${html.join('')}</table>`, clip: JSON.stringify(clip) };
   },
 
-  sheet_paste: (req, ctx) => {
+  sheet_paste: async (req, ctx: MockCallCtx) => {
     const { sheet, calc } = requireSheet(ctx, req.sheetId);
+    if (req.grantId && (req.clip || req.tsv || req.html)) throw new BackendError('INVALID', 'paste either a file or clipboard content', { field: 'grantId' });
+    if (req.grantId) {
+      const file = ctx.grants.read(req.grantId);
+      if (file.size > 20 * 1024 * 1024) throw new BackendError('TOO_LARGE', 'That file is too large to insert');
+      const text = (await file.text()).replace(/^\uFEFF/, '');
+      const delim = file.name.toLowerCase().endsWith('.tsv') ? '\t' : sniffDelimiter(text);
+      const rows = parseDelimited(text, delim);
+      if (rows.every((r) => r.every((f) => !f))) throw new BackendError('INVALID', 'the file has no rows', { field: 'grantId' });
+      req = { ...req, tsv: rows.map((r) => r.map((f) => (/[\t\n\r"]/.test(f) ? `"${f.replace(/"/g, '""')}"` : f)).join('\t')).join('\n') };
+    }
     let edits: CellEdit[] = [];
     let label = 'Paste';
     let clip: ClipPayload | null = null;
@@ -819,9 +871,17 @@ export const handlers: MockHandlers = {
 
   sheet_sort: (req, ctx) => {
     const { sheet, calc } = requireSheet(ctx, req.sheetId);
-    const rect = clampToUsed(calc, sheet.id, checkRect(req.rect));
+    let rect = checkRect(req.rect);
+    let hasHeader = req.hasHeader;
+    // One cell sorts the table around it and keeps a heading row on top (Rust `sort_range`).
+    if (rect.r0 === rect.r1 && rect.c0 === rect.c1) {
+      const cells = sheetCells(calc, sheet.id);
+      rect = currentRegion(cells, rect.r0, rect.c0);
+      hasHeader = looksLikeHeader(cells, rect, (r, c) => !!calc.style(calc.styleAt(sheet.id, r, c)).font?.b);
+    }
+    rect = clampToUsed(calc, sheet.id, rect);
     if (!req.keys.length) throw new BackendError('INVALID', 'Choose a column to sort by', { field: 'keys' });
-    const edits = sortEdits(calc, sheet.id, rect, req.keys, req.hasHeader);
+    const edits = sortEdits(calc, sheet.id, rect, req.keys, hasHeader);
     const changed = applyEdits(ctx, calc, sheet, edits, 'Sort');
     const out = report(calc, changed, sheet.id, rect);
     emitChanged(ctx, sheet.workbookId, out.dirtyRects);
@@ -999,6 +1059,102 @@ export const handlers: MockHandlers = {
     void calc;
   },
 
+  sheet_chart_set: (req, ctx) => {
+    const { sheet, calc } = requireSheet(ctx, req.sheetId);
+    const input = req.chart;
+    const charts = sheet.charts ?? [];
+    if ('delete' in input && input.delete) {
+      if (!charts.some((c) => c.id === input.id)) throw new BackendError('NOT_FOUND', 'chart not found');
+      metaChange(ctx, sheet, 'Delete chart', ['charts'], () => {
+        const left = charts.filter((c) => c.id !== input.id);
+        sheet.charts = left.length ? left : undefined;
+      });
+      return;
+    }
+    if (!('spec' in input)) throw new BackendError('INVALID', 'invalid chart');
+    const id = input.id ?? ctx.id();
+    if (!id || id.length > 64) throw new BackendError('INVALID', 'invalid chart id');
+    const anchor = input.anchor;
+    if (!rectInGrid(anchor) || anchor.r1 - anchor.r0 + 1 > 2_000 || anchor.c1 - anchor.c0 + 1 > 500) throw new BackendError('INVALID', 'the chart doesn’t fit on the sheet');
+    const spec: SheetChartSpec = { ...input.spec };
+    if (spec.title !== undefined) {
+      const t = spec.title.trim();
+      if ([...t].length > MAX_TITLE) throw new BackendError('INVALID', 'chart titles are limited to 200 characters');
+      if (t) spec.title = t;
+      else delete spec.title;
+    }
+    if (!spec.stacked) delete spec.stacked;
+    const cells = sheetCells(calc, sheet.id);
+    const resolved = objects(() => {
+      const rect = parseChartRange(spec.range, sheet.name);
+      return resolveFlags(cells, sheet.name, { ...spec, range: formatRect(rect) });
+    });
+    const chart: SheetChart = { id, spec: resolved, anchor: { r0: anchor.r0, c0: anchor.c0, r1: anchor.r1, c1: anchor.c1 } };
+    const at = charts.findIndex((c) => c.id === id);
+    if (at < 0 && charts.length >= MAX_CHARTS) throw new BackendError('TOO_LARGE', 'A sheet holds up to 64 charts');
+    metaChange(ctx, sheet, 'Chart', ['charts'], () => {
+      const next = [...charts];
+      if (at < 0) next.push(chart);
+      else next[at] = chart;
+      sheet.charts = next;
+    });
+  },
+
+  sheet_chart_move: (req, ctx) => {
+    const { sheet } = requireSheet(ctx, req.sheetId);
+    const moves = req.moves ?? [];
+    if (!moves.length) throw new BackendError('INVALID', 'no chart to move', { field: 'moves' });
+    if (moves.length > MAX_CHARTS) throw new BackendError('INVALID', `at most ${MAX_CHARTS} items are allowed`, { field: 'moves' });
+    // As Rust words them: the command checks every anchor first, then the engine each move in turn.
+    for (const m of moves) if (!rectInGrid(m.anchor)) throw new BackendError('INVALID', 'invalid rectangle', { field: 'moves.anchor' });
+    const next = [...(sheet.charts ?? [])];
+    const seen = new Set<string>();
+    for (const m of moves) {
+      if (seen.has(m.id)) throw new BackendError('INVALID', 'A chart is moved twice');
+      seen.add(m.id);
+      const a = m.anchor;
+      if (a.r1 - a.r0 + 1 > 2_000 || a.c1 - a.c0 + 1 > 500) throw new BackendError('INVALID', 'The chart doesn’t fit on the sheet');
+      const at = next.findIndex((c) => c.id === m.id);
+      if (at < 0) throw new BackendError('NOT_FOUND', 'chart not found');
+      next[at] = { ...next[at], anchor: { r0: a.r0, c0: a.c0, r1: a.r1, c1: a.c1 } };
+    }
+    metaChange(ctx, sheet, moves.length === 1 ? 'Move chart' : 'Move charts', ['charts'], () => {
+      sheet.charts = next;
+    });
+  },
+
+  sheet_chart_data: (req, ctx) => {
+    const { sheet, calc } = requireSheet(ctx, req.sheetId);
+    return objects(() => chartData(sheetCells(calc, sheet.id), sheet.name, req.spec, sheet.filter));
+  },
+
+  sheet_chart_suggest: (req, ctx) => {
+    const { sheet, calc } = requireSheet(ctx, req.sheetId);
+    return objects(() => suggestChart(sheetCells(calc, sheet.id), checkRect(req.rect), sheet.filter));
+  },
+
+  sheet_filter_set: (req, ctx) => {
+    const { sheet, calc } = requireSheet(ctx, req.sheetId);
+    const f = req.filter;
+    let next: SheetData['filter'];
+    if (f) {
+      const rect = checkRect(f.rect);
+      if (f.cols && f.cols.length > 1_000) throw new BackendError('TOO_LARGE', 'That filter is too large');
+      next = objects(() => normalizeFilter(f.cols ? { rect, cols: f.cols } : { rect: filterRegion(sheetCells(calc, sheet.id), rect), cols: [] }));
+    }
+    metaChange(ctx, sheet, next ? 'Filter' : 'Remove filter', ['filter'], () => {
+      sheet.filter = next;
+    });
+    return sheetMeta(calc, sheet);
+  },
+
+  sheet_filter_values: (req, ctx) => {
+    const { sheet, calc } = requireSheet(ctx, req.sheetId);
+    if (!sheet.filter) throw new BackendError('NOT_FOUND', 'filter not found');
+    const filter = sheet.filter;
+    return objects(() => columnValues(sheetCells(calc, sheet.id), filter, req.col));
+  },
+
   sheet_undo: (req, ctx) => {
     engineFor(ctx, req.workbookId);
     const s = stacks(req.workbookId);
@@ -1037,6 +1193,32 @@ export const handlers: MockHandlers = {
     } catch (e) {
       return { display: '', value: null, error: e instanceof Error ? e.message : 'Invalid formula' };
     }
+  },
+
+  sheet_selection_stats: (req, ctx) => {
+    if (!req.rects.length || req.rects.length > 64) throw new BackendError('INVALID', 'Invalid number of ranges', { field: 'rects' });
+    const { calc } = requireSheet(ctx, req.sheetId);
+    let sum = 0;
+    let count = 0;
+    let countA = 0;
+    let min: number | null = null;
+    let max: number | null = null;
+    req.rects.forEach((rect, i) => {
+      for (const cv of calc.cellsIn(req.sheetId, rect)) {
+        // A cell inside an earlier rectangle was counted there.
+        if (req.rects.slice(0, i).some((p) => cv.r >= p.r0 && cv.r <= p.r1 && cv.c >= p.c0 && cv.c <= p.c1)) continue;
+        const v = cv.value;
+        if (v === null || v === '') continue;
+        countA++;
+        if (typeof v === 'number' && Number.isFinite(v)) {
+          count++;
+          sum += v;
+          min = min === null ? v : Math.min(min, v);
+          max = max === null ? v : Math.max(max, v);
+        }
+      }
+    });
+    return { sum, count, countA, average: count ? sum / count : null, min, max };
   },
 
   sheet_functions: () => functionDocs(),
@@ -1090,6 +1272,7 @@ export const handlers: MockHandlers = {
           sh.data.hidden = xs.hidden;
           sh.data.frozen = xs.frozen;
           sh.data.merges = xs.merges;
+          if (xs.autoFilter) sh.data.filter = { rect: xs.autoFilter, cols: [] };
           for (const [c, w] of xs.colWidths) sh.data.colWidths[String(c)] = w;
           for (const [r, h] of xs.rowHeights) sh.data.rowHeights[String(r)] = h;
           for (const [k, cell] of xs.cells) {
@@ -1119,7 +1302,7 @@ export const handlers: MockHandlers = {
     ctx.progress(0, sheets.length + 1, 'Preparing');
     if (req.format === 'csv') {
       const sheet = (req.sheetId ? sheets.find((s) => s.id === req.sheetId) : undefined) ?? sheets.find((s) => s.id === lastSheetOf.get(req.workbookId)) ?? sheets.find((s) => !s.hidden) ?? sheets[0];
-      if (!sheet) throw new BackendError('NOT_FOUND', 'Sheet not found');
+      if (!sheet) throw new BackendError('NOT_FOUND', 'sheet not found');
       const ext = calc.extent(sheet.id);
       const rows: string[][] = [];
       if (ext.r >= 0) {
@@ -1152,6 +1335,7 @@ export const handlers: MockHandlers = {
         rowHeights: Object.entries(s.rowHeights).map(([k, h]) => [Number(k), h] as [number, number]),
         merges: s.merges,
         frozen: s.frozen,
+        ...xlsxObjects(calc, s),
       });
       ctx.progress(i + 1, sheets.length + 1, `Writing ${s.name}`);
     });
@@ -1162,12 +1346,42 @@ export const handlers: MockHandlers = {
   },
 };
 
+/** A sheet's autofilter and charts for the xlsx writer (as the desktop's `write_filter` / `write_charts`). */
+function xlsxObjects(calc: Calc, s: SheetData): Pick<XlsxWriteSheet, 'autoFilter' | 'charts'> {
+  const cells = sheetCells(calc, s.id);
+  const out: Pick<XlsxWriteSheet, 'autoFilter' | 'charts'> = {};
+  if (s.filter) {
+    const filter = s.filter;
+    const shown = filter.cols.flatMap((fc) => {
+      let list: { text: string }[];
+      try {
+        list = columnValues(cells, filter, fc.col, false).values;
+      } catch {
+        return [];
+      }
+      const keep = list.filter((v) => !fc.hidden.includes(v.text));
+      return keep.length ? [{ col: fc.col, values: keep.filter((v) => v.text !== '').map((v) => v.text), blanks: keep.some((v) => v.text === '') }] : [];
+    });
+    const hiddenRows: number[] = [];
+    for (const [a, b] of filterHiddenRows(cells, filter)) for (let r = a; r <= b; r++) hiddenRows.push(r);
+    out.autoFilter = { rect: filter.rect, shown, hiddenRows };
+  }
+  const charts: XlsxWriteChart[] = [];
+  for (const c of s.charts ?? []) {
+    const layout = chartLayout(cells, s.name, c);
+    if (!layout) continue;
+    charts.push({ type: c.spec.type, stacked: !!c.spec.stacked, title: c.spec.title || undefined, legend: c.spec.legend ?? 'bottom', anchor: c.anchor, ...layout });
+  }
+  if (charts.length) out.charts = charts;
+  return out;
+}
+
 function errorHelp(code: string): string {
   switch (code) {
     case '#DIV/0!': return 'The formula divides by zero or by an empty cell.';
     case '#VALUE!': return 'A value has the wrong type — for example text where a number is needed.';
     case '#REF!': return 'The formula refers to cells that were deleted.';
-    case '#NAME?': return 'The formula uses a name or function Ultra Note doesn’t recognise.';
+    case '#NAME?': return 'The formula uses a name or function Ultranote doesn’t recognise.';
     case '#NUM!': return 'The result isn’t a valid number.';
     case '#N/A': return 'A lookup didn’t find a match.';
     case '#SPILL!': return 'The result needs more room — clear the cells it would spill into.';

@@ -1,39 +1,140 @@
 /**
  * Transactions (§16.2): virtualised ledger (overscan 8, §4.4), search + filters, inline categorisation with the
  * "Always categorise {payee} as {category}?" suggestion after the second identical change (§15.2), splits,
- * multi-select bulk actions and quick add.
+ * multi-select bulk actions, quick add and editing a transaction in place (payee, amount, date, account, category,
+ * note — fix1 walk-enc#2), with undo.
  */
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ArrowLeftRight, Check, ChevronDown, CornerDownRight, MoreHorizontal, Plus, Search, Split, Trash2, Wand2, X } from "lucide-react";
+import { ArrowLeftRight, Check, ChevronDown, CornerDownRight, MoreHorizontal, Pencil, Plus, Search, Split, Trash2, Wand2, X } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import type React from "react";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { api, runJob } from "@/backend";
-import type { Id } from "@/backend/types";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, errorMessage, runJob } from "@/backend";
+import type { FinanceTxnFilter, FinanceTxnPage, Id } from "@/backend/types";
 import { cn } from "@/lib/cn";
+import { cancelIdle, requestIdle } from "@/lib/idle";
 import { notify } from "@/stores/toasts";
 import { Amount } from "@/ui/Amount";
 import { Button } from "@/ui/Button";
 import { Checkbox } from "@/ui/Checkbox";
-import { Dialog } from "@/ui/Dialog";
 import { IconButton } from "@/ui/IconButton";
 import { Input } from "@/ui/Input";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/ui/Menu";
-import { MoneyField } from "@/ui/MoneyField";
 import { RollingNumber } from "@/ui/motion/RollingNumber";
 import { spring } from "@/ui/motion/tokens";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/Popover";
 import { Segmented } from "@/ui/Segmented";
 import { Select } from "@/ui/Select";
 import { Skeleton } from "@/ui/Skeleton";
-import { Tooltip } from "@/ui/Tooltip";
-import { dayLabel, fmtMoney, num, toMoney, todayIso, weekdayLabel } from "../shared/format";
-import { useFlip } from "../shared/hooks";
-import { disclose, Glyph, Quiet } from "../shared/ui";
-import { useLedgerCtx, type Category, type Txn } from "./ledger";
+import { dayLabel, num, toMoney, weekdayLabel } from "../shared/format";
+import { useDbChanged, useFlip } from "../shared/hooks";
+import { disclose, Glyph, Quiet, categoryGlyph } from "../shared/ui";
+import { toTxn, useLedgerCtx, type Category, type Txn, type TxnPatch } from "./ledger";
 import { useMoney } from "./MoneyHQ";
+import { checklistEvent } from "../shared/checklist";
 
-type Filter = "all" | "review" | "uncategorized" | "transfers" | "income";
+/** The add, split and edit dialogs load on first use (prefetched once the list is idle): the list itself stays small. */
+const loadDialogs = () => import("./TxnDialogs");
+const AddDialog = lazy(() => loadDialogs().then((m) => ({ default: m.AddDialog })));
+const SplitDialog = lazy(() => loadDialogs().then((m) => ({ default: m.SplitDialog })));
+const EditDialog = lazy(() => loadDialogs().then((m) => ({ default: m.EditDialog })));
+
+type Filter = FinanceTxnFilter;
+
+/** Rows per `finance_txns_query` window; more load as the list scrolls. */
+const PAGE = 200;
+
+interface TxnPage {
+  rows: Txn[];
+  total: number;
+  inflow: string;
+  outflow: string;
+  counts: FinanceTxnPage["counts"];
+}
+
+/**
+ * The Transactions tab's rows: a filtered, searched window from the backend (`finance_txns_query`, newest first,
+ * exact totals), grown page by page as the list scrolls, refreshed when the instance's databases change.
+ */
+function useTxnPage(instanceId: Id, dbIds: Id[], filter: Filter, accountId: string, search: string) {
+  const [page, setPage] = useState<TxnPage | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const want = useRef(PAGE);
+  const seq = useRef(0);
+  // Edits in flight (`pending`) and a count of edits started or finished (`gen`): a read that started before an edit
+  // landed may hold the rows as they were and is dropped, or it would put the old values back over the optimistic
+  // patch until the next read (fix1 r3: an Undo followed at once by Edit opened the dialog on the values before the
+  // Undo, and that edit's Undo then wrote them back). The read after the last edit lands brings the list up to date.
+  const writes = useRef({ pending: 0, gen: 0 });
+  const key = JSON.stringify([filter, accountId, search]);
+  const load = useCallback(
+    async (limit: number) => {
+      const id = ++seq.current;
+      const gen = writes.current.gen;
+      setLoading(true);
+      try {
+        const res = await api.finance.txnsQuery({ instanceId, filter, ...(accountId !== "all" ? { accountId } : {}), ...(search ? { search } : {}), offset: 0, limit: Math.min(limit, 1000) });
+        if (id !== seq.current || writes.current.pending > 0 || writes.current.gen !== gen) return;
+        setPage({ rows: res.rows.map(toTxn), total: res.total, inflow: res.inflow, outflow: res.outflow, counts: res.counts });
+        setError(null);
+      } catch (e) {
+        if (id === seq.current) setError(errorMessage(e) || "Couldn't load the transactions");
+      } finally {
+        if (id === seq.current) setLoading(false);
+      }
+    },
+    [instanceId, filter, accountId, search],
+  );
+  // The read once an edit lands uses the filter shown then, not the one the edit started under.
+  const latestLoad = useRef(load);
+  useEffect(() => {
+    latestLoad.current = load;
+  }, [load]);
+  useEffect(() => {
+    want.current = PAGE;
+    void load(PAGE);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, instanceId]);
+  useDbChanged(dbIds, () => void load(want.current), 200);
+  const loadMore = useCallback(() => {
+    if (!page || loading || page.rows.length >= page.total || want.current >= 1000 + page.rows.length) return;
+    want.current = page.rows.length + PAGE;
+    // Windows past the first 1,000 rows page on from the offset.
+    if (want.current > 1000) {
+      const id = ++seq.current;
+      setLoading(true);
+      void api.finance
+        .txnsQuery({ instanceId, filter, ...(accountId !== "all" ? { accountId } : {}), ...(search ? { search } : {}), offset: page.rows.length, limit: PAGE })
+        .then((res) => {
+          if (id !== seq.current) return;
+          setPage((p) => (p ? { ...p, rows: [...p.rows, ...res.rows.map(toTxn)], total: res.total } : p));
+        })
+        .catch((e) => id === seq.current && setError(errorMessage(e) || "Couldn't load more"))
+        .finally(() => id === seq.current && setLoading(false));
+      return;
+    }
+    void load(want.current);
+  }, [page, loading, load, instanceId, filter, accountId, search]);
+  /** Optimistic edit of loaded rows while `write` saves it; the list is read again once the last write lands. */
+  const patch = useCallback(
+    (updates: ({ id: Id } & TxnPatch)[], write: Promise<unknown>) => {
+      const byId = new Map(updates.map((u) => [u.id, u]));
+      setPage((p) => (p ? { ...p, rows: p.rows.map((t) => (byId.has(t.id) ? { ...t, ...byId.get(t.id) } : t)) } : p));
+      const w = writes.current;
+      w.pending += 1;
+      w.gen += 1;
+      const landed = () => {
+        w.pending -= 1;
+        w.gen += 1;
+        if (w.pending === 0) void latestLoad.current(want.current);
+      };
+      void write.then(landed, landed);
+    },
+    [],
+  );
+  return { page, error, loading, loadMore, patch, reload: () => void load(want.current) };
+}
 
 /** A plain key press outside text fields and menus (bound hints, N-FL4). */
 function isPlainKey(e: KeyboardEvent, key: string): boolean {
@@ -45,46 +146,83 @@ function isPlainKey(e: KeyboardEvent, key: string): boolean {
 
 export default function Transactions() {
   const l = useLedgerCtx();
-  const { instanceId, txnFilter, clearTxnFilter, reloadOverview } = useMoney();
+  const { instanceId, txnFilter, clearTxnFilter, reloadOverview, openImport } = useMoney();
   const [q, setQ] = useState("");
-  // `review.count` (definitions.ts): rows not yet reviewed, when the Transactions database has the Reviewed property.
-  const reviewCount = l.hasReviewed ? l.txns.filter((t) => t.reviewed === false).length : 0;
+  const [search, setSearch] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setSearch(q.trim()), 160);
+    return () => clearTimeout(t);
+  }, [q]);
   // Lands on the To review lane while it has rows (K4), unless a link asked for another filter.
-  const [filter, setFilter] = useState<Filter>(() => (txnFilter === "uncategorized" || txnFilter === "review" ? txnFilter : l.hasReviewed && reviewCount > 0 ? "review" : "all"));
+  const [filter, setFilter] = useState<Filter>(() => (txnFilter === "uncategorized" || txnFilter === "review" ? txnFilter : l.hasReviewed && (l.counts.toReview ?? 0) > 0 ? "review" : "all"));
   const [account, setAccount] = useState<string>("all");
+  const txq = useTxnPage(instanceId, l.dbIds, filter, account, search);
+  // `review.count` (definitions.ts): rows not yet reviewed, when the Transactions database has the Reviewed property.
+  const reviewCount = txq.page?.counts.review ?? l.counts.toReview ?? 0;
+  // The weekly check-in (checklist `ritual.weekly_done`) is done when you empty the To review list yourself: the
+  // count reaches zero after you marked rows reviewed here, whatever else was selected.
+  const markedReviewed = useRef(false);
+  const prevReview = useRef<number | null>(null);
+  useEffect(() => {
+    const prev = prevReview.current;
+    prevReview.current = txq.page ? reviewCount : prev;
+    if (!txq.page || !l.hasReviewed) return;
+    if (markedReviewed.current && prev !== null && prev > 0 && reviewCount === 0) {
+      markedReviewed.current = false;
+      checklistEvent("ritual.weekly_done");
+    }
+  }, [reviewCount, txq.page, l.hasReviewed]);
   const [selected, setSelected] = useState<Set<Id>>(new Set());
   const [splitting, setSplitting] = useState<Txn | null>(null);
+  const [editing, setEditing] = useState<Txn | null>(null);
   const [adding, setAdding] = useState(false);
   const [suggest, setSuggest] = useState<{ payee: string; categoryId: Id } | null>(null);
   const history = useRef(new Map<string, { categoryId: Id; n: number }>());
+  // The dialogs are a separate chunk: fetch it once the list is idle, so Add (N), Edit and Split open at once.
+  useEffect(() => {
+    const id = requestIdle(() => void loadDialogs().catch(() => undefined), { timeout: 3000 });
+    return () => cancelIdle(id);
+  }, []);
   useEffect(() => {
     if (txnFilter) clearTxnFilter();
   }, [txnFilter, clearTxnFilter]);
 
-  const rows = useMemo(() => {
-    const needle = q.trim().toLowerCase();
-    return l.txns.filter((t) => {
-      if (account !== "all" && t.accountId !== account) return false;
-      if (filter === "uncategorized" && (t.categoryId || t.transferId || t.splits.length)) return false;
-      if (filter === "review" && t.reviewed !== false) return false;
-      if (filter === "transfers" && !t.transferId) return false;
-      if (filter === "income" && !(t.amount > 0 && !t.transferId)) return false;
-      if (!needle) return true;
-      const cat = t.categoryId ? l.cat.get(t.categoryId)?.name ?? "" : "";
-      return t.payee.toLowerCase().includes(needle) || t.raw.toLowerCase().includes(needle) || t.memo.toLowerCase().includes(needle) || cat.toLowerCase().includes(needle) || String(Math.abs(t.amount).toFixed(2)).includes(needle);
-    });
-  }, [l.txns, l.cat, q, filter, account]);
-
-  const totals = useMemo(() => {
-    let inflow = 0;
-    let outflow = 0;
-    for (const t of rows) {
-      if (t.transferId) continue;
-      if (t.amount > 0) inflow += t.amount;
-      else outflow += t.amount;
-    }
-    return { inflow, outflow };
-  }, [rows]);
+  const rows = useMemo(() => txq.page?.rows ?? [], [txq.page]);
+  const total = txq.page?.total ?? 0;
+  const totals = { inflow: num(txq.page?.inflow ?? "0"), outflow: num(txq.page?.outflow ?? "0") };
+  const edit = (updates: ({ id: Id } & TxnPatch)[]) => {
+    const write = l.updateTxns(updates);
+    txq.patch(updates, write);
+    return write;
+  };
+  /** Saves the edit dialog's changes, with an undo that puts back what was there. */
+  const saveEdit = async (t: Txn, p: TxnPatch) => {
+    // Payees are matched without regard to capitals (Rust `txns_update`). A new spelling of this transaction's own
+    // payee renames that payee on all of its transactions (the Undo renames them back); a name that is another
+    // payee's in other capitals joins that payee as it is spelled and renames nothing else, so the row shows that
+    // spelling at once rather than after the reload.
+    const typed = p.payee?.toLowerCase();
+    const respell = typed !== undefined && typed === t.payee.toLowerCase();
+    const known = typed !== undefined && !respell ? rows.find((r) => r.id !== t.id && !r.splitParent && r.payee.toLowerCase() === typed)?.payee : undefined;
+    const ok = await edit([{ id: t.id, ...p, ...(known ? { payee: known } : {}) }]);
+    if (!ok) return false;
+    reloadOverview();
+    const back: TxnPatch = {};
+    if (p.payee !== undefined && t.payee.trim()) back.payee = t.payee;
+    if (p.amount !== undefined) back.amount = t.amount;
+    if (p.date !== undefined) back.date = t.date;
+    if (p.accountId !== undefined && t.accountId) back.accountId = t.accountId;
+    if ("categoryId" in p) back.categoryId = t.categoryId;
+    if (p.memo !== undefined) back.memo = t.memo;
+    notify.undo(
+      "Transaction updated",
+      async () => {
+        if (await edit([{ id: t.id, ...back }])) reloadOverview();
+      },
+      respell ? { description: `“${t.payee}” is now spelled “${p.payee}” on all its transactions.` } : undefined,
+    );
+    return true;
+  };
 
   const scrollRef = useRef<HTMLDivElement>(null);
   // the ledger glides down/up as the rule suggestion appears/leaves (no height animation)
@@ -97,12 +235,18 @@ export default function Transactions() {
     if (!el) return;
     el.setAttribute("data-glide", "");
     window.clearTimeout(glideTimer.current);
-    glideTimer.current = window.setTimeout(() => el.removeAttribute("data-glide"), 360);
+    // The rows glide for 200ms (finance.css .fh-txn-virt[data-glide]); drop the attribute just after.
+    glideTimer.current = window.setTimeout(() => el.removeAttribute("data-glide"), 240);
   };
   const virt = useVirtualizer({ count: rows.length, getScrollElement: () => scrollRef.current, estimateSize: () => 52, overscan: 8 });
+  const lastIndex = virt.getVirtualItems().at(-1)?.index ?? 0;
+  useEffect(() => {
+    if (rows.length && lastIndex >= rows.length - 12 && rows.length < total) txq.loadMore();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastIndex, rows.length, total]);
 
   const categorize = (t: Txn, categoryId: Id | null) => {
-    void l.updateTxn(t.id, { categoryId }).then(reloadOverview);
+    void edit([{ id: t.id, categoryId }]).then(reloadOverview);
     if (!categoryId) return;
     const key = t.payee.toLowerCase();
     const prev = history.current.get(key);
@@ -145,7 +289,7 @@ export default function Transactions() {
       return n;
     });
 
-  const uncategorizedCount = l.txns.filter((t) => !t.categoryId && !t.transferId && !t.splits.length).length;
+  const uncategorizedCount = txq.page?.counts.uncategorized ?? l.counts.uncategorized;
 
   // The "N" hint on Add is bound (N-FL4): N opens quick add while this tab is showing.
   useEffect(() => {
@@ -161,9 +305,10 @@ export default function Transactions() {
   return (
     <div className="flex flex-col gap-3">
       <div className="flex items-center gap-2 flex-wrap">
-        <Input size="sm" icon={Search} placeholder="Search payee, memo, category or amount" value={q} onChange={(e) => setQ(e.target.value)} clearable onClear={() => setQ("")} wrapperClassName="w-[264px]" aria-label="Search transactions" />
+        <Input size="sm" icon={Search} placeholder="Search payee, memo, category or amount" value={q} onChange={(e) => setQ(e.target.value)} clearable onClear={() => setQ("")} wrapperClassName="w-[264px] max-w-full" aria-label="Search transactions" />
         <Segmented
           size="sm"
+          className="fh-txn-filter"
           value={filter}
           onValueChange={setFilter}
           aria-label="Filter"
@@ -194,7 +339,7 @@ export default function Transactions() {
               <span className="flex-1 text-body-sm">
                 Always categorise <b>{suggest.payee}</b> as <b>{l.cat.get(suggest.categoryId)?.name}</b>?
               </span>
-              <Button size="xs" variant="primary" onClick={createRule}>
+              <Button size="xs" variant="secondary" onClick={createRule}>
                 Create rule
               </Button>
               <IconButton size="xs" icon={X} label="Not now" onClick={() => setSuggest(null)} />
@@ -203,23 +348,42 @@ export default function Transactions() {
         ) : null}
       </AnimatePresence>
 
-      <section className="fh-card fh-card-flush" ref={ledgerRef}>
+      <section className="fh-card fh-card-flush fh-txn-card" ref={ledgerRef}>
         <div className="fh-txn-head" role="row">
           <span className="w-6" />
           <span className="fh-txn-date">Date</span>
-          <span className="flex-1 min-w-0">Payee</span>
+          <span className="fh-txn-payee-col">Payee</span>
           <span className="fh-txn-cat">Category</span>
           <span className="fh-txn-acct">Account</span>
           <span className="fh-txn-amt">Amount</span>
           <span className="w-8" />
         </div>
-        <div ref={scrollRef} className="fh-txn-scroll" role="grid" aria-rowcount={rows.length} aria-label="Transactions">
-          {l.loading && !l.txns.length ? (
+        <div ref={scrollRef} className="fh-txn-scroll" role="grid" aria-rowcount={total} aria-label="Transactions">
+          {txq.error && !txq.page ? (
+            <Quiet title="Couldn't load the transactions" body={txq.error} action={<Button size="sm" onClick={txq.reload}>Try again</Button>} />
+          ) : !txq.page ? (
             <div className="p-4 flex flex-col gap-4">
               {Array.from({ length: 10 }, (_, k) => (
                 <Skeleton key={k} height={14} width={`${70 + ((k * 13) % 30)}%`} />
               ))}
             </div>
+          ) : rows.length === 0 && !search && l.counts.txns === 0 ? (
+            // A newcomer has nothing to filter yet: point at the two ways in.
+            <Quiet
+              icon={Plus}
+              title="No transactions yet"
+              body="Add one by hand, or import a file from your bank (CSV, OFX or QIF)."
+              action={
+                <div className="flex items-center gap-2">
+                  <Button size="sm" variant="secondary" icon={Plus} onClick={() => setAdding(true)}>
+                    Add transaction
+                  </Button>
+                  <Button size="sm" variant="secondary" onClick={openImport}>
+                    Import a file
+                  </Button>
+                </div>
+              }
+            />
           ) : rows.length === 0 ? (
             <Quiet icon={Check} title={filter === "uncategorized" ? "Nothing uncategorised" : filter === "review" ? "Nothing to review" : "No transactions match"} body={filter === "uncategorized" || filter === "review" ? undefined : "Try a different search or filter."} />
           ) : (
@@ -238,8 +402,9 @@ export default function Transactions() {
                       onDisclose={glideRows}
                       onCategorize={(c) => categorize(t, c)}
                       onSplit={() => setSplitting(t)}
+                      onEdit={() => setEditing(t)}
                       onDelete={() => void l.deleteTxns([t.id])}
-                      onCleared={() => void l.updateTxn(t.id, { cleared: t.cleared === "uncleared" ? "cleared" : "uncleared" })}
+                      onCleared={() => void edit([{ id: t.id, cleared: t.cleared === "uncleared" ? "cleared" : "uncleared" }]).then(reloadOverview)}
                     />
                   </div>
                 );
@@ -249,7 +414,7 @@ export default function Transactions() {
         </div>
         <div className="fh-txn-foot">
           <span className="text-tertiary">
-            {rows.length.toLocaleString()} {rows.length === 1 ? "transaction" : "transactions"}
+            {total.toLocaleString()} {total === 1 ? "transaction" : "transactions"}
           </span>
           <span className="ml-auto inline-flex items-center gap-4 tabular">
             <span>
@@ -271,9 +436,8 @@ export default function Transactions() {
               categories={l.categories}
               value={null}
               onChange={(c) => {
-                for (const id of selected) void l.updateTxn(id, { categoryId: c });
+                void edit([...selected].map((id) => ({ id, categoryId: c }))).then(reloadOverview);
                 setSelected(new Set());
-                setTimeout(reloadOverview, 300);
               }}
               trigger={
                 <Button size="xs" variant="secondary" iconRight={ChevronDown}>
@@ -287,7 +451,8 @@ export default function Transactions() {
                 variant="secondary"
                 icon={Check}
                 onClick={() => {
-                  for (const id of selected) void l.updateTxn(id, { reviewed: true });
+                  markedReviewed.current = true;
+                  void edit([...selected].map((id) => ({ id, reviewed: true })));
                   setSelected(new Set());
                 }}
               >
@@ -304,32 +469,49 @@ export default function Transactions() {
         ) : null}
       </AnimatePresence>
 
-      {splitting ? <SplitDialog txn={splitting} onClose={() => setSplitting(null)} /> : null}
-      {adding ? <AddDialog onClose={() => setAdding(false)} /> : null}
+      <Suspense fallback={null}>
+        {splitting ? <SplitDialog txn={splitting} onClose={() => setSplitting(null)} /> : null}
+        {editing ? <EditDialog txn={editing} onClose={() => setEditing(null)} onSave={(p) => saveEdit(editing, p)} onSplit={() => { setSplitting(editing); setEditing(null); }} /> : null}
+        {adding ? (
+          <AddDialog
+            onClose={() => setAdding(false)}
+            onAdded={(t) => {
+              // A hand-entered row is reviewed (and may be categorised): show it, not a lane it is not in.
+              const shown = filter === "all" || (filter === "uncategorized" && !t.categoryId) || (filter === "income" && t.amount > 0);
+              if (!shown) setFilter("all");
+              if (account !== "all" && account !== t.accountId) setAccount("all");
+              if (q && !t.payee.toLowerCase().includes(q.trim().toLowerCase())) setQ("");
+            }}
+          />
+        ) : null}
+      </Suspense>
     </div>
   );
 }
 
-function TxnRow({ t, newDay, selected, onToggle, onDisclose, onCategorize, onSplit, onDelete, onCleared }: { t: Txn; newDay: boolean; selected: boolean; onToggle: () => void; onDisclose?: () => void; onCategorize: (c: Id | null) => void; onSplit: () => void; onDelete: () => void; onCleared: () => void }) {
+function TxnRow({ t, newDay, selected, onToggle, onDisclose, onCategorize, onSplit, onEdit, onDelete, onCleared }: { t: Txn; newDay: boolean; selected: boolean; onToggle: () => void; onDisclose?: () => void; onCategorize: (c: Id | null) => void; onSplit: () => void; onEdit: () => void; onDelete: () => void; onCleared: () => void }) {
   const l = useLedgerCtx();
   const [open, setOpen] = useState(false);
   const cat = t.categoryId ? l.cat.get(t.categoryId) : undefined;
   const acct = t.accountId ? l.acct.get(t.accountId) : undefined;
-  const transferTo = t.transferId ? l.txns.find((x) => x.id === t.transferId) ?? null : null;
-  const twinAcct = transferTo?.accountId ? l.acct.get(transferTo.accountId) : undefined;
+  const twinAcct = t.transferAccountId ? l.acct.get(t.transferAccountId) : undefined;
   return (
     <div className={cn("fh-txn", selected && "is-selected", newDay && "is-newday")} role="row" aria-selected={selected}>
       <div className="fh-txn-main">
         <span className="w-6 flex items-center">
           <Checkbox checked={selected} onCheckedChange={onToggle} aria-label={`Select ${t.payee}`} />
         </span>
-        <span className="fh-txn-date tabular">{newDay ? <><span className="text-primary">{dayLabel(t.date)}</span> <span className="text-tertiary">{weekdayLabel(t.date)}</span></> : null}</span>
-        <span className="flex-1 min-w-0">
+        <span className="fh-txn-date tabular">{newDay ? <><span className="text-primary">{dayLabel(t.date)}</span> <span className="fh-txn-wd text-tertiary">{weekdayLabel(t.date)}</span></> : null}</span>
+        {/* The payee opens the edit dialog (fix1 walk-enc#2): a mistyped payee, amount, date or account is fixed in place. */}
+        <button type="button" className="fh-txn-payee" onClick={onEdit} aria-label={`Edit ${t.payee || "transaction"}`}>
           <span className="block truncate text-body-sm font-medium text-primary">{t.payee || "Unknown payee"}</span>
-          <span className="block truncate text-caption text-tertiary" style={{ fontWeight: 400 }}>
-            {t.memo || t.raw}
-          </span>
-        </span>
+          {/* The memo, else the bank's original text when it differs from the payee shown (never the same words twice). */}
+          {t.memo || (t.raw && t.raw.trim().toLowerCase() !== (t.payee || "").trim().toLowerCase()) ? (
+            <span className="block truncate text-caption text-tertiary" style={{ fontWeight: 400 }}>
+              {t.memo || t.raw}
+            </span>
+          ) : null}
+        </button>
         <span className="fh-txn-cat">
           {t.transferId ? (
             <span className="fh-chip" data-kind="transfer">
@@ -368,6 +550,9 @@ function TxnRow({ t, newDay, selected, onToggle, onDisclose, onCategorize, onSpl
               <IconButton icon={MoreHorizontal} size="xs" label="More" className="fh-txn-more" />
             </MenuTrigger>
             <MenuContent align="end" width={220}>
+              <MenuItem icon={Pencil} onSelect={onEdit}>
+                Edit…
+              </MenuItem>
               <MenuItem icon={Split} onSelect={onSplit} disabled={!!t.transferId}>
                 {t.splits.length ? "Edit split…" : "Split…"}
               </MenuItem>
@@ -390,7 +575,7 @@ function TxnRow({ t, newDay, selected, onToggle, onDisclose, onCategorize, onSpl
               return (
                 <div key={s.id} className="fh-txn-split">
                   <CornerDownRight size={13} className="text-tertiary" />
-                  <Glyph name={sc?.icon} color={sc?.color} size={20} />
+                  <Glyph name={sc ? categoryGlyph(sc.name, sc.icon) : undefined} color={sc?.color} size={20} />
                   <span className="flex-1 text-caption text-secondary">{sc?.name ?? "Uncategorised"}</span>
                   <Amount value={toMoney(s.amount)} className="text-caption font-medium" align="end" />
                 </div>
@@ -463,7 +648,7 @@ export function CategoryPicker({ categories, value, onChange, trigger }: { categ
                 const i = list.indexOf(c);
                 return (
                   <button key={c.id} type="button" role="option" aria-selected={c.id === value} className="fh-catpick-item" data-hi={i === hi ? "" : undefined} onMouseEnter={() => setHi(i)} onClick={() => pick(c.id)}>
-                    <Glyph name={c.icon} color={c.color} size={20} />
+                    <Glyph name={categoryGlyph(c.name, c.icon)} color={c.color} size={20} />
                     <span className="flex-1 truncate">{c.name}</span>
                     {c.id === value ? <Check size={14} className="text-accent-text" /> : null}
                   </button>
@@ -480,135 +665,5 @@ export function CategoryPicker({ categories, value, onChange, trigger }: { categ
         ) : null}
       </PopoverContent>
     </Popover>
-  );
-}
-
-function SplitDialog({ txn, onClose }: { txn: Txn; onClose: () => void }) {
-  const l = useLedgerCtx();
-  const { reloadOverview } = useMoney();
-  const initial = txn.splits.length
-    ? txn.splits.map((s) => ({ categoryId: s.categoryId ?? "", amount: Math.abs(s.amount).toFixed(2) }))
-    : [
-        { categoryId: txn.categoryId ?? "", amount: Math.abs(txn.amount).toFixed(2) },
-        { categoryId: "", amount: "0.00" },
-      ];
-  const [parts, setParts] = useState(initial);
-  const sign = txn.amount < 0 ? -1 : 1;
-  const total = Math.abs(txn.amount);
-  const used = parts.reduce((a, p) => a + num(p.amount), 0);
-  const remaining = Math.round((total - used) * 100) / 100;
-  const valid = Math.abs(remaining) < 0.005 && parts.every((p) => p.categoryId && num(p.amount) > 0);
-  const options = l.categories.map((c) => ({ value: c.id, label: c.name, group: c.group, icon: <Glyph name={c.icon} color={c.color} size={18} /> }));
-  return (
-    <Dialog
-      open
-      onOpenChange={(o) => !o && onClose()}
-      title={`Split ${txn.payee}`}
-      description={`${fmtMoney(txn.amount)} on ${dayLabel(txn.date, true)}. Each part needs a category; the parts must add up to the total.`}
-      size="md"
-      footer={
-        <>
-          {txn.splits.length ? (
-            <Button variant="ghost" className="mr-auto" onClick={() => void l.setSplits(txn, []).then(() => { reloadOverview(); onClose(); })}>
-              Remove split
-            </Button>
-          ) : null}
-          <Button variant="secondary" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button variant="primary" disabled={!valid} onClick={() => void l.setSplits(txn, parts.map((p) => ({ categoryId: p.categoryId, amount: sign * num(p.amount) }))).then(() => { reloadOverview(); onClose(); })}>
-            Save split
-          </Button>
-        </>
-      }
-    >
-      <div className="flex flex-col gap-2">
-        {parts.map((p, i) => (
-          <div key={i} className="flex items-center gap-2">
-            <Select value={p.categoryId || null} onValueChange={(v) => setParts((ps) => ps.map((x, j) => (j === i ? { ...x, categoryId: v } : x)))} options={options} searchable placeholder="Category" className="flex-1" aria-label={`Category for part ${i + 1}`} />
-            <MoneyField value={p.amount} onChange={(v) => setParts((ps) => ps.map((x, j) => (j === i ? { ...x, amount: v ?? "0" } : x)))} wrapperClassName="w-[140px]" aria-label={`Amount for part ${i + 1}`} />
-            <IconButton icon={X} size="sm" label="Remove part" disabled={parts.length <= 2} onClick={() => setParts((ps) => ps.filter((_, j) => j !== i))} />
-          </div>
-        ))}
-        <div className="flex items-center gap-2 mt-1">
-          <Button size="sm" variant="ghost" icon={Plus} onClick={() => setParts((ps) => [...ps, { categoryId: "", amount: Math.max(0, remaining).toFixed(2) }])}>
-            Add part
-          </Button>
-          <span className={cn("ml-auto text-body-sm tabular", Math.abs(remaining) < 0.005 ? "text-secondary" : "text-warning-text")}>
-            {Math.abs(remaining) < 0.005 ? (
-              <span className="inline-flex items-center gap-1">
-                <Check size={14} /> Balanced
-              </span>
-            ) : remaining > 0 ? (
-              `${fmtMoney(remaining)} left to assign`
-            ) : (
-              `${fmtMoney(-remaining)} over`
-            )}
-          </span>
-          {remaining > 0.005 ? (
-            <Tooltip content="Put the remainder on the last part">
-              <Button size="xs" variant="soft" onClick={() => setParts((ps) => ps.map((x, j) => (j === ps.length - 1 ? { ...x, amount: (num(x.amount) + remaining).toFixed(2) } : x)))}>
-                Fill
-              </Button>
-            </Tooltip>
-          ) : null}
-        </div>
-      </div>
-    </Dialog>
-  );
-}
-
-function AddDialog({ onClose }: { onClose: () => void }) {
-  const l = useLedgerCtx();
-  const { reloadOverview } = useMoney();
-  const [date, setDate] = useState(todayIso());
-  const [payee, setPayee] = useState("");
-  const [amount, setAmount] = useState<string | null>(null);
-  const [outflow, setOutflow] = useState(true);
-  const [account, setAccount] = useState<string | null>(l.accounts.find((a) => a.type === "checking")?.id ?? l.accounts[0]?.id ?? null);
-  const [category, setCategory] = useState<string | null>(null);
-  const valid = payee.trim() && amount && num(amount) > 0 && account && /^\d{4}-\d{2}-\d{2}$/.test(date);
-  const save = async () => {
-    if (!valid) return;
-    await l.addTxn({ date, payee: payee.trim(), amount: (outflow ? -1 : 1) * num(amount), accountId: account!, categoryId: category });
-    reloadOverview();
-    notify.success("Transaction added");
-    onClose();
-  };
-  return (
-    <Dialog
-      open
-      onOpenChange={(o) => !o && onClose()}
-      title="Add a transaction"
-      size="sm"
-      footer={
-        <>
-          <Button variant="secondary" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button variant="primary" disabled={!valid} onClick={save} kbd="↵">
-            Add
-          </Button>
-        </>
-      }
-    >
-      <form
-        className="flex flex-col gap-3"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void save();
-        }}
-      >
-        <Segmented block value={outflow ? "out" : "in"} onValueChange={(v) => setOutflow(v === "out")} options={[{ value: "out", label: "Money out" }, { value: "in", label: "Money in" }]} aria-label="Direction" />
-        <Input label="Payee" value={payee} onChange={(e) => setPayee(e.target.value)} placeholder="Who was it?" autoFocus />
-        <div className="grid grid-cols-2 gap-3">
-          <MoneyField label="Amount" value={amount} onChange={setAmount} />
-          <Input label="Date" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
-        </div>
-        <Select label="Account" value={account} onValueChange={setAccount} options={l.accounts.map((a) => ({ value: a.id, label: a.name }))} />
-        <Select label="Category" value={category} onValueChange={setCategory} options={l.categories.map((c) => ({ value: c.id, label: c.name, group: c.group }))} searchable placeholder="Optional" />
-        <button type="submit" hidden />
-      </form>
-    </Dialog>
   );
 }

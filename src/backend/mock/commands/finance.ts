@@ -8,7 +8,7 @@
  * seed/finance.ts and read here by semantic role (§15.0). Budget assignments, rules and import profiles are
  * mock tables.
  */
-import type { CellValue, Id, ImportMapping, Rule, RuleCondition } from '../../types';
+import type { BudgetMonth, CellValue, Id, ImportMapping, Rule, RuleCondition } from '../../types';
 import type { MockCallCtx, MockCtx, MockHandlers } from '../ctx';
 import { createRow, liveRows, type DbApi, type DbRecord, type PropRecord, type RowRecord } from './db';
 import {
@@ -73,6 +73,13 @@ export interface Txn {
   importId: string;
   cleared: string;
   hasSplits: boolean;
+  /** `txn.reviewed`; null without the property. */
+  reviewed: boolean | null;
+  /** `txn.source` key. */
+  source: string;
+  /** Tag option names. */
+  tags: string[];
+  rev: number;
 }
 
 export interface RecurringItem {
@@ -87,6 +94,7 @@ export interface RecurringItem {
   autopay: boolean;
   variable: boolean;
   prevAmount: number | null;
+  cancelUrl: string;
 }
 
 export interface Goal {
@@ -97,6 +105,8 @@ export interface Goal {
   date: string | null;
   saved: number;
   accountId: Id | null;
+  priority: string;
+  icon: string;
 }
 
 export interface Ledger {
@@ -192,7 +202,14 @@ export function readLedger(ctx: MockCtx, set: FinSet): Ledger {
         income: group === 'Income',
       };
     });
-  const rows = liveRows(ctx, X.id);
+  const all = liveRows(ctx, X.id);
+  // Rust `Ledger::build`: the part of a deleted split goes with it; a transfer whose other side was deleted is an
+  // ordinary transaction again (restoring the row brings both back).
+  const live = new Set(all.map((r) => r.id));
+  const rows = all.filter((r) => {
+    const p = relOf(r.values[rx['txn.split_parent']]);
+    return !p || live.has(p);
+  });
   const parents = new Set<Id>();
   for (const r of rows) {
     const p = relOf(r.values[rx['txn.split_parent']]);
@@ -208,10 +225,17 @@ export function readLedger(ctx: MockCtx, set: FinSet): Ledger {
     accountId: relOf(r.values[rx['txn.account']]),
     categoryId: relOf(r.values[rx['txn.category']]),
     splitParent: relOf(r.values[rx['txn.split_parent']]),
-    transferId: relOf(r.values[rx['txn.transfer']]),
+    transferId: ((t) => (t && live.has(t) ? t : null))(relOf(r.values[rx['txn.transfer']])),
     importId: text(r.values[rx['txn.import_id']]),
     cleared: selOf(r.values[rx['txn.cleared']]) ?? 'uncleared',
     hasSplits: parents.has(r.id),
+    reviewed: rx['txn.reviewed'] ? checkOf(r.values[rx['txn.reviewed']]) : null,
+    source: selOf(r.values[rx['txn.source']]) ?? '',
+    tags: (() => {
+      const v = r.values[rx['txn.tags']];
+      return v && v.t === 'multi' ? v.v.map((id) => optionName(ctx, rx['txn.tags'], id)) : [];
+    })(),
+    rev: r.rev,
   }));
   txns.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
   const recurring: RecurringItem[] = liveRows(ctx, R.id).map((r) => {
@@ -229,6 +253,10 @@ export function readLedger(ctx: MockCtx, set: FinSet): Ledger {
       autopay: checkOf(r.values[rr['rec.autopay']]),
       variable: checkOf(r.values[rr['rec.variable']]),
       prevAmount: moneyOf(r.values[rr['rec.prev_amount']]),
+      cancelUrl: (() => {
+        const v = r.values[rr['rec.cancel_url']];
+        return v && v.t === 'url' ? (v.v ?? '') : text(v);
+      })(),
     };
   });
   const goals: Goal[] = liveRows(ctx, G.id).map((r) => ({
@@ -239,6 +267,8 @@ export function readLedger(ctx: MockCtx, set: FinSet): Ledger {
     date: dateOf(r.values[rg['goal.date']]),
     saved: moneyOf(r.values[rg['goal.saved']]) ?? 0,
     accountId: relOf(r.values[rg['goal.account']]),
+    priority: selOf(r.values[rg['goal.priority']]) ?? 'medium',
+    icon: text(r.values[rg['goal.icon']]) || 'target',
   }));
   const ledger: Ledger = {
     set,
@@ -420,18 +450,19 @@ function portfolioFirstDate(ctx: MockCtx): string | null {
 function manualSnapshots(ctx: MockCtx, set: FinSet): Map<string, NetWorthPoint> {
   const out = new Map<string, NetWorthPoint>();
   if (!set.instanceId) return out;
-  const db = dbs(ctx).find((d) => d.appInstanceId === set.instanceId && !!d.roles['nw.assets'] && !ctx.pages.get(d.id)?.deletedAt);
-  if (!db) return out;
-  const src = findProp(ctx, db.id, 'Source');
-  for (const r of liveRows(ctx, db.id)) {
-    const source = optionName(ctx, src, selOf(r.values[src])).toLowerCase();
-    if (source === 'auto' || source === 'automatic') continue;
-    const title = text(r.values[db.primaryPropId]).trim();
-    const month = /^\d{4}-\d{2}$/.test(title) ? title : dateOf(r.values[db.roles['nw.date']])?.slice(0, 7);
-    if (!month) continue;
-    const assets = moneyOf(r.values[db.roles['nw.assets']]) ?? 0;
-    const liabilities = Math.abs(moneyOf(r.values[db.roles['nw.liabilities']]) ?? 0);
-    out.set(month, { assets, liabilities, investments: null });
+  // Every live Net worth database of the instance (the app makes one, as on desktop; a user may add another).
+  for (const db of dbs(ctx).filter((d) => d.appInstanceId === set.instanceId && !!d.roles['nw.assets'] && !ctx.pages.get(d.id)?.deletedAt)) {
+    const src = findProp(ctx, db.id, 'Source');
+    for (const r of liveRows(ctx, db.id)) {
+      const source = optionName(ctx, src, selOf(r.values[src])).toLowerCase();
+      if (source === 'auto' || source === 'automatic') continue;
+      const title = text(r.values[db.primaryPropId]).trim();
+      const month = /^\d{4}-\d{2}$/.test(title) ? title : dateOf(r.values[db.roles['nw.date']])?.slice(0, 7);
+      if (!month) continue;
+      const assets = moneyOf(r.values[db.roles['nw.assets']]) ?? 0;
+      const liabilities = Math.abs(moneyOf(r.values[db.roles['nw.liabilities']]) ?? 0);
+      out.set(month, { assets, liabilities, investments: null });
+    }
   }
   return out;
 }
@@ -511,6 +542,30 @@ function computeBudget(ctx: MockCtx, l: Ledger, through: string): BudgetCalc {
   return { months, cats, tba, income };
 }
 
+/**
+ * Left to spend for budgets without To be assigned (Rust `budget::compute`): `budget − spent`, where 50/30/20 allows
+ * the needs and wants targets (80% of income) against needs and wants spending, pay yourself first allows income
+ * less the 20% savings target against everything but saving, and track only allows income against all spending.
+ * `null` for zero-based and envelope budgets.
+ */
+export function leftToSpendOf(l: Ledger, b: BudgetCalc, month: string, method: string): { budget: number; spent: number; income: number; left: number } | null {
+  if (method === 'zero_based' || method === 'envelopes') return null;
+  const income = b.income.get(month) ?? 0;
+  const cm = b.cats.get(month) ?? new Map<Id, CatMonth>();
+  let needsWants = 0;
+  let notSaving = 0;
+  let all = 0;
+  for (const c of l.categories) {
+    if (c.income) continue;
+    const act = cm.get(c.id)?.activity ?? 0;
+    all -= act;
+    if (!isSavingCat(c)) notSaving -= act;
+    if (c.group === 'Needs' || c.group === 'Wants') needsWants -= act;
+  }
+  const [budget, spent] = method === 'fifty_thirty_twenty' ? [Math.round(income * 0.8), needsWants] : method === 'pay_yourself_first' ? [income - Math.round(income * 0.2), notSaving] : [income, all];
+  return { budget, spent, income, left: budget - spent };
+}
+
 function pace(ctx: MockCtx, month: string): number {
   const today = ctx.clock.today();
   if (month < today.slice(0, 7)) return 1;
@@ -583,13 +638,16 @@ export function essentialMonthly(l: Ledger, today: string): number {
 
 /**
  * Emergency-fund balance (`ef_balance`, shared with Rust `ef_balance`): the balance as of `today` of the account
- * linked to the emergency-fund goal; else that goal's saved amount; else the total of the open savings accounts.
+ * linked to the emergency-fund goal; else the larger of that goal's saved amount and the open savings accounts' total;
+ * else the savings total.
  */
 export function emergencyBalance(l: Ledger, today: string): number {
   const ef = l.goals.find((g) => g.kind === 'emergency');
   if (ef?.accountId && l.acctById.has(ef.accountId)) return balanceAt(l, ef.accountId, today);
-  if (ef) return ef.saved;
-  return l.accounts.filter((a) => a.type === 'savings' && !a.closed).reduce((s, a) => s + balanceAt(l, a.id, today), 0);
+  const savings = l.accounts.filter((a) => a.type === 'savings' && !a.closed).reduce((s, a) => s + balanceAt(l, a.id, today), 0);
+  // Money in savings is the fund until the goal names an account (Rust `ef_balance`).
+  if (ef) return Math.max(ef.saved, savings);
+  return savings;
 }
 
 // ───────────────────────────────────────────────────────────────────────────── recurrence
@@ -651,7 +709,7 @@ interface DebtIn {
 interface SimResult {
   months: number;
   totalInterest: number;
-  schedule: { month: string; balances: Record<string, string>; payments: Record<string, string> }[];
+  schedule: { month: string; balances: Record<string, string>; payments: Record<string, string>; total: string }[];
 }
 
 function orderFor(strategy: string, debts: DebtIn[], custom?: string[]): DebtIn[] {
@@ -719,6 +777,8 @@ function simulate(debts: DebtIn[], strategy: string, extra: number, startMonth: 
       month,
       balances: Object.fromEntries([...bal].map(([n, b]) => [n, centsToStr(Math.max(0, b))])),
       payments: Object.fromEntries(Object.entries(payments).map(([n, p]) => [n, centsToStr(p)])),
+      // Rust `PlanRow::total`: every balance together.
+      total: centsToStr([...bal.values()].reduce((a, b) => a + Math.max(0, b), 0)),
     });
     void totalMin;
   }
@@ -778,7 +838,18 @@ interface ImportSession {
   ledger?: OfxLedger[];
   /** QIF `C` (cleared status) text per row, aligned with `rows`. */
   qifCleared?: string[];
+  /** QIF `L` (category) text per row, aligned with `rows`. */
+  qifCategory?: string[];
+  /** QIF split lines (`S`/`E`/`$`) per row, aligned with `rows` (fix round 2C, MO-16). */
+  qifSplits?: QifSplit[][];
   createdAt: number;
+}
+
+/** One QIF split line as read (Rust `StatementSplit`): the amount is still text until a mapping reads it. */
+interface QifSplit {
+  category?: string;
+  memo?: string;
+  amount?: string;
 }
 
 interface OfxLedger {
@@ -896,26 +967,104 @@ function qifCleared(flag: string | undefined): boolean {
   return ['*', 'c', 'C', 'x', 'X', 'R', 'r'].includes((flag ?? '').trim());
 }
 
-function parseQif(textS: string): { columns: string[]; rows: string[][]; cleared: string[] } {
+function parseQif(textS: string): { columns: string[]; rows: string[][]; cleared: string[]; categories: string[]; splits: QifSplit[][] } {
   const rows: string[][] = [];
   const cleared: string[] = [];
+  const categories: string[] = [];
+  const splits: QifSplit[][] = [];
   let cur: Record<string, string> = {};
+  let curSplits: QifSplit[] = [];
   const push = () => {
     if (!(cur.D || cur.T)) return;
     rows.push([cur.D ?? '', cur.T ?? cur.U ?? '', cur.P ?? '', cur.M ?? '', cur.N ?? '']);
     cleared.push(cur.C ?? '');
+    categories.push(cur.L ?? '');
+    splits.push(curSplits);
   };
   for (const line of textS.split(/\r?\n/)) {
     if (!line || line.startsWith('!')) continue;
     if (line.startsWith('^')) {
       push();
       cur = {};
+      curSplits = [];
       continue;
     }
-    cur[line[0]] = line.slice(1).trim();
+    const value = line.slice(1).trim();
+    // Rust `qif::parse`: `S` starts a split line, `E` is its memo and `$` its amount (a `$` alone starts one).
+    if (line[0] === 'S') curSplits.push({ category: value });
+    else if (line[0] === 'E') {
+      const last = curSplits[curSplits.length - 1];
+      if (last) last.memo = value;
+    } else if (line[0] === '$') {
+      const last = curSplits[curSplits.length - 1];
+      if (last) last.amount = value;
+      else curSplits.push({ amount: value });
+    } else cur[line[0]] = value;
   }
   push();
-  return { columns: ['Date', 'Amount', 'Payee', 'Memo', 'Number'], rows, cleared };
+  return { columns: ['Date', 'Amount', 'Payee', 'Memo', 'Number'], rows, cleared, categories, splits };
+}
+
+/**
+ * Bank and card-export category names that share no word with a Money category, and the categories they mean (the
+ * first that exists wins). Keys are the name's words, lower case, without "and". Rust's `FILE_CATEGORY_SYNONYMS`
+ * (`src-tauri/src/commands/finance.rs`) is the same table.
+ */
+const FILE_CATEGORY_SYNONYMS: [string, string[]][] = [
+  ['food drink', ['Dining out']],
+  ['restaurants', ['Dining out']],
+  ['restaurant', ['Dining out']],
+  ['dining', ['Dining out']],
+  ['fast food', ['Dining out']],
+  ['coffee shops', ['Coffee']],
+  ['coffee shop', ['Coffee']],
+  ['gas', ['Transportation']],
+  ['fuel', ['Transportation']],
+  ['gas fuel', ['Transportation']],
+  ['automotive', ['Transportation']],
+  ['auto transport', ['Transportation']],
+  ['public transportation', ['Transportation']],
+  ['parking', ['Transportation']],
+  ['rideshare', ['Transportation']],
+  ['taxi', ['Transportation']],
+  ['bills utilities', ['Utilities']],
+  ['health wellness', ['Medical']],
+  ['health fitness', ['Medical']],
+  ['health', ['Medical']],
+  ['healthcare', ['Medical']],
+  ['pharmacy', ['Medical']],
+  ['doctor', ['Medical']],
+  ['streaming', ['Subscriptions']],
+  ['salary', ['Paycheck']],
+  ['payroll', ['Paycheck']],
+  ['wages', ['Paycheck']],
+];
+
+/**
+ * The category a statement's own category text names (QIF `L`: "Housing:Rent"; a CSV category column: "Shopping",
+ * "Food & Drink"), as Rust `category_for_file_text`: the most specific part first, word for word, then through the
+ * common bank names in {@link FILE_CATEGORY_SYNONYMS}; an "Income" part picks an income category.
+ */
+function categoryForFileText(l: Ledger, text: string, amount: number): Id | undefined {
+  const words = (x: string) => x.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const parts = text.split(':').map((p) => p.trim()).filter(Boolean).reverse();
+  for (const part of parts) {
+    const want = words(part);
+    if (!want.length) continue;
+    const hit = l.categories.find((c) => {
+      const have = words(c.name);
+      return have.join(' ') === want.join(' ') || have[0] === want[0] || (want.length === 1 && have.includes(want[0]));
+    });
+    if (hit) return hit.id;
+    const key = want.filter((w) => w !== 'and').join(' ');
+    const names = FILE_CATEGORY_SYNONYMS.find(([k]) => k === key)?.[1] ?? [];
+    for (const n of names) {
+      const c = l.categories.find((x) => x.name.toLowerCase() === n.toLowerCase());
+      if (c) return c.id;
+    }
+  }
+  if (amount > 0 && parts.some((p) => p.toLowerCase() === 'income')) return l.categories.find((c) => c.income)?.id;
+  return undefined;
 }
 
 function fingerprintOf(cols: string[]): string {
@@ -1035,6 +1184,13 @@ export function normalizePayee(raw: string): string {
     .replace(/\b(Llc|Inc|Co)\b/g, (x) => (x === 'Llc' ? 'LLC' : x));
 }
 
+/** Whether two payees share a word stem (Rust `dedupe::shares_stem`): a 4+ letter word starting the other's, or the same first 5 letters. */
+function sharesStem(a: string, b: string): boolean {
+  const words = (s: string) => s.toLowerCase().split(/[^\p{L}]+/u).filter((w) => [...w].length >= 4);
+  const wb = words(b);
+  return words(a).some((x) => wb.some((y) => x.startsWith(y) || y.startsWith(x) || (x.length >= 5 && y.length >= 5 && x.slice(0, 5) === y.slice(0, 5))));
+}
+
 function jaroWinkler(a: string, b: string): number {
   const s1 = a.toLowerCase();
   const s2 = b.toLowerCase();
@@ -1090,9 +1246,12 @@ function guessMapping(columns: string[], rows: string[][]): ImportMapping {
     }
   }
   mapping.payee = find(/payee|description|merchant|name|details|narrative/i);
-  mapping.memo = find(/memo|note|reference|category/i);
+  mapping.memo = find(/memo|note|reference/i);
   mapping.balance = find(/balance/i);
   if (mapping.memo === mapping.payee) mapping.memo = undefined;
+  // Rust `guess_mapping`: the bank's own category column (card exports carry one), matched to categories on preview.
+  mapping.category = find(/categor|kategorie|catégorie/i);
+  if (mapping.category !== undefined && [mapping.payee, mapping.memo, mapping.date, mapping.amount].includes(mapping.category)) mapping.category = undefined;
   if (mapping.date === undefined) mapping.date = columns.findIndex((_, i) => rows.slice(0, 5).every((r) => DATE_FORMATS.some((f) => parseDate(r[i] ?? '', f))));
   if (mapping.date !== undefined && mapping.date < 0) mapping.date = undefined;
   const amtCol = mapping.amount ?? mapping.debit;
@@ -1111,6 +1270,8 @@ interface ParsedRow {
   rawPayee: string;
   payee: string;
   memo: string;
+  /** The file's own category text (QIF `L`, or the mapped CSV category column). */
+  category: string;
   fitid?: string;
 }
 
@@ -1133,7 +1294,8 @@ function parseRows(s: ImportSession, mapping: ImportMapping): ParsedRow[] {
     const date = mapping.date !== undefined ? parseDate(r[mapping.date] ?? '', fmt) : null;
     const amount = rowAmount(r, mapping);
     const rawPayee = mapping.payee !== undefined ? (r[mapping.payee] ?? '') : '';
-    return { idx, date, amount, rawPayee, payee: normalizePayee(rawPayee || 'Unknown payee'), memo: mapping.memo !== undefined ? (r[mapping.memo] ?? '') : '', fitid: s.fitid !== undefined ? r[s.fitid] : undefined };
+    const category = s.format === 'qif' ? (s.qifCategory?.[idx] ?? '') : s.format === 'csv' && mapping.category !== undefined ? (r[mapping.category] ?? '').trim() : '';
+    return { idx, date, amount, rawPayee, payee: normalizePayee(rawPayee || 'Unknown payee'), memo: mapping.memo !== undefined ? (r[mapping.memo] ?? '') : '', category, fitid: s.fitid !== undefined ? r[s.fitid] : undefined };
   });
 }
 
@@ -1257,7 +1419,494 @@ function blockColor(c: string): import('../../types').BlockColor {
 
 const money = (cents: number, cur = 'USD') => ({ amount: centsToStr(cents), currency: cur });
 
+// ───────────────────────────────────────────────────────────────────────────── ledger views (ULTRANOTE-1.0 §5)
+// The same compact views Rust builds over its cached ledger (`finance_ledger`, `finance_txns_query`) and the
+// key-based writes, in integer cents.
+
+const HISTORY_DAYS = 90;
+const RECENT_TXNS = 8;
+const MAX_TXN_WINDOW = 1000;
+const CLEARED_KEYS = ['uncleared', 'cleared', 'reconciled'];
+
+/** Top-level rows (split parts nested), newest first; equal dates keep database order (Rust `top_level`). */
+function topLevel(l: Ledger): Txn[] {
+  const top = l.txns.filter((t) => !t.splitParent || !l.txnById.has(t.splitParent));
+  const order = new Map(liveOrder(l).map((id, i) => [id, i]));
+  return top.slice().sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0)));
+}
+
+/** Database order of the transactions (the ledger sorts by date). */
+const liveOrderCache = new WeakMap<Ledger, Id[]>();
+function liveOrder(l: Ledger): Id[] {
+  let o = liveOrderCache.get(l);
+  if (!o) {
+    o = l.txns.map((t) => t.id);
+    liveOrderCache.set(l, o);
+  }
+  return o;
+}
+
+const needsCategory = (t: Txn) => !t.categoryId && !t.transferId && !t.hasSplits;
+
+function clearedOf(l: Ledger, t: Txn): string {
+  const p = t.splitParent ? l.txnById.get(t.splitParent) : undefined;
+  return (p ?? t).cleared || 'uncleared';
+}
+
+function txnView(l: Ledger, t: Txn): import('../../types').LedgerTxn {
+  const twin = t.transferId ? l.txnById.get(t.transferId) : undefined;
+  return {
+    id: t.id,
+    rev: t.rev,
+    date: t.date,
+    payee: t.payee,
+    raw: t.raw,
+    memo: t.memo,
+    amount: centsToStr(t.amount),
+    accountId: t.accountId,
+    categoryId: t.categoryId,
+    transferId: t.transferId,
+    transferAccountId: twin?.accountId ?? null,
+    splitParent: t.splitParent,
+    cleared: clearedOf(l, t) as import('../../types').ClearedState,
+    reviewed: t.reviewed,
+    source: t.source,
+    tags: t.tags,
+    splits: t.hasSplits ? l.txns.filter((c) => c.splitParent === t.id).map((c) => txnView(l, c)) : [],
+  };
+}
+
+/** Cleared balance as of `day` (opening plus cleared/reconciled top-level rows; Rust `cleared_balance`). */
+function clearedAt(l: Ledger, a: Account, day: string): number {
+  let b = a.opening;
+  for (const t of balanceRows(l)) if (t.accountId === a.id && t.date <= day && clearedOf(l, t) !== 'uncleared') b += t.amount;
+  return b;
+}
+
+function historyOf(l: Ledger, a: Account, today: string): number[] {
+  const rows = balanceRows(l)
+    .filter((t) => t.accountId === a.id && t.date <= today)
+    .sort((x, y) => (x.date < y.date ? 1 : x.date > y.date ? -1 : 0));
+  let bal = balanceAt(l, a.id, today);
+  const out: number[] = [];
+  let k = 0;
+  for (let d = 0; d < HISTORY_DAYS; d++) {
+    const day = addDays(today, -d);
+    out.push(bal / 100);
+    while (k < rows.length && rows[k].date >= day) {
+      bal -= rows[k].amount;
+      k++;
+    }
+  }
+  return out.reverse();
+}
+
+function ledgerView(ctx: MockCtx, set: FinSet, l: Ledger): import('../../types').FinanceLedger {
+  const today = ctx.clock.today();
+  const top = topLevel(l);
+  const hasReviewed = !!l.roles.txn['txn.reviewed'];
+  return {
+    rev: String(ctx.db.version),
+    currency: set.baseCurrency,
+    today,
+    dbs: { accounts: set.dbs.accounts, categories: set.dbs.categories, transactions: set.dbs.txns, recurring: set.dbs.recurring, goals: set.dbs.goals, budgets: null, payees: null },
+    hasReviewed,
+    accounts: l.accounts.map((a) => ({
+      id: a.id,
+      name: a.name,
+      type: a.type,
+      institution: a.institution,
+      currency: a.currency && a.currency !== set.baseCurrency ? a.currency : '',
+      opening: centsToStr(a.opening),
+      apr: a.apr,
+      minPayment: centsToStr(a.minPayment),
+      limit: a.limit === null ? null : centsToStr(a.limit),
+      onBudget: a.onBudget,
+      lowThreshold: a.lowThreshold === null ? null : centsToStr(a.lowThreshold),
+      reconciled: a.reconciled,
+      closed: a.closed,
+      balance: centsToStr(balanceAt(l, a.id, today)),
+      cleared: centsToStr(clearedAt(l, a, today)),
+      history: historyOf(l, a, today),
+    })),
+    categories: l.categories.map((c) => ({ id: c.id, name: c.name, group: c.group, color: blockColor(c.color), icon: c.icon === 'circle' ? 'circle-dollar-sign' : c.icon, essential: c.essential, rollover: c.rollover, target: centsToStr(c.target), isIncome: c.income })),
+    recurring: l.recurring.map((r) => ({ id: r.id, name: r.name, amount: centsToStr(r.amount), rrule: r.rrule, dtstart: r.dtstart, accountId: r.accountId, categoryId: r.categoryId, kind: r.kind, autopay: r.autopay, variable: r.variable, prevAmount: r.prevAmount === null ? null : centsToStr(r.prevAmount), cancelUrl: r.cancelUrl })),
+    goals: l.goals.map((g) => ({ id: g.id, name: g.name, kind: g.kind, target: centsToStr(g.target), date: g.date, saved: centsToStr(g.saved), accountId: g.accountId, priority: g.priority, icon: g.icon })),
+    recent: top.slice(0, RECENT_TXNS).map((t) => txnView(l, t)),
+    counts: { txns: top.length, toReview: hasReviewed ? top.filter((t) => t.reviewed === false).length : null, uncategorized: top.filter(needsCategory).length },
+    totals: ledgerTotals(l, today),
+  };
+}
+
+/** Rust `ledger_totals` (cents, so exact; per-month factors as Rust `per_month`). */
+function ledgerTotals(l: Ledger, today: string): NonNullable<import('../../types').FinanceLedger['totals']> {
+  const perMonth = (rrule: string): number => {
+    const freq = /FREQ=([A-Z]+)/.exec(rrule)?.[1] ?? 'MONTHLY';
+    const n = Number(/INTERVAL=(\d+)/.exec(rrule)?.[1] ?? 1) || 1;
+    return (freq === 'DAILY' ? 30.44 : freq === 'WEEKLY' ? 4.345 : freq === 'YEARLY' ? 1 / 12 : 1) / n;
+  };
+  let out = 0;
+  let inc = 0;
+  let subs = 0;
+  for (const r of l.recurring) {
+    const monthly = Math.abs(r.amount) * perMonth(r.rrule);
+    if (r.kind === 'bill') out += monthly;
+    else if (r.kind === 'subscription') {
+      out += monthly;
+      subs += monthly * 12;
+    } else if (r.kind === 'income') inc += monthly;
+  }
+  let target = 0;
+  let saved = 0;
+  let monthly = 0;
+  for (const g of l.goals) {
+    const have = g.accountId && l.accounts.some((a) => a.id === g.accountId) ? balanceAt(l, g.accountId, today) : g.saved;
+    target += g.target;
+    saved += Math.min(g.target, have);
+    // Dated goals still ahead (Rust `ledger_totals`): each one's plan, a linked account earning GOAL_ACCOUNT_YIELD_PCT.
+    if (g.date && g.date > today) monthly += goalMonthlyCents(g.target, have, g.date, today, g.accountId ? GOAL_ACCOUNT_YIELD_PCT : 0);
+  }
+  return { monthlyOut: centsToStr(Math.round(out)), monthlyIn: centsToStr(Math.round(inc)), subscriptionsYear: centsToStr(Math.round(subs)), goalsTarget: centsToStr(target), goalsSaved: centsToStr(saved), goalsMonthly: centsToStr(monthly) };
+}
+
+function txnsQuery(ctx: MockCtx, l: Ledger, req: { filter?: string; accountId?: Id; search?: string; offset: number; limit: number }): import('../../types').FinanceTxnPage {
+  const filter = req.filter ?? 'all';
+  if (!['all', 'review', 'uncategorized', 'transfers', 'income'].includes(filter)) ctx.fail('INVALID', 'unknown filter', { field: 'filter' });
+  if (!Number.isInteger(req.limit) || req.limit < 0 || req.limit > MAX_TXN_WINDOW) ctx.fail('INVALID', `at most ${MAX_TXN_WINDOW} items are allowed`, { field: 'limit' });
+  const needle = (req.search ?? '').trim().toLowerCase();
+  const top = topLevel(l);
+  const match = top.filter((t) => {
+    if (req.accountId && t.accountId !== req.accountId) return false;
+    if (filter === 'uncategorized' && !needsCategory(t)) return false;
+    if (filter === 'review' && t.reviewed !== false) return false;
+    if (filter === 'transfers' && !t.transferId) return false;
+    if (filter === 'income' && !(t.amount > 0 && !t.transferId)) return false;
+    if (!needle) return true;
+    const catName = (id: Id | null) => (id ? (l.catById.get(id)?.name ?? '').toLowerCase() : '');
+    const parts = t.hasSplits ? l.txns.filter((c) => c.splitParent === t.id) : [];
+    // Like Rust: an amount as typed ("-82.17", "$1,500") matches the absolute amount; split parts by category.
+    const amountNeedle = /^[\d.,\-\u2212$ ]+$/.test(needle) ? needle.replace(/[^\d.]/g, '') : '';
+    return t.payee.toLowerCase().includes(needle) || t.raw.toLowerCase().includes(needle) || t.memo.toLowerCase().includes(needle) || catName(t.categoryId).includes(needle) || parts.some((p) => catName(p.categoryId).includes(needle)) || centsToStr(Math.abs(t.amount)).includes(needle) || (!!amountNeedle && centsToStr(Math.abs(t.amount)).includes(amountNeedle));
+  });
+  let inflow = 0;
+  let outflow = 0;
+  for (const t of match) {
+    if (t.transferId) continue;
+    if (t.amount > 0) inflow += t.amount;
+    else outflow -= t.amount;
+  }
+  const hasReviewed = !!l.roles.txn['txn.reviewed'];
+  return {
+    rows: match.slice(req.offset ?? 0, (req.offset ?? 0) + req.limit).map((t) => txnView(l, t)),
+    total: match.length,
+    inflow: centsToStr(inflow),
+    outflow: centsToStr(outflow),
+    counts: { all: top.length, review: hasReviewed ? top.filter((t) => t.reviewed === false).length : null, uncategorized: top.filter(needsCategory).length },
+  };
+}
+
+function isoDate(ctx: MockCtx, field: string, s: string | undefined): string {
+  if (!s || !/^\d{4}-\d{2}-\d{2}$/.test(s) || Number.isNaN(Date.parse(`${s}T12:00:00Z`))) return ctx.fail('INVALID', 'must be a date (YYYY-MM-DD)', { field });
+  return s;
+}
+
+function amountCents(ctx: MockCtx, field: string, s: string | undefined): number {
+  const n = Number(String(s ?? '').replace(/[−]/g, '-').trim());
+  if (s === undefined || String(s).trim() === '' || !Number.isFinite(n) || Math.abs(n) > 1e12) return ctx.fail('INVALID', 'invalid amount', { field });
+  return Math.round(n * 100);
+}
+
+function softDelete(ctx: MockCtx, ids: Id[]): void {
+  const rows = ctx.db.table<RowRecord>('db_rows');
+  const now = ctx.clock.now();
+  for (const id of ids) if (rows.has(id)) rows.update(id, (x) => void (x.deletedAt = now));
+}
+
 export const handlers: MockHandlers = {
+  finance_ledger: (req, ctx) => {
+    const set = resolveSet(ctx, req.instanceId);
+    return ledgerView(ctx, set, readLedger(ctx, set));
+  },
+
+  finance_txns_query: (req, ctx) => {
+    const set = resolveSet(ctx, req.instanceId);
+    return txnsQuery(ctx, readLedger(ctx, set), req);
+  },
+
+  finance_txns_update: (req, ctx) => {
+    const set = resolveSet(ctx, req.instanceId);
+    const l = readLedger(ctx, set);
+    const R = l.roles.txn;
+    if (req.updates.length > 1000) ctx.fail('INVALID', 'at most 1000 items are allowed', { field: 'updates' });
+    const out: { id: Id; values: Record<Id, CellValue | null> }[] = [];
+    for (const u of req.updates) {
+      const t = l.txnById.get(u.id);
+      if (!t) return ctx.fail('NOT_FOUND', 'transaction not found');
+      const values: Record<Id, CellValue | null> = {};
+      const parts = l.txns.filter((x) => x.splitParent === t.id);
+      // Rust `txns_update`: a move to another account takes the split parts along, in the new account's currency;
+      // a transfer stays between its two accounts.
+      const account = u.accountId !== undefined && u.accountId !== t.accountId ? u.accountId : t.accountId;
+      const moved = account !== t.accountId;
+      if (moved) {
+        if (!account || !l.acctById.has(account)) ctx.fail('INVALID', 'unknown account', { field: 'accountId' });
+        if (t.transferId) ctx.fail('INVALID', 'a transfer stays between its two accounts: delete it and add it again to move it', { field: 'accountId' });
+        if (t.splitParent) ctx.fail('INVALID', 'this is part of a split: move the transaction instead', { field: 'accountId' });
+        values[R['txn.account']] = V.rel([account!]);
+        for (const part of parts) out.push({ id: part.id, values: { [R['txn.account']]: V.rel([account!]) } });
+      }
+      const cur = (account && l.acctById.get(account)?.currency) || set.baseCurrency;
+      const oldCur = (t.accountId && l.acctById.get(t.accountId)?.currency) || set.baseCurrency;
+      if (moved && cur !== oldCur) for (const part of parts) out.push({ id: part.id, values: { [R['txn.amount']]: V.money(part.amount, cur) } });
+      if (u.payee !== undefined) {
+        const name = u.payee.trim();
+        if (!name) ctx.fail('INVALID', 'must not be empty', { field: 'payee' });
+        if (name.length > 500) ctx.fail('INVALID', 'is too long', { field: 'payee' });
+        // The preview keeps the payee in the title (no Payees database); split parts carry it too.
+        if (name !== t.payee) {
+          // Rust finds payees regardless of capitals and shows the payee's own name. A new spelling of the
+          // transaction's own payee renames that payee on all of its transactions (fix1 review: a case-only rename);
+          // a transaction moved onto another known payee takes that payee's spelling and renames nothing else
+          // (fix1 r2 review: the Undo of that edit could not rename the others back).
+          const same = name.toLowerCase();
+          const own = t.payee.toLowerCase() === same;
+          const known = own ? undefined : l.txns.find((o) => o.id !== t.id && !o.splitParent && o.payee.toLowerCase() === same)?.payee;
+          const shown = known ?? name;
+          values[l.primary.txn] = V.text(shown);
+          for (const part of parts) out.push({ id: part.id, values: { [l.primary.txn]: V.text(shown) } });
+          if (own)
+            for (const o of l.txns) {
+              if (o.id === t.id || o.splitParent === t.id || o.payee === name || o.payee.toLowerCase() !== same) continue;
+              out.push({ id: o.id, values: { [l.primary.txn]: V.text(name) } });
+            }
+        }
+      }
+      if ('categoryId' in u && u.categoryId !== undefined) {
+        if (u.categoryId !== null && !l.catById.has(u.categoryId)) ctx.fail('INVALID', 'unknown category', { field: 'categoryId' });
+        values[R['txn.category']] = V.rel(u.categoryId ? [u.categoryId] : []);
+      }
+      if (u.memo !== undefined) values[R['txn.memo']] = V.text(u.memo);
+      if (u.date !== undefined) {
+        const day = isoDate(ctx, 'date', u.date);
+        if (t.splitParent && day !== t.date) ctx.fail('INVALID', "this is part of a split: change the transaction's date instead", { field: 'date' });
+        values[R['txn.date']] = V.date(day);
+        // A split's parts are the same transaction: they move with it (Rust `txns_update`).
+        for (const part of parts) out.push({ id: part.id, values: { [R['txn.date']]: V.date(day) } });
+        // So does the other side of a transfer that was on the same day.
+        const dayTwin = t.transferId ? l.txnById.get(t.transferId) : undefined;
+        if (dayTwin && day !== t.date && dayTwin.date === t.date) out.push({ id: dayTwin.id, values: { [R['txn.date']]: V.date(day) } });
+      }
+      if (u.amount !== undefined) {
+        const cents = amountCents(ctx, 'amount', u.amount);
+        if (parts.length && cents !== t.amount) ctx.fail('INVALID', 'this transaction is split: change its parts, or remove the split first', { field: 'amount' });
+        if (t.splitParent && cents !== t.amount) ctx.fail('INVALID', 'this is part of a split: edit the split instead', { field: 'amount' });
+        values[R['txn.amount']] = V.money(cents, cur);
+        // The mirrored other side of a transfer follows a new amount (same currency, opposite sign).
+        const twin = t.transferId ? l.txnById.get(t.transferId) : undefined;
+        const twinCur = twin ? (twin.accountId && l.acctById.get(twin.accountId)?.currency) || set.baseCurrency : '';
+        if (twin && cents !== t.amount && twin.amount === -t.amount && twinCur === cur) out.push({ id: twin.id, values: { [R['txn.amount']]: V.money(-cents, cur) } });
+      } else if (moved && cur !== oldCur) values[R['txn.amount']] = V.money(t.amount, cur);
+      if (u.reviewed !== undefined && R['txn.reviewed']) values[R['txn.reviewed']] = V.check(u.reviewed);
+      if (u.cleared !== undefined) {
+        if (!CLEARED_KEYS.includes(u.cleared)) ctx.fail('INVALID', 'must be uncleared, cleared or reconciled', { field: 'cleared' });
+        values[R['txn.cleared']] = V.status(u.cleared);
+        for (const part of l.txns) if (part.splitParent === t.id) out.push({ id: part.id, values: { [R['txn.cleared']]: V.status(u.cleared) } });
+      }
+      if (Object.keys(values).length) out.push({ id: t.id, values });
+    }
+    updateTxnRows(ctx, out);
+    return { updated: out.length };
+  },
+
+  /** Rust `finance_txns_delete`: transactions with their split parts (a part stands for its whole split). */
+  finance_txns_delete: (req, ctx) => {
+    const set = resolveSet(ctx, req.instanceId);
+    const l = readLedger(ctx, set);
+    const want = new Set<Id>();
+    for (const id of req.ids ?? []) {
+      const t = l.txnById.get(id);
+      if (!t) return ctx.fail('NOT_FOUND', 'transaction not found');
+      want.add(t.splitParent && l.txnById.has(t.splitParent) ? t.splitParent : id);
+    }
+    for (const t of l.txns) if (t.splitParent && want.has(t.splitParent)) want.add(t.id);
+    const ids = [...want].sort();
+    softDelete(ctx, ids);
+    emitChanged(ctx, set.dbs.txns);
+    return { ids };
+  },
+
+  finance_txn_create: (req, ctx) => {
+    const set = resolveSet(ctx, req.instanceId);
+    const l = readLedger(ctx, set);
+    const R = l.roles.txn;
+    const date = isoDate(ctx, 'date', req.date);
+    const cents = amountCents(ctx, 'amount', req.amount);
+    const acct = l.acctById.get(req.accountId);
+    if (!acct) return ctx.fail('INVALID', 'unknown account', { field: 'accountId' });
+    if (req.categoryId && !l.catById.has(req.categoryId)) ctx.fail('INVALID', 'unknown category', { field: 'categoryId' });
+    if (!req.payee?.trim()) ctx.fail('INVALID', 'must not be empty', { field: 'payee' });
+    // Rust links the payee found regardless of capitals and shows that payee's name: a known payee keeps its spelling.
+    const typed = req.payee.trim();
+    const known = l.txns.find((t) => !t.splitParent && t.payee.toLowerCase() === typed.toLowerCase())?.payee;
+    const values: Record<Id, CellValue> = {
+      [l.primary.txn]: V.text(known ?? typed),
+      [R['txn.date']]: V.date(date),
+      [R['txn.amount']]: V.money(cents, acct.currency || set.baseCurrency),
+      [R['txn.account']]: V.rel([acct.id]),
+      ...(req.categoryId ? { [R['txn.category']]: V.rel([req.categoryId]) } : {}),
+      ...(req.memo?.trim() ? { [R['txn.memo']]: V.text(req.memo.trim()) } : {}),
+      ...(R['txn.cleared'] ? { [R['txn.cleared']]: V.status('uncleared') } : {}),
+      ...(R['txn.source'] ? { [R['txn.source']]: V.sel('manual') } : {}),
+      // Entered by hand, field by field: nothing left to review.
+      ...(R['txn.reviewed'] ? { [R['txn.reviewed']]: V.check(true) } : {}),
+    };
+    const row = createRow(ctx, set.dbs.txns, { values, silent: true });
+    emitChanged(ctx, set.dbs.txns);
+    return { id: row.id };
+  },
+
+  finance_txn_split: (req, ctx) => {
+    const set = resolveSet(ctx, req.instanceId);
+    const l = readLedger(ctx, set);
+    const R = l.roles.txn;
+    const parent = l.txnById.get(req.parentId);
+    if (!parent) return ctx.fail('NOT_FOUND', 'transaction not found');
+    if (parent.splitParent || parent.transferId) ctx.fail('INVALID', 'this transaction cannot be split', { field: 'parentId' });
+    const parts = req.parts.map((p) => {
+      const c = amountCents(ctx, 'parts.amount', p.amount);
+      if (!l.catById.has(p.categoryId)) ctx.fail('INVALID', 'unknown category', { field: 'parts.categoryId' });
+      if (c === 0 || c < 0 !== parent.amount < 0) ctx.fail('INVALID', "each part must have the transaction's sign", { field: 'parts.amount' });
+      return { categoryId: p.categoryId, cents: c };
+    });
+    if (parts.length && parts.reduce((s, p) => s + p.cents, 0) !== parent.amount) ctx.fail('INVALID', 'the parts must add up to the transaction', { field: 'parts' });
+    softDelete(ctx, l.txns.filter((t) => t.splitParent === parent.id).map((t) => t.id));
+    for (const p of parts) {
+      createRow(ctx, set.dbs.txns, {
+        silent: true,
+        values: {
+          [l.primary.txn]: V.text(parent.payee),
+          [R['txn.date']]: V.date(parent.date),
+          [R['txn.amount']]: V.money(p.cents, set.baseCurrency),
+          ...(parent.accountId ? { [R['txn.account']]: V.rel([parent.accountId]) } : {}),
+          [R['txn.category']]: V.rel([p.categoryId]),
+          [R['txn.split_parent']]: V.rel([parent.id]),
+          ...(R['txn.cleared'] ? { [R['txn.cleared']]: V.status(parent.cleared || 'uncleared') } : {}),
+          ...(R['txn.reviewed'] ? { [R['txn.reviewed']]: V.check(true) } : {}),
+        },
+      });
+    }
+    if (parts.length) updateTxnRows(ctx, [{ id: parent.id, values: { [R['txn.category']]: V.rel([]) } }]);
+    emitChanged(ctx, set.dbs.txns);
+    return { parts: parts.length };
+  },
+
+  finance_reconcile: (req, ctx) => {
+    const set = resolveSet(ctx, req.instanceId);
+    const l = readLedger(ctx, set);
+    const asOf = isoDate(ctx, 'asOf', req.asOf);
+    const a = l.acctById.get(req.accountId);
+    if (!a) return ctx.fail('INVALID', 'unknown account', { field: 'accountId' });
+    const cleared = clearedAt(l, a, asOf);
+    const lock = l.txns.filter((t) => t.accountId === a.id && t.date <= asOf && clearedOf(l, t) === 'cleared');
+    const count = lock.filter((t) => !t.splitParent).length;
+    let reconciled = a.reconciled;
+    if (req.commit) {
+      const R = l.roles.txn;
+      updateTxnRows(ctx, lock.map((t) => ({ id: t.id, values: { [R['txn.cleared']]: V.status('reconciled') } })));
+      const rec = l.roles.acct['acct.reconciled'];
+      if (rec) {
+        ctx.services.get<DbApi>('db.api')?.updateRows(ctx, [{ id: a.id, values: { [rec]: V.date(asOf) } }]);
+        reconciled = asOf;
+      }
+    }
+    return { cleared: centsToStr(cleared), count, reconciled };
+  },
+
+  finance_goal_upsert: (req, ctx) => {
+    const set = resolveSet(ctx, req.instanceId);
+    const l = readLedger(ctx, set);
+    const G = l.roles.goal;
+    const values: Record<Id, CellValue | null> = {};
+    if (req.name !== undefined) {
+      if (!req.name.trim()) ctx.fail('INVALID', 'must not be empty', { field: 'name' });
+      values[l.primary.goal] = V.text(req.name.trim());
+    }
+    if (req.target !== undefined) values[G['goal.target']] = V.money(amountCents(ctx, 'target', req.target), set.baseCurrency);
+    if (req.saved !== undefined) values[G['goal.saved']] = V.money(amountCents(ctx, 'saved', req.saved), set.baseCurrency);
+    if (req.date !== undefined && G['goal.date']) {
+      if (req.date === null) values[G['goal.date']] = null;
+      else {
+        const day = isoDate(ctx, 'date', req.date);
+        // As Rust: a target date lies ahead; a goal whose date has passed can be edited without moving it.
+        const unchanged = !!req.id && l.goals.find((g) => g.id === req.id)?.date === day;
+        if (day < ctx.clock.today() && !unchanged) ctx.fail('INVALID', 'choose a date from today on', { field: 'date' });
+        values[G['goal.date']] = V.date(day);
+      }
+    }
+    if (req.kind !== undefined) {
+      if (!['emergency', 'sinking', 'savings'].includes(req.kind)) ctx.fail('INVALID', 'must be emergency, sinking or savings', { field: 'kind' });
+      if (G['goal.kind']) values[G['goal.kind']] = V.sel(req.kind);
+    }
+    if (req.id) {
+      if (!l.goals.some((g) => g.id === req.id)) return ctx.fail('NOT_FOUND', 'goal not found');
+      ctx.services.get<DbApi>('db.api')?.updateRows(ctx, [{ id: req.id, values }]);
+      return { id: req.id };
+    }
+    if (req.name === undefined || req.target === undefined) return ctx.fail('INVALID', 'a new goal needs a name and a target', { field: 'name' });
+    if (G['goal.saved'] && !values[G['goal.saved']]) values[G['goal.saved']] = V.money(0, set.baseCurrency);
+    if (G['goal.icon']) values[G['goal.icon']] = V.text('target');
+    const clean = Object.fromEntries(Object.entries(values).filter(([, v]) => v !== null)) as Record<Id, CellValue>;
+    const row = createRow(ctx, set.dbs.goals, { values: clean, silent: true });
+    emitChanged(ctx, set.dbs.goals);
+    return { id: row.id };
+  },
+
+  finance_account_create: (req, ctx) => {
+    const set = resolveSet(ctx, req.instanceId);
+    const l = readLedger(ctx, set);
+    const A = l.roles.acct;
+    const types = ['checking', 'savings', 'credit_card', 'student_loan', 'auto_loan', 'mortgage', 'personal_loan', 'investment', 'cash', 'other_asset', 'other_liability'];
+    if (!types.includes(req.type)) ctx.fail('INVALID', 'unknown account type', { field: 'type' });
+    if (!req.name?.trim()) ctx.fail('INVALID', 'must not be empty', { field: 'name' });
+    const cents = (field: string, v?: string) => (v === undefined || String(v).trim() === '' ? null : amountCents(ctx, field, v));
+    const opening = cents('opening', req.opening);
+    const limit = cents('limit', req.limit);
+    const minPayment = cents('minPayment', req.minPayment);
+    const onBudget = req.onBudget ?? ['checking', 'savings', 'cash', 'credit_card'].includes(req.type);
+    const inst = findProp(ctx, set.dbs.accounts, 'Institution');
+    const values: Record<Id, CellValue> = {
+      [l.primary.acct]: V.text(req.name.trim()),
+      [A['acct.type']]: V.sel(req.type),
+      ...(opening !== null && A['acct.opening'] ? { [A['acct.opening']]: V.money(opening, set.baseCurrency) } : {}),
+      ...(limit !== null && A['acct.limit'] ? { [A['acct.limit']]: V.money(limit, set.baseCurrency) } : {}),
+      ...(minPayment !== null && A['acct.min_payment'] ? { [A['acct.min_payment']]: V.money(minPayment, set.baseCurrency) } : {}),
+      ...(req.apr !== undefined && A['acct.apr'] ? { [A['acct.apr']]: V.num(req.apr) } : {}),
+      ...(req.institution?.trim() && inst ? { [inst]: V.text(req.institution.trim()) } : {}),
+      ...(A['acct.on_budget'] ? { [A['acct.on_budget']]: V.check(onBudget) } : {}),
+    };
+    const row = createRow(ctx, set.dbs.accounts, { values, silent: true });
+    emitChanged(ctx, set.dbs.accounts);
+    return { id: row.id };
+  },
+
+  finance_budget_assign_many: (req, ctx) => {
+    const set = resolveSet(ctx, req.instanceId);
+    const l = readLedger(ctx, set);
+    const month = validMonth(ctx, req.month);
+    if (req.items.length > 1000) ctx.fail('INVALID', 'at most 1000 items are allowed', { field: 'items' });
+    for (const it of req.items) {
+      if (!l.catById.has(it.categoryId)) ctx.fail('NOT_FOUND', 'Category not found', { field: 'categoryId' });
+      budgets(ctx).put({ id: `${set.id}|${month}|${it.categoryId}`, setId: set.id, month, categoryId: it.categoryId, assigned: amountCents(ctx, 'items.amount', it.amount) });
+    }
+    const today = ctx.clock.today().slice(0, 7);
+    const b = computeBudget(ctx, readLedger(ctx, set), month > today ? month : today);
+    if (req.items.length) ctx.services.get<(id: Id | null, item: string) => void>('lifeapp.checklist.tick')?.(set.instanceId, 'budget');
+    return {
+      toBeAssigned: centsToStr(b.tba.get(month) ?? 0),
+      categories: req.items.map((it) => ({ categoryId: it.categoryId, available: centsToStr(b.cats.get(month)?.get(it.categoryId)?.available ?? 0) })),
+    };
+  },
+
   finance_overview: (req, ctx) => {
     const set = resolveSet(ctx, req.instanceId);
     const l = readLedger(ctx, set);
@@ -1289,7 +1938,7 @@ export const handlers: MockHandlers = {
       if (due && due <= addDays(today, 14)) upcoming.push({ rowId: r.id, name: r.name, due, amount: money(r.amount, cur), autopay: r.autopay });
     }
     upcoming.sort((a, b2) => (a.due < b2.due ? -1 : 1));
-    const spendable = lines.filter((x) => x.group !== 'Savings & Debt').reduce((s, x) => s + strToCents(x.available.amount), 0);
+    const left = leftToSpendOf(l, b, month, set.method);
     return {
       netWorth: money(nw.assets - nw.liabilities, cur),
       netWorthDelta30d: money(nw.assets - nw.liabilities - (nw30.assets - nw30.liabilities), cur),
@@ -1300,8 +1949,12 @@ export const handlers: MockHandlers = {
       essentialMonthly: money(ess, cur),
       toBeAssigned: set.method === 'zero_based' || set.method === 'envelopes' ? money(b.tba.get(month) ?? 0, cur) : undefined,
       // Like Rust `budget::compute`: zero-based and envelope budgets report To be assigned instead.
-      leftToSpend: set.method === 'zero_based' || set.method === 'envelopes' ? undefined : money(spendable, cur),
+      leftToSpend: left ? money(left.left, cur) : undefined,
+      // Rust `Overview::left_budget` / `left_spent` (fix round 2C, MO-15): what Budget's hero is made of.
+      leftBudget: left ? money(left.budget, cur) : undefined,
+      leftSpent: left ? money(left.spent, cur) : undefined,
       savingsRate3m: savingsRate3m(l, today),
+      income3m: money(flows(l, ...savingsWindow(today)).income, cur),
       efMonths: ess > 0 ? ef / ess : 0,
       debtFreeDate: plan && plan.months < 600 ? addMonths(debtStart, plan.months - 1) : undefined,
       budget: lines,
@@ -1489,6 +2142,32 @@ export const handlers: MockHandlers = {
         }),
       toBeAssigned: centsToStr(b.tba.get(month) ?? 0),
       currency: set.baseCurrency,
+      method: set.method as BudgetMonth['method'],
+      income: centsToStr(b.income.get(month) ?? 0),
+      ...(() => {
+        const left = leftToSpendOf(l, b, month, set.method);
+        return left ? { leftToSpend: centsToStr(left.left), leftBudget: centsToStr(left.budget), leftSpent: centsToStr(left.spent), ...(set.method === 'pay_yourself_first' ? { savingsShare: 0.2 } : {}) } : {};
+      })(),
+      // Rust `budget_totals`: non-income categories, grouped in category order (cents, so exact).
+      ...(() => {
+        const groups = new Map<string, { assigned: number; activity: number; available: number }>();
+        const t = { assigned: 0, spent: 0, available: 0 };
+        for (const c of l.categories.filter((x) => !x.income)) {
+          const v = cm.get(c.id) ?? { assigned: 0, activity: 0, available: 0, rollover: 0 };
+          const g = groups.get(c.group) ?? { assigned: 0, activity: 0, available: 0 };
+          g.assigned += v.assigned;
+          g.activity += v.activity;
+          g.available += v.available;
+          groups.set(c.group, g);
+          t.assigned += v.assigned;
+          t.spent -= v.activity;
+          t.available += v.available;
+        }
+        return {
+          totals: { assigned: centsToStr(t.assigned), spent: centsToStr(t.spent), available: centsToStr(t.available) },
+          groups: [...groups].map(([group, g]) => ({ group, assigned: centsToStr(g.assigned), activity: centsToStr(g.activity), available: centsToStr(g.available) })),
+        };
+      })(),
     };
   },
 
@@ -1522,11 +2201,13 @@ export const handlers: MockHandlers = {
     let fitid: number | undefined;
     let ledger: OfxLedger[] | undefined;
     let qifC: string[] | undefined;
+    let qifCat: string[] | undefined;
+    let qifSplits: QifSplit[][] | undefined;
     if (format === 'ofx' || format === 'qfx') {
       ({ columns, rows } = parseOfx(buf));
       fitid = 4;
       ledger = parseOfxLedgers(buf);
-    } else if (format === 'qif') ({ columns, rows, cleared: qifC } = parseQif(buf));
+    } else if (format === 'qif') ({ columns, rows, cleared: qifC, categories: qifCat, splits: qifSplits } = parseQif(buf));
     else {
       const all = parseCsv(buf);
       if (!all.length) ctx.fail('INVALID', 'That file has no rows');
@@ -1541,12 +2222,14 @@ export const handlers: MockHandlers = {
     const prof = profiles(ctx).find((p) => p.setId === set.id && p.fingerprint === fingerprint);
     const mapping = prof ? prof.mapping : guessMapping(columns, rows);
     const l = readLedger(ctx, set);
+    // Rust `account_guess_of`: a saved layout's account first, while it is open (MO-17).
+    const profAcct = prof?.accountId ? l.acctById.get(prof.accountId) : undefined;
     const accountGuess =
-      prof?.accountId ??
+      (profAcct && !profAcct.closed ? profAcct.id : undefined) ??
       l.accounts.find((a) => lower.includes(a.name.toLowerCase().split(' ')[0]) || lower.includes(a.type.replace('_', '')) || (a.type === 'credit_card' && /card|visa|amex|master/.test(lower)))?.id ??
       l.accounts.find((a) => a.type === 'checking')?.id;
     const id = ctx.id();
-    sessionsOf(ctx).set(id, { id, setId: set.id, format, columns, rows, fingerprint, fileName: file.name, fitid, ledger, qifCleared: qifC, createdAt: ctx.clock.now() });
+    sessionsOf(ctx).set(id, { id, setId: set.id, format, columns, rows, fingerprint, fileName: file.name, fitid, ledger, qifCleared: qifC, qifCategory: qifCat, qifSplits, createdAt: ctx.clock.now() });
     return {
       importId: id,
       format,
@@ -1586,6 +2269,11 @@ export const handlers: MockHandlers = {
     let transfersLinked = 0;
     const rulesUsed = new Map<Id, number>();
     const rows = ctx.db.table<RowRecord>('db_rows');
+    // Rust `commit_import`: the first statement into an empty account with no opening balance sets the opening
+    // balance from the file's closing balance, so the account then shows what the bank shows.
+    const fresh = !l.txns.some((t) => t.accountId === req.accountId) && acct!.opening === 0;
+    const statementDate = preview.statement?.asOf;
+    let throughStatement = 0;
     for (let k = 0; k < preview.rows.length; k++) {
       const pr = preview.rows[k];
       if (k % 25 === 0) {
@@ -1618,6 +2306,30 @@ export const handlers: MockHandlers = {
       if (cat && l.catById.has(cat)) values[R['txn.category']] = V.rel([cat]);
       if (pr.transferPair && R['txn.transfer']) values[R['txn.transfer']] = V.rel([pr.transferPair]);
       const row = createRow(ctx, set.dbs.txns, { values, silent: true });
+      // Rust `commit_import` (fix round 2C, MO-16): the file's split lines become the row's split parts unless the
+      // user picked one category for it — same date, account, status and bank text, the line's category, and its
+      // memo (with the file's text when it names no category).
+      if (!o.categoryId && pr.splits?.length && R['txn.split_parent']) {
+        for (const line of pr.splits) {
+          const pv: Record<Id, CellValue> = {
+            [l.primary.txn]: values[l.primary.txn],
+            [R['txn.date']]: values[R['txn.date']],
+            [R['txn.amount']]: V.money(strToCents(line.amount), acct!.currency),
+            [R['txn.account']]: values[R['txn.account']],
+            [R['txn.raw']]: values[R['txn.raw']],
+            [R['txn.split_parent']]: V.rel([row.id]),
+          };
+          if (R['txn.cleared']) pv[R['txn.cleared']] = values[R['txn.cleared']];
+          if (R['txn.source']) pv[R['txn.source']] = values[R['txn.source']];
+          if (R['txn.reviewed']) pv[R['txn.reviewed']] = V.check(false);
+          if (line.categoryId && l.catById.has(line.categoryId)) pv[R['txn.category']] = V.rel([line.categoryId]);
+          const label = line.label.trim();
+          const note = !line.categoryId && label ? (line.memo ? `${label} · ${line.memo}` : label) : line.memo;
+          if (note) pv[R['txn.memo']] = V.text(note);
+          createRow(ctx, set.dbs.txns, { values: pv, silent: true });
+        }
+      }
+      if (statementDate && pr.date <= statementDate) throughStatement += strToCents(pr.amount);
       if (pr.transferPair && R['txn.transfer'] && rows.has(pr.transferPair)) {
         rows.update(pr.transferPair, (x) => void (x.values[R['txn.transfer']] = V.rel([row.id])));
         transfersLinked++;
@@ -1631,11 +2343,23 @@ export const handlers: MockHandlers = {
       const rec: ProfileRec = { id: existing?.id ?? ctx.id(), setId: set.id, name: req.saveProfileAs.trim().slice(0, 120), fingerprint: s!.fingerprint, mapping: req.mapping, accountId: acct!.id };
       profiles(ctx).put(rec);
     }
+    let openingBalance: string | undefined;
+    if (fresh && statementDate && preview.statement) {
+      // Rust `commit_import`: a card or loan statement balance is an amount owed, whichever sign the bank printed.
+      const owed = ['credit_card', 'student_loan', 'auto_loan', 'mortgage', 'personal_loan', 'other_liability'].includes(acct!.type);
+      const closing = strToCents(preview.statement.balance);
+      const value = (owed ? -Math.abs(closing) : closing) - throughStatement;
+      const col = l.roles.acct['acct.opening'];
+      if (value !== 0 && col) {
+        ctx.services.get<DbApi>('db.api')?.updateRows(ctx, [{ id: acct!.id, values: { [col]: V.money(value, acct!.currency || set.baseCurrency) } }]);
+        openingBalance = centsToStr(value);
+      }
+    }
     (ctx as MockCallCtx).progress?.(total, total, 'Done');
     emitChanged(ctx, set.dbs.txns);
     sessionsOf(ctx).delete(s!.id);
     ctx.services.get<(id: Id | null, item: string) => void>('lifeapp.checklist.tick')?.(set.instanceId, 'import');
-    return { inserted, skipped, transfersLinked };
+    return { inserted, skipped, transfersLinked, ...(openingBalance ? { openingBalance } : {}) };
   },
 
   finance_rules_list: (req, ctx) => {
@@ -1689,9 +2413,12 @@ export const handlers: MockHandlers = {
     const updates: { id: Id; values: Record<Id, CellValue | null> }[] = [];
     const sample: { rowId: Id; from?: string; to: string }[] = [];
     const used = new Map<Id, number>();
+    const paired = new Set<Id>();
+    let changed = 0;
     const list = spendRows(l).filter((t) => !isTransfer(l, t) && (req.scope === 'all' || !t.categoryId));
     for (let k = 0; k < list.length; k++) {
       const t = list[k];
+      if (paired.has(t.id)) continue;
       if (k % 100 === 0) {
         (ctx as MockCallCtx).checkCancelled?.();
         (ctx as MockCallCtx).progress?.(k, list.length, req.dryRun ? 'Checking rules' : 'Applying rules');
@@ -1702,14 +2429,33 @@ export const handlers: MockHandlers = {
       if (!rule) continue;
       const values: Record<Id, CellValue | null> = {};
       if (then.categoryId && then.categoryId !== t.categoryId && l.catById.has(then.categoryId)) values[R['txn.category']] = V.rel([then.categoryId]);
-      if (then.renamePayee && then.renamePayee !== t.payee) values[l.primary.txn] = V.text(then.renamePayee);
+      const what: string[] = [];
+      if (values[R['txn.category']]) what.push(l.catById.get(then.categoryId!)?.name ?? '');
+      if (then.renamePayee && then.renamePayee !== t.payee) {
+        values[l.primary.txn] = V.text(then.renamePayee);
+        what.push(`“${then.renamePayee}”`);
+      }
+      // "Treat as a transfer" (Rust `finance_rules_apply`): link it with the matching amount the other way in another
+      // account within the transfer window, not linked yet (closest date first).
+      if (then.markTransfer && R['txn.transfer'] && !paired.has(t.id)) {
+        const other = l.txns
+          .filter((c) => c.accountId && c.accountId !== t.accountId && c.amount === -t.amount && !isTransfer(l, c) && !c.hasSplits && !c.splitParent && !paired.has(c.id) && Math.abs(dayDiff(c.date, t.date)) <= 3)
+          .sort((a, b) => Math.abs(dayDiff(a.date, t.date)) - Math.abs(dayDiff(b.date, t.date)) || (a.id < b.id ? -1 : 1))[0];
+        if (other) {
+          values[R['txn.transfer']] = V.rel([other.id]);
+          updates.push({ id: other.id, values: { [R['txn.transfer']]: V.rel([t.id]) } });
+          paired.add(other.id).add(t.id);
+          const name = l.acctById.get(other.accountId!)?.name ?? 'another account';
+          what.push(t.amount < 0 ? `transfer to ${name}` : `transfer from ${name}`);
+        }
+      }
       if (!Object.keys(values).length) continue;
       used.set(rule.id, (used.get(rule.id) ?? 0) + 1);
+      changed++;
       updates.push({ id: t.id, values });
       if (sample.length < 12) {
         const from = t.categoryId ? l.catById.get(t.categoryId)?.name : undefined;
-        const to = then.categoryId ? (l.catById.get(then.categoryId)?.name ?? '') : (then.renamePayee ?? '');
-        sample.push({ rowId: t.id, from, to: `${t.payee} → ${to}` });
+        sample.push({ rowId: t.id, from, to: `${t.payee} → ${what.join(', ')}` });
       }
     }
     if (!req.dryRun && updates.length) {
@@ -1717,7 +2463,7 @@ export const handlers: MockHandlers = {
       for (const [rid, n] of used) rulesTable(ctx).update(rid, (r) => void (r.timesApplied += n));
     }
     (ctx as MockCallCtx).progress?.(list.length, list.length);
-    return { changed: updates.length, sample };
+    return { changed, sample };
   },
 
   finance_recurring_detect: (req, ctx) => {
@@ -1790,19 +2536,26 @@ export const handlers: MockHandlers = {
   finance_goal_plan: (req, ctx) => {
     const target = strToCents(req.target);
     const current = strToCents(req.current);
-    const today = ctx.clock.today();
-    const by = /^\d{4}-\d{2}-\d{2}/.test(req.by) ? req.by.slice(0, 10) : today;
-    const months = Math.max(0, (Number(by.slice(0, 4)) - Number(today.slice(0, 4))) * 12 + Number(by.slice(5, 7)) - Number(today.slice(5, 7)));
-    const r = (Number(req.annualYieldPct) || 0) / 100 / 12;
-    let monthly: number;
-    if (months <= 0) monthly = Math.max(0, target - current);
-    else if (r > 0) {
-      const g = (1 + r) ** months;
-      monthly = Math.max(0, ((target - current * g) * r) / (g - 1));
-    } else monthly = Math.max(0, (target - current) / months);
-    return { monthlyRequired: centsToStr(Math.ceil(monthly)), onTrack: current >= target };
+    return { monthlyRequired: centsToStr(goalMonthlyCents(target, current, req.by, ctx.clock.today(), Number(req.annualYieldPct) || 0)), onTrack: current >= target };
   },
 };
+
+/** The yield (percent) a goal linked to an account is assumed to earn (Rust `GOAL_ACCOUNT_YIELD_PCT`). */
+const GOAL_ACCOUNT_YIELD_PCT = 4.1;
+
+/** Cents a month a goal needs to reach `target` by `by` from `current` (Rust `emp_finance::goals::plan`). */
+function goalMonthlyCents(target: number, current: number, byIso: string, today: string, yieldPct: number): number {
+  const by = /^\d{4}-\d{2}-\d{2}/.test(byIso) ? byIso.slice(0, 10) : today;
+  const months = Math.max(0, (Number(by.slice(0, 4)) - Number(today.slice(0, 4))) * 12 + Number(by.slice(5, 7)) - Number(today.slice(5, 7)));
+  const r = yieldPct / 100 / 12;
+  let monthly: number;
+  if (months <= 0) monthly = Math.max(0, target - current);
+  else if (r > 0) {
+    const g = (1 + r) ** months;
+    monthly = Math.max(0, ((target - current * g) * r) / (g - 1));
+  } else monthly = Math.max(0, (target - current) / months);
+  return Math.ceil(monthly);
+}
 
 function previewRows(ctx: MockCtx, l: Ledger, s: ImportSession, mapping: ImportMapping, accountId: Id) {
   const rows = parseRows(s, mapping);
@@ -1817,6 +2570,7 @@ function previewRows(ctx: MockCtx, l: Ledger, s: ImportSession, mapping: ImportM
   const keys = new Map<number, string>();
   let duplicates = 0;
   let categorized = 0;
+  let unsplit = 0;
   const usedPairs = new Set<Id>();
   // Payee alias table (§15.2): a raw description seen before maps to the payee name and category used then.
   const alias = new Map<string, { payee: string; categoryId: Id | null }>();
@@ -1834,7 +2588,16 @@ function previewRows(ctx: MockCtx, l: Ledger, s: ImportSession, mapping: ImportM
     let duplicateOf = existingIds.get(exactKey);
     if (!duplicateOf) duplicateOf = inAccount.find((t) => t.importId.startsWith('sample:') && t.date === r.date && t.amount === r.amount && (t.payee.toLowerCase() === r.payee.toLowerCase() || t.raw === r.rawPayee))?.id;
     let possibleDuplicate: Id | undefined;
-    if (!duplicateOf) possibleDuplicate = inAccount.find((t) => t.amount === r.amount && Math.abs(dayDiff(t.date, r.date as string)) <= 3 && jaroWinkler(t.payee, r.payee) >= 0.9)?.id;
+    if (!duplicateOf) {
+      // As Rust `dedupe::classify`: a similar payee within 3 days, a shared word stem within a day, or the same day
+      // and an amount of at least 100 (amounts are cents here).
+      possibleDuplicate = inAccount.find((t) => {
+        if (t.amount !== r.amount) return false;
+        const days = Math.abs(dayDiff(t.date, r.date as string));
+        if (days > 3) return false;
+        return jaroWinkler(t.payee, r.payee) >= 0.9 || (days <= 1 && (sharesStem(t.payee, r.payee) || sharesStem(t.raw ?? '', r.payee))) || (days === 0 && Math.abs(r.amount as number) >= 10_000);
+      })?.id;
+    }
     let transferPair: Id | undefined;
     if (!duplicateOf) {
       const twin = others.find((t) => t.amount === -(r.amount as number) && !usedPairs.has(t.id) && Math.abs(dayDiff(t.date, r.date as string)) <= 3);
@@ -1848,12 +2611,23 @@ function previewRows(ctx: MockCtx, l: Ledger, s: ImportSession, mapping: ImportM
     let confidence: 'rule' | 'learned' | 'none' = rule && categoryId ? 'rule' : 'none';
     const twinAcct = transferPair ? l.acctById.get(l.txnById.get(transferPair)?.accountId ?? '') : undefined;
     const payee = then.renamePayee ?? (twinAcct ? twinAcct.name : r.payee);
-    if (!categoryId && !transferPair) {
+    // Rust `file_splits` (fix round 2C, MO-16): two or more split lines that add up to the row with its sign make the
+    // row a split; lines that do not are counted (`unsplit`) and the row imports whole; one line is its category.
+    const fileSplits = fileSplitsOf(l, s.qifSplits?.[r.idx] ?? [], r.amount as number, mapping.decimalComma);
+    if (fileSplits === 'bad') unsplit++;
+    const splits = Array.isArray(fileSplits) && !duplicateOf && !transferPair ? fileSplits : undefined;
+    if (splits) {
+      categoryId = undefined;
+      confidence = 'learned';
+    } else if (!categoryId && !transferPair) {
       categoryId = learnedCategory(l, payee) ?? alias.get(r.payee.toLowerCase())?.categoryId ?? undefined;
+      // A category the file itself carries (QIF `L` or a single split line, or a CSV category column).
+      const fileText = r.category || (s.qifSplits?.[r.idx]?.length === 1 ? (s.qifSplits[r.idx][0].category ?? '') : '');
+      if (!categoryId && !duplicateOf && fileText) categoryId = categoryForFileText(l, fileText, r.amount as number);
       if (categoryId) confidence = 'learned';
     }
     if (duplicateOf) duplicates++;
-    if (categoryId) categorized++;
+    if (splits ? splits.every((x) => x.categoryId) : categoryId) categorized++;
     out.push({
       idx: r.idx,
       date: r.date,
@@ -1862,14 +2636,34 @@ function previewRows(ctx: MockCtx, l: Ledger, s: ImportSession, mapping: ImportM
       amount: centsToStr(r.amount),
       categoryId: transferPair ? undefined : categoryId,
       confidence: transferPair ? 'none' : confidence,
-      ruleId: rule?.id,
+      ruleId: splits ? undefined : rule?.id,
       duplicateOf,
       possibleDuplicate,
       transferPair,
+      ...(splits ? { splits } : {}),
     });
   }
   const statement = closingBalance(s, mapping, acct.name);
-  return { result: { rows: out, newCount: out.filter((r) => !r.duplicateOf).length, duplicates, categorized, ...(statement ? { statement } : {}) }, keys };
+  return { result: { rows: out, newCount: out.filter((r) => !r.duplicateOf).length, duplicates, categorized, ...(unsplit ? { unsplit } : {}), ...(statement ? { statement } : {}) }, keys };
+}
+
+/**
+ * Rust `file_splits`: a row's QIF split lines as its parts — `null` with fewer than two, `'bad'` when a line is zero,
+ * has the other sign or the lines do not add up to the row, else the parts with the categories their text names.
+ */
+function fileSplitsOf(l: Ledger, lines: QifSplit[], amount: number, decimalComma: boolean): import('../../types').FinanceImportSplit[] | 'bad' | null {
+  if (lines.length < 2) return null;
+  const cents = lines.map((x) => parseAmount(x.amount ?? '', decimalComma));
+  if (cents.some((c) => c === null || c === 0 || c < 0 !== amount < 0)) return 'bad';
+  if ((cents as number[]).reduce((a, c) => a + c, 0) !== amount) return 'bad';
+  return lines.map((x, i) => {
+    const label = x.category ?? '';
+    const categoryId = categoryForFileText(l, label, cents[i] as number);
+    const memo = x.memo?.trim() ? x.memo : undefined;
+    // Rust writes the part's amount as `Decimal::normalize` does ("-12.00" → "-12", "-84.10" → "-84.1").
+    const amt = centsToStr(cents[i] as number).replace(/\.00$/, '').replace(/(\.\d)0$/, '$1');
+    return { ...(categoryId ? { categoryId } : {}), label, ...(memo ? { memo } : {}), amount: amt };
+  });
 }
 
 /**
@@ -2024,10 +2818,8 @@ function forecast(ctx: MockCtx, l: Ledger, horizon: number, band: boolean) {
     if ([...recurringPayees].some((p) => p && t.payee.toLowerCase().includes(p))) continue;
     daily[dayDiff(from, t.date)] += -t.amount;
   }
-  const sorted = daily.slice().sort((a, b) => a - b);
-  const median = sorted[Math.floor(sorted.length / 2)] ?? 0;
-  const mean = daily.reduce((s, v) => s + v, 0) / Math.max(1, daily.length);
-  const disc = Math.round(median * 0.5 + mean * 0.5);
+  // The average day (as Rust): it is what the p10–p90 resamples centre on, so the projection sits inside its band.
+  const disc = Math.round(daily.reduce((s, v) => s + v, 0) / Math.max(1, daily.length));
   const balance: number[] = [];
   let b = start;
   for (const d of days) {

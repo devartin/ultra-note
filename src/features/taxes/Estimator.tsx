@@ -3,11 +3,13 @@
  * estimated balance due / refund (≈ range when answers are uncertain), bracket visualisation, "Show math" lines,
  * standard vs itemised, and scenario toggles with deltas. Never "you owe" — always an estimate.
  */
-import { Calculator, Link2, Plus, X } from "lucide-react";
+import { appName } from "@/features/lifeapps/identity";
+import { Calculator, Check, Link2, Plus, X } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/backend";
-import type { TaxEstimate, TaxInput } from "@/backend/types";
+import type { Id, TaxEstimate, TaxInput } from "@/backend/types";
+import { useWorkspace } from "@/stores/workspace";
 import { cn } from "@/lib/cn";
 import { Badge } from "@/ui/Badge";
 import { Delta } from "@/ui/Delta";
@@ -30,6 +32,7 @@ import { disclose, Section } from "../finance/shared/ui";
 import { STATUS_LABEL, taxCurrency, taxMoney, useTax } from "./data";
 import { Figure } from "../finance/shared/Figure";
 import type { FigureId } from "../finance/shared/definitions";
+import { checklistEvent } from "../finance/shared/checklist";
 
 const INCOME_KINDS: { value: TaxInput["incomes"][number]["kind"]; label: string }[] = [
   { value: "wages", label: "Wages (W-2)" },
@@ -53,8 +56,16 @@ const ADJ_KINDS: { value: TaxInput["adjustments"][number]["kind"]; label: string
   { value: "other", label: "Other adjustment" },
 ];
 
-export default function Estimator() {
+export default function Estimator({ instanceId }: { instanceId?: Id }) {
   const tx = useTax();
+  // "Confirm filing status" (checklist `tax.status_confirmed`): picking a status confirms it, and so does saying the
+  // one already shown is right (the wizard's default needs no change to be correct).
+  const statusConfirmed = useWorkspace((st) => !!st.lifeapps.find((a) => a.id === instanceId)?.checklist.find((c) => c.id === "status")?.done);
+  const [confirmedHere, setConfirmedHere] = useState(false);
+  const confirmStatus = () => {
+    setConfirmedHere(true);
+    checklistEvent("tax.status_confirmed");
+  };
   const { whole: fmtWhole, compact } = taxMoney(tx.currency);
   const p = tx.profile;
   const est = tx.estimate;
@@ -95,10 +106,30 @@ export default function Estimator() {
   return (
     <div className="fh-grid">
       <div className="fh-span-5 flex flex-col gap-4">
-        <Section title="Household" subtitle={`Tax year ${p.year} · ${tx.pack ? `${tx.pack.name} v${tx.pack.version}` : p.packId}`}>
+        <Section title="Household" subtitle={`For ${p.year} · ${tx.pack ? `${tx.pack.name} rules` : p.packId}`}>
           <div className="grid grid-cols-2 gap-3">
-            <Select label="Filing status" value={p.filingStatus} onValueChange={(v) => tx.setProfile({ filingStatus: v })} options={Object.entries(STATUS_LABEL).map(([value, label]) => ({ value, label }))} />
+            <Select
+              label="Filing status"
+              value={p.filingStatus}
+              onValueChange={(v) => {
+                tx.setProfile({ filingStatus: v });
+                confirmStatus();
+              }} options={Object.entries(STATUS_LABEL).map(([value, label]) => ({ value, label }))} />
             <NumberField label="Dependents under 17" value={p.dependents} onChange={(v) => tx.setProfile({ dependents: Math.max(0, Math.round(v ?? 0)) })} min={0} max={12} />
+          </div>
+          <div className="flex items-center gap-2 mt-2 min-h-[24px]">
+            {statusConfirmed || confirmedHere ? (
+              <span className="inline-flex items-center gap-1.5 text-caption text-secondary">
+                <Check size={13} aria-hidden /> Filing status confirmed
+              </span>
+            ) : (
+              <>
+                <span className="text-caption text-tertiary">Is {STATUS_LABEL[p.filingStatus] ?? p.filingStatus} right for {p.year}?</span>
+                <Button size="xs" variant="secondary" icon={Check} onClick={confirmStatus}>
+                  Confirm
+                </Button>
+              </>
+            )}
           </div>
         </Section>
         <Section title="Income" subtitle="Projected for the full year" actions={<Button size="xs" variant="ghost" icon={Plus} onClick={() => tx.setProfile({ incomes: [...p.incomes, { kind: "other", amount: "0" }] })}>Add</Button>}>
@@ -119,8 +150,8 @@ export default function Estimator() {
           {tx.pulled.length ? (
             <div className="tx-pulled">
               <div className="flex items-center gap-2">
-                <Switch size="sm" checked={p.pullPortfolio} onCheckedChange={(v) => tx.setProfile({ pullPortfolio: v })} aria-label="Include figures from Portfolio" />
-                <span className="text-body-sm font-medium flex-1">Include figures from Portfolio</span>
+                <Switch size="sm" checked={p.pullPortfolio} onCheckedChange={(v) => tx.setProfile({ pullPortfolio: v })} aria-label={`Include figures from ${appName("portfolio")}`} />
+                <span className="text-body-sm font-medium flex-1">Include figures from {appName("portfolio")}</span>
               </div>
               <div className="flex flex-col gap-1 mt-2">
                 {tx.pulled.map((x) => (
@@ -152,7 +183,7 @@ export default function Estimator() {
             </div>
             <div className="mt-2">
               <div className="text-caption text-secondary mb-1.5" style={{ fontWeight: 500 }}>Deductions</div>
-              <Segmented block size="sm" value={p.deductions} onValueChange={(v) => tx.setProfile({ deductions: v })} options={[{ value: "auto", label: "Not sure, compare" }, { value: "standard", label: "Standard" }, { value: "itemized", label: "Itemise" }]} aria-label="Deductions" />
+              <Segmented block size="sm" className="fh-seg-wrap" value={p.deductions} onValueChange={(v) => tx.setProfile({ deductions: v })} options={[{ value: "auto", label: "Not sure, compare" }, { value: "standard", label: "Standard" }, { value: "itemized", label: "Itemise" }]} aria-label="Deductions" />
             </div>
             <Switch className="mt-2" size="sm" checked={p.unsure} onCheckedChange={(v) => tx.setProfile({ unsure: v })} label="Some of these numbers are guesses (show a range)" />
           </div>
@@ -253,16 +284,17 @@ export function Result({ est, loading, unsure, compact, scrubbing, live }: { est
   if (loading || !est) return <Skeleton height={compact ? 178 : 260} radius={10} />;
   return (
     <section className="fh-card tx-result" data-refund={refund ? "" : undefined}>
-      <div className="flex items-start gap-4">
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2">
+      {/* The four figures go under the headline figure when the page is too narrow for both side by side. */}
+      <div className="flex flex-wrap items-start gap-x-4 gap-y-3">
+        <div className="flex-[1_1_220px] min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="tx-status" data-refund={refund ? "" : undefined}>
               {refund ? "Estimated refund" : "Estimated balance due"}
             </span>
             <Badge tone="outline" icon={Calculator}>Estimate</Badge>
-            {est.stale ? <Badge tone="warning">Pack may be out of date</Badge> : null}
+            {est.stale ? <Badge tone="warning">Rules may be out of date</Badge> : null}
           </div>
-          <m.div key={flips} className="tx-big tabular" data-sensitive="" initial={false} animate={flips && !reduced ? { scale: [1, 1.04, 1] } : undefined} transition={{ duration: 0.42, ease: [0.2, 0, 0, 1] }} style={{ originX: 0 }}>
+          <m.div key={flips} className="tx-big tabular" data-sensitive="" initial={false} animate={flips && !reduced ? { scale: [1, 1.02, 1] } : undefined} transition={{ duration: 0.24, ease: [0.2, 0, 0, 1] }} style={{ originX: 0 }}>
             {est.range || unsure ? <span className="tx-approx">≈</span> : null}
             {/* The figure discloses its own working (N-MO3): AGI, deduction, taxable income and the engine's lines. */}
             <Figure id="tax.due" block inputs={taxWorking(est)}>
@@ -271,7 +303,7 @@ export function Result({ est, loading, unsure, compact, scrubbing, live }: { est
           </m.div>
           {est.range ? (
             <div className="text-body-sm text-secondary">
-              Likely between <Sensitive>{fmtWhole(est.range.low)}</Sensitive> and <Sensitive>{fmtWhole(est.range.high)}</Sensitive> (±10% income)
+              Likely between <Sensitive>{fmtWhole(est.range.low)}</Sensitive> and <Sensitive>{fmtWhole(est.range.high)}</Sensitive> if your income ends up 10% lower or higher
             </div>
           ) : null}
         </div>

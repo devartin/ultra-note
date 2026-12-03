@@ -4,6 +4,7 @@
  * "show math" controls). Dismiss lives in a menu that appears on hover or focus: snooze a week or never again.
  */
 import { BellOff, Clock, Ellipsis } from "lucide-react";
+import type { ReactNode } from "react";
 import type { Id, Insight } from "@/backend/types";
 import { navigate } from "@/app/router";
 import { cn } from "@/lib/cn";
@@ -50,7 +51,7 @@ function InsightLine({ i, showApp, compact, onDismiss }: { i: Insight; showApp: 
   );
 }
 
-export function InsightsFeed({ instanceId, limit = 6, showApp, empty, compact }: { instanceId?: Id; limit?: number; showApp?: boolean; empty?: string; compact?: boolean }) {
+export function InsightsFeed({ instanceId, limit = 6, showApp, empty, emptyState, compact }: { instanceId?: Id; limit?: number; showApp?: boolean; empty?: string; /** Shown instead of `empty` when there is nothing to note (e.g. a kit EmptyState). */ emptyState?: ReactNode; compact?: boolean }) {
   const { insights, dismiss } = useInsights(instanceId);
   if (!insights)
     return (
@@ -60,7 +61,7 @@ export function InsightsFeed({ instanceId, limit = 6, showApp, empty, compact }:
       </div>
     );
   const shown = insights.slice(0, limit);
-  if (!shown.length) return <p className="py-2 text-body-sm text-tertiary">{empty ?? "Nothing to note."}</p>;
+  if (!shown.length) return emptyState ? <>{emptyState}</> : <p className="py-2 text-body-sm text-tertiary">{empty ?? "Nothing to note."}</p>;
   return (
     <ul className="la-insights" aria-live="polite">
       {shown.map((i) => (

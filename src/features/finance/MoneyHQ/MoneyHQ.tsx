@@ -5,20 +5,25 @@
  * Accounts. The import wizard (the one finance import entry, see ImportWizard/request.ts) and the rules editor open
  * as sheets from the header.
  */
+import { AppMenuFor } from "@/features/lifeapps/AppMenuFor";
+import { appName } from "@/features/lifeapps/identity";
 import { ChevronLeft, ChevronRight, FileUp, ListFilter, Wallet } from "lucide-react";
 import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { ROUTE_READY_EVENT } from "@/app/routeReady";
+import { cancelIdle, requestIdle } from "@/lib/idle";
 import { api } from "@/backend";
 import type { FinanceOverview, Id } from "@/backend/types";
 import { navigate } from "@/app/router";
 import { Button } from "@/ui/Button";
+import { Tooltip } from "@/ui/Tooltip";
 import { IconButton } from "@/ui/IconButton";
 import type { TabItem } from "@/ui/Tabs";
 import { addMonths, monthLabel, todayIso } from "../shared/format";
-import { useAsync, useDbChanged } from "../shared/hooks";
+import { readKey, useAsync, useDbChanged } from "../shared/hooks";
 import { Disclaimer, HubPage, Quiet } from "../shared/ui";
 import { useFinanceImportRequest, type FinanceImportFile } from "../ImportWizard/request";
 import { LedgerContext, useLedger } from "./ledger";
-import { Overview } from "./Overview";
+import { Overview, primeOverview } from "./Overview";
 
 const loadTransactions = () => import("./Transactions");
 const loadBudget = () => import("./Budget");
@@ -80,20 +85,39 @@ export default function MoneyHQ({ instanceId, tab }: MoneyHQProps) {
   const resolved = resolveMoneyTab(tab);
   const current = resolved.tab;
   const [month, setMonth] = useState(() => todayIso().slice(0, 7));
+  // The first frame's reads go out while the hub renders, not from the cards' effects after the skeleton frame has
+  // painted (3d M1); the hooks below and the Overview's cards join them.
+  useState(() => primeOverview(instanceId, month, current === "overview"));
   const [importOpen, setImportOpen] = useState<{ file?: FinanceImportFile } | null>(null);
   const [rulesOpen, setRulesOpen] = useState(false);
   const [txnFilter, setTxnFilter] = useState<string | null>(null);
   const ledger = useLedger(instanceId);
-  const overview = useAsync(() => api.finance.overview({ instanceId, month }), [instanceId, month]);
-  useDbChanged([ledger.schemas.txns?.database.id, ledger.schemas.recurring?.database.id, ledger.schemas.goals?.database.id, ledger.schemas.accounts?.database.id], overview.reload, 260);
+  const overview = useAsync(() => api.finance.overview({ instanceId, month }), [instanceId, month], { cacheKey: readKey("finance_overview", { instanceId, month }) });
+  useDbChanged(ledger.dbIds, overview.reload, 260);
 
   // Old routes: the Net worth tab now lives in Accounts.
   useEffect(() => {
     if (resolved.redirect) navigate({ t: "app", instanceId, tab: resolved.redirect }, { replace: true });
   }, [resolved.redirect, instanceId]);
-  // Tab panels are code-split; fetch them with the hub so switching tabs never shows a placeholder.
+  // Tab panels are code-split; fetch them once the first screen has settled (at idle), so switching tabs never shows
+  // a placeholder and their download and compile never compete with the first frame (3d M1).
   useEffect(() => {
-    void Promise.all([loadTransactions(), loadBudget(), loadAccounts(), loadPlan()]).catch(() => undefined);
+    let idle = 0;
+    let done = false;
+    const load = () => {
+      if (done) return;
+      done = true;
+      window.removeEventListener(ROUTE_READY_EVENT, onReady);
+      idle = requestIdle(() => void Promise.all([loadTransactions(), loadBudget(), loadAccounts(), loadPlan()]).catch(() => undefined), { timeout: 1500 });
+    };
+    const onReady = () => load();
+    window.addEventListener(ROUTE_READY_EVENT, onReady);
+    const cap = window.setTimeout(load, 3000);
+    return () => {
+      window.removeEventListener(ROUTE_READY_EVENT, onReady);
+      window.clearTimeout(cap);
+      cancelIdle(idle);
+    };
   }, []);
   // A finance import requested from elsewhere (shell Import, ⌘K, first run) opens the wizard here.
   const pendingImport = useFinanceImportRequest((s) => (s.pending?.instanceId === instanceId ? s.pending : null));
@@ -131,7 +155,7 @@ export default function MoneyHQ({ instanceId, tab }: MoneyHQProps) {
 
   // `review.count` when the Reviewed property exists, else `uncat.count` (definitions.ts). Unknown until loaded.
   const loaded = !ledger.loading;
-  const toReview = ledger.hasReviewed ? ledger.txns.filter((t) => t.reviewed === false).length : null;
+  const toReview = ledger.hasReviewed ? ledger.counts.toReview : null;
   const uncategorized = overview.data?.uncategorized ?? null;
   const tabCount = toReview ?? uncategorized ?? 0;
   const tabs: TabItem<MoneyTab>[] = [
@@ -154,10 +178,10 @@ export default function MoneyHQ({ instanceId, tab }: MoneyHQProps) {
   // Facts only, and only once known: zero parts are omitted (never "All caught up" before the data arrives).
   const status = [toReview ? `${toReview} to review` : null, uncategorized ? `${uncategorized} uncategorised` : null].filter(Boolean).join(" · ");
 
-  if (ledger.error && !ledger.loading && !ledger.schemas.txns) {
+  if (ledger.error && !ledger.loading && !ledger.dbs.transactions) {
     return (
-      <HubPage icon={Wallet} tone="jade" title="Money HQ">
-        <Quiet title="Money HQ's databases are missing" body="Restore them from Trash, or run the setup again from Life apps." action={<Button variant="primary" onClick={() => navigate({ t: "lifeapps", appId: "money-hq" })}>Open life apps</Button>} />
+      <HubPage icon={Wallet} tone="jade" title={appName("money-hq")} menu={<AppMenuFor instanceId={instanceId} title={appName("money-hq")} />}>
+        <Quiet title="This app's databases are missing" body="Restore them from Trash, or set the app up again from the app gallery." action={<Button variant="primary" onClick={() => navigate({ t: "lifeapps", appId: "money-hq" })}>Open the app gallery</Button>} />
       </HubPage>
     );
   }
@@ -168,11 +192,19 @@ export default function MoneyHQ({ instanceId, tab }: MoneyHQProps) {
         <HubPage
           icon={Wallet}
           tone="jade"
-          title="Money HQ"
+          title={appName("money-hq")}
+          menu={<AppMenuFor instanceId={instanceId} title={appName("money-hq")} />}
           subtitle={
             <>
-              {monthSwitcher}
-              {status ? <span className="text-tertiary">{status}</span> : null}
+              {/* The month applies to Overview and Budget; the other tabs show everything, so they don't offer it. */}
+              {current === "overview" || current === "budget" ? monthSwitcher : null}
+              {status ? (
+                <Tooltip content={[toReview ? "To review: transactions you haven't looked over since they came in." : null, uncategorized ? "Uncategorised: transactions without a category, so they count in no budget figure." : null].filter(Boolean).join(" ")}>
+                  <span className="text-tertiary" tabIndex={0}>
+                    {status}
+                  </span>
+                </Tooltip>
+              ) : null}
             </>
           }
           actions={

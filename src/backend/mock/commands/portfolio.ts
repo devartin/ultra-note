@@ -7,12 +7,13 @@
  * Units: holding `weight`, `gainPct`, `dayPct` and `dayChangePct` are fractions; allocation `current`, `target`,
  * `drift` and `maxDrift` are percentage points (§15.7 "drift … in percentage points").
  */
-import type { CellValue, Id, SymbolKey } from '../../types';
+import type { CellValue, Id, MarketSearchResult, SymbolKey } from '../../types';
 import type { MockCallCtx, MockCtx, MockHandlers } from '../ctx';
-import { liveRows, type DbRecord, type PropRecord } from './db';
+import { liveRows, type DbApi, type DbRecord, type PropRecord, type RowRecord } from './db';
 import { quoteNow } from './market';
 import { closeOn, instrument, priceNow } from '../market';
 import { centsToStr, pfSets, strToCents, type PfSet } from '../seed/finance';
+import { vaultSettings } from '../lib/settings';
 
 const DAY = 86_400_000;
 
@@ -149,6 +150,33 @@ function typeRank(t: string): number {
 export function resolvePf(ctx: MockCtx, instanceId: Id | undefined | null): PfSet {
   const live = pfSets(ctx).filter((s) => dbs(ctx).has(s.dbs.txns) && !ctx.pages.get(s.dbs.txns)?.deletedAt);
   return (instanceId ? live.find((s) => s.instanceId === instanceId) : undefined) ?? live[0] ?? ctx.fail('NOT_FOUND', 'Portfolio is not set up yet');
+}
+
+/**
+ * Rust `market::owned_securities`: the securities of every Investments app whose ticker starts with `q` (first) or
+ * whose name contains it, for `market_search` when the provider is offline or finds nothing (fix1 K7).
+ */
+export function ownedSecurities(ctx: MockCtx, q: string, limit: number): MarketSearchResult[] {
+  const needle = q.trim().replace(/^\$+/, '').toLowerCase();
+  if (!needle) return [];
+  const hits: { rank: number; r: MarketSearchResult }[] = [];
+  const seen = new Set<string>();
+  // Rust `owned_securities`: each result in the portfolio's currency, which is the workspace's base currency.
+  const currency = vaultSettings(ctx).baseCurrency || 'USD';
+  const live = pfSets(ctx).filter((s) => dbs(ctx).has(s.dbs.txns) && !ctx.pages.get(s.dbs.txns)?.deletedAt);
+  for (const set of live) {
+    for (const sec of readPortfolio(ctx, set).securities) {
+      const [ticker, mic = ''] = sec.key.split(':');
+      const rank = ticker.toLowerCase().startsWith(needle) ? 0 : sec.name.toLowerCase().includes(needle) ? 1 : -1;
+      if (rank < 0 || seen.has(sec.key)) continue;
+      seen.add(sec.key);
+      hits.push({ rank, r: { symbol: sec.key, name: sec.name || ticker, exchange: mic, type: sec.cls.toLowerCase() === 'crypto' ? 'crypto' : 'equity', currency } });
+    }
+  }
+  return hits
+    .sort((a, b) => a.rank - b.rank || (a.r.symbol < b.r.symbol ? -1 : a.r.symbol > b.r.symbol ? 1 : 0))
+    .slice(0, limit)
+    .map((h) => h.r);
 }
 
 // ───────────────────────────────────────────────────────────────────────────── lots
@@ -442,6 +470,9 @@ function summary(ctx: MockCtx, l: PfLedger) {
     divFwd12m: m$(Math.round(divFwd)),
     maxDrift: round2(Math.max(0, ...allocation.map((a) => Math.abs(a.drift)))),
     feesPerYear: m$(Math.round(fees)),
+    cash: m$(cashTotal),
+    contributed: m$(book.contributions.reduce((a, c) => a + c.amount, 0)),
+    totalCost: m$(rows.reduce((a, r) => a + Math.round(r.h.cost), 0)),
     holdings: rows
       .sort((a, b) => b.value - a.value)
       .map((r) => ({
@@ -468,7 +499,7 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 
 // ───────────────────────────────────────────────────────────────────────────── rebalance
 
-function rebalance(ctx: MockCtx, l: PfLedger, req: { newCash: string; allowTaxableSells: boolean; minTrade: string; fractional: boolean }) {
+function rebalance(ctx: MockCtx, l: PfLedger, req: { newCash: string; allowTaxableSells: boolean; minTrade: string; fractional: boolean; cashAccountId?: Id }) {
   const s = summary(ctx, l);
   const book = rebuild(l);
   const newCash = Math.max(0, strToCents(req.newCash));
@@ -484,7 +515,8 @@ function rebalance(ctx: MockCtx, l: PfLedger, req: { newCash: string; allowTaxab
     if (!rep.has(h.sec.cls) && (instrument(h.sec.key)?.type !== 'equity' || !rep.has(h.sec.cls))) rep.set(h.sec.cls, h.sec);
   }
   const trades: { accountId: Id; symbol: SymbolKey; side: 'buy' | 'sell'; qty: string; amount: string; estRealizedGain?: string }[] = [];
-  const taxable = l.accounts.find((a) => a.tax === 'taxable' && a.type === 'taxable') ?? l.accounts[0];
+  // The account that receives new cash: the one asked for (Rust `cashAccountId`), else the taxable brokerage.
+  const taxable = (req.cashAccountId ? l.accounts.find((a) => a.id === req.cashAccountId) : undefined) ?? l.accounts.find((a) => a.tax === 'taxable' && a.type === 'taxable') ?? l.accounts[0];
   const sheltered = l.accounts.filter((a) => a.tax !== 'taxable');
   const heldQty = (accountId: Id, secId: Id) => book.lots.filter((x) => x.accountId === accountId && x.secId === secId).reduce((a, x) => a + x.qty, 0) - soldQty.get(`${accountId}|${secId}`)!;
   const soldQty = new Map<string, number>();
@@ -516,14 +548,24 @@ function rebalance(ctx: MockCtx, l: PfLedger, req: { newCash: string; allowTaxab
     const d = Math.abs(cur - tg);
     return d > (t?.bandAbs ?? 5) + 1e-9 || d > (t?.bandRel ?? 0.25) * tg + 1e-9;
   };
-  // 1. New cash → most underweight classes, in proportion to their deficit.
-  if (newCash > 0) {
-    const under = [...target.keys()].filter((c) => deficit(c) > 0 && rep.has(c) && c !== 'Cash');
-    const sum = under.reduce((acc, c) => acc + deficit(c), 0);
-    let left = newCash;
-    for (const c of under.sort((a, b) => deficit(b) - deficit(a))) {
-      const share = sum > 0 ? Math.min(left, Math.round((newCash * deficit(c)) / sum)) : 0;
-      left -= pushTrade(taxable.id, rep.get(c)!, 'buy', share);
+  // 1. New cash (plus the cash already in the receiving account, as Rust) → underweight classes in proportion to
+  //    their deficit (when it covers every deficit, the rest by target weight). Rust `rebalance::plan` step 1.
+  const idle = Math.max(0, book.cash.get(taxable.id) ?? 0);
+  const investable = newCash + idle;
+  if (investable > 0) {
+    const classes = [...target.keys()].filter((c) => c !== 'Cash');
+    const defs = classes.map((c) => [c, Math.max(0, deficit(c))] as const).filter(([, d]) => d > 0);
+    const totalDef = defs.reduce((acc, [, d]) => acc + d, 0);
+    const alloc = totalDef >= investable ? defs.map(([c, d]) => [c, (investable * d) / totalDef] as const) : classes.map((c) => [c, Math.max(0, deficit(c)) + ((investable - totalDef) * (target.get(c) ?? 0)) / total] as const);
+    let left = investable;
+    for (const [c, amt] of [...alloc].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))) {
+      if (rep.has(c)) left -= pushTrade(taxable.id, rep.get(c)!, 'buy', Math.min(left, Math.round(amt)));
+    }
+    // The share meant for a class with nothing to buy tops up the other underweight classes, never past their targets;
+    // the rest stays as cash (`cashLeft`).
+    for (const c of classes.filter((x) => rep.has(x) && deficit(x) > 0).sort((a, b) => deficit(b) - deficit(a) || a.localeCompare(b))) {
+      if (left < minTrade || left <= 0) break;
+      left -= pushTrade(taxable.id, rep.get(c)!, 'buy', Math.min(left, Math.round(deficit(c))));
     }
   }
   // 2. Still out of band → trade inside tax-advantaged accounts (sell over, buy under, same account).
@@ -572,7 +614,11 @@ function rebalance(ctx: MockCtx, l: PfLedger, req: { newCash: string; allowTaxab
       }
     }
   }
-  const finalTotal = [...classValue.values()].reduce((a, v) => a + v, 0) + (newCash - trades.filter((t) => t.side === 'buy').reduce((a, t) => a + strToCents(t.amount), 0) + trades.filter((t) => t.side === 'sell').reduce((a, t) => a + strToCents(t.amount), 0) - 0);
+  // After: the whole portfolio as the summary counts it, with a Cash class for what stays uninvested.
+  const spentNet = trades.filter((t) => t.side === 'buy').reduce((a, t) => a + strToCents(t.amount), 0) - trades.filter((t) => t.side === 'sell').reduce((a, t) => a + strToCents(t.amount), 0);
+  const cashAfter = Math.max(0, (classValue.get('Cash') ?? 0) + newCash - spentNet);
+  if (cashAfter > 0 || classValue.has('Cash')) classValue.set('Cash', cashAfter);
+  const finalTotal = [...classValue.values()].reduce((a, v) => a + v, 0);
   const denom = finalTotal > 0 ? finalTotal : total;
   // One line per account × symbol × side.
   const merged = new Map<string, (typeof trades)[number]>();
@@ -586,16 +632,205 @@ function rebalance(ctx: MockCtx, l: PfLedger, req: { newCash: string; allowTaxab
       if (t.estRealizedGain !== undefined) m.estRealizedGain = centsToStr(strToCents(m.estRealizedGain ?? '0') + strToCents(t.estRealizedGain));
     }
   }
+  const spent = trades.filter((t) => t.side === 'buy').reduce((a, t) => a + strToCents(t.amount), 0) - trades.filter((t) => t.side === 'sell').reduce((a, t) => a + strToCents(t.amount), 0);
+  const notes = [...target.keys()].filter((c) => c !== 'Cash' && deficit(c) > 0 && !rep.has(c) && outOfBand(c)).map((c) => `Nothing held in ${c} yet: use Add trade to buy your first ${c} holding`);
+  if (idle > 0) notes.unshift(`Includes the cash already in ${taxable.name}`);
   return {
     trades: [...merged.values()].sort((a, b) => (a.side === b.side ? strToCents(b.amount) - strToCents(a.amount) : a.side === 'sell' ? -1 : 1)),
     after: [...classValue.entries()].map(([assetClass, v]) => ({ assetClass, pct: round2((v / denom) * 100) })),
     estRealizedGain: centsToStr(Math.round(estGain)),
+    stillOutside: [...target.keys()].filter((c) => c !== 'Cash' && outOfBand(c)),
+    cashLeft: centsToStr(Math.max(0, investable - spent)),
+    notes,
   };
+}
+
+// ───────────────────────────────────────────────────────────────────────────── trade checks (Rust `book_problems`)
+
+/** Rows the book cannot honour: a sale of more shares than the account held on its date, a withdrawal of more cash. */
+export function bookProblems(l: PfLedger, txns: PfTxn[]): { id: Id; msg: string }[] {
+  const out: { id: Id; msg: string }[] = [];
+  const acct = (id: Id | null) => (id ? (l.acctById.get(id)?.name ?? 'this account') : 'this account');
+  const sym = (id: Id | null) => (id ? (l.secById.get(id)?.key.split(':')[0] ?? 'shares') : 'shares');
+  const outOf = (t: PfTxn) => (t.type === 'sell' || t.type === 'transfer_out') && !!t.secId;
+  const sorted = txns.slice().sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : Number(outOf(a)) - Number(outOf(b)) || (a.id < b.id ? -1 : 1)));
+  const held = new Map<string, number>();
+  for (const t of sorted) {
+    if (!t.secId) continue;
+    const k = `${t.accountId}|${t.secId}`;
+    const h = held.get(k) ?? 0;
+    if (t.type === 'buy' || t.type === 'reinvest' || t.type === 'transfer_in') held.set(k, h + t.qty);
+    else if (t.type === 'split') held.set(k, h * (t.qty > 0 ? t.qty : 1));
+    else if (outOf(t)) {
+      if (t.qty > h + 1e-9) {
+        out.push({ id: t.id, msg: `on ${t.date} ${acct(t.accountId)} held ${Math.round(h * 1e4) / 1e4} ${sym(t.secId)}: ${t.type === 'sell' ? 'a sale' : 'a transfer'} of ${t.qty} is more than that` });
+        held.set(k, 0);
+      } else held.set(k, h - t.qty);
+    }
+  }
+  // Cash: money in settles before money out within a day; buys beyond the cash are new money, withdrawals are not.
+  const effect = (t: PfTxn) => (t.type === 'buy' ? -Math.abs(t.amount) : t.type === 'sell' || t.type === 'dividend' || t.type === 'interest' || t.type === 'return_of_capital' ? Math.abs(t.amount) : t.type === 'fee' ? -Math.abs(t.amount) : !t.secId && t.type === 'transfer_in' ? Math.abs(t.amount) : !t.secId && t.type === 'transfer_out' ? -Math.abs(t.amount) : 0);
+  const byCash = txns.slice().sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : Number(effect(a) < 0) - Number(effect(b) < 0) || (a.id < b.id ? -1 : 1)));
+  const cash = new Map<string, number>();
+  for (const t of byCash) {
+    const k = t.accountId ?? '';
+    const c = (cash.get(k) ?? 0) + effect(t);
+    if (c < 0 && !t.secId && t.type === 'transfer_out') {
+      out.push({ id: t.id, msg: `on ${t.date} ${acct(t.accountId)} had less than ${centsToStr(Math.abs(t.amount))} in cash to withdraw` });
+      cash.set(k, 0);
+    } else cash.set(k, Math.max(0, c));
+  }
+  return out;
+}
+
+function checkBook(ctx: MockCtx, l: PfLedger, after: PfTxn[], field: string): void {
+  const before = new Set(bookProblems(l, l.txns).map((p) => p.id));
+  const fresh = bookProblems(l, after).find((p) => !before.has(p.id));
+  if (fresh) ctx.fail('INVALID', fresh.msg.charAt(0).toUpperCase() + fresh.msg.slice(1), { field });
+}
+
+/** An investment account row (`type` key; the tax treatment follows from it). */
+function createAccount(ctx: MockCtx, set: PfSet, name: string, type: string): Id {
+  const A = dbs(ctx).require(set.dbs.accounts);
+  const tax = ['401k', '403b', 'ira', 'pension'].includes(type) ? 'deferred' : ['roth_ira', 'hsa', '529'].includes(type) ? 'free' : 'taxable';
+  const optId = (propId: Id | undefined, k: string): string | null => {
+    if (!propId) return null;
+    const p = ctx.db.table<PropRecord>('db_properties').get(propId);
+    const opts = (p?.config.options as { id: string; name: string }[] | undefined) ?? [];
+    return opts.find((o) => o.id === k)?.id ?? null;
+  };
+  const values: Record<Id, CellValue> = { [A.primaryPropId]: { t: 'text', v: [{ text: name }] } };
+  const t = optId(A.roles['iacct.type'], type);
+  if (t) values[A.roles['iacct.type']] = { t: 'select', v: t };
+  const tx = optId(A.roles['iacct.tax'], tax);
+  if (tx) values[A.roles['iacct.tax']] = { t: 'select', v: tx };
+  return ctx.services.get<DbApi>('db.api')!.createRow(ctx, A.id, { values }).id;
 }
 
 // ───────────────────────────────────────────────────────────────────────────── handlers
 
 export const handlers: MockHandlers = {
+  /** Rust `portfolio_book`: accounts, securities, open FIFO lots, income and the latest transactions. */
+  portfolio_book: (req, ctx) => {
+    const set = resolvePf(ctx, req.instanceId);
+    const l = readPortfolio(ctx, set);
+    const book = rebuild(l);
+    const tax = (id: Id | null) => (id ? (l.acctById.get(id)?.tax ?? 'taxable') : 'taxable');
+    const key = (secId: Id | null) => (secId ? (l.secById.get(secId)?.key ?? '') : '');
+    return {
+      currency: 'USD',
+      dbs: { accounts: set.dbs.accounts, securities: set.dbs.securities, transactions: set.dbs.txns, targets: set.dbs.targets },
+      accounts: l.accounts.map((a) => ({ id: a.id, name: a.name, type: a.type, tax: a.tax })),
+      securities: l.securities.map((s) => ({ id: s.id, symbol: s.key, name: s.name, assetClass: s.cls })).sort((a, b) => (a.symbol < b.symbol ? -1 : 1)),
+      lots: book.lots.map((x) => ({ symbol: key(x.secId), accountId: x.accountId, accountName: l.acctById.get(x.accountId)?.name ?? '', taxTreatment: tax(x.accountId), acquired: x.acquired, qty: String(Math.round(x.qty * 1e8) / 1e8), costPerUnit: String(Math.round(x.cost) / 100), basis: centsToStr(Math.round(x.qty * x.cost)) })),
+      income: l.txns
+        .filter((t) => t.type === 'dividend' || t.type === 'interest' || t.type === 'reinvest')
+        .map((t) => ({ id: t.id, date: t.date, symbol: key(t.secId), accountId: t.accountId ?? '', amount: centsToStr(Math.abs(t.amount) || Math.round(t.qty * t.price)), kind: t.type === 'interest' ? 'interest' : 'dividend', reinvested: t.type === 'reinvest', taxTreatment: tax(t.accountId) })),
+      txns: l.txns
+        .slice()
+        .reverse()
+        .slice(0, 500)
+        .map((t) => ({ id: t.id, date: t.date, type: t.type, symbol: key(t.secId), name: t.secId ? (l.secById.get(t.secId)?.name ?? '') : '', accountId: t.accountId ?? '', qty: t.qty ? String(t.qty) : null, price: t.price ? centsToStr(t.price) : null, amount: t.amount ? centsToStr(Math.abs(t.amount)) : null, fees: centsToStr(t.fees) })),
+      warnings: [],
+    };
+  },
+
+  /** Rust `portfolio_trade`: records a trade, dividend, interest or fee (adding the security and a Brokerage account when needed). */
+  portfolio_trade: (req, ctx) => {
+    const set = resolvePf(ctx, req.instanceId);
+    const l = readPortfolio(ctx, set);
+    const kind = req.type;
+    if (!['buy', 'sell', 'dividend', 'interest', 'reinvest', 'fee', 'deposit', 'withdraw'].includes(kind)) ctx.fail('INVALID', 'must be buy, sell, dividend, interest, reinvest, fee, deposit or withdraw', { field: 'type' });
+    if (req.id && !l.txns.some((t) => t.id === req.id)) ctx.fail('NOT_FOUND', 'investment transaction not found');
+    const cashMove = kind === 'deposit' || kind === 'withdraw';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(req.date ?? '')) ctx.fail('INVALID', 'must be a date (YYYY-MM-DD)', { field: 'date' });
+    const dec = (field: string, v?: string): number | null => {
+      if (v === undefined || String(v).trim() === '') return null;
+      const n = Number(v);
+      if (!Number.isFinite(n)) ctx.fail('INVALID', 'invalid amount', { field });
+      return n;
+    };
+    const qty = dec('qty', req.qty);
+    const price = dec('price', req.price);
+    const cash = dec('amount', req.amount);
+    const fees = dec('fees', req.fees) ?? 0;
+    if (fees < 0) ctx.fail('INVALID', 'must not be negative', { field: 'fees' });
+    const trades = kind === 'buy' || kind === 'sell' || kind === 'reinvest';
+    if (trades && !(qty !== null && qty > 0)) ctx.fail('INVALID', 'enter how many shares', { field: 'qty' });
+    if (trades && !(price !== null && price >= 0)) ctx.fail('INVALID', 'enter the price per share', { field: 'price' });
+    if (!trades && !(cash !== null && cash > 0)) ctx.fail('INVALID', 'enter the amount', { field: 'amount' });
+    const symbol = cashMove ? '' : req.symbol?.trim().toUpperCase() || '';
+    if (!symbol && kind !== 'interest' && kind !== 'fee' && !cashMove) ctx.fail('INVALID', 'enter a ticker symbol', { field: 'symbol' });
+    const db = (id: Id) => dbs(ctx).require(id);
+    const S = db(set.dbs.securities);
+    const X = db(set.dbs.txns);
+    const optId = (propId: Id | undefined, k: string): string | null => {
+      if (!propId) return null;
+      const p = ctx.db.table<PropRecord>('db_properties').get(propId);
+      const opts = (p?.config.options as { id: string; name: string }[] | undefined) ?? [];
+      const n = (x: string) => x.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+      return opts.find((o) => o.id === k)?.id ?? opts.find((o) => n(o.id) === k || n(o.name) === k)?.id ?? null;
+    };
+    const api = ctx.services.get<DbApi>('db.api')!;
+    let accountId = req.accountId ?? l.accounts[0]?.id;
+    if (req.accountId && !l.acctById.has(req.accountId)) ctx.fail('INVALID', 'unknown investment account', { field: 'accountId' });
+    const sec = symbol ? l.securities.find((s) => s.key.split(':')[0].toUpperCase() === symbol.split(':')[0] || s.key.toUpperCase() === symbol) : undefined;
+    const gross = trades ? (cash ?? (qty ?? 0) * (price ?? 0)) : (cash ?? 0);
+    const storedType = kind === 'deposit' ? 'transfer_in' : kind === 'withdraw' ? 'transfer_out' : kind;
+    // The mock's lot replay reads a buy's cost as |amount| (fees included), sells' proceeds as |amount| − fees.
+    const amountCents = Math.round(gross * 100) + (kind === 'buy' || kind === 'reinvest' ? Math.round(fees * 100) : 0);
+    // Rust `check_book`: every sale needs the shares on its date, every withdrawal the cash (new problems only).
+    const candidate: PfTxn = { id: req.id ?? '#new', date: req.date, type: storedType, secId: sec?.id ?? (symbol ? '#new-sec' : null), qty: trades ? (qty ?? 0) : 0, price: trades ? Math.round((price ?? 0) * 100) : 0, amount: amountCents, fees: Math.round(fees * 100), accountId: accountId ?? '#new-account' };
+    checkBook(ctx, l, [...l.txns.filter((t) => t.id !== req.id), candidate], trades ? 'qty' : 'amount');
+    if (!accountId) accountId = createAccount(ctx, set, 'Brokerage', 'taxable');
+    let securityId: Id | null = sec?.id ?? null;
+    if (symbol && !sec) {
+      const values: Record<Id, CellValue> = { [S.primaryPropId]: { t: 'text', v: [{ text: req.name?.trim() || symbol }] }, [S.roles['sec.ticker']]: { t: 'ticker', v: symbol } };
+      const c = optId(S.roles['sec.class'], req.assetClass ?? 'us_equity');
+      if (c) values[S.roles['sec.class']] = { t: 'select', v: c };
+      securityId = api.createRow(ctx, S.id, { values }).id;
+    }
+    const label = symbol ? symbol.split(':')[0] : 'cash';
+    const title = ({ buy: `Buy ${label}`, sell: `Sell ${label}`, dividend: `Dividend ${label}`, interest: `Interest ${label}`, reinvest: `Reinvest ${label}`, fee: `Fee ${label}`, deposit: 'Cash deposit', withdraw: 'Cash withdrawal' } as Record<string, string>)[kind];
+    const typeId = optId(X.roles['inv.type'], storedType) ?? storedType;
+    const values: Record<Id, CellValue | null> = {
+      [X.primaryPropId]: { t: 'text', v: [{ text: title }] },
+      [X.roles['inv.date']]: { t: 'date', v: { start: req.date, time: false } },
+      [X.roles['inv.type']]: { t: 'select', v: typeId },
+      [X.roles['inv.account']]: { t: 'relation', v: [accountId] },
+      [X.roles['inv.security']]: { t: 'relation', v: securityId ? [securityId] : [] },
+      [X.roles['inv.qty']]: trades && qty !== null ? { t: 'number', v: qty } : null,
+      [X.roles['inv.price']]: trades && price !== null ? { t: 'money', v: centsToStr(Math.round(price * 100)), cur: 'USD' } : null,
+      [X.roles['inv.amount']]: { t: 'money', v: centsToStr(amountCents), cur: 'USD' },
+      [X.roles['inv.fees']]: { t: 'money', v: centsToStr(Math.round(fees * 100)), cur: 'USD' },
+    };
+    if (req.id) {
+      api.updateRows(ctx, [{ id: req.id, values }]);
+      return { id: req.id, accountId, securityId };
+    }
+    const fresh = Object.fromEntries(Object.entries(values).filter(([, v]) => v !== null)) as Record<Id, CellValue>;
+    const row = api.createRow(ctx, X.id, { values: fresh });
+    return { id: row.id, accountId, securityId };
+  },
+
+  /** Rust `portfolio_trade_delete`: refused while a later sale or withdrawal depends on the transaction. */
+  portfolio_trade_delete: (req, ctx) => {
+    const set = resolvePf(ctx, req.instanceId);
+    const l = readPortfolio(ctx, set);
+    if (!l.txns.some((t) => t.id === req.id)) ctx.fail('NOT_FOUND', 'investment transaction not found');
+    checkBook(ctx, l, l.txns.filter((t) => t.id !== req.id), 'id');
+    ctx.db.table<RowRecord>('db_rows').update(req.id, (x) => void (x.deletedAt = ctx.clock.now()));
+    ctx.services.get<DbApi>('db.api')!.emitChanged(ctx, set.dbs.txns);
+  },
+
+  /** Rust `portfolio_account_create`: an investment account with the tax treatment of its type. */
+  portfolio_account_create: (req, ctx) => {
+    const set = resolvePf(ctx, req.instanceId);
+    if (!req.name?.trim()) ctx.fail('INVALID', 'must not be empty', { field: 'name' });
+    if (!['401k', '403b', 'ira', 'roth_ira', 'hsa', 'taxable', '529', 'crypto', 'pension', 'other'].includes(req.type)) ctx.fail('INVALID', 'unknown account type', { field: 'type' });
+    return { id: createAccount(ctx, set, req.name.trim(), req.type) };
+  },
+
   portfolio_rebuild: async (req, ctx) => {
     const l = readPortfolio(ctx, resolvePf(ctx, req.instanceId));
     const c = ctx as MockCallCtx;

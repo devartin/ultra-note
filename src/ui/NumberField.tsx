@@ -2,6 +2,7 @@ import { ChevronDown, ChevronUp } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { formatNumber, getFormatLocale } from "@/lib/format";
 import { evaluateExpression } from "./expression";
+import { markUserEdit } from "./motion/RollingNumber";
 import { Input, type InputProps } from "./Input";
 
 export interface NumberFieldProps extends Omit<InputProps, "value" | "defaultValue" | "onChange" | "type"> {
@@ -78,6 +79,8 @@ export function NumberField({
 
   const commit = (n: number | null) => {
     const v = n === null ? null : clamp(n, min, max);
+    // The person set this number: totals that follow from it roll (brief §4, RollingNumber).
+    if (v !== value) markUserEdit();
     onChange(v);
     onCommit?.(v);
     setText(fmt(v));
@@ -90,6 +93,7 @@ export function NumberField({
     const next = clamp(+(base + delta).toPrecision(12), min, max);
     textRef.current = String(next);
     setText(String(next));
+    markUserEdit();
     onChange(next);
     onCommit?.(next);
   };

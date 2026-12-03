@@ -31,7 +31,7 @@ export function RouteSkeleton({ variant = "doc", label = "Loading", className }:
 
 function DocSkeleton() {
   return (
-    <div className="mx-auto w-full max-w-[720px] px-6 pt-16">
+    <div className="mx-auto w-full max-w-[calc(var(--page-reading)+2*var(--page-gutter))] px-[var(--page-gutter)] pt-16">
       <Skeleton width={52} height={52} radius={12} />
       <Skeleton width="58%" height={30} radius={6} className="mt-6" />
       <div className="mt-8 flex flex-col gap-5">

@@ -17,8 +17,9 @@ export default function Dividends({ instanceId, summary: s }: { instanceId: Id; 
   const [year, setYear] = useState(String(thisYear));
   const d = useAsync(() => api.portfolio.dividends({ instanceId, year: Number(year) }), [instanceId, year]);
   const rows = (d.data ?? []).map((x) => ({ m: monthLabel(x.month, true), paid: num(x.paid), projected: num(x.projected) }));
-  const paid = rows.reduce((a, r) => a + r.paid, 0);
-  const proj = rows.reduce((a, r) => a + r.projected, 0);
+  // Twelve decimal strings from Rust (`portfolio_dividends`, an array per SPEC §11): added in whole cents, exact.
+  const paid = (d.data ?? []).reduce((a, x) => a + Math.round(num(x.paid) * 100), 0) / 100;
+  const proj = (d.data ?? []).reduce((a, x) => a + Math.round(num(x.projected) * 100), 0) / 100;
   const value = s ? num(s.totalValue.amount) : 0;
   return (
     <div className="flex flex-col gap-4">
@@ -26,7 +27,7 @@ export default function Dividends({ instanceId, summary: s }: { instanceId: Id; 
         {[
           { l: "Last 12 months", v: s ? fmtWhole(s.divTtm.amount, { currency: s.divTtm.currency }) : "—", sub: s && value ? `${fmtPct(num(s.divTtm.amount) / value, 2)} trailing yield` : "" },
           { l: "Next 12 months", v: s ? fmtWhole(s.divFwd12m.amount, { currency: s.divFwd12m.currency }) : "—", sub: "last regular dividend × frequency" },
-          { l: `Paid in ${year}`, v: fmtWhole(paid), sub: `${rows.filter((r) => r.paid > 0).length} months with payouts` },
+          { l: `Paid in ${year}`, v: fmtWhole(paid), sub: (() => { const n = rows.filter((r) => r.paid > 0).length; return `${n} ${n === 1 ? "month" : "months"} with payouts`; })() },
           { l: `Still expected in ${year}`, v: fmtWhole(proj), sub: "based on last year's calendar" },
         ].map((k) => (
           <div key={k.l} className="fh-card">

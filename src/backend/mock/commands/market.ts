@@ -3,9 +3,10 @@
  * ref-counted live subscriptions. Watchlist alerts are evaluated on every quote refresh and fire `market:alert`
  * at most once per symbol per rule per day.
  */
-import type { Id, ProviderInfo, Quote, SymbolKey, Watchlist } from '../../types';
+import type { Id, InstrumentType, MarketSearchResult, ProviderInfo, ProviderTestResult, Quote, SymbolKey, Watchlist } from '../../types';
 import type { MockCtx, MockHandlers } from '../ctx';
 import { barsFor, indicators, instrument, quoteFor, resolveSymbol, search } from '../market';
+import { ownedSecurities } from './portfolio';
 
 interface ProviderRec extends ProviderInfo {
   priority: number;
@@ -18,13 +19,30 @@ interface SubRec {
   stop: () => void;
 }
 
+/** The same providers, order, capabilities and rate-limit labels as Rust's router (a new workspace has no keys). */
 const DEFAULT_PROVIDERS: ProviderRec[] = [
-  { id: 'frankfurter', name: 'Frankfurter (ECB)', needsKey: false, configured: true, enabled: true, termsUrl: 'https://www.frankfurter.app/docs/', community: false, caps: ['fx'], rateLimit: 'Generous · daily rates', health: 'ok', priority: 0, hasKey: false },
-  { id: 'stooq', name: 'Stooq', needsKey: false, configured: true, enabled: true, termsUrl: 'https://stooq.com/', community: false, caps: ['daily'], rateLimit: 'End of day only', health: 'ok', priority: 1, hasKey: false },
-  { id: 'coingecko', name: 'CoinGecko', needsKey: false, configured: true, enabled: true, termsUrl: 'https://www.coingecko.com/en/api_terms', community: false, caps: ['crypto', 'quote', 'daily'], rateLimit: 'About 5–15 requests/min', health: 'ok', priority: 2, hasKey: false },
-  { id: 'finnhub', name: 'Finnhub', needsKey: true, configured: true, enabled: true, termsUrl: 'https://finnhub.io/terms-of-service', community: false, caps: ['quote', 'search', 'dividends'], rateLimit: 'About 60 requests/min', health: 'ok', priority: 3, hasKey: true },
-  { id: 'tiingo', name: 'Tiingo', needsKey: true, configured: false, enabled: false, termsUrl: 'https://www.tiingo.com/about/terms', community: false, caps: ['daily', 'dividends', 'search'], rateLimit: 'About 1,000 requests/day', health: 'unknown', priority: 4, hasKey: false },
+  { id: 'frankfurter', name: 'Frankfurter (ECB)', needsKey: false, configured: true, enabled: true, termsUrl: 'https://www.frankfurter.app/docs/', community: false, caps: ['fx', 'daily', 'quote'], rateLimit: '60/min', health: 'unknown', priority: 0, hasKey: false },
+  { id: 'stooq', name: 'Stooq', needsKey: false, configured: true, enabled: true, termsUrl: 'https://stooq.com/', community: false, caps: ['daily', 'quote'], rateLimit: '30/min', health: 'unknown', priority: 1, hasKey: false },
+  { id: 'coingecko', name: 'CoinGecko', needsKey: false, configured: true, enabled: true, termsUrl: 'https://www.coingecko.com/en/api_terms', community: false, caps: ['crypto', 'quote', 'daily', 'search'], rateLimit: '10/min', health: 'unknown', priority: 2, hasKey: false },
+  { id: 'finnhub', name: 'Finnhub', needsKey: true, configured: false, enabled: true, termsUrl: 'https://finnhub.io/terms-of-service', community: false, caps: ['quote', 'search', 'dividends'], rateLimit: '60/min', health: 'unknown', priority: 3, hasKey: false },
+  { id: 'tiingo', name: 'Tiingo', needsKey: true, configured: false, enabled: true, termsUrl: 'https://www.tiingo.com/about/terms', community: false, caps: ['daily', 'dividends', 'search'], rateLimit: '50/hour, 1,000/day', health: 'unknown', priority: 4, hasKey: false },
 ];
+
+/** Rust `key_shape`: 8–200 visible ASCII characters, no spaces. */
+function keyShapeError(name: string, key: string): string | null {
+  return key.length >= 8 && key.length <= 200 && /^[\x21-\x7e]+$/.test(key) ? null : `This doesn’t look like a ${name} key. Copy the whole key from your ${name} account and paste it here.`;
+}
+
+const OFFLINE_TEST = 'Offline mode is on, so nothing was sent. You can turn it off in Settings, Privacy & security.';
+
+/** One simulated provider request, worded like Rust's `plain_test_error`. */
+async function simulatedCheck(ctx: MockCtx, p: ProviderRec, withKey: boolean): Promise<ProviderTestResult> {
+  if (ctx.isOffline()) return { ok: false, latencyMs: 0, error: OFFLINE_TEST, code: 'OFFLINE' };
+  if (p.needsKey && !withKey) return { ok: false, latencyMs: 0, error: `Add a ${p.name} key first.`, code: 'UNSUPPORTED' };
+  const latency = 60 + Math.round(ctx.rng.next() * 180);
+  await ctx.sleep(Math.min(400, latency));
+  return { ok: true, latencyMs: latency };
+}
 
 const providers = (ctx: MockCtx) => ctx.db.table<ProviderRec>('market_providers');
 const quoteCaches = new WeakMap<object, Map<SymbolKey, Quote>>();
@@ -97,40 +115,60 @@ function checkAlerts(ctx: MockCtx, quotes: Quote[]): void {
 export const handlers: MockHandlers = {
   market_providers: (_req, ctx) => {
     ensureProviders(ctx);
+    // Rust lists providers in its fixed order (priority changes the fallback chains, not the list).
+    const order = DEFAULT_PROVIDERS.map((p) => p.id);
     return providers(ctx)
       .all()
-      .sort((a, b) => a.priority - b.priority)
+      .sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))
       .map(publicInfo);
   },
 
-  market_provider_configure: (req, ctx) => {
+  market_provider_configure: async (req, ctx) => {
     ensureProviders(ctx);
     const p = providers(ctx).get(req.id);
-    if (!p) ctx.fail('NOT_FOUND', 'Unknown market data provider');
-    if (req.apiKey !== undefined && req.apiKey !== null && req.apiKey.length > 512) ctx.fail('INVALID', 'That key looks too long', { field: 'apiKey' });
+    if (!p) ctx.fail('NOT_FOUND', 'provider not found');
+    let keyCheck: ProviderTestResult | undefined;
+    if (typeof req.apiKey === 'string') {
+      const key = req.apiKey.trim();
+      if (!key || req.apiKey.length > 512) ctx.fail('INVALID', 'must not be empty', { field: 'apiKey' });
+      if (!p!.needsKey) ctx.fail('INVALID', `${p!.name} doesn’t use a key.`, { field: 'apiKey' });
+      const shape = keyShapeError(p!.name, key);
+      if (shape) ctx.fail('INVALID', shape, { field: 'apiKey' });
+      keyCheck = await simulatedCheck(ctx, p!, true);
+    }
     const next = providers(ctx).update(req.id, (x) => {
       if (req.apiKey !== undefined) x.hasKey = !!req.apiKey;
-      x.enabled = req.enabled && (!x.needsKey || x.hasKey);
+      x.enabled = req.enabled;
       if (typeof req.priority === 'number' && Number.isFinite(req.priority)) x.priority = req.priority;
-      x.health = x.enabled ? 'ok' : 'unknown';
+      if (keyCheck?.ok) x.health = 'ok';
     });
-    return publicInfo(next);
+    return keyCheck ? { ...publicInfo(next), keyCheck } : publicInfo(next);
   },
 
   market_provider_test: async (req, ctx) => {
     ensureProviders(ctx);
     const p = providers(ctx).get(req.id);
-    if (!p) ctx.fail('NOT_FOUND', 'Unknown market data provider');
-    if (ctx.isOffline()) return { ok: false, latencyMs: 0, error: 'Offline mode is on' };
-    const latency = 60 + Math.round(ctx.rng.next() * 180);
-    await ctx.sleep(Math.min(400, latency));
-    if (p!.needsKey && !p!.hasKey) return { ok: false, latencyMs: latency, error: 'Add an API key first' };
-    return { ok: true, latencyMs: latency };
+    if (!p) ctx.fail('NOT_FOUND', 'provider not found');
+    const r = await simulatedCheck(ctx, p!, p!.hasKey);
+    if (r.ok) providers(ctx).update(req.id, (x) => void (x.health = 'ok'));
+    return r;
   },
 
-  market_search: (req) => {
-    const q = String(req.q ?? '').slice(0, 512);
-    return { reqId: req.reqId, results: search(q, req.limit || 10) };
+  // Rust `market_search`: the provider first; offline, or when it finds nothing, the symbols the app already knows
+  // (`knownSymbols`: Investments, watchlists, built-ins; fix1 K7, fix round 2C MO-12). Offline with none of those
+  // either, the provider's error.
+  market_search: (req, ctx) => {
+    // Rust validates rather than clamps: `validate::query` (≤ 512 characters) and `validate::limit` (1–50).
+    if ([...String(req.q ?? '')].length > 512) ctx.fail('INVALID', 'must be at most 512 characters', { field: 'q' });
+    if (!Number.isInteger(req.limit) || req.limit < 1 || req.limit > 50) ctx.fail('INVALID', 'must be 1–50', { field: 'limit' });
+    const q = String(req.q ?? '').trim();
+    const limit = req.limit;
+    if (!q) return { reqId: req.reqId, results: [] };
+    const found = ctx.isOffline() ? null : search(q, limit);
+    if (found?.length) return { reqId: req.reqId, results: found };
+    const own = knownSymbols(ctx, q, limit);
+    if (!found && !own.length) ctx.fail('OFFLINE', 'Market data is not reachable right now');
+    return { reqId: req.reqId, results: own };
   },
 
   market_quotes: (req, ctx) => {
@@ -199,4 +237,76 @@ export const handlers: MockHandlers = {
 
 export function setup(ctx: MockCtx): void {
   ensureProviders(ctx);
+}
+
+// ───────────────────────────────────────────────────────────── offline search (fix round 2C, MO-12)
+
+/** Rust `BUILTIN_SYMBOLS` (`src-tauri/src/commands/market.rs`): the starter symbols' names and kinds. */
+const BUILTIN_SYMBOLS: readonly (readonly [SymbolKey, string, InstrumentType])[] = [
+  ['SPY:ARCX', 'SPDR S&P 500 ETF Trust', 'etf'],
+  ['QQQ:XNAS', 'Invesco QQQ Trust', 'etf'],
+  ['AAPL:XNAS', 'Apple Inc.', 'equity'],
+  ['MSFT:XNAS', 'Microsoft Corporation', 'equity'],
+  ['BTC:CRYPTO', 'Bitcoin', 'crypto'],
+  ['EURUSD:FX', 'Euro / US dollar', 'fx'],
+];
+
+/** Rust `Symbol::parse` (`emp-integrations/src/market/symbols.rs`): `[ticker, mic]` upper-cased, or null. */
+function parseKey(key: string): [string, string] | null {
+  const k = key.trim();
+  const at = k.lastIndexOf(':');
+  if (at < 0) return null;
+  const ticker = k.slice(0, at).toUpperCase();
+  const mic = k.slice(at + 1).toUpperCase();
+  if (!/^[A-Z0-9.\-^=/]{1,32}$/.test(ticker) || !/^[A-Z0-9]{2,8}$/.test(mic)) return null;
+  if (mic === 'FX' && !/^[A-Z]{6}$/.test(ticker)) return null;
+  return [ticker, mic];
+}
+
+/** Rust `Symbol::default_currency`: the venue's trading currency. */
+function venueCurrency(mic: string): string {
+  if (mic === 'XLON') return 'GBX';
+  if (['XETR', 'XFRA', 'XPAR', 'XAMS', 'XBRU', 'XLIS', 'XMIL', 'XMAD'].includes(mic)) return 'EUR';
+  if (mic === 'XTKS' || mic === 'XJPX') return 'JPY';
+  return ({ XTSE: 'CAD', XASX: 'AUD', XHKG: 'HKD', XSWX: 'CHF' } as Record<string, string>)[mic] ?? 'USD';
+}
+
+/** Rust `STARTER_SYMBOLS`: the watchlist shown until one is saved. */
+const STARTER_SYMBOLS: readonly SymbolKey[] = BUILTIN_SYMBOLS.map(([k]) => k);
+
+/**
+ * Rust `known_symbols`: what `market_search` finds without a provider — the securities in Investments, then every
+ * watchlist's symbols (the starter list until one is saved) and the built-in symbols, whose ticker starts with `q`
+ * (first) or whose name contains it, by symbol. A security keeps its Investments name and currency; otherwise the
+ * built-in name (else the ticker), kind and the venue's currency.
+ */
+export function knownSymbols(ctx: MockCtx, q: string, limit: number): MarketSearchResult[] {
+  const needle = q.replace(/^\$+/, '').toLowerCase();
+  if (!needle) return [];
+  const builtin = (key: string) => BUILTIN_SYMBOLS.find(([k]) => k === key);
+  const hits: { rank: number; r: MarketSearchResult }[] = ownedSecurities(ctx, q, Number.MAX_SAFE_INTEGER).map((h) => {
+    const b = builtin(h.symbol);
+    return { rank: h.symbol.split(':')[0].toLowerCase().startsWith(needle) ? 0 : 1, r: b ? { ...h, type: b[2] } : h };
+  });
+  const seen = new Set(hits.map((h) => h.r.symbol));
+  const saved = ctx.db.table<Watchlist>('watchlists').all();
+  const listed = saved.length ? saved.flatMap((w) => w.symbols.map((s) => s.key)) : [...STARTER_SYMBOLS];
+  for (const raw of [...listed, ...STARTER_SYMBOLS]) {
+    const parsed = parseKey(raw);
+    if (!parsed) continue;
+    const [ticker, mic] = parsed;
+    const key = `${ticker}:${mic}`;
+    if (seen.has(key)) continue;
+    const b = builtin(key);
+    const name = b?.[1] ?? ticker;
+    const rank = ticker.toLowerCase().startsWith(needle) ? 0 : name.toLowerCase().includes(needle) ? 1 : -1;
+    if (rank < 0) continue;
+    const type: InstrumentType = b?.[2] ?? (mic === 'CRYPTO' ? 'crypto' : mic === 'FX' ? 'fx' : 'equity');
+    seen.add(key);
+    hits.push({ rank, r: { symbol: key, name, exchange: mic, type, currency: mic === 'FX' ? ticker.slice(3) : venueCurrency(mic) } });
+  }
+  return hits
+    .sort((a, b) => a.rank - b.rank || (a.r.symbol < b.r.symbol ? -1 : a.r.symbol > b.r.symbol ? 1 : 0))
+    .slice(0, limit)
+    .map((h) => h.r);
 }
