@@ -3,8 +3,9 @@
  * them, as Excel's default ("move and size with cells"): it is drawn where its cells are on screen, and rows the filter
  * hides take no space. So a filter shrinks a chart whose rows it hides, and one too short to read (or wholly hidden)
  * is not drawn, as in Excel, until the filter shows its rows again. That mapping keeps the order of rows and columns,
- * so two charts whose cells don't meet never meet on screen: nothing is laid out or pushed. Moves and resizes snap to
- * the edges of rows and columns that show, count rows that show, and only ever change the chart being moved.
+ * so two charts whose cells don't meet never meet on screen: nothing is laid out or pushed. A move slides the chart's
+ * cells together (it keeps its count of rows and columns, so a filter turned off shows it as big as before) to the edge
+ * of a row or column that shows; resizes snap to such edges; and only the chart being moved ever changes.
  * Pure functions over the two axes, shared by the objects layer and its tests.
  */
 import type { Rect } from '@/backend/types';
@@ -61,6 +62,16 @@ export function anchorBox(a: Rect, ax: Axes): Box {
 /** Whether a chart's box is drawn: big enough to read (not filtered down to a sliver, or out). */
 export const isDrawn = (b: Box) => b.h >= MIN_DRAWN && b.w >= MIN_DRAWN;
 
+/** How much of a chart its box has room for, by its height on screen (a filter shrinks a chart with its rows): `full`
+ *  draws the title, the axes, the legend and the note; `compact` (under 140 px) the title and the axes, without the
+ *  legend or the note; `tiny` (under 100 px, down to `MIN_DRAWN`) the shape alone, as a sparkline. In either of the
+ *  first two the value axis shows only where its labels have room (ChartBody `valueAxisFits`), and nothing is drawn
+ *  outside the box (fix round 2B r3). */
+export type ChartFit = 'full' | 'compact' | 'tiny';
+export const COMPACT_BELOW = 140;
+export const TINY_BELOW = 100;
+export const chartFit = (h: number): ChartFit => (h < TINY_BELOW ? 'tiny' : h < COMPACT_BELOW ? 'compact' : 'full');
+
 /** The cell edge nearest to content offset `px` (as the index of the cell starting there). */
 export function nearestEdge(axis: Axis, px: number, max: number): number {
   if (px <= 0) return 0;
@@ -109,32 +120,48 @@ function stepShown(axis: Axis, i: number, k: number, max: number): number | null
 /** The shown index at an edge: the one starting there, or the next that shows (hidden ones start there too). */
 const shownFrom = (axis: Axis, edge: number, max: number) => axis.nextShown(edge, 1, max);
 
-/**
- * One axis of a move: the span a..b, drawn from `from`, with its start going to `to` (content pixels). It keeps its
- * cells when its start snaps back where it is (a sideways drag keeps its rows); else it starts at the shown index at
- * the edge nearest `to` and covers as many shown indices as it did, so it keeps its size on screen.
- */
-function movedSpan(axis: Axis, a: number, b: number, from: number, to: number, max: number, maxSpan: number): [number, number] {
-  const edge = nearestEdge(axis, to, max);
-  if (axis.offset(edge) === from) return [a, b];
-  const n = Math.max(1, shownCount(axis, a, b));
-  let s = shownFrom(axis, edge, max);
-  let e = stepShown(axis, s, n - 1, max);
-  if (e === null) {
-    // Past the sheet's last row (column): it ends there instead.
-    e = max;
-    s = stepShown(axis, e, -(n - 1), max) ?? 0;
-  }
-  if (e - s + 1 > maxSpan) e = lastShown(axis, s, s + maxSpan - 1) ?? s;
-  return [s, e];
+/** The last shown index before `i`; -1 when none does. */
+function shownBefore(axis: Axis, i: number): number {
+  if (!axis.hiddenCount) return i - 1;
+  for (let j = i - 1; j >= 0; j--) if (!axis.isHidden(j)) return j;
+  return -1;
 }
 
-/** The anchor after dragging the chart by (dx, dy) content pixels: snapped to the edges of cells that show, the same
- *  number of them (so the same size on screen); each axis keeps its cells when the drag doesn't move it along it. */
+/** The first shown index after `i`; `max + 1` when none does. */
+function shownAfter(axis: Axis, i: number, max: number): number {
+  if (!axis.hiddenCount) return Math.min(i + 1, max + 1);
+  for (let j = i + 1; j <= max; j++) if (!axis.isHidden(j)) return j;
+  return max + 1;
+}
+
+/**
+ * The shift that slides the span a..b, as it is, so its first shown index lands on `t` (an index that shows): its
+ * cells move together, so it keeps its length (a filter turned off shows it as big as before). Hidden indices before
+ * its first shown one stay with it as far as the hidden ones before `t` allow (no shown index comes in above `t`).
+ */
+function slideTo(axis: Axis, a: number, b: number, t: number): number {
+  const lead = (firstShown(axis, a, b) ?? a) - a;
+  return Math.max(t - lead, shownBefore(axis, t) + 1) - a;
+}
+
+/**
+ * One axis of a drag: the span a..b, drawn from `from`, with its start going to `to` (content pixels). It keeps its
+ * cells when its start snaps back where it is (a sideways drag keeps its rows); else it slides, as it is, to the shown
+ * index at the edge nearest `to`, stopping at the sheet's last row (column).
+ */
+function movedSpan(axis: Axis, a: number, b: number, from: number, to: number, max: number): [number, number] {
+  const edge = nearestEdge(axis, to, max);
+  if (axis.offset(edge) === from) return [a, b];
+  const d = Math.min(slideTo(axis, a, b, shownFrom(axis, edge, max)), max - b);
+  return [a + d, b + d];
+}
+
+/** The anchor after dragging the chart by (dx, dy) content pixels: its cells slide together, its top-left to the edges
+ *  of cells that show, so it keeps its cells' count; each axis keeps its cells when the drag doesn't move it along it. */
 export function movedAnchor(a: Rect, dx: number, dy: number, ax: Axes): Rect {
   const box = anchorBox(a, ax);
-  const [r0, r1] = movedSpan(ax.rows, a.r0, a.r1, box.y, box.y + dy, MAX_ROW, MAX_SPAN_ROWS);
-  const [c0, c1] = movedSpan(ax.cols, a.c0, a.c1, box.x, box.x + dx, MAX_COL, MAX_SPAN_COLS);
+  const [r0, r1] = movedSpan(ax.rows, a.r0, a.r1, box.y, box.y + dy, MAX_ROW);
+  const [c0, c1] = movedSpan(ax.cols, a.c0, a.c1, box.x, box.x + dx, MAX_COL);
   return { r0, c0, r1, c1 };
 }
 
@@ -180,38 +207,73 @@ export function resizedAnchor(a: Rect, handle: Handle, dx: number, dy: number, a
   return { r0, c0, r1, c1 };
 }
 
-/** One axis of an arrow press: the span a..b one shown index on (`dir`), as many shown indices as it covers; or, to
- *  resize, its end one shown index on (grown to the next one that shows; shrunk to just before its last one that
- *  shows, so Shift+↓ then Shift+↑ gives back the same cells), keeping `min`. Null when it can't go that way. */
-function nudgedSpan(axis: Axis, a: number, b: number, dir: 1 | -1, resize: boolean, min: number, max: number, maxSpan: number): [number, number] | null {
+/**
+ * One axis of arrow presses, `k` presses (back when negative) from the span a..b: it slides, as it is, by `k` indices
+ * that show (its first shown one goes there); or, to resize, its end goes `k` shown indices on, the hidden ones after
+ * its last shown one staying with it as far as the hidden ones there allow. At least `min` shown indices; null when it
+ * can't go that far (past the sheet's edge, or too small).
+ */
+function nudgedSpan(axis: Axis, a: number, b: number, k: number, resize: boolean, min: number, max: number, maxSpan: number): [number, number] | null {
+  if (!k) return [a, b];
   const first = firstShown(axis, a, b);
   const last = lastShown(axis, a, b);
   if (first === null || last === null) return null;
   if (resize) {
-    const e = dir > 0 ? stepShown(axis, last, 1, max) : last - 1;
-    if (e === null || e < a || e - a + 1 > maxSpan || shownCount(axis, a, e) < min) return null;
-    if (dir < 0 && axis.end(e) - axis.offset(a) < MIN_DRAWN) return null;
+    const end = stepShown(axis, last, k, max);
+    if (end === null) return null;
+    const e = Math.min(end + (b - last), shownAfter(axis, end, max) - 1);
+    if (e < a || e - a + 1 > maxSpan || shownCount(axis, a, e) < min) return null;
     return [a, e];
   }
-  const s = stepShown(axis, first, dir, max);
-  if (s === null) return null;
-  const e = stepShown(axis, s, shownCount(axis, a, b) - 1, max);
-  if (e === null || e - s + 1 > maxSpan) return null;
-  return [s, e];
+  const t = stepShown(axis, first, k, max);
+  if (t === null) return null;
+  const d = slideTo(axis, a, b, t);
+  return b + d > max ? null : [a + d, b + d];
 }
 
 /**
- * Keyboard: arrows move the chart one cell, Shift + arrows grow or shrink it by one (bottom / right edges), counting
- * rows that show, so every press moves it on screen (a press past the sheet's edge does nothing).
+ * A run of arrow presses on a chart: the cells it started on and how many shown rows and columns it has gone since
+ * (resizing its bottom-right corner, or moving it). Each press is worked out from where the run started, so ↓ then ↑
+ * gives back exactly the cells it started on, hidden rows at its edges included.
  */
-export function nudgedAnchor(a: Rect, key: 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight', resize: boolean, ax: Axes): Rect {
+export interface Nudge {
+  from: Rect;
+  rows: number;
+  cols: number;
+  resize: boolean;
+}
+
+type ArrowKey = 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight';
+
+/** Where a run of presses puts the chart; null when it can't go there. */
+function nudgeAnchor(n: Nudge, ax: Axes): Rect | null {
+  const a = n.from;
+  const rows = nudgedSpan(ax.rows, a.r0, a.r1, n.rows, n.resize, MIN_CHART_ROWS, MAX_ROW, MAX_SPAN_ROWS);
+  const cols = nudgedSpan(ax.cols, a.c0, a.c1, n.cols, n.resize, MIN_CHART_COLS, MAX_COL, MAX_SPAN_COLS);
+  return rows && cols ? { r0: rows[0], c0: cols[0], r1: rows[1], c1: cols[1] } : null;
+}
+
+/**
+ * Keyboard: arrows move the chart by a cell that shows, Shift + arrows grow or shrink it by one (bottom / right
+ * edges), so every press moves it on screen; a press past the sheet's edge does nothing. A move that would leave the
+ * chart too short to draw (its rows filtered out there) goes on to the next place it is drawn; a resize stops there.
+ */
+export function nudged(n: Nudge, key: ArrowKey, ax: Axes): { nudge: Nudge; anchor: Rect } | null {
   const vertical = key === 'ArrowUp' || key === 'ArrowDown';
   const dir = key === 'ArrowUp' || key === 'ArrowLeft' ? -1 : 1;
-  const span = vertical
-    ? nudgedSpan(ax.rows, a.r0, a.r1, dir, resize, MIN_CHART_ROWS, MAX_ROW, MAX_SPAN_ROWS)
-    : nudgedSpan(ax.cols, a.c0, a.c1, dir, resize, MIN_CHART_COLS, MAX_COL, MAX_SPAN_COLS);
-  if (!span) return a;
-  return vertical ? { ...a, r0: span[0], r1: span[1] } : { ...a, c0: span[0], c1: span[1] };
+  for (let k = (vertical ? n.rows : n.cols) + dir, tries = 0; tries < 256; k += dir, tries++) {
+    const next = vertical ? { ...n, rows: k } : { ...n, cols: k };
+    const anchor = nudgeAnchor(next, ax);
+    if (!anchor) return null;
+    if (isDrawn(anchorBox(anchor, ax))) return { nudge: next, anchor };
+    if (n.resize) return null;
+  }
+  return null;
+}
+
+/** One press from `a` (a run of one): the cells it goes to, or `a` when it can't go. */
+export function nudgedAnchor(a: Rect, key: ArrowKey, resize: boolean, ax: Axes): Rect {
+  return nudged({ from: a, rows: 0, cols: 0, resize }, key, ax)?.anchor ?? a;
 }
 
 export const sameRect = (a: Rect, b: Rect) => a.r0 === b.r0 && a.c0 === b.c0 && a.r1 === b.r1 && a.c1 === b.c1;

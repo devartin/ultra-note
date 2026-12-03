@@ -1,7 +1,7 @@
 /** Capture grammar (Flow r2 §2.7 table): prefix-only, reference date Thu 2026-11-26. */
 import { describe, expect, test } from "vitest";
 import type { TipTapNode } from "@/backend/types";
-import { matchName, parseAmount, parseCapture, placeInDailyNote, resolveTaskTag, shortDay, toRrule } from "./capture";
+import { matchName, parseAmount, parseCapture, placeInDailyNote, resolveTaskTag, shortDay, takeBackBlock, toRrule } from "./capture";
 import { parseTypedDate } from "./dayFirst";
 
 const REF = new Date(2026, 10, 26, 15, 30);
@@ -285,6 +285,26 @@ describe("fv-ee#2: captures land in today's note where a person expects them", (
       "heading:End of day",
       "toggle:What went well?",
     ]);
+  });
+  test("Undo of a capture puts back the blank it filled, so capture + Undo leaves the note as it was", () => {
+    const doc = { type: "doc" as const, attrs: { schemaVersion: 1 }, content: [{ type: "blockGroup", content: template() }] };
+    const before = JSON.stringify(doc);
+    const list = doc.content[0].content;
+    const t = todo("a", "buy milk");
+    const blankTodo = placeInDailyNote(list, t);
+    expect(blankTodo?.attrs?.id).toBe("f1");
+    const n = para("b", "remember the umbrella");
+    const blankLine = placeInDailyNote(list, n);
+    expect(blankLine?.attrs?.id).toBe("n1");
+    takeBackBlock(doc, "b", blankLine);
+    takeBackBlock(doc, "a", blankTodo);
+    expect(JSON.stringify(doc)).toBe(before);
+    // A capture that was inserted (no blank left) is simply removed.
+    const full = [h3("Focus"), todo("x", "one"), h3("Notes")];
+    const d2 = { type: "doc" as const, attrs: { schemaVersion: 1 }, content: [{ type: "blockGroup", content: full }] };
+    expect(placeInDailyNote(full, todo("c", "two"))).toBeNull();
+    takeBackBlock(d2, "c", null);
+    expect(shape(d2.content[0].content)).toEqual(["heading:Focus", "todoItem:one", "heading:Notes"]);
   });
   test("a note without its headings takes an empty last line, else goes at the end", () => {
     const list = [para("x", "my own text"), para("y")];

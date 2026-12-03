@@ -23,22 +23,7 @@ import "@/features/taxes/taxes.css";
 import { AppMenuFor } from "../AppMenuFor";
 import { useInstance } from "../data";
 import { appName } from "../identity";
-
-/** "CA" → "Canada" in the reader's language; the code itself when the platform has no name for it. */
-export function countryName(code: string | undefined): string {
-  if (!code) return "";
-  try {
-    return new Intl.DisplayNames(undefined, { type: "region" }).of(code.toUpperCase()) ?? code;
-  } catch {
-    return code;
-  }
-}
-
-/** What the organizer's footer says: an organizer for that country, with no estimate outside the United States. */
-export function organizerNote(country: string | undefined): string {
-  const where = countryName(country);
-  return `An organizer for your ${where ? `${where} ` : ""}tax return: the documents to collect, the deductions you log and the deadlines you add. Ultranote estimates tax only for the United States. Check deadlines and figures with official sources or a tax professional.`;
-}
+import { countryName, organizerNote } from "../taxProfile";
 
 export default function TaxOrganizer({ instanceId, data }: { instanceId: Id; data: TaxData }) {
   const inst = useInstance(instanceId);
@@ -53,6 +38,8 @@ export default function TaxOrganizer({ instanceId, data }: { instanceId: Id; dat
         : [],
     ),
   );
+  // The tree knows the hub once the workspace is open; only before that is "In this app" still loading.
+  const treeReady = useTree((s) => !!root && s.byId.has(root));
   const title = appName("tax-organizer");
   const country = countryName(data.profile?.country);
   const open = (id: Id | null | undefined) => (id ? () => navigate({ t: "db", id }) : undefined);
@@ -79,6 +66,8 @@ export default function TaxOrganizer({ instanceId, data }: { instanceId: Id; dat
                 </button>
               ))}
             </div>
+          ) : treeReady ? (
+            <Quiet icon={FileText} title="Nothing in this app" body="Its pages and databases were moved out or deleted. Deleted ones wait in the Trash, where you can restore them." />
           ) : (
             <Skeleton height={96} radius={10} />
           )}

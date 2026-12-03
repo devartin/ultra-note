@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Bars } from "@/backend/types";
 
 let answer: () => Promise<Bars> = async () => bars(false);
+const batches: string[][] = [];
+const names: string[][] = [];
 vi.mock("@/backend", async () => {
   const errors = await import("@/backend/errors");
   return {
@@ -15,7 +17,14 @@ vi.mock("@/backend", async () => {
     api: {
       market: {
         bars: () => answer(),
-        barsBatch: async () => [],
+        barsBatch: async (req: { symbols: string[] }) => {
+          batches.push(req.symbols);
+          return req.symbols.map(() => bars(false));
+        },
+        symbols: async (req: { symbols: string[] }) => {
+          names.push(req.symbols);
+          return req.symbols.map((symbol) => ({ symbol, name: symbol, type: "equity", exchange: "XNAS", currency: "USD" }));
+        },
         quotes: async () => [],
         subscribe: async () => ({ subId: "s" }),
         unsubscribe: async () => undefined,
@@ -25,7 +34,8 @@ vi.mock("@/backend", async () => {
 });
 
 const { BackendError } = await import("@/backend/errors");
-const { barsFailure, loadBars, useMarketNet } = await import("./data");
+const { barsFailure, loadBars, symbolInfo, useMarketNet } = await import("./data");
+const { holdMarketReads } = await import("@/stores/market");
 
 function bars(stale: boolean): Bars {
   return { t: [1, 2], o: [1, 2], h: [1, 2], l: [1, 2], c: [1, 2], v: [0, 0], currency: "USD", source: "test", stale } as Bars;
@@ -92,5 +102,19 @@ describe("useMarketNet", () => {
     answer = async () => bars(false);
     await load();
     expect(useMarketNet.getState().unreachable).toBe(false);
+  });
+
+  it("sends a held page's name and sparkline asks once, with the rows that mount later (fix 2C marketdup)", async () => {
+    const release = holdMarketReads();
+    const strip = Promise.all([symbolInfo("HA:XNAS"), symbolInfo("HB:XNAS"), loadBars("HA:XNAS", "1m"), loadBars("HB:XNAS", "1m")]);
+    await new Promise((r) => setTimeout(r, 30));
+    const rows = Promise.all([symbolInfo("HC:XNAS"), symbolInfo("HA:XNAS"), loadBars("HC:XNAS", "1m"), loadBars("HA:XNAS", "1m")]);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(names).toEqual([]);
+    expect(batches).toEqual([]);
+    release();
+    await Promise.all([strip, rows]);
+    expect(names).toEqual([["HA:XNAS", "HB:XNAS", "HC:XNAS"]]);
+    expect(batches).toEqual([["HA:XNAS", "HB:XNAS", "HC:XNAS"]]);
   });
 });

@@ -152,34 +152,32 @@ fn into_manual_order(rows: &mut [RawRow]) {
 /// the next ones, so a cold read costs about the longer of the two rather than their sum. Rows come in the index's
 /// order and rows sharing a sort key are put in id order here: `ORDER BY sort_key, id` made SQLite copy every row,
 /// payload included, through a temporary b-tree, ~40% of the read (fix1 r2: Money's cold ledger build).
+///
+/// Whether a row has a body comes with the row, from a probe of `page_docs`' key. A pass of its own before the read
+/// (rows joined to `page_docs`) went through every row's table entry a second time, and with the vault's connection
+/// settings (§10.1: the memory map with `cell_size_check`, which checks a page each time it is fetched) a page fetch
+/// is what reading rows costs: 20,000 Money transactions read in ~40 ms with the probes and ~58 ms with the extra
+/// pass, on the reading thread every cold build waits for (fix 2C, release build).
 pub(crate) fn load_rows(conn: &Connection, codec: &Codec, db_id: &str) -> Result<Vec<RowRec>> {
     let mut st = conn.prepare_cached(
-        "SELECT r.id, r.sort_key, r.created_at, r.updated_at, r.rev, r.enc, r.payload FROM db_rows r \
+        "SELECT r.id, r.sort_key, r.created_at, r.updated_at, r.rev, r.enc, r.payload, \
+         EXISTS (SELECT 1 FROM page_docs d WHERE d.owner_id = r.id) FROM db_rows r \
          WHERE r.database_id = ?1 AND r.deleted_at IS NULL ORDER BY r.sort_key",
     )?;
-    // Rows with a body, in one pass (few rows have one): a per-row EXISTS probe cost ~10 ms on 20,000 rows.
-    let bodies: HashSet<String> = conn
-        .prepare_cached(
-            "SELECT d.owner_id FROM page_docs d JOIN db_rows r ON r.id = d.owner_id \
-             WHERE r.database_id = ?1 AND r.deleted_at IS NULL",
-        )?
-        .query_map([db_id], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
     let mut q = st.query([db_id])?;
     let mut read_row = || -> Result<Option<RawRow>> {
         let Some(r) = q.next()? else {
             return Ok(None);
         };
-        let id: String = r.get(0)?;
         Ok(Some(RawRow {
-            has_body: bodies.contains(&id),
-            id,
+            id: r.get(0)?,
             sort_key: r.get(1)?,
             created_at: r.get(2)?,
             updated_at: r.get(3)?,
             rev: r.get(4)?,
             enc: r.get(5)?,
             payload: r.get(6)?,
+            has_body: r.get(7)?,
         }))
     };
     let threads = std::thread::available_parallelism()

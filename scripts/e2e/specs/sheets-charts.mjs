@@ -176,6 +176,23 @@ const strayOutlines = (s) =>
     `const on=(e)=>{const r=e.getBoundingClientRect();return getComputedStyle(e).display!=='none'&&r.width>0&&r.height>0};` +
       `return [...document.querySelectorAll('.emp-chart-ghost')].filter(on).length+[...document.querySelectorAll('.emp-chart-box')].filter(b=>on(b)&&b.getBoundingClientRect().height<48).length`,
   );
+/** What a chart's box draws for its height, and whether it all stays inside (fix round 2B r3): text past the box's
+ *  edges (measured unclipped, so clipping cannot hide it), value-axis labels that pile up, a legend, a title. */
+const layoutOf = (s, id) =>
+  s.exec(
+    `const b=document.querySelector('.emp-chart-box[data-chart-id="'+arguments[0]+'"]');if(!b)return null;const r=b.getBoundingClientRect();` +
+      `const seen=(e)=>{const q=e.getBoundingClientRect();return q.width>0&&q.height>0&&getComputedStyle(e).visibility!=='hidden'};` +
+      `const texts=[...b.querySelectorAll('svg text, .emp-chart-title, .emp-chart-note, .emp-chart-legend li')].filter(seen).map(e=>e.getBoundingClientRect());` +
+      `const out=texts.filter(q=>q.top<r.top-1||q.bottom>r.bottom+1||q.left<r.left-1||q.right>r.right+1).length;` +
+      `const ys=[...b.querySelectorAll('.recharts-yAxis-tick-labels text')].filter(seen).map(e=>e.getBoundingClientRect()).sort((p,q)=>p.top-q.top);` +
+      `let pile=0;for(let i=1;i<ys.length;i++)if(ys[i].top<ys[i-1].bottom-1)pile++;` +
+      `return {h:Math.round(r.height),fit:b.dataset.fit||'full',texts:texts.length,outside:out,yTicks:ys.length,yPile:pile,legend:!!b.querySelector('.emp-chart-legend'),title:!!b.querySelector('.emp-chart-title')}`,
+    [id],
+  );
+/** The layout a chart drawn `h` px tall should have (geometry.ts `chartFit`: under 100 px the shape alone, under 140 px
+ *  no legend), and whether `l` keeps to it: value-axis labels apart, nothing outside the box. */
+const fitFor = (h) => (h < 100 ? 'tiny' : h < 140 ? 'compact' : 'full');
+const keepsToFit = (l) => !!l && l.fit === fitFor(l.h) && l.outside === 0 && l.yPile === 0 && (l.fit === 'full' || !l.legend) && (l.fit !== 'tiny' || (!l.title && l.texts === 0));
 /** Marks the toasts on screen, so `newToasts` reads only the ones that come after. */
 const markToasts = (s) => s.exec(`document.querySelectorAll('.emp-toast').forEach(t=>t.setAttribute('data-e2e-seen',''))`);
 const newToasts = (s) => s.exec(`return [...document.querySelectorAll('.emp-toast:not([data-e2e-seen])')].map(t=>t.textContent.replace(/\\s+/g,' ').trim())`);
@@ -836,7 +853,8 @@ export default async function run({ shots }) {
       // Fix round 2B (sheets-2a2-r3 #1-#3): three charts one under the other beside an 80-row table. The filter shrinks
       // each to the rows of its own that show; nothing is stacked or pushed, so they never cover each other. ↓ moves the
       // picked chart one shown row (24 px) and nothing else moves; a drag moves it by whole shown rows; Shift+↓ / Shift+↑
-      // grow and shrink it; its top handle moves only its top. A chart filtered down to one row is not drawn and comes
+      // grow and shrink it; its top handle moves only its top. Moves keep the chart's count of cells and ↓ then ↑ gives
+      // back the same cells (2B r2). A chart filtered down to one row is not drawn and comes
       // back with its rows. Delete and Ctrl+Z, reopening and the filter off keep the cells. A chart deleted in another
       // window is not brought back by a move, the toast names it, and Delete on it just says it is deleted.
       if (!(await newSpreadsheet(s))) throw new Error('the spreadsheet did not open');
@@ -875,6 +893,10 @@ export default async function run({ shots }) {
       expect(f0.every((v, i) => v && Math.abs(v.h - want[i]) <= 1 && want[i] >= 120 && want[i] <= 168), `with the filter on the charts are ${JSON.stringify(f0.map((v) => v?.h))} px tall, expected ${JSON.stringify(want)} (their rows that show)`);
       expect(apart(f0) && f0[0].y < f0[1].y && f0[1].y < f0[2].y, `with the filter on the charts cover each other or changed order: ${JSON.stringify(f0.map((v) => v && [v.y, v.h]))}`);
       expect((await anchors()).every((a, i) => sameRect(a, made[i].anchor)), `the filter moved the charts' cells: ${JSON.stringify(await anchors())}`);
+      // 120-168 px tall: under 140 px a chart leaves out its legend, and its value axis where the labels would pile up
+      // (under a title and a legend a 144 px chart has no room for them); nothing is drawn past its box.
+      const lay0 = await Promise.all(made.map((c) => layoutOf(s, c.id)));
+      expect(lay0.every(keepsToFit), `with the filter on the charts draw ${JSON.stringify(lay0)}, expected the layout their height has room for with nothing outside the box`);
       await u.shot('filtered-three-charts-light-1440');
       const pick = async (c) => {
         await s.exec(`window.__ctrl.selectChart(arguments[0])`, [c.id]);
@@ -922,6 +944,83 @@ export default async function run({ shots }) {
       }
       expect(sameRect(await anchorOf(s, B.id), B.anchor), `three undos left the chart at ${JSON.stringify(await anchorOf(s, B.id))}, expected ${JSON.stringify(B.anchor)}`);
       await putBack(B);
+      // ↓ then ↑ gives back exactly the cells it was on, hidden rows at its edges included (fix round 2B r2: with North
+      // and South hidden, A and C start on hidden rows and B ends on them), and a move keeps the count of its cells.
+      const nameOf = (c) => 'ABC'[made.indexOf(c)];
+      for (const c of made) {
+        await pick(c);
+        const was = await anchorOf(s, c.id);
+        const wasY = (await chartDom(s, c.id))?.y ?? 0;
+        await s.keys(KEY.down);
+        const down = await until(async () => {
+          const a = await anchorOf(s, c.id);
+          return a && !sameRect(a, was) ? a : null;
+        }, 4000);
+        await sleep(250);
+        const downY = (await chartDom(s, c.id))?.y ?? 0;
+        await s.keys(KEY.up);
+        const backTo = await until(async () => {
+          const a = await anchorOf(s, c.id);
+          return a && down && !sameRect(a, down) ? a : null;
+        }, 4000);
+        await sleep(250);
+        expect(!!down && down.r1 - down.r0 === was.r1 - was.r0 && down.c0 === was.c0 && down.c1 === was.c1, `↓ on chart ${nameOf(c)} changed its cells ${JSON.stringify(was)} → ${JSON.stringify(down)}, expected the same count of rows`);
+        expect(Math.abs(downY - wasY - 24) <= 1, `↓ on chart ${nameOf(c)} moved it ${downY - wasY} px, expected 24`);
+        expect(!!backTo && sameRect(backTo, was), `↓ then ↑ on chart ${nameOf(c)} gave ${JSON.stringify(was)} → ${JSON.stringify(down)} → ${JSON.stringify(backTo)}, expected the same cells back`);
+        await othersStill(c, '↓ then ↑');
+      }
+      // Quick presses (fix round 2B r3): ↓ four times then ↑ four times in one burst, like a held key, several times
+      // over. The moves are stored one at a time, so the chart ends on the cells it started on, on screen and stored,
+      // and it does not jump back to an earlier step once the presses stop.
+      const storedAnchor = async (c) => {
+        const w = await invoke(s, 'sheet_workbook_get', { id: await s.exec('return window.__ctrl.workbookId') });
+        const sid = await s.exec('return window.__ctrl.sheetId');
+        return w.r?.sheets?.find((x) => x.id === sid)?.charts?.find((x) => x.id === c.id)?.anchor;
+      };
+      for (const c of [B, A]) {
+        await pick(c);
+        const was = await anchorOf(s, c.id);
+        const wasY = (await chartDom(s, c.id))?.y;
+        for (let run = 0; run < 4; run++) {
+          await s.keys(KEY.down.repeat(4));
+          await sleep(900);
+          const down = await anchorOf(s, c.id);
+          const downStored = await storedAnchor(c);
+          const downY = (await chartDom(s, c.id))?.y;
+          expect(sameRect(down, downStored) && Math.abs(downY - (wasY + 4 * 24)) <= 1, `${nameOf(c)} run ${run}: four quick ↓ left the chart on ${JSON.stringify(down)} at y ${downY} (stored ${JSON.stringify(downStored)}), expected four shown rows (96 px) below y ${wasY}`);
+          await s.keys(KEY.up.repeat(4));
+          await sleep(900);
+          const back = await anchorOf(s, c.id);
+          const backStored = await storedAnchor(c);
+          expect(sameRect(back, was) && sameRect(backStored, was), `${nameOf(c)} run ${run}: four quick ↓ then four quick ↑ gave ${JSON.stringify(back)} (stored ${JSON.stringify(backStored)}), expected ${JSON.stringify(was)}`);
+          if (!sameRect(back, was) || !sameRect(backStored, was)) break;
+        }
+        expect(Math.abs(((await chartDom(s, c.id))?.y ?? -99) - wasY) <= 1, `after the quick presses chart ${nameOf(c)} is at y ${(await chartDom(s, c.id))?.y}, expected ${wasY}`);
+        await othersStill(c, 'quick ↓ and ↑');
+      }
+      // Three quick ↓ then Ctrl+Z at once: one press back from the last, not from an earlier one.
+      await pick(B);
+      await s.keys(KEY.down.repeat(3));
+      await s.chord([KEY.ctrl], 'z');
+      await sleep(1200);
+      const undone = await anchorOf(s, B.id);
+      const undoneStored = await storedAnchor(B);
+      expect(!!undone && undone.r0 > B.anchor.r0 && sameRect(undone, undoneStored) && Math.abs(((await chartDom(s, B.id))?.y ?? -99) - (f0[1].y + 2 * 24)) <= 1, `three quick ↓ then Ctrl+Z left the chart on ${JSON.stringify(undone)} (stored ${JSON.stringify(undoneStored)}) at y ${(await chartDom(s, B.id))?.y}, expected two shown rows below y ${f0[1].y}`);
+      await putBack(B);
+      // Moved by ↓ under the filter, then the filter off: the chart is as tall as it was before the filter.
+      await pick(B);
+      await s.keys(KEY.down);
+      await until(async () => !sameRect(await anchorOf(s, B.id), B.anchor), 4000);
+      await s.exec('return window.__ctrl.setFilterColumn(0,[])');
+      await until(() => s.exec('return window.__ctrl.rows.hiddenCount===0'), 6000);
+      const unfiltered = await until(async () => {
+        const v = await chartDom(s, B.id);
+        return v && Math.abs(v.h - plain[1].h) <= 1 && v.y > plain[1].y ? v : null;
+      }, 4000);
+      expect(!!unfiltered, `moved by ↓ under the filter, then with the filter off, the chart is ${JSON.stringify((await chartDom(s, B.id)) && { y: (await chartDom(s, B.id)).y, h: (await chartDom(s, B.id)).h })}, expected ${plain[1].h} px tall (as before) and lower than y ${plain[1].y}`);
+      await s.exec('return window.__ctrl.setFilterColumn(0,["North","South"])');
+      if (!(await until(() => s.exec('return window.__ctrl.rows.hiddenCount===40'), 6000))) throw new Error('the filter did not hide North and South again');
+      await putBack(B);
       // Dragged down 30 px it moves one shown row, 100 px four; the outline shows where it lands; nothing else moves.
       const ghostY = () => s.exec(`const g=[...document.querySelectorAll('.emp-chart-ghost')].find(e=>e.style.display==='block');return g?Math.round(g.getBoundingClientRect().y):null`);
       const dragHold = async (from, dx, dy) => {
@@ -945,6 +1044,8 @@ export default async function run({ shots }) {
         expect(!!nb, `dragged down ${dy} px the chart went from y ${bb.y} to ${(await chartDom(s, B.id))?.y}, expected ${bb.y + 24 * rowsDown} (${rowsDown} shown row${rowsDown > 1 ? 's' : ''})`);
         expect(g !== null && Math.abs(g - (bb.y + 24 * rowsDown)) <= 1, `dragged down ${dy} px the outline was at y ${g}, expected ${bb.y + 24 * rowsDown}`);
         expect(!!nb && Math.abs(nb.h - bb.h) <= 1, `dragged down ${dy} px the chart's height went ${bb.h} → ${nb?.h}`);
+        const dropped = await anchorOf(s, B.id);
+        expect(!!dropped && dropped.r1 - dropped.r0 === B.anchor.r1 - B.anchor.r0, `dragged down ${dy} px the chart's cells went ${JSON.stringify(B.anchor)} → ${JSON.stringify(dropped)}, expected the same count of rows`);
         await othersStill(B, `a ${dy} px drag down`);
         await putBack(B);
       }
@@ -989,6 +1090,9 @@ export default async function run({ shots }) {
       expect(!!thin && !thin.selected && !thin.focused, `filtered down to one row the chart is ${JSON.stringify(thin || (await boxState(s, B.id)))}, expected it not drawn, not picked and not focused`);
       const rest = [await chartDom(s, A.id), await chartDom(s, C.id)];
       expect(rest.every((v) => v && v.h >= 48 && v.h <= 96), `with three regions hidden the other charts are ${JSON.stringify(rest.map((v) => v?.h))} px tall, expected their rows that show`);
+      // Shrunk that far they draw the shape of their numbers alone: no axis labels piling up, nothing past the box.
+      const restLay = [await layoutOf(s, A.id), await layoutOf(s, C.id)];
+      expect(restLay.every(keepsToFit), `shrunk by the filter the other charts draw ${JSON.stringify(restLay)}, expected the shape alone (tiny under 100 px) with nothing outside the box`);
       expect((await strayOutlines(s)) === 0, `the chart that is not drawn leaves ${await strayOutlines(s)} outline(s)`);
       await u.shot('filtered-thin-chart-light-1440');
       await s.exec('return window.__ctrl.setFilterColumn(0,["North","South"])');
@@ -997,6 +1101,8 @@ export default async function run({ shots }) {
         return v && Math.abs(v.h - 48) <= 1 ? v : null;
       }, 6000);
       expect(!!thinBack, `with two rows of it shown again the chart is ${JSON.stringify(await boxState(s, B.id))}, expected drawn 48 px tall`);
+      const thinLay = await layoutOf(s, B.id);
+      expect(keepsToFit(thinLay) && thinLay.fit === 'tiny', `drawn 48 px tall the chart draws ${JSON.stringify(thinLay)}, expected the shape alone with nothing outside the box`);
       await putBack(B);
       // Delete on the picked chart, then Ctrl+Z: it comes back on its cells.
       await pick(C);

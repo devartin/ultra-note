@@ -65,7 +65,7 @@
               {
                 "br": true
               },
-              "- indented dash",
+              "  - indented dash",
               {
                 "br": true
               },
@@ -339,7 +339,7 @@
         ],
         "type": "doc"
       },
-      "md": "Shopping:  \n\\- milk\n\nSteps:  \n1\\. first\n\nRule  \n\\---\n\n1\\. literal start\n\n\\- literal dash start\n\nUnderline  \n\\===\n\n\\+ plus  \n2\\) paren  \n  \\- indented dash  \n\\-  \n\\- - -  \n-not a marker  \n3.5 percent\n\n2024\\. Year\n",
+      "md": "Shopping:\\\n\\- milk\n\nSteps:\\\n1\\. first\n\nRule\\\n\\---\n\n1\\. literal start\n\n\\- literal dash start\n\nUnderline\\\n\\===\n\n\\+ plus\\\n2\\) paren\\\n&#32; - indented dash\\\n-\\\n\\- - -\\\n-not a marker\\\n3.5 percent\n\n2024\\. Year\n",
       "name": "line starts that would start a block"
     },
     {
@@ -1509,7 +1509,7 @@
         ],
         "type": "doc"
       },
-      "md": "- a\n  - a1\n\n  para under a1\n\n- [x] done\n- [ ] todo\n- Toggle\n\n  Hidden\n\n1. n1\n\n   under 1\n\n2. n2\n3. n3\n4. n4\n5. n5\n6. n6\n7. n7\n8. n8\n9. n9\n10. n10\n\n    under 10\n\n> [!note]\n> Call  \n  > out\n\n  inside callout\n\n> Quote  \n  > more\n\nAfter\n",
+      "md": "- a\n  - a1\n\n  para under a1\n\n- [x] done\n- [ ] todo\n- Toggle\n\n  Hidden\n\n1. n1\n\n   under 1\n\n2. n2\n3. n3\n4. n4\n5. n5\n6. n6\n7. n7\n8. n8\n9. n9\n10. n10\n\n    under 10\n\n> [!note]\n> Call\\\n  > out\n\n  inside callout\n\n> Quote\\\n  > more\n\nAfter\n",
       "name": "lists, toggles, callouts and quotes"
     },
     {
@@ -1543,7 +1543,7 @@
               ],
               [
                 [
-                  "line  <br>two"
+                  "line<br>two"
                 ],
                 [
                   {
@@ -2008,8 +2008,883 @@
         ],
         "type": "doc"
       },
-      "md": "````rust\nfn main() {\n    let s = \"```\";\n}\n````\n\n```\nplain code\n```\n\n| h\\|1 | **h2** |\n| --- | --- |\n| line  <br>two | `a\\|b` |\n|  |  |\n\n![A \\[pic\\]](assets/img1)\n\n[f1](assets/f1)\n\n[Linked page](emp://page/p2)\n\n---\n\n```emp-block\n{\"type\":\"blockContainer\",\"attrs\":{\"bg\":null,\"color\":null,\"dir\":\"auto\",\"id\":\"b00000000048\"},\"content\":[{\"type\":\"chart\",\"attrs\":{\"source\":null,\"spec\":{\"type\":\"bar\",\"x\":{\"prop\":\"$created\"},\"y\":[{\"agg\":\"sum\"}]}}},{\"type\":\"blockGroup\",\"content\":[{\"type\":\"blockContainer\",\"attrs\":{\"bg\":null,\"color\":null,\"dir\":\"auto\",\"id\":\"b00000000047\"},\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"under chart\"}]}]}]}]}\n```\n\n- item with toc\n\n  ```emp-block\n  {\"type\":\"blockContainer\",\"attrs\":{\"bg\":null,\"color\":null,\"dir\":\"auto\",\"id\":\"b00000000049\"},\"content\":[{\"type\":\"toc\",\"attrs\":{}}]}\n  ```\n\n## Toggle heading\n\n  kid\n\nEnd\n",
+      "md": "````rust\nfn main() {\n    let s = \"```\";\n}\n````\n\n```\nplain code\n```\n\n| h\\|1 | **h2** |\n| --- | --- |\n| line<br>two | `a\\|b` |\n|  |  |\n\n![A \\[pic\\]](assets/img1)\n\n[f1](assets/f1)\n\n[Linked page](emp://page/p2)\n\n---\n\n```emp-block\n{\"type\":\"blockContainer\",\"attrs\":{\"bg\":null,\"color\":null,\"dir\":\"auto\",\"id\":\"b00000000048\"},\"content\":[{\"type\":\"chart\",\"attrs\":{\"source\":null,\"spec\":{\"type\":\"bar\",\"x\":{\"prop\":\"$created\"},\"y\":[{\"agg\":\"sum\"}]}}},{\"type\":\"blockGroup\",\"content\":[{\"type\":\"blockContainer\",\"attrs\":{\"bg\":null,\"color\":null,\"dir\":\"auto\",\"id\":\"b00000000047\"},\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"under chart\"}]}]}]}]}\n```\n\n- item with toc\n\n  ```emp-block\n  {\"type\":\"blockContainer\",\"attrs\":{\"bg\":null,\"color\":null,\"dir\":\"auto\",\"id\":\"b00000000049\"},\"content\":[{\"type\":\"toc\",\"attrs\":{}}]}\n  ```\n\n## Toggle heading\n\n  kid\n\nEnd\n",
       "name": "code, tables, media and EMP blocks"
+    },
+    {
+      "back": {
+        "blocks": [
+          {
+            "text": [
+              "Double",
+              {
+                "br": true
+              },
+              {
+                "br": true
+              },
+              "break"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Three",
+              {
+                "br": true
+              },
+              {
+                "br": true
+              },
+              {
+                "br": true
+              },
+              "breaks"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "    four spaces lead"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "\tTab lead"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "text",
+              {
+                "br": true
+              },
+              "    indented after break"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "<pre>",
+              {
+                "br": true
+              },
+              "pre text",
+              {
+                "br": true
+              },
+              {
+                "br": true
+              },
+              "still pre",
+              {
+                "br": true
+              },
+              "</pre>"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "break first"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "break last"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "spaces line",
+              {
+                "br": true
+              },
+              "   ",
+              {
+                "br": true
+              },
+              "after"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "AT&T &copy; &#169; &#x2192; &amp; & co; &nbsp;"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              {
+                "marks": [
+                  "bold"
+                ],
+                "text": "Total: $6"
+              },
+              " and ",
+              {
+                "marks": [
+                  "italic"
+                ],
+                "text": "[draft] plan"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "  - two spaces and a dash",
+              {
+                "br": true
+              },
+              "\t1. tab and a number",
+              {
+                "br": true
+              },
+              "  # not a heading"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "level": 2,
+            "text": [
+              "  Heading with lead"
+            ],
+            "type": "heading"
+          },
+          {
+            "text": [
+              "    item with lead"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "item",
+              {
+                "br": true
+              },
+              {
+                "br": true
+              },
+              "two breaks"
+            ],
+            "type": "bulletItem"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "doc": {
+        "attrs": {
+          "schemaVersion": 1
+        },
+        "content": [
+          {
+            "content": [
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000901"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Double",
+                        "type": "text"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "text": "break",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000902"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Three",
+                        "type": "text"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "text": "breaks",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000903"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "    four spaces lead",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000904"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "\tTab lead",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000905"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "text",
+                        "type": "text"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "text": "    indented after break",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000906"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "<pre>",
+                        "type": "text"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "text": "pre text",
+                        "type": "text"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "text": "still pre",
+                        "type": "text"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "text": "</pre>",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000907"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "text": "break first",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000908"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "break last",
+                        "type": "text"
+                      },
+                      {
+                        "type": "hardBreak"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000909"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "spaces line",
+                        "type": "text"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "text": "   ",
+                        "type": "text"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "text": "after",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000910"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "AT&T &copy; &#169; &#x2192; &amp; & co; &nbsp;",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000911"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "marks": [
+                          {
+                            "type": "bold"
+                          }
+                        ],
+                        "text": "Total: ",
+                        "type": "text"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "type": "bold"
+                          }
+                        ],
+                        "text": "$",
+                        "type": "text"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "type": "bold"
+                          }
+                        ],
+                        "text": "6",
+                        "type": "text"
+                      },
+                      {
+                        "text": " and ",
+                        "type": "text"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "type": "italic"
+                          }
+                        ],
+                        "text": "[draft]",
+                        "type": "text"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "type": "italic"
+                          }
+                        ],
+                        "text": " plan",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000912"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "  - two spaces and a dash",
+                        "type": "text"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "text": "\t1. tab and a number",
+                        "type": "text"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "text": "  # not a heading",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000913"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "level": 2
+                    },
+                    "content": [
+                      {
+                        "text": "  Heading with lead",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "heading"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000914"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "    item with lead",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "bulletItem"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000000915"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "item",
+                        "type": "text"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "text": "two breaks",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "bulletItem"
+                  }
+                ],
+                "type": "blockContainer"
+              }
+            ],
+            "type": "blockGroup"
+          }
+        ],
+        "type": "doc"
+      },
+      "md": "Double\\\n\\\nbreak\n\nThree\\\n\\\n\\\nbreaks\n\n&#32;   four spaces lead\n\n&#9;Tab lead\n\ntext\\\n&#32;   indented after break\n\n\\<pre\\>\\\npre text\\\n\\\nstill pre\\\n\\</pre\\>\n\nbreak first\n\nbreak last\n\nspaces line\\\n&#32;  \\\nafter\n\nAT&T \\&copy; \\&\\#169; \\&\\#x2192; \\&amp; & co; \\&nbsp;\n\n**Total: \\$6** and *\\[draft\\] plan*\n\n&#32; - two spaces and a dash\\\n&#9;1. tab and a number\\\n&#32; \\# not a heading\n\n## &#32; Heading with lead\n\n- &#32;   item with lead\n- item\\\n  \\\n  two breaks\n",
+      "name": "breaks, leading spaces and references"
+    },
+    {
+      "back": {
+        "blocks": [
+          {
+            "text": [
+              "　日本語の段落です。"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              " nbsp lead"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              " em space lead"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "trailing ideographic space　"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "　"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "a",
+              {
+                "br": true
+              },
+              "　second line"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "　　two ideographic spaces then text "
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "End"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "doc": {
+        "attrs": {
+          "schemaVersion": 1
+        },
+        "content": [
+          {
+            "content": [
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000001000"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "　日本語の段落です。",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000001001"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": " nbsp lead",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000001002"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": " em space lead",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000001003"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "trailing ideographic space　",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000001004"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "　",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000001005"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "a",
+                        "type": "text"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "text": "　second line",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000001006"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "　　two ideographic spaces then text ",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000001007"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "End",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              }
+            ],
+            "type": "blockGroup"
+          }
+        ],
+        "type": "doc"
+      },
+      "md": "　日本語の段落です。\n\n nbsp lead\n\n em space lead\n\ntrailing ideographic space　\n\n　\n\na\\\n　second line\n\n　　two ideographic spaces then text \n\nEnd\n",
+      "name": "unicode white space at paragraph edges"
     }
   ],
   "import": [
@@ -5111,6 +5986,812 @@
       },
       "md": "Ünïcödé #tågs and émoji 🎉 *ẞtrong* — “quotes” #日本語\n",
       "name": "unicode"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "text": [
+              "Æ & Á Ă Â А 𝔄 À Α Ā ⩓ Ą 𝔸 ⁡ Å 𝒜 ≔ Ã Ä ∖"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⫧ ⌆ Б ∵ ℬ Β 𝔅 𝔹 ˘ ℬ ≎ Ч © Ć ⋒ ⅅ ℭ Č Ç Ĉ"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "∰ Ċ ¸ · ℭ Χ ⊙ ⊖ ⊕ ⊗ ∲ ” ’ ∷ ⩴ ≡ ∯ ∮ ℂ ∐"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "∳ ⨯ 𝒞 ⋓ ≍ ⅅ ⤑ Ђ Ѕ Џ ‡ ↡ ⫤ Ď Д ∇ Δ 𝔇 ´ ˙"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "˝ ` ˜ ⋄ ⅆ 𝔻 ¨ ⃜ ≐ ∯ ¨ ⇓ ⇐ ⇔ ⫤ ⟸ ⟺ ⟹ ⇒ ⊨"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⇑ ⇕ ∥ ↓ ⤓ ⇵ ̑ ⥐ ⥞ ↽ ⥖ ⥟ ⇁ ⥗ ⊤ ↧ ⇓ 𝒟 Đ Ŋ"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Ð É Ě Ê Э Ė 𝔈 È ∈ Ē ◻ ▫ Ę 𝔼 Ε ⩵ ≂ ⇌ ℰ ⩳"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Η Ë ∃ ⅇ Ф 𝔉 ◼ ▪ 𝔽 ∀ ℱ ℱ Ѓ > Γ Ϝ Ğ Ģ Ĝ Г"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Ġ 𝔊 ⋙ 𝔾 ≥ ⋛ ≧ ⪢ ≷ ⩾ ≳ 𝒢 ≫ Ъ ˇ ^ Ĥ ℌ ℋ ℍ"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "─ ℋ Ħ ≎ ≏ Е Ĳ Ё Í Î И İ ℑ Ì ℑ Ī ⅈ ⇒ ∬ ∫"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⋂ ⁣ ⁢ Į 𝕀 Ι ℐ Ĩ І Ï Ĵ Й 𝔍 𝕁 𝒥 Ј Є Х Ќ Κ"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Ķ К 𝔎 𝕂 𝒦 Љ < Ĺ Λ ⟪ ℒ ↞ Ľ Ļ Л ⟨ ← ⇤ ⇆ ⌈"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⟦ ⥡ ⇃ ⥙ ⌊ ↔ ⥎ ⊣ ↤ ⥚ ⊲ ⧏ ⊴ ⥑ ⥠ ↿ ⥘ ↼ ⥒ ⇐"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⇔ ⋚ ≦ ≶ ⪡ ⩽ ≲ 𝔏 ⋘ ⇚ Ŀ ⟵ ⟷ ⟶ ⟸ ⟺ ⟹ 𝕃 ↙ ↘"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "ℒ ↰ Ł ≪ ⤅ М   ℳ 𝔐 ∓ 𝕄 ℳ Μ Њ Ń Ň Ņ Н ​ ​"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "​ ​ ≫ ≪ \n 𝔑 ⁠   ℕ ⫬ ≢ ≭ ∦ ∉ ≠ ≂̸ ∄ ≯ ≱ ≧̸"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "≫̸ ≹ ⩾̸ ≵ ≎̸ ≏̸ ⋪ ⧏̸ ⋬ ≮ ≰ ≸ ≪̸ ⩽̸ ≴ ⪢̸ ⪡̸ ⊀ ⪯̸ ⋠"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "∌ ⋫ ⧐̸ ⋭ ⊏̸ ⋢ ⊐̸ ⋣ ⊂⃒ ⊈ ⊁ ⪰̸ ⋡ ≿̸ ⊃⃒ ⊉ ≁ ≄ ≇ ≉"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "∤ 𝒩 Ñ Ν Œ Ó Ô О Ő 𝔒 Ò Ō Ω Ο 𝕆 “ ‘ ⩔ 𝒪 Ø"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Õ ⨷ Ö ‾ ⏞ ⎴ ⏜ ∂ П 𝔓 Φ Π ± ℌ ℙ ⪻ ≺ ⪯ ≼ ≾"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "″ ∏ ∷ ∝ 𝒫 Ψ \" 𝔔 ℚ 𝒬 ⤐ ® Ŕ ⟫ ↠ ⤖ Ř Ŗ Р ℜ"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "∋ ⇋ ⥯ ℜ Ρ ⟩ → ⇥ ⇄ ⌉ ⟧ ⥝ ⇂ ⥕ ⌋ ⊢ ↦ ⥛ ⊳ ⧐"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⊵ ⥏ ⥜ ↾ ⥔ ⇀ ⥓ ⇒ ℝ ⥰ ⇛ ℛ ↱ ⧴ Щ Ш Ь Ś ⪼ Š"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Ş Ŝ С 𝔖 ↓ ← → ↑ Σ ∘ 𝕊 √ □ ⊓ ⊏ ⊑ ⊐ ⊒ ⊔ 𝒮"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⋆ ⋐ ⋐ ⊆ ≻ ⪰ ≽ ≿ ∋ ∑ ⋑ ⊃ ⊇ ⋑ Þ ™ Ћ Ц \t Τ"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Ť Ţ Т 𝔗 ∴ Θ      ∼ ≃ ≅ ≈ 𝕋 ⃛ 𝒯 Ŧ Ú ↟ ⥉ Ў"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Ŭ Û У Ű 𝔘 Ù Ū _ ⏟ ⎵ ⏝ ⋃ ⊎ Ų 𝕌 ↑ ⤒ ⇅ ↕ ⥮"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⊥ ↥ ⇑ ⇕ ↖ ↗ ϒ Υ Ů 𝒰 Ũ Ü ⊫ ⫫ В ⊩ ⫦ ⋁ ‖ ‖"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "∣ | ❘ ≀   𝔙 𝕍 𝒱 ⊪ Ŵ ⋀ 𝔚 𝕎 𝒲 𝔛 Ξ 𝕏 𝒳 Я Ї"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Ю Ý Ŷ Ы 𝔜 𝕐 𝒴 Ÿ Ж Ź Ž З Ż ​ Ζ ℨ ℤ 𝒵 á ă"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "∾ ∾̳ ∿ â ´ а æ ⁡ 𝔞 à ℵ ℵ α ā ⨿ & ∧ ⩕ ⩜ ⩘"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⩚ ∠ ⦤ ∠ ∡ ⦨ ⦩ ⦪ ⦫ ⦬ ⦭ ⦮ ⦯ ∟ ⊾ ⦝ ∢ Å ⍼ ą"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "𝕒 ≈ ⩰ ⩯ ≊ ≋ ' ≈ ≊ å 𝒶 * ≈ ≍ ã ä ∳ ⨑ ⫭ ≌"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "϶ ‵ ∽ ⋍ ⊽ ⌅ ⌅ ⎵ ⎶ ≌ б „ ∵ ∵ ⦰ ϶ ℬ β ℶ ≬"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "𝔟 ⋂ ◯ ⋃ ⨀ ⨁ ⨂ ⨆ ★ ▽ △ ⨄ ⋁ ⋀ ⤍ ⧫ ▪ ▴ ▾ ◂"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "▸ ␣ ▒ ░ ▓ █ =⃥ ≡⃥ ⌐ 𝕓 ⊥ ⊥ ⋈ ╗ ╔ ╖ ╓ ═ ╦ ╩"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "╤ ╧ ╝ ╚ ╜ ╙ ║ ╬ ╣ ╠ ╫ ╢ ╟ ⧉ ╕ ╒ ┐ ┌ ─ ╥"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "╨ ┬ ┴ ⊟ ⊞ ⊠ ╛ ╘ ┘ └ │ ╪ ╡ ╞ ┼ ┤ ├ ‵ ˘ ¦"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "𝒷 ⁏ ∽ ⋍ \\ ⧅ ⟈ • • ≎ ⪮ ≏ ≏ ć ∩ ⩄ ⩉ ⩋ ⩇ ⩀"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "∩︀ ⁁ ˇ ⩍ č ç ĉ ⩌ ⩐ ċ ¸ ⦲ ¢ · 𝔠 ч ✓ ✓ χ ○"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⧃ ˆ ≗ ↺ ↻ ® Ⓢ ⊛ ⊚ ⊝ ≗ ⨐ ⫯ ⧂ ♣ ♣ : ≔ ≔ ,"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "@ ∁ ∘ ∁ ℂ ≅ ⩭ ∮ 𝕔 ∐ © ℗ ↵ ✗ 𝒸 ⫏ ⫑ ⫐ ⫒ ⋯"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⤸ ⤵ ⋞ ⋟ ↶ ⤽ ∪ ⩈ ⩆ ⩊ ⊍ ⩅ ∪︀ ↷ ⤼ ⋞ ⋟ ⋎ ⋏ ¤"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "↶ ↷ ⋎ ⋏ ∲ ∱ ⌭ ⇓ ⥥ † ℸ ↓ ‐ ⊣ ⤏ ˝ ď д ⅆ ‡"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⇊ ⩷ ° δ ⦱ ⥿ 𝔡 ⇃ ⇂ ⋄ ⋄ ♦ ♦ ¨ ϝ ⋲ ÷ ÷ ⋇ ⋇"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "ђ ⌞ ⌍ $ 𝕕 ˙ ≐ ≑ ∸ ∔ ⊡ ⌆ ↓ ⇊ ⇃ ⇂ ⤐ ⌟ ⌌ 𝒹"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "ѕ ⧶ đ ⋱ ▿ ▾ ⇵ ⥯ ⦦ џ ⟿ ⩷ ≑ é ⩮ ě ≖ ê ≕ э"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "ė ⅇ ≒ 𝔢 ⪚ è ⪖ ⪘ ⪙ ⏧ ℓ ⪕ ⪗ ē ∅ ∅ ∅      "
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "ŋ   ę 𝕖 ⋕ ⧣ ⩱ ε ε ϵ ≖ ≕ ≂ ⪖ ⪕ = ≟ ≡ ⩸ ⧥"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "≓ ⥱ ℯ ≐ ≂ η ð ë € ! ∃ ℰ ⅇ ≒ ф ♀ ﬃ ﬀ ﬄ 𝔣"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "ﬁ fj ♭ ﬂ ▱ ƒ 𝕗 ∀ ⋔ ⫙ ⨍ ½ ⅓ ¼ ⅕ ⅙ ⅛ ⅔ ⅖ ¾"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⅗ ⅜ ⅘ ⅚ ⅝ ⅞ ⁄ ⌢ 𝒻 ≧ ⪌ ǵ γ ϝ ⪆ ğ ĝ г ġ ≥"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⋛ ≥ ≧ ⩾ ⩾ ⪩ ⪀ ⪂ ⪄ ⋛︀ ⪔ 𝔤 ≫ ⋙ ℷ ѓ ≷ ⪒ ⪥ ⪤"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "≩ ⪊ ⪊ ⪈ ⪈ ≩ ⋧ 𝕘 ` ℊ ≳ ⪎ ⪐ > ⪧ ⩺ ⋗ ⦕ ⩼ ⪆"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⥸ ⋗ ⋛ ⪌ ≷ ≳ ≩︀ ≩︀ ⇔   ½ ℋ ъ ↔ ⥈ ↭ ℏ ĥ ♥ ♥"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "… ⊹ 𝔥 ⤥ ⤦ ⇿ ∻ ↩ ↪ 𝕙 ― 𝒽 ℏ ħ ⁃ ‐ í ⁣ î и"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "е ¡ ⇔ 𝔦 ì ⅈ ⨌ ∭ ⧜ ℩ ĳ ī ℑ ℐ ℑ ı ⊷ Ƶ ∈ ℅"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "∞ ⧝ ı ∫ ⊺ ℤ ⊺ ⨗ ⨼ ё į 𝕚 ι ⨼ ¿ 𝒾 ∈ ⋹ ⋵ ⋴"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⋳ ∈ ⁢ ĩ і ï ĵ й 𝔧 ȷ 𝕛 𝒿 ј є κ ϰ ķ к 𝔨 ĸ"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "х ќ 𝕜 𝓀 ⇚ ⇐ ⤛ ⤎ ≦ ⪋ ⥢ ĺ ⦴ ℒ λ ⟨ ⦑ ⟨ ⪅ «"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "← ⇤ ⤟ ⤝ ↩ ↫ ⤹ ⥳ ↢ ⪫ ⤙ ⪭ ⪭︀ ⤌ ❲ { [ ⦋ ⦏ ⦍"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "ľ ļ ⌈ { л ⤶ “ „ ⥧ ⥋ ↲ ≤ ← ↢ ↽ ↼ ⇇ ↔ ⇆ ⇋"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "↭ ⋋ ⋚ ≤ ≦ ⩽ ⩽ ⪨ ⩿ ⪁ ⪃ ⋚︀ ⪓ ⪅ ⋖ ⋚ ⪋ ≶ ≲ ⥼"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⌊ 𝔩 ≶ ⪑ ↽ ↼ ⥪ ▄ љ ≪ ⇇ ⌞ ⥫ ◺ ŀ ⎰ ⎰ ≨ ⪉ ⪉"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⪇ ⪇ ≨ ⋦ ⟬ ⇽ ⟦ ⟵ ⟷ ⟼ ⟶ ↫ ↬ ⦅ 𝕝 ⨭ ⨴ ∗ _ ◊"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "◊ ⧫ ( ⦓ ⇆ ⌟ ⇋ ⥭ ‎ ⊿ ‹ 𝓁 ↰ ≲ ⪍ ⪏ [ ‘ ‚ ł"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "< ⪦ ⩹ ⋖ ⋋ ⋉ ⥶ ⩻ ⦖ ◃ ⊴ ◂ ⥊ ⥦ ≨︀ ≨︀ ∺ ¯ ♂ ✠"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "✠ ↦ ↦ ↧ ↤ ↥ ▮ ⨩ м — ∡ 𝔪 ℧ µ ∣ * ⫰ · − ⊟"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "∸ ⨪ ⫛ … ∓ ⊧ 𝕞 ∓ 𝓂 ∾ μ ⊸ ⊸ ⋙̸ ≫⃒ ≫̸ ⇍ ⇎ ⋘̸ ≪⃒"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "≪̸ ⇏ ⊯ ⊮ ∇ ń ∠⃒ ≉ ⩰̸ ≋̸ ŉ ≉ ♮ ♮ ℕ   ≎̸ ≏̸ ⩃ ň"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "ņ ≇ ⩭̸ ⩂ н – ≠ ⇗ ⤤ ↗ ↗ ≐̸ ≢ ⤨ ≂̸ ∄ ∄ 𝔫 ≧̸ ≱"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "≱ ≧̸ ⩾̸ ⩾̸ ≵ ≯ ≯ ⇎ ↮ ⫲ ∋ ⋼ ⋺ ∋ њ ⇍ ≦̸ ↚ ‥ ≰"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "↚ ↮ ≰ ≦̸ ⩽̸ ⩽̸ ≮ ≴ ≮ ⋪ ⋬ ∤ 𝕟 ¬ ∉ ⋹̸ ⋵̸ ∉ ⋷ ⋶"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "∌ ∌ ⋾ ⋽ ∦ ∦ ⫽⃥ ∂̸ ⨔ ⊀ ⋠ ⪯̸ ⊀ ⪯̸ ⇏ ↛ ⤳̸ ↝̸ ↛ ⋫"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⋭ ⊁ ⋡ ⪰̸ 𝓃 ∤ ∦ ≁ ≄ ≄ ∤ ∦ ⋢ ⋣ ⊄ ⫅̸ ⊈ ⊂⃒ ⊈ ⫅̸"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⊁ ⪰̸ ⊅ ⫆̸ ⊉ ⊃⃒ ⊉ ⫆̸ ≹ ñ ≸ ⋪ ⋬ ⋫ ⋭ ν # №   ⊭"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⤄ ≍⃒ ⊬ ≥⃒ >⃒ ⧞ ⤂ ≤⃒ <⃒ ⊴⃒ ⤃ ⊵⃒ ∼⃒ ⇖ ⤣ ↖ ↖ ⤧ Ⓢ ó"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⊛ ⊚ ô о ⊝ ő ⨸ ⊙ ⦼ œ ⦿ 𝔬 ˛ ò ⧁ ⦵ Ω ∮ ↺ ⦾"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⦻ ‾ ⧀ ō ω ο ⦶ ⊖ 𝕠 ⦷ ⦹ ⊕ ∨ ↻ ⩝ ℴ ℴ ª º ⊶"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⩖ ⩗ ⩛ ℴ ø ⊘ õ ⊗ ⨶ ö ⌽ ∥ ¶ ∥ ⫳ ⫽ ∂ п % ."
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "‰ ⊥ ‱ 𝔭 φ ϕ ℳ ☎ π ⋔ ϖ ℏ ℎ ℏ + ⨣ ⊞ ⨢ ∔ ⨥"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⩲ ± ⨦ ⨧ ± ⨕ 𝕡 £ ≺ ⪳ ⪷ ≼ ⪯ ≺ ⪷ ≼ ⪯ ⪹ ⪵ ⋨"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "≾ ′ ℙ ⪵ ⪹ ⋨ ∏ ⌮ ⌒ ⌓ ∝ ∝ ≾ ⊰ 𝓅 ψ   𝔮 ⨌ 𝕢"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⁗ 𝓆 ℍ ⨖ ? ≟ \" ⇛ ⇒ ⤜ ⤏ ⥤ ∽̱ ŕ √ ⦳ ⟩ ⦒ ⦥ ⟩"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "» → ⥵ ⇥ ⤠ ⤳ ⤞ ↪ ↬ ⥅ ⥴ ↣ ↝ ⤚ ∶ ℚ ⤍ ❳ } ]"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⦌ ⦎ ⦐ ř ŗ ⌉ } р ⤷ ⥩ ” ” ↳ ℜ ℛ ℜ ℝ ▭ ® ⥽"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⌋ 𝔯 ⇁ ⇀ ⥬ ρ ϱ → ↣ ⇁ ⇀ ⇄ ⇌ ⇉ ↝ ⋌ ˚ ≓ ⇄ ⇌"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "‏ ⎱ ⎱ ⫮ ⟭ ⇾ ⟧ ⦆ 𝕣 ⨮ ⨵ ) ⦔ ⨒ ⇉ › 𝓇 ↱ ] ’"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "’ ⋌ ⋊ ▹ ⊵ ▸ ⧎ ⥨ ℞ ś ‚ ≻ ⪴ ⪸ š ≽ ⪰ ş ŝ ⪶"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⪺ ⋩ ⨓ ≿ с ⋅ ⊡ ⩦ ⇘ ⤥ ↘ ↘ § ; ⤩ ∖ ∖ ✶ 𝔰 ⌢"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "♯ щ ш ∣ ∥ ­ σ ς ς ∼ ⩪ ≃ ≃ ⪞ ⪠ ⪝ ⪟ ≆ ⨤ ⥲"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "← ∖ ⨳ ⧤ ∣ ⌣ ⪪ ⪬ ⪬︀ ь / ⧄ ⌿ 𝕤 ♠ ♠ ∥ ⊓ ⊓︀ ⊔"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⊔︀ ⊏ ⊑ ⊏ ⊑ ⊐ ⊒ ⊐ ⊒ □ □ ▪ ▪ → 𝓈 ∖ ⌣ ⋆ ☆ ★"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "ϵ ϕ ¯ ⊂ ⫅ ⪽ ⊆ ⫃ ⫁ ⫋ ⊊ ⪿ ⥹ ⊂ ⊆ ⫅ ⊊ ⫋ ⫇ ⫕"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⫓ ≻ ⪸ ≽ ⪰ ⪺ ⪶ ⋩ ≿ ∑ ♪ ⊃ ¹ ² ³ ⫆ ⪾ ⫘ ⊇ ⫄"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⟉ ⫗ ⥻ ⫂ ⫌ ⊋ ⫀ ⊃ ⊇ ⫆ ⊋ ⫌ ⫈ ⫔ ⫖ ⇙ ⤦ ↙ ↙ ⤪"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "ß ⌖ τ ⎴ ť ţ т ⃛ ⌕ 𝔱 ∴ ∴ θ ϑ ϑ ≈ ∼   ≈ ∼"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "þ ˜ × ⊠ ⨱ ⨰ ∭ ⤨ ⊤ ⌶ ⫱ 𝕥 ⫚ ⤩ ‴ ™ ▵ ▿ ◃ ⊴"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "≜ ▹ ⊵ ◬ ≜ ⨺ ⨹ ⧍ ⨻ ⏢ 𝓉 ц ћ ŧ ≬ ↞ ↠ ⇑ ⥣ ú"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "↑ ў ŭ û у ⇅ ű ⥮ ⥾ 𝔲 ù ↿ ↾ ▀ ⌜ ⌜ ⌏ ◸ ū ¨"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "ų 𝕦 ↑ ↕ ↿ ↾ ⊎ υ ϒ υ ⇈ ⌝ ⌝ ⌎ ů ◹ 𝓊 ⋰ ũ ▵"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "▴ ⇈ ü ⦧ ⇕ ⫨ ⫩ ⊨ ⦜ ϵ ϰ ∅ ϕ ϖ ∝ ↕ ϱ ς ⊊︀ ⫋︀"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⊋︀ ⫌︀ ϑ ⊲ ⊳ в ⊢ ∨ ⊻ ≚ ⋮ | | 𝔳 ⊲ ⊂⃒ ⊃⃒ 𝕧 ∝ ⊳"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "𝓋 ⫋︀ ⊊︀ ⫌︀ ⊋︀ ⦚ ŵ ⩟ ∧ ≙ ℘ 𝔴 𝕨 ℘ ≀ ≀ 𝓌 ⋂ ◯ ⋃"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "▽ 𝔵 ⟺ ⟷ ξ ⟸ ⟵ ⟼ ⋻ ⨀ 𝕩 ⨁ ⨂ ⟹ ⟶ 𝓍 ⨆ ⨄ △ ⋁"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⋀ ý я ŷ ы ¥ 𝔶 ї 𝕪 𝓎 ю ÿ ź ž з ż ℨ ζ 𝔷 ж"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "⇝ 𝕫 𝓏 ‍ ‌"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "md": "&AElig; &AMP; &Aacute; &Abreve; &Acirc; &Acy; &Afr; &Agrave; &Alpha; &Amacr; &And; &Aogon; &Aopf; &ApplyFunction; &Aring; &Ascr; &Assign; &Atilde; &Auml; &Backslash;\n\n&Barv; &Barwed; &Bcy; &Because; &Bernoullis; &Beta; &Bfr; &Bopf; &Breve; &Bscr; &Bumpeq; &CHcy; &COPY; &Cacute; &Cap; &CapitalDifferentialD; &Cayleys; &Ccaron; &Ccedil; &Ccirc;\n\n&Cconint; &Cdot; &Cedilla; &CenterDot; &Cfr; &Chi; &CircleDot; &CircleMinus; &CirclePlus; &CircleTimes; &ClockwiseContourIntegral; &CloseCurlyDoubleQuote; &CloseCurlyQuote; &Colon; &Colone; &Congruent; &Conint; &ContourIntegral; &Copf; &Coproduct;\n\n&CounterClockwiseContourIntegral; &Cross; &Cscr; &Cup; &CupCap; &DD; &DDotrahd; &DJcy; &DScy; &DZcy; &Dagger; &Darr; &Dashv; &Dcaron; &Dcy; &Del; &Delta; &Dfr; &DiacriticalAcute; &DiacriticalDot;\n\n&DiacriticalDoubleAcute; &DiacriticalGrave; &DiacriticalTilde; &Diamond; &DifferentialD; &Dopf; &Dot; &DotDot; &DotEqual; &DoubleContourIntegral; &DoubleDot; &DoubleDownArrow; &DoubleLeftArrow; &DoubleLeftRightArrow; &DoubleLeftTee; &DoubleLongLeftArrow; &DoubleLongLeftRightArrow; &DoubleLongRightArrow; &DoubleRightArrow; &DoubleRightTee;\n\n&DoubleUpArrow; &DoubleUpDownArrow; &DoubleVerticalBar; &DownArrow; &DownArrowBar; &DownArrowUpArrow; &DownBreve; &DownLeftRightVector; &DownLeftTeeVector; &DownLeftVector; &DownLeftVectorBar; &DownRightTeeVector; &DownRightVector; &DownRightVectorBar; &DownTee; &DownTeeArrow; &Downarrow; &Dscr; &Dstrok; &ENG;\n\n&ETH; &Eacute; &Ecaron; &Ecirc; &Ecy; &Edot; &Efr; &Egrave; &Element; &Emacr; &EmptySmallSquare; &EmptyVerySmallSquare; &Eogon; &Eopf; &Epsilon; &Equal; &EqualTilde; &Equilibrium; &Escr; &Esim;\n\n&Eta; &Euml; &Exists; &ExponentialE; &Fcy; &Ffr; &FilledSmallSquare; &FilledVerySmallSquare; &Fopf; &ForAll; &Fouriertrf; &Fscr; &GJcy; &GT; &Gamma; &Gammad; &Gbreve; &Gcedil; &Gcirc; &Gcy;\n\n&Gdot; &Gfr; &Gg; &Gopf; &GreaterEqual; &GreaterEqualLess; &GreaterFullEqual; &GreaterGreater; &GreaterLess; &GreaterSlantEqual; &GreaterTilde; &Gscr; &Gt; &HARDcy; &Hacek; &Hat; &Hcirc; &Hfr; &HilbertSpace; &Hopf;\n\n&HorizontalLine; &Hscr; &Hstrok; &HumpDownHump; &HumpEqual; &IEcy; &IJlig; &IOcy; &Iacute; &Icirc; &Icy; &Idot; &Ifr; &Igrave; &Im; &Imacr; &ImaginaryI; &Implies; &Int; &Integral;\n\n&Intersection; &InvisibleComma; &InvisibleTimes; &Iogon; &Iopf; &Iota; &Iscr; &Itilde; &Iukcy; &Iuml; &Jcirc; &Jcy; &Jfr; &Jopf; &Jscr; &Jsercy; &Jukcy; &KHcy; &KJcy; &Kappa;\n\n&Kcedil; &Kcy; &Kfr; &Kopf; &Kscr; &LJcy; &LT; &Lacute; &Lambda; &Lang; &Laplacetrf; &Larr; &Lcaron; &Lcedil; &Lcy; &LeftAngleBracket; &LeftArrow; &LeftArrowBar; &LeftArrowRightArrow; &LeftCeiling;\n\n&LeftDoubleBracket; &LeftDownTeeVector; &LeftDownVector; &LeftDownVectorBar; &LeftFloor; &LeftRightArrow; &LeftRightVector; &LeftTee; &LeftTeeArrow; &LeftTeeVector; &LeftTriangle; &LeftTriangleBar; &LeftTriangleEqual; &LeftUpDownVector; &LeftUpTeeVector; &LeftUpVector; &LeftUpVectorBar; &LeftVector; &LeftVectorBar; &Leftarrow;\n\n&Leftrightarrow; &LessEqualGreater; &LessFullEqual; &LessGreater; &LessLess; &LessSlantEqual; &LessTilde; &Lfr; &Ll; &Lleftarrow; &Lmidot; &LongLeftArrow; &LongLeftRightArrow; &LongRightArrow; &Longleftarrow; &Longleftrightarrow; &Longrightarrow; &Lopf; &LowerLeftArrow; &LowerRightArrow;\n\n&Lscr; &Lsh; &Lstrok; &Lt; &Map; &Mcy; &MediumSpace; &Mellintrf; &Mfr; &MinusPlus; &Mopf; &Mscr; &Mu; &NJcy; &Nacute; &Ncaron; &Ncedil; &Ncy; &NegativeMediumSpace; &NegativeThickSpace;\n\n&NegativeThinSpace; &NegativeVeryThinSpace; &NestedGreaterGreater; &NestedLessLess; &NewLine; &Nfr; &NoBreak; &NonBreakingSpace; &Nopf; &Not; &NotCongruent; &NotCupCap; &NotDoubleVerticalBar; &NotElement; &NotEqual; &NotEqualTilde; &NotExists; &NotGreater; &NotGreaterEqual; &NotGreaterFullEqual;\n\n&NotGreaterGreater; &NotGreaterLess; &NotGreaterSlantEqual; &NotGreaterTilde; &NotHumpDownHump; &NotHumpEqual; &NotLeftTriangle; &NotLeftTriangleBar; &NotLeftTriangleEqual; &NotLess; &NotLessEqual; &NotLessGreater; &NotLessLess; &NotLessSlantEqual; &NotLessTilde; &NotNestedGreaterGreater; &NotNestedLessLess; &NotPrecedes; &NotPrecedesEqual; &NotPrecedesSlantEqual;\n\n&NotReverseElement; &NotRightTriangle; &NotRightTriangleBar; &NotRightTriangleEqual; &NotSquareSubset; &NotSquareSubsetEqual; &NotSquareSuperset; &NotSquareSupersetEqual; &NotSubset; &NotSubsetEqual; &NotSucceeds; &NotSucceedsEqual; &NotSucceedsSlantEqual; &NotSucceedsTilde; &NotSuperset; &NotSupersetEqual; &NotTilde; &NotTildeEqual; &NotTildeFullEqual; &NotTildeTilde;\n\n&NotVerticalBar; &Nscr; &Ntilde; &Nu; &OElig; &Oacute; &Ocirc; &Ocy; &Odblac; &Ofr; &Ograve; &Omacr; &Omega; &Omicron; &Oopf; &OpenCurlyDoubleQuote; &OpenCurlyQuote; &Or; &Oscr; &Oslash;\n\n&Otilde; &Otimes; &Ouml; &OverBar; &OverBrace; &OverBracket; &OverParenthesis; &PartialD; &Pcy; &Pfr; &Phi; &Pi; &PlusMinus; &Poincareplane; &Popf; &Pr; &Precedes; &PrecedesEqual; &PrecedesSlantEqual; &PrecedesTilde;\n\n&Prime; &Product; &Proportion; &Proportional; &Pscr; &Psi; &QUOT; &Qfr; &Qopf; &Qscr; &RBarr; &REG; &Racute; &Rang; &Rarr; &Rarrtl; &Rcaron; &Rcedil; &Rcy; &Re;\n\n&ReverseElement; &ReverseEquilibrium; &ReverseUpEquilibrium; &Rfr; &Rho; &RightAngleBracket; &RightArrow; &RightArrowBar; &RightArrowLeftArrow; &RightCeiling; &RightDoubleBracket; &RightDownTeeVector; &RightDownVector; &RightDownVectorBar; &RightFloor; &RightTee; &RightTeeArrow; &RightTeeVector; &RightTriangle; &RightTriangleBar;\n\n&RightTriangleEqual; &RightUpDownVector; &RightUpTeeVector; &RightUpVector; &RightUpVectorBar; &RightVector; &RightVectorBar; &Rightarrow; &Ropf; &RoundImplies; &Rrightarrow; &Rscr; &Rsh; &RuleDelayed; &SHCHcy; &SHcy; &SOFTcy; &Sacute; &Sc; &Scaron;\n\n&Scedil; &Scirc; &Scy; &Sfr; &ShortDownArrow; &ShortLeftArrow; &ShortRightArrow; &ShortUpArrow; &Sigma; &SmallCircle; &Sopf; &Sqrt; &Square; &SquareIntersection; &SquareSubset; &SquareSubsetEqual; &SquareSuperset; &SquareSupersetEqual; &SquareUnion; &Sscr;\n\n&Star; &Sub; &Subset; &SubsetEqual; &Succeeds; &SucceedsEqual; &SucceedsSlantEqual; &SucceedsTilde; &SuchThat; &Sum; &Sup; &Superset; &SupersetEqual; &Supset; &THORN; &TRADE; &TSHcy; &TScy; &Tab; &Tau;\n\n&Tcaron; &Tcedil; &Tcy; &Tfr; &Therefore; &Theta; &ThickSpace; &ThinSpace; &Tilde; &TildeEqual; &TildeFullEqual; &TildeTilde; &Topf; &TripleDot; &Tscr; &Tstrok; &Uacute; &Uarr; &Uarrocir; &Ubrcy;\n\n&Ubreve; &Ucirc; &Ucy; &Udblac; &Ufr; &Ugrave; &Umacr; &UnderBar; &UnderBrace; &UnderBracket; &UnderParenthesis; &Union; &UnionPlus; &Uogon; &Uopf; &UpArrow; &UpArrowBar; &UpArrowDownArrow; &UpDownArrow; &UpEquilibrium;\n\n&UpTee; &UpTeeArrow; &Uparrow; &Updownarrow; &UpperLeftArrow; &UpperRightArrow; &Upsi; &Upsilon; &Uring; &Uscr; &Utilde; &Uuml; &VDash; &Vbar; &Vcy; &Vdash; &Vdashl; &Vee; &Verbar; &Vert;\n\n&VerticalBar; &VerticalLine; &VerticalSeparator; &VerticalTilde; &VeryThinSpace; &Vfr; &Vopf; &Vscr; &Vvdash; &Wcirc; &Wedge; &Wfr; &Wopf; &Wscr; &Xfr; &Xi; &Xopf; &Xscr; &YAcy; &YIcy;\n\n&YUcy; &Yacute; &Ycirc; &Ycy; &Yfr; &Yopf; &Yscr; &Yuml; &ZHcy; &Zacute; &Zcaron; &Zcy; &Zdot; &ZeroWidthSpace; &Zeta; &Zfr; &Zopf; &Zscr; &aacute; &abreve;\n\n&ac; &acE; &acd; &acirc; &acute; &acy; &aelig; &af; &afr; &agrave; &alefsym; &aleph; &alpha; &amacr; &amalg; &amp; &and; &andand; &andd; &andslope;\n\n&andv; &ang; &ange; &angle; &angmsd; &angmsdaa; &angmsdab; &angmsdac; &angmsdad; &angmsdae; &angmsdaf; &angmsdag; &angmsdah; &angrt; &angrtvb; &angrtvbd; &angsph; &angst; &angzarr; &aogon;\n\n&aopf; &ap; &apE; &apacir; &ape; &apid; &apos; &approx; &approxeq; &aring; &ascr; &ast; &asymp; &asympeq; &atilde; &auml; &awconint; &awint; &bNot; &backcong;\n\n&backepsilon; &backprime; &backsim; &backsimeq; &barvee; &barwed; &barwedge; &bbrk; &bbrktbrk; &bcong; &bcy; &bdquo; &becaus; &because; &bemptyv; &bepsi; &bernou; &beta; &beth; &between;\n\n&bfr; &bigcap; &bigcirc; &bigcup; &bigodot; &bigoplus; &bigotimes; &bigsqcup; &bigstar; &bigtriangledown; &bigtriangleup; &biguplus; &bigvee; &bigwedge; &bkarow; &blacklozenge; &blacksquare; &blacktriangle; &blacktriangledown; &blacktriangleleft;\n\n&blacktriangleright; &blank; &blk12; &blk14; &blk34; &block; &bne; &bnequiv; &bnot; &bopf; &bot; &bottom; &bowtie; &boxDL; &boxDR; &boxDl; &boxDr; &boxH; &boxHD; &boxHU;\n\n&boxHd; &boxHu; &boxUL; &boxUR; &boxUl; &boxUr; &boxV; &boxVH; &boxVL; &boxVR; &boxVh; &boxVl; &boxVr; &boxbox; &boxdL; &boxdR; &boxdl; &boxdr; &boxh; &boxhD;\n\n&boxhU; &boxhd; &boxhu; &boxminus; &boxplus; &boxtimes; &boxuL; &boxuR; &boxul; &boxur; &boxv; &boxvH; &boxvL; &boxvR; &boxvh; &boxvl; &boxvr; &bprime; &breve; &brvbar;\n\n&bscr; &bsemi; &bsim; &bsime; &bsol; &bsolb; &bsolhsub; &bull; &bullet; &bump; &bumpE; &bumpe; &bumpeq; &cacute; &cap; &capand; &capbrcup; &capcap; &capcup; &capdot;\n\n&caps; &caret; &caron; &ccaps; &ccaron; &ccedil; &ccirc; &ccups; &ccupssm; &cdot; &cedil; &cemptyv; &cent; &centerdot; &cfr; &chcy; &check; &checkmark; &chi; &cir;\n\n&cirE; &circ; &circeq; &circlearrowleft; &circlearrowright; &circledR; &circledS; &circledast; &circledcirc; &circleddash; &cire; &cirfnint; &cirmid; &cirscir; &clubs; &clubsuit; &colon; &colone; &coloneq; &comma;\n\n&commat; &comp; &compfn; &complement; &complexes; &cong; &congdot; &conint; &copf; &coprod; &copy; &copysr; &crarr; &cross; &cscr; &csub; &csube; &csup; &csupe; &ctdot;\n\n&cudarrl; &cudarrr; &cuepr; &cuesc; &cularr; &cularrp; &cup; &cupbrcap; &cupcap; &cupcup; &cupdot; &cupor; &cups; &curarr; &curarrm; &curlyeqprec; &curlyeqsucc; &curlyvee; &curlywedge; &curren;\n\n&curvearrowleft; &curvearrowright; &cuvee; &cuwed; &cwconint; &cwint; &cylcty; &dArr; &dHar; &dagger; &daleth; &darr; &dash; &dashv; &dbkarow; &dblac; &dcaron; &dcy; &dd; &ddagger;\n\n&ddarr; &ddotseq; &deg; &delta; &demptyv; &dfisht; &dfr; &dharl; &dharr; &diam; &diamond; &diamondsuit; &diams; &die; &digamma; &disin; &div; &divide; &divideontimes; &divonx;\n\n&djcy; &dlcorn; &dlcrop; &dollar; &dopf; &dot; &doteq; &doteqdot; &dotminus; &dotplus; &dotsquare; &doublebarwedge; &downarrow; &downdownarrows; &downharpoonleft; &downharpoonright; &drbkarow; &drcorn; &drcrop; &dscr;\n\n&dscy; &dsol; &dstrok; &dtdot; &dtri; &dtrif; &duarr; &duhar; &dwangle; &dzcy; &dzigrarr; &eDDot; &eDot; &eacute; &easter; &ecaron; &ecir; &ecirc; &ecolon; &ecy;\n\n&edot; &ee; &efDot; &efr; &eg; &egrave; &egs; &egsdot; &el; &elinters; &ell; &els; &elsdot; &emacr; &empty; &emptyset; &emptyv; &emsp; &emsp13; &emsp14;\n\n&eng; &ensp; &eogon; &eopf; &epar; &eparsl; &eplus; &epsi; &epsilon; &epsiv; &eqcirc; &eqcolon; &eqsim; &eqslantgtr; &eqslantless; &equals; &equest; &equiv; &equivDD; &eqvparsl;\n\n&erDot; &erarr; &escr; &esdot; &esim; &eta; &eth; &euml; &euro; &excl; &exist; &expectation; &exponentiale; &fallingdotseq; &fcy; &female; &ffilig; &fflig; &ffllig; &ffr;\n\n&filig; &fjlig; &flat; &fllig; &fltns; &fnof; &fopf; &forall; &fork; &forkv; &fpartint; &frac12; &frac13; &frac14; &frac15; &frac16; &frac18; &frac23; &frac25; &frac34;\n\n&frac35; &frac38; &frac45; &frac56; &frac58; &frac78; &frasl; &frown; &fscr; &gE; &gEl; &gacute; &gamma; &gammad; &gap; &gbreve; &gcirc; &gcy; &gdot; &ge;\n\n&gel; &geq; &geqq; &geqslant; &ges; &gescc; &gesdot; &gesdoto; &gesdotol; &gesl; &gesles; &gfr; &gg; &ggg; &gimel; &gjcy; &gl; &glE; &gla; &glj;\n\n&gnE; &gnap; &gnapprox; &gne; &gneq; &gneqq; &gnsim; &gopf; &grave; &gscr; &gsim; &gsime; &gsiml; &gt; &gtcc; &gtcir; &gtdot; &gtlPar; &gtquest; &gtrapprox;\n\n&gtrarr; &gtrdot; &gtreqless; &gtreqqless; &gtrless; &gtrsim; &gvertneqq; &gvnE; &hArr; &hairsp; &half; &hamilt; &hardcy; &harr; &harrcir; &harrw; &hbar; &hcirc; &hearts; &heartsuit;\n\n&hellip; &hercon; &hfr; &hksearow; &hkswarow; &hoarr; &homtht; &hookleftarrow; &hookrightarrow; &hopf; &horbar; &hscr; &hslash; &hstrok; &hybull; &hyphen; &iacute; &ic; &icirc; &icy;\n\n&iecy; &iexcl; &iff; &ifr; &igrave; &ii; &iiiint; &iiint; &iinfin; &iiota; &ijlig; &imacr; &image; &imagline; &imagpart; &imath; &imof; &imped; &in; &incare;\n\n&infin; &infintie; &inodot; &int; &intcal; &integers; &intercal; &intlarhk; &intprod; &iocy; &iogon; &iopf; &iota; &iprod; &iquest; &iscr; &isin; &isinE; &isindot; &isins;\n\n&isinsv; &isinv; &it; &itilde; &iukcy; &iuml; &jcirc; &jcy; &jfr; &jmath; &jopf; &jscr; &jsercy; &jukcy; &kappa; &kappav; &kcedil; &kcy; &kfr; &kgreen;\n\n&khcy; &kjcy; &kopf; &kscr; &lAarr; &lArr; &lAtail; &lBarr; &lE; &lEg; &lHar; &lacute; &laemptyv; &lagran; &lambda; &lang; &langd; &langle; &lap; &laquo;\n\n&larr; &larrb; &larrbfs; &larrfs; &larrhk; &larrlp; &larrpl; &larrsim; &larrtl; &lat; &latail; &late; &lates; &lbarr; &lbbrk; &lbrace; &lbrack; &lbrke; &lbrksld; &lbrkslu;\n\n&lcaron; &lcedil; &lceil; &lcub; &lcy; &ldca; &ldquo; &ldquor; &ldrdhar; &ldrushar; &ldsh; &le; &leftarrow; &leftarrowtail; &leftharpoondown; &leftharpoonup; &leftleftarrows; &leftrightarrow; &leftrightarrows; &leftrightharpoons;\n\n&leftrightsquigarrow; &leftthreetimes; &leg; &leq; &leqq; &leqslant; &les; &lescc; &lesdot; &lesdoto; &lesdotor; &lesg; &lesges; &lessapprox; &lessdot; &lesseqgtr; &lesseqqgtr; &lessgtr; &lesssim; &lfisht;\n\n&lfloor; &lfr; &lg; &lgE; &lhard; &lharu; &lharul; &lhblk; &ljcy; &ll; &llarr; &llcorner; &llhard; &lltri; &lmidot; &lmoust; &lmoustache; &lnE; &lnap; &lnapprox;\n\n&lne; &lneq; &lneqq; &lnsim; &loang; &loarr; &lobrk; &longleftarrow; &longleftrightarrow; &longmapsto; &longrightarrow; &looparrowleft; &looparrowright; &lopar; &lopf; &loplus; &lotimes; &lowast; &lowbar; &loz;\n\n&lozenge; &lozf; &lpar; &lparlt; &lrarr; &lrcorner; &lrhar; &lrhard; &lrm; &lrtri; &lsaquo; &lscr; &lsh; &lsim; &lsime; &lsimg; &lsqb; &lsquo; &lsquor; &lstrok;\n\n&lt; &ltcc; &ltcir; &ltdot; &lthree; &ltimes; &ltlarr; &ltquest; &ltrPar; &ltri; &ltrie; &ltrif; &lurdshar; &luruhar; &lvertneqq; &lvnE; &mDDot; &macr; &male; &malt;\n\n&maltese; &map; &mapsto; &mapstodown; &mapstoleft; &mapstoup; &marker; &mcomma; &mcy; &mdash; &measuredangle; &mfr; &mho; &micro; &mid; &midast; &midcir; &middot; &minus; &minusb;\n\n&minusd; &minusdu; &mlcp; &mldr; &mnplus; &models; &mopf; &mp; &mscr; &mstpos; &mu; &multimap; &mumap; &nGg; &nGt; &nGtv; &nLeftarrow; &nLeftrightarrow; &nLl; &nLt;\n\n&nLtv; &nRightarrow; &nVDash; &nVdash; &nabla; &nacute; &nang; &nap; &napE; &napid; &napos; &napprox; &natur; &natural; &naturals; &nbsp; &nbump; &nbumpe; &ncap; &ncaron;\n\n&ncedil; &ncong; &ncongdot; &ncup; &ncy; &ndash; &ne; &neArr; &nearhk; &nearr; &nearrow; &nedot; &nequiv; &nesear; &nesim; &nexist; &nexists; &nfr; &ngE; &nge;\n\n&ngeq; &ngeqq; &ngeqslant; &nges; &ngsim; &ngt; &ngtr; &nhArr; &nharr; &nhpar; &ni; &nis; &nisd; &niv; &njcy; &nlArr; &nlE; &nlarr; &nldr; &nle;\n\n&nleftarrow; &nleftrightarrow; &nleq; &nleqq; &nleqslant; &nles; &nless; &nlsim; &nlt; &nltri; &nltrie; &nmid; &nopf; &not; &notin; &notinE; &notindot; &notinva; &notinvb; &notinvc;\n\n&notni; &notniva; &notnivb; &notnivc; &npar; &nparallel; &nparsl; &npart; &npolint; &npr; &nprcue; &npre; &nprec; &npreceq; &nrArr; &nrarr; &nrarrc; &nrarrw; &nrightarrow; &nrtri;\n\n&nrtrie; &nsc; &nsccue; &nsce; &nscr; &nshortmid; &nshortparallel; &nsim; &nsime; &nsimeq; &nsmid; &nspar; &nsqsube; &nsqsupe; &nsub; &nsubE; &nsube; &nsubset; &nsubseteq; &nsubseteqq;\n\n&nsucc; &nsucceq; &nsup; &nsupE; &nsupe; &nsupset; &nsupseteq; &nsupseteqq; &ntgl; &ntilde; &ntlg; &ntriangleleft; &ntrianglelefteq; &ntriangleright; &ntrianglerighteq; &nu; &num; &numero; &numsp; &nvDash;\n\n&nvHarr; &nvap; &nvdash; &nvge; &nvgt; &nvinfin; &nvlArr; &nvle; &nvlt; &nvltrie; &nvrArr; &nvrtrie; &nvsim; &nwArr; &nwarhk; &nwarr; &nwarrow; &nwnear; &oS; &oacute;\n\n&oast; &ocir; &ocirc; &ocy; &odash; &odblac; &odiv; &odot; &odsold; &oelig; &ofcir; &ofr; &ogon; &ograve; &ogt; &ohbar; &ohm; &oint; &olarr; &olcir;\n\n&olcross; &oline; &olt; &omacr; &omega; &omicron; &omid; &ominus; &oopf; &opar; &operp; &oplus; &or; &orarr; &ord; &order; &orderof; &ordf; &ordm; &origof;\n\n&oror; &orslope; &orv; &oscr; &oslash; &osol; &otilde; &otimes; &otimesas; &ouml; &ovbar; &par; &para; &parallel; &parsim; &parsl; &part; &pcy; &percnt; &period;\n\n&permil; &perp; &pertenk; &pfr; &phi; &phiv; &phmmat; &phone; &pi; &pitchfork; &piv; &planck; &planckh; &plankv; &plus; &plusacir; &plusb; &pluscir; &plusdo; &plusdu;\n\n&pluse; &plusmn; &plussim; &plustwo; &pm; &pointint; &popf; &pound; &pr; &prE; &prap; &prcue; &pre; &prec; &precapprox; &preccurlyeq; &preceq; &precnapprox; &precneqq; &precnsim;\n\n&precsim; &prime; &primes; &prnE; &prnap; &prnsim; &prod; &profalar; &profline; &profsurf; &prop; &propto; &prsim; &prurel; &pscr; &psi; &puncsp; &qfr; &qint; &qopf;\n\n&qprime; &qscr; &quaternions; &quatint; &quest; &questeq; &quot; &rAarr; &rArr; &rAtail; &rBarr; &rHar; &race; &racute; &radic; &raemptyv; &rang; &rangd; &range; &rangle;\n\n&raquo; &rarr; &rarrap; &rarrb; &rarrbfs; &rarrc; &rarrfs; &rarrhk; &rarrlp; &rarrpl; &rarrsim; &rarrtl; &rarrw; &ratail; &ratio; &rationals; &rbarr; &rbbrk; &rbrace; &rbrack;\n\n&rbrke; &rbrksld; &rbrkslu; &rcaron; &rcedil; &rceil; &rcub; &rcy; &rdca; &rdldhar; &rdquo; &rdquor; &rdsh; &real; &realine; &realpart; &reals; &rect; &reg; &rfisht;\n\n&rfloor; &rfr; &rhard; &rharu; &rharul; &rho; &rhov; &rightarrow; &rightarrowtail; &rightharpoondown; &rightharpoonup; &rightleftarrows; &rightleftharpoons; &rightrightarrows; &rightsquigarrow; &rightthreetimes; &ring; &risingdotseq; &rlarr; &rlhar;\n\n&rlm; &rmoust; &rmoustache; &rnmid; &roang; &roarr; &robrk; &ropar; &ropf; &roplus; &rotimes; &rpar; &rpargt; &rppolint; &rrarr; &rsaquo; &rscr; &rsh; &rsqb; &rsquo;\n\n&rsquor; &rthree; &rtimes; &rtri; &rtrie; &rtrif; &rtriltri; &ruluhar; &rx; &sacute; &sbquo; &sc; &scE; &scap; &scaron; &sccue; &sce; &scedil; &scirc; &scnE;\n\n&scnap; &scnsim; &scpolint; &scsim; &scy; &sdot; &sdotb; &sdote; &seArr; &searhk; &searr; &searrow; &sect; &semi; &seswar; &setminus; &setmn; &sext; &sfr; &sfrown;\n\n&sharp; &shchcy; &shcy; &shortmid; &shortparallel; &shy; &sigma; &sigmaf; &sigmav; &sim; &simdot; &sime; &simeq; &simg; &simgE; &siml; &simlE; &simne; &simplus; &simrarr;\n\n&slarr; &smallsetminus; &smashp; &smeparsl; &smid; &smile; &smt; &smte; &smtes; &softcy; &sol; &solb; &solbar; &sopf; &spades; &spadesuit; &spar; &sqcap; &sqcaps; &sqcup;\n\n&sqcups; &sqsub; &sqsube; &sqsubset; &sqsubseteq; &sqsup; &sqsupe; &sqsupset; &sqsupseteq; &squ; &square; &squarf; &squf; &srarr; &sscr; &ssetmn; &ssmile; &sstarf; &star; &starf;\n\n&straightepsilon; &straightphi; &strns; &sub; &subE; &subdot; &sube; &subedot; &submult; &subnE; &subne; &subplus; &subrarr; &subset; &subseteq; &subseteqq; &subsetneq; &subsetneqq; &subsim; &subsub;\n\n&subsup; &succ; &succapprox; &succcurlyeq; &succeq; &succnapprox; &succneqq; &succnsim; &succsim; &sum; &sung; &sup; &sup1; &sup2; &sup3; &supE; &supdot; &supdsub; &supe; &supedot;\n\n&suphsol; &suphsub; &suplarr; &supmult; &supnE; &supne; &supplus; &supset; &supseteq; &supseteqq; &supsetneq; &supsetneqq; &supsim; &supsub; &supsup; &swArr; &swarhk; &swarr; &swarrow; &swnwar;\n\n&szlig; &target; &tau; &tbrk; &tcaron; &tcedil; &tcy; &tdot; &telrec; &tfr; &there4; &therefore; &theta; &thetasym; &thetav; &thickapprox; &thicksim; &thinsp; &thkap; &thksim;\n\n&thorn; &tilde; &times; &timesb; &timesbar; &timesd; &tint; &toea; &top; &topbot; &topcir; &topf; &topfork; &tosa; &tprime; &trade; &triangle; &triangledown; &triangleleft; &trianglelefteq;\n\n&triangleq; &triangleright; &trianglerighteq; &tridot; &trie; &triminus; &triplus; &trisb; &tritime; &trpezium; &tscr; &tscy; &tshcy; &tstrok; &twixt; &twoheadleftarrow; &twoheadrightarrow; &uArr; &uHar; &uacute;\n\n&uarr; &ubrcy; &ubreve; &ucirc; &ucy; &udarr; &udblac; &udhar; &ufisht; &ufr; &ugrave; &uharl; &uharr; &uhblk; &ulcorn; &ulcorner; &ulcrop; &ultri; &umacr; &uml;\n\n&uogon; &uopf; &uparrow; &updownarrow; &upharpoonleft; &upharpoonright; &uplus; &upsi; &upsih; &upsilon; &upuparrows; &urcorn; &urcorner; &urcrop; &uring; &urtri; &uscr; &utdot; &utilde; &utri;\n\n&utrif; &uuarr; &uuml; &uwangle; &vArr; &vBar; &vBarv; &vDash; &vangrt; &varepsilon; &varkappa; &varnothing; &varphi; &varpi; &varpropto; &varr; &varrho; &varsigma; &varsubsetneq; &varsubsetneqq;\n\n&varsupsetneq; &varsupsetneqq; &vartheta; &vartriangleleft; &vartriangleright; &vcy; &vdash; &vee; &veebar; &veeeq; &vellip; &verbar; &vert; &vfr; &vltri; &vnsub; &vnsup; &vopf; &vprop; &vrtri;\n\n&vscr; &vsubnE; &vsubne; &vsupnE; &vsupne; &vzigzag; &wcirc; &wedbar; &wedge; &wedgeq; &weierp; &wfr; &wopf; &wp; &wr; &wreath; &wscr; &xcap; &xcirc; &xcup;\n\n&xdtri; &xfr; &xhArr; &xharr; &xi; &xlArr; &xlarr; &xmap; &xnis; &xodot; &xopf; &xoplus; &xotime; &xrArr; &xrarr; &xscr; &xsqcup; &xuplus; &xutri; &xvee;\n\n&xwedge; &yacute; &yacy; &ycirc; &ycy; &yen; &yfr; &yicy; &yopf; &yscr; &yucy; &yuml; &zacute; &zcaron; &zcy; &zdot; &zeetrf; &zeta; &zfr; &zhcy;\n\n&zigrarr; &zopf; &zscr; &zwj; &zwnj;\n",
+      "name": "every HTML5 named reference"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "text": [
+              "→ ♥ ⅓ Α Œ ∗ ✓ ★ ≂̸   ‚ ′ ¬ ¢ … — ×"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Not references: &bogus; &#xZZ; &; &amp &copy &#; & x"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "md": "&rarr; &hearts; &frac13; &Alpha; &OElig; &lowast; &check; &bigstar; &NotEqualTilde; &ThinSpace; &sbquo; &prime; &not; &cent; &hellip; &mdash; &times;\n\nNot references: &bogus; &#xZZ; &; &amp &copy &#; & x\n",
+      "name": "references the review found"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "text": [
+              "Line one",
+              {
+                "br": true
+              },
+              {
+                "br": true
+              },
+              "Line three"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "    four spaces lead"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "\tTab lead"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "text",
+              {
+                "br": true
+              },
+              "    indented after break"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "    item lead"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "level": 2,
+            "text": [
+              "  heading lead"
+            ],
+            "type": "heading"
+          },
+          {
+            "text": [
+              " nbsp lead"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "break first"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Line"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "split"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "md": "Line one\\\n\\\nLine three\n\n&#32;   four spaces lead\n\n&#9;Tab lead\n\ntext\\\n&#32;   indented after break\n\n- &#32;   item lead\n\n## &#32; heading lead\n\n&nbsp;nbsp lead\n\n&#32;\n\n\\\nbreak first\n\nLine  \n  \nsplit\n",
+      "name": "breaks and leading references"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "text": [
+              "　indent"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              " nbsp lead"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "ascii lead and trail"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              " em　"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              " "
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "　"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "md": "　indent\n\n nbsp lead\n\n  ascii lead and trail  \n\n em　\n\n&nbsp;\n\n　\n",
+      "name": "unicode white space at paragraph edges"
     }
   ],
   "note": "Markdown parity between the desktop importer/exporter (Rust) and the browser preview (fix round 2B). Inputs are hand-written; every `expect` is written by the Rust test `markdown_parity_fixture` (UPDATE_MD_PARITY=1 cargo test -p emp-store markdown_parity) and checked by markdownParity.test.ts."

@@ -552,6 +552,29 @@ function SideMetrics() {
             )
           }
         />
+      ) : ov.leftToSpend ? (
+        // 50/30/20, pay yourself first and track only have no "To be assigned": the figure is Budget's hero, left to
+        // spend (`leftBudget − leftSpent`), not what empty envelopes have left (MO-15).
+        <MetricCard
+          label={figureLabel("budget.leftToSpend")}
+          tone={num(ov.leftToSpend.amount) < -0.004 ? "warn" : undefined}
+          value={
+            <Figure
+              id="budget.leftToSpend"
+              inputs={ov.leftBudget ? [{ label: "You can spend", value: fmtWhole(ov.leftBudget.amount, { currency: cur }) }, { label: "Spent", value: fmtWhole(ov.leftSpent?.amount ?? 0, { currency: cur }) }] : undefined}
+              action={{ label: "Open budget", onSelect: () => go("budget") }}
+            >
+              <Amount value={toMoney(num(ov.leftToSpend.amount), cur)} />
+            </Figure>
+          }
+          sub={
+            ov.leftBudget ? (
+              <>
+                Spent <Sensitive>{fmtWhole(num(ov.leftSpent?.amount), { currency: cur })}</Sensitive> of <Sensitive>{fmtWhole(num(ov.leftBudget.amount), { currency: cur })}</Sensitive>
+              </>
+            ) : undefined
+          }
+        />
       ) : (
         <MetricCard
           label="Left this month"
@@ -635,11 +658,21 @@ function Envelopes() {
   const sb = spendingBudget(ov?.budget);
   const pace = ov?.budget[0]?.pace ?? 0;
   const cur = ov?.netWorth.currency;
+  // 50/30/20, pay yourself first and track only: the card reads Budget's own figures (MO-15).
+  const left = ov && !ov.toBeAssigned && ov.leftToSpend && ov.leftBudget ? { budget: num(ov.leftBudget.amount), spent: num(ov.leftSpent?.amount), left: num(ov.leftToSpend.amount) } : null;
   return (
     <Section
       title="Budget"
       subtitle={
-        ov ? (
+        ov && left ? (
+          <>
+            <Sensitive>{fmtWhole(left.spent, { currency: cur })}</Sensitive> spent of <Sensitive>{fmtWhole(left.budget, { currency: cur })}</Sensitive> you can spend ·{" "}
+            <Figure id="budget.leftToSpend" inputs={[{ label: "You can spend", value: fmtWhole(left.budget, { currency: cur }) }, { label: "Spent", value: fmtWhole(left.spent, { currency: cur }) }]}>
+              <Sensitive>{fmtWhole(left.left, { currency: cur })}</Sensitive>
+            </Figure>{" "}
+            left to spend · {Math.round(pace * 100)}% through {monthLabel(month, true)}
+          </>
+        ) : ov ? (
           <>
             <Figure id="budget.spent" inputs={[{ label: "Assigned to spending", value: fmtWhole(sb.assigned, { currency: cur }) }, { label: "Spent in budget", value: fmtWhole(sb.spent, { currency: cur }) }]}>
               <Sensitive>{fmtWhole(sb.spent, { currency: cur })}</Sensitive>
@@ -667,7 +700,11 @@ function Envelopes() {
           ))}
         </div>
       ) : list.length === 0 ? (
-        <Quiet icon={PiggyBank} title="Nothing assigned to categories this month" body="Give each category an amount on the Budget tab, and its progress shows here." />
+        left ? (
+          <Quiet icon={PiggyBank} title="No category has its own amount" body="Your budget works from this month's income. Give a category an amount on the Budget tab to follow it here." />
+        ) : (
+          <Quiet icon={PiggyBank} title="Nothing assigned to categories this month" body="Give each category an amount on the Budget tab, and its progress shows here." />
+        )
       ) : (
         <div className="fh-env-grid -mx-2">
           {list.map((e, i) => (

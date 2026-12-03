@@ -300,6 +300,8 @@ button.fh-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2
 /* Uncategorised is a quiet invitation, not a warning: a dozen amber chips in a ledger read as alarm. The review count lives in the tab. */
 .fh-chip[data-kind="none"] { color: var(--text-tertiary); background: transparent; border: 1px solid var(--border-field); }
 .fh-chip[data-kind="transfer"] { color: var(--text-tertiary); background: transparent; border: 1px solid var(--border); margin-bottom: 0; }
+/* A statement row the file splits into parts (MO-16): reads as set, not as "Categorise". */
+.fh-chip[data-kind="split"] { color: var(--text-secondary); }
 
 .fh-suggest, .fh-bulk { display: flex; align-items: center; gap: 10px; padding: 8px 10px 8px 14px; border-radius: 10px; }
 .fh-suggest { background: var(--well-bg);  }
@@ -531,7 +533,9 @@ button.fh-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2
    a row of its own under the figure and its options share that row: Investments' six ranges need 254 px at their
    usual width, which the hero's overflow would otherwise cut off (fix1 r4). */
 @container fh-page (max-width: 480px) {
-  .fh-hero-head > .emp-seg { flex: 1 1 100%; }
+  /* The row stops short of the hero chart's "View as table" chip, which sits above the chart's right edge, so the
+     last range option is never under it (r1-fin-r4#1). */
+  .fh-hero-head > .emp-seg { flex: 1 1 100%; max-width: calc(100% - 32px); }
   .fh-hero-head > .emp-seg .emp-seg-item { flex: 1 1 0; min-width: 0; padding: 0 2px; }
 }
 

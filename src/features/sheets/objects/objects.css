@@ -47,6 +47,17 @@
   -webkit-user-select: none;
   touch-action: none;
 }
+/* A chart a filter shrank with its rows (SheetObjects `chartFit`): tighter padding, and what it draws stays inside the
+   box (its title, legend and axes are left out as it gets smaller). */
+.emp-chart-box[data-fit] {
+  padding: 6px 8px;
+}
+.emp-chart-box[data-fit='tiny'] {
+  padding: 4px 6px;
+}
+.emp-chart-box[data-fit] .emp-chart-main {
+  overflow: hidden;
+}
 .emp-chart-box[data-selected] {
   border-color: var(--accent-solid);
   outline: 1px solid var(--accent-solid);

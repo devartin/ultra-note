@@ -47,8 +47,6 @@ getrandom = "0.2"
 # Already in the tree (chrono's `clock` feature / tauri): OS time zone for region detection, release version compare.
 iana-time-zone = "0.1"
 semver = "1"
-# The app's global allocator (main.rs): decoding a vault's rows allocates small strings and maps by the million.
-mimalloc = { version = "0.1", default-features = false }
 emp-crypto.workspace = true
 emp-store.workspace = true
 emp-sheets.workspace = true

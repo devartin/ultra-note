@@ -55,6 +55,6 @@ export function ritualReminders(env: Env, rituals: Ritual[]): void {
 export function templateReminders(env: Env, key: string, targetId: Id | undefined): number {
   if (!env.on(key) || !targetId) return 0;
   const planned = plannedReminders(env.manifest.id, key, env.answers, env.now) ?? [];
-  for (const r of planned) createReminder(env.ctx, { fireAt: r.fireAt, targetKind: 'page', targetId, text: r.text, instanceId: env.inst.id, ...(r.rrule ? { everyMs: repeatMs(r.rrule) } : {}) });
+  for (const r of planned) createReminder(env.ctx, { fireAt: r.fireAt, targetKind: 'page', targetId, text: r.text, instanceId: env.inst.id, templateKey: key, ...(r.rrule ? { everyMs: repeatMs(r.rrule) } : {}) });
   return planned.length;
 }

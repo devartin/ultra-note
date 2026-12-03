@@ -380,13 +380,14 @@ pub async fn market_search(app: AppHandle, req: SearchReq) -> ApiResult<SearchDt
     let app2 = app.clone();
     let r = blocking(move || router(&app2.state::<AppState>())).await?;
     let q = req.q.trim().to_owned();
-    // Offline (or a provider that finds nothing), the securities already in Investments still come up.
+    // Offline (or a provider that finds nothing), the symbols the app already knows still come up: the securities in
+    // Investments, the watchlists' symbols and the built-in ones (fix round 2C, MO-12).
     let results = match r.search(&q, limit).await {
         Ok(found) if !found.is_empty() => found,
         found => {
             let own = blocking(move || {
                 let store = app.state::<AppState>().session()?;
-                owned_securities(&store, &q, limit)
+                known_symbols(&store, &q, limit)
             })
             .await
             .unwrap_or_default();
@@ -400,6 +401,97 @@ pub async fn market_search(app: AppHandle, req: SearchReq) -> ApiResult<SearchDt
         req_id: req.req_id,
         results,
     })
+}
+
+/// Names and kinds of the built-in symbols ([`STARTER_SYMBOLS`]), so they can be found by name without a provider.
+/// The browser mock's `BUILTIN_SYMBOLS` (`src/backend/mock/commands/market.ts`) is the same table.
+const BUILTIN_SYMBOLS: &[(&str, &str, emp_integrations::market::InstrumentType)] = {
+    use emp_integrations::market::InstrumentType::{Crypto, Equity, Etf, Fx};
+    &[
+        ("SPY:ARCX", "SPDR S&P 500 ETF Trust", Etf),
+        ("QQQ:XNAS", "Invesco QQQ Trust", Etf),
+        ("AAPL:XNAS", "Apple Inc.", Equity),
+        ("MSFT:XNAS", "Microsoft Corporation", Equity),
+        ("BTC:CRYPTO", "Bitcoin", Crypto),
+        ("EURUSD:FX", "Euro / US dollar", Fx),
+    ]
+};
+
+/// What `market_search` finds without a provider (offline, or a provider that finds nothing; fix round 2C, MO-12):
+/// the securities in Investments ([`owned_securities`]), then every watchlist's symbols (the starter list until one
+/// is saved) and the built-in symbols, whose ticker starts with `q` (first) or whose name contains it. A symbol
+/// keeps its Investments name and currency; otherwise its built-in name (else its ticker), kind and the venue's
+/// currency. The mock's `knownSymbols` gives the same results.
+pub fn known_symbols(store: &Store, q: &str, limit: usize) -> ApiResult<Vec<SearchResult>> {
+    use emp_integrations::market::InstrumentType;
+    use emp_integrations::market::symbols::Symbol;
+    let needle = q.trim_start_matches('$').to_lowercase();
+    if needle.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut hits: Vec<(u8, SearchResult)> = owned_securities(store, q, usize::MAX)?
+        .into_iter()
+        .map(|mut h| {
+            let ticker_hit = h
+                .symbol
+                .split(':')
+                .next()
+                .is_some_and(|t| t.to_lowercase().starts_with(&needle));
+            if let Some((_, _, kind)) = BUILTIN_SYMBOLS.iter().find(|(k, ..)| *k == h.symbol) {
+                h.kind = *kind;
+            }
+            (u8::from(!ticker_hit), h)
+        })
+        .collect();
+    let mut seen: HashSet<String> = hits.iter().map(|(_, h)| h.symbol.clone()).collect();
+    let listed = load_watchlists(store)?
+        .into_iter()
+        .flat_map(|w| w.symbols.into_iter().map(|s| s.key));
+    for key in listed.chain(BUILTIN_SYMBOLS.iter().map(|(k, ..)| (*k).to_owned())) {
+        let Ok(sym) = Symbol::parse(&key) else {
+            continue;
+        };
+        let key = sym.key();
+        if seen.contains(&key) {
+            continue;
+        }
+        let builtin = BUILTIN_SYMBOLS.iter().find(|(k, ..)| *k == key);
+        let name = builtin.map_or_else(|| sym.ticker.clone(), |(_, n, _)| (*n).to_owned());
+        let rank = if sym.ticker.to_lowercase().starts_with(&needle) {
+            0
+        } else if name.to_lowercase().contains(&needle) {
+            1
+        } else {
+            continue;
+        };
+        let kind = builtin.map_or(
+            if sym.is_crypto() {
+                InstrumentType::Crypto
+            } else if sym.is_fx() {
+                InstrumentType::Fx
+            } else {
+                InstrumentType::Equity
+            },
+            |(_, _, k)| *k,
+        );
+        let currency = sym.fx_pair().map_or_else(
+            || sym.default_currency().to_owned(),
+            |(_, quote)| quote.to_owned(),
+        );
+        seen.insert(key.clone());
+        hits.push((
+            rank,
+            SearchResult {
+                symbol: key,
+                name,
+                exchange: sym.mic.clone(),
+                kind,
+                currency,
+            },
+        ));
+    }
+    hits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.symbol.cmp(&b.1.symbol)));
+    Ok(hits.into_iter().take(limit).map(|(_, h)| h).collect())
 }
 
 /// The securities of every Investments app in the open workspaces whose ticker or name matches `q` (ticker prefix
@@ -1540,6 +1632,47 @@ mod tests {
             freshness: Freshness::Delayed,
             delayed_min: 15,
         }
+    }
+
+    /// MO-12/K7: without a provider, search finds the watchlist's and the built-in symbols by ticker or name, not
+    /// only what Investments holds (the mock's `knownSymbols` gives the same results).
+    #[test]
+    fn offline_search_finds_watchlist_and_builtin_symbols() {
+        let (_dir, store) = super::super::finance::test_support::temp_store();
+        let names = |q: &str| -> Vec<(String, String, String)> {
+            known_symbols(&store, q, 10)
+                .unwrap()
+                .into_iter()
+                .map(|h| (h.symbol, h.name, h.currency))
+                .collect()
+        };
+        assert_eq!(
+            names("app"),
+            vec![("AAPL:XNAS".into(), "Apple Inc.".into(), "USD".into())]
+        );
+        assert_eq!(names("bitcoin")[0].0, "BTC:CRYPTO");
+        assert_eq!(names("$msft")[0].0, "MSFT:XNAS");
+        // Ticker prefix first, then names containing the text.
+        let s: Vec<String> = names("s").into_iter().map(|h| h.0).collect();
+        assert_eq!(s, vec!["SPY:ARCX", "EURUSD:FX", "MSFT:XNAS", "QQQ:XNAS"]);
+        let euro = known_symbols(&store, "euro", 5).unwrap();
+        assert_eq!(euro[0].kind, emp_integrations::market::InstrumentType::Fx);
+        // A saved watchlist's own symbols are found too (the built-ins stay findable by name).
+        store
+            .kv_set_any(
+                CONFIG_NS,
+                WATCHLISTS_KEY,
+                json!([{ "id": "w1", "name": "Mine", "symbols": [{ "key": "VOD:XLON" }] }]),
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            names("vod"),
+            vec![("VOD:XLON".into(), "VOD".into(), "GBX".into())]
+        );
+        assert_eq!(names("apple")[0].0, "AAPL:XNAS");
+        assert!(names("zzz").is_empty());
+        assert!(names("  ").is_empty());
     }
 
     #[test]

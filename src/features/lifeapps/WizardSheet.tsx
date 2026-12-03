@@ -56,7 +56,7 @@ import { Recurrence } from "./steps/Recurrence";
 import { Review } from "./steps/Review";
 import { SliderStep } from "./steps/Slider";
 import type { Recommendation, StepProps } from "./steps/types";
-import { tuneupRows } from "./tuneupSummary";
+import { tuneupLines, tuneupRows, type TuneupLine } from "./tuneupSummary";
 import { useWizard } from "./wizardStore";
 import "./lifeapps.css";
 
@@ -100,6 +100,9 @@ function StepBody(props: StepProps) {
       return <ToggleStep {...props} />;
   }
 }
+
+/** The last setup's "… is ready" toast, which a tune-up of the same app opened right away dismisses. */
+let readyToast: { id: string; instanceId: string } | null = null;
 
 export function WizardSheet() {
   const { open, appId, tuneup, seed, parentId, mode: initialMode, close } = useWizard();
@@ -157,6 +160,12 @@ export function WizardSheet() {
     setStaged(false);
     setOrigin(null);
     setMode(initialMode);
+    // A tune-up opened right after setup: the "… is ready · Undo" toast has done its job and would sit over the
+    // review (its Undo stays in the Undo history).
+    if (tuneup && readyToast?.instanceId === tuneup) {
+      notify.dismiss(readyToast.id);
+      readyToast = null;
+    }
     (async () => {
       try {
         const m = await loadManifest(appId);
@@ -305,12 +314,16 @@ export function WizardSheet() {
         useUndo.getState().push(cmd);
         // Set up inside a project: the app lives there in the sidebar, not under Apps.
         const project = parentId ? useTree.getState().byId.get(parentId)?.title.trim() || "Untitled" : null;
-        notifyRef.current = () =>
-          notify.success(`${title} is ready`, {
-            description: project ? `Find it in “${project}” in the sidebar.` : "Find it under Apps in the sidebar.",
-            duration: 10_000,
-            action: { label: "Undo", onClick: () => void useUndo.getState().undoCommand(cmd) },
-          });
+        notifyRef.current = () => {
+          readyToast = {
+            instanceId: res.instanceId,
+            id: notify.success(`${title} is ready`, {
+              description: project ? `Find it in “${project}” in the sidebar.` : "Find it under Apps in the sidebar.",
+              duration: 10_000,
+              action: { label: "Undo", onClick: () => void useUndo.getState().undoCommand(cmd) },
+            }),
+          };
+        };
       }
       await useWorkspace.getState().refreshLifeapps();
       setBuild((rows) => [...rows.map((r) => ({ ...r, done: true })), ...(changes ?? []).map((label) => ({ label, done: true }))]);
@@ -497,7 +510,7 @@ export function WizardSheet() {
                     {step.help && step.kind !== "connect" ? <p className="text-body-sm text-secondary">{step.help}</p> : null}
                     {isReview && plan ? (
                       <p className="text-body-sm text-secondary">
-                        Everything below is created on this device. You can tune it up any time.
+                        {tuneup ? "These changes are made on this device. You can tune it up again any time." : "Everything below is created on this device. You can tune it up any time."}
                         {manifest.sensitivity === "high" && !encrypted && !tuneup ? " This workspace isn’t encrypted; you can turn encryption on any time in Settings, Privacy & security." : null}
                       </p>
                     ) : null}
@@ -573,28 +586,44 @@ function WhyChip({ text, source }: { text: string; source?: string }) {
 
 function DiffPreview({ diff, plan, note }: { diff: PlanDiff; plan: GenerationPlan | null; note?: string }) {
   const conflicts = diff.update.filter((u) => u.conflict);
-  /** An update names the page or database it changes by its title (the plan has it), never by its internal key. */
-  const titleOf = (key: string) => plan?.items.find((i) => i.key === key)?.title;
-  const updates = diff.update.map((u) => ({ ...u, title: titleOf(u.key) }));
+  // Every change by title, never by internal key: reminders once per template with a count (fix2c-apps r3 #2), a page
+  // made again under the same title as one leaving as one "Replace" line (r3 #3), and what the new answers no longer
+  // make, taken away as the app made it or left as you changed it (r2 #3).
+  const lines = tuneupLines(diff, plan);
+  const has = (tag: TuneupLine["tag"]) => lines.some((l) => l.tag === tag);
+  const TAG: Record<TuneupLine["tag"], [string, string]> = {
+    add: ["Add", "is-add"],
+    update: ["Update", "is-update"],
+    conflict: ["Edited by you", "is-conflict"],
+    replace: ["Replace", "is-update"],
+    trash: ["To Trash", "is-remove"],
+    delete: ["Remove", "is-remove"],
+    stay: ["Stays", "is-conflict"],
+  };
+  const trashes = has("trash");
+  const deletes = has("delete");
   return (
     <div className="la-diff panel" data-flat="">
       <span className="text-caption text-tertiary">Tune-up changes</span>
       <ul className="mt-2 flex flex-col gap-1 text-body-sm">
-        {diff.add.map((a) => (
-          <li key={a.key} className="flex items-center gap-2">
-            <span className="la-diff-tag is-add">Add</span>
-            <span className="truncate">{a.title}</span>
+        {lines.map((l) => (
+          <li key={l.key} className="flex items-center gap-2" data-diff-line={l.tag} {...(l.tag === "trash" || l.tag === "delete" || l.tag === "stay" ? { "data-diff-gone": l.tag } : {})}>
+            <span className={cn("la-diff-tag", TAG[l.tag][1])}>{TAG[l.tag][0]}</span>
+            <span className="truncate">{l.title}</span>
           </li>
         ))}
-        {updates.map((u) => (
-          <li key={u.key} className="flex items-center gap-2">
-            <span className={cn("la-diff-tag", u.conflict ? "is-conflict" : "is-update")}>{u.conflict ? "Edited by you" : "Update"}</span>
-            <span className="truncate">{u.title ?? "A page set up earlier"}</span>
-          </li>
-        ))}
-        {!diff.add.length && !diff.update.length ? <li className="text-tertiary">{note ?? "No changes yet. Change an answer to see what changes."}</li> : null}
+        {!lines.length ? <li className="text-tertiary">{note ?? "No changes yet. Change an answer to see what changes."}</li> : null}
       </ul>
       {conflicts.length ? <p className="mt-2 text-caption text-warning-text">You edited {conflicts.length === 1 ? "this item" : "these items"}; applying keeps your edits and adds what’s new.</p> : null}
+      {has("replace") ? <p className="mt-2 text-caption text-tertiary">Items marked Replace are made again for your new answers. The old version goes to the Trash, where you can restore it.</p> : null}
+      {trashes || deletes ? (
+        <p className="mt-2 text-caption text-tertiary">
+          Your new answers no longer need these.
+          {trashes ? " Pages and databases go to the Trash, where you can restore them." : null}
+          {deletes ? " Rows and reminders marked Remove are deleted." : null}
+        </p>
+      ) : null}
+      {has("stay") ? <p className="mt-2 text-caption text-tertiary">Items marked Stays stay as they are because you changed them or other items use them.</p> : null}
     </div>
   );
 }

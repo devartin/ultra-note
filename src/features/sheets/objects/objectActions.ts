@@ -144,7 +144,7 @@ export async function moveChart(ctrl: GridController, id: string, anchor: Rect):
   ctrl.lastMutation = performance.now();
   ctrl.chartWrites++;
   try {
-    await api.sheet.chartMove({ sheetId, moves: [{ id, anchor }] });
+    await inOrder(ctrl, () => api.sheet.chartMove({ sheetId, moves: [{ id, anchor }] }));
     ctrl.lastMutation = performance.now();
   } catch (e) {
     writeFailed(e, 'Couldn’t move the chart');
@@ -210,7 +210,7 @@ async function writeChart(
   ctrl.lastMutation = performance.now();
   ctrl.chartWrites++;
   try {
-    await api.sheet.chartSet({ sheetId, chart });
+    await inOrder(ctrl, () => api.sheet.chartSet({ sheetId, chart }));
     ctrl.lastMutation = performance.now();
     if (data) ctrl.dataVersion++;
     return true;
@@ -224,12 +224,27 @@ async function writeChart(
   }
 }
 
+/** Sends a chart write after the ones already sent have finished, so they are stored in the order they were made:
+ *  the backend runs commands side by side, and two moves sent at once (quick or held arrow keys) could otherwise be
+ *  stored in either order, leaving the chart on an earlier step than the one on screen. The chart on screen moves at
+ *  once either way (optimistic); a meta read that overlaps a write keeps it (`GridController.chartEpoch`). */
+export function inOrder<T>(ctrl: Pick<GridController, 'chartQueue' | 'chartEpoch'>, write: () => Promise<T>): Promise<T> {
+  ctrl.chartEpoch++;
+  const done = ctrl.chartQueue.then(write);
+  ctrl.chartQueue = done.then(
+    () => undefined,
+    () => undefined,
+  );
+  return done;
+}
+
 /** A refused chart write in a toast. A chart, sheet or spreadsheet that is gone (deleted in another window) or in
  *  Trash is said in a sentence, not as the backend's "chart not found"; the stored charts are shown again either way
  *  (`refreshMetaQuiet`). */
 function writeFailed(e: unknown, title: string): void {
   const description = notFoundNote(e);
-  if (description) notify.error(title, { description });
+  // One toast, not one per queued arrow press of a chart that is gone.
+  if (description) notify.error(title, { id: 'chart-write-gone', description });
   else notify.fromError(e, title);
 }
 

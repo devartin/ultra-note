@@ -119,6 +119,8 @@ interface MatrixCase {
   items: Record<string, number>;
   warnings: string[];
   recommendations: Record<string, unknown>;
+  /** Every item key the plan lists, in order (when the case gives it). */
+  listed?: string[];
 }
 
 /**
@@ -135,6 +137,7 @@ describe('plans match the desktop app', () => {
       expect(Object.fromEntries(plan.items.filter((i) => i.count !== undefined).map((i) => [i.key, i.count]))).toEqual(c.items);
       expect(plan.warnings).toEqual(c.warnings);
       expect(Object.fromEntries(plan.recommendations.map((r) => [r.stepId, r.value]))).toEqual(c.recommendations);
+      if (c.listed) expect(plan.items.map((i) => i.key)).toEqual(c.listed);
     });
   }
 });

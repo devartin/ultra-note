@@ -840,7 +840,16 @@ interface ImportSession {
   qifCleared?: string[];
   /** QIF `L` (category) text per row, aligned with `rows`. */
   qifCategory?: string[];
+  /** QIF split lines (`S`/`E`/`$`) per row, aligned with `rows` (fix round 2C, MO-16). */
+  qifSplits?: QifSplit[][];
   createdAt: number;
+}
+
+/** One QIF split line as read (Rust `StatementSplit`): the amount is still text until a mapping reads it. */
+interface QifSplit {
+  category?: string;
+  memo?: string;
+  amount?: string;
 }
 
 interface OfxLedger {
@@ -958,33 +967,83 @@ function qifCleared(flag: string | undefined): boolean {
   return ['*', 'c', 'C', 'x', 'X', 'R', 'r'].includes((flag ?? '').trim());
 }
 
-function parseQif(textS: string): { columns: string[]; rows: string[][]; cleared: string[]; categories: string[] } {
+function parseQif(textS: string): { columns: string[]; rows: string[][]; cleared: string[]; categories: string[]; splits: QifSplit[][] } {
   const rows: string[][] = [];
   const cleared: string[] = [];
   const categories: string[] = [];
+  const splits: QifSplit[][] = [];
   let cur: Record<string, string> = {};
+  let curSplits: QifSplit[] = [];
   const push = () => {
     if (!(cur.D || cur.T)) return;
     rows.push([cur.D ?? '', cur.T ?? cur.U ?? '', cur.P ?? '', cur.M ?? '', cur.N ?? '']);
     cleared.push(cur.C ?? '');
     categories.push(cur.L ?? '');
+    splits.push(curSplits);
   };
   for (const line of textS.split(/\r?\n/)) {
     if (!line || line.startsWith('!')) continue;
     if (line.startsWith('^')) {
       push();
       cur = {};
+      curSplits = [];
       continue;
     }
-    cur[line[0]] = line.slice(1).trim();
+    const value = line.slice(1).trim();
+    // Rust `qif::parse`: `S` starts a split line, `E` is its memo and `$` its amount (a `$` alone starts one).
+    if (line[0] === 'S') curSplits.push({ category: value });
+    else if (line[0] === 'E') {
+      const last = curSplits[curSplits.length - 1];
+      if (last) last.memo = value;
+    } else if (line[0] === '$') {
+      const last = curSplits[curSplits.length - 1];
+      if (last) last.amount = value;
+      else curSplits.push({ amount: value });
+    } else cur[line[0]] = value;
   }
   push();
-  return { columns: ['Date', 'Amount', 'Payee', 'Memo', 'Number'], rows, cleared, categories };
+  return { columns: ['Date', 'Amount', 'Payee', 'Memo', 'Number'], rows, cleared, categories, splits };
 }
 
 /**
- * The category a statement's own category text names (QIF `L`: "Housing:Rent"), as Rust
- * `category_for_file_text`: the most specific part first, word for word; an "Income" part picks an income category.
+ * Bank and card-export category names that share no word with a Money category, and the categories they mean (the
+ * first that exists wins). Keys are the name's words, lower case, without "and". Rust's `FILE_CATEGORY_SYNONYMS`
+ * (`src-tauri/src/commands/finance.rs`) is the same table.
+ */
+const FILE_CATEGORY_SYNONYMS: [string, string[]][] = [
+  ['food drink', ['Dining out']],
+  ['restaurants', ['Dining out']],
+  ['restaurant', ['Dining out']],
+  ['dining', ['Dining out']],
+  ['fast food', ['Dining out']],
+  ['coffee shops', ['Coffee']],
+  ['coffee shop', ['Coffee']],
+  ['gas', ['Transportation']],
+  ['fuel', ['Transportation']],
+  ['gas fuel', ['Transportation']],
+  ['automotive', ['Transportation']],
+  ['auto transport', ['Transportation']],
+  ['public transportation', ['Transportation']],
+  ['parking', ['Transportation']],
+  ['rideshare', ['Transportation']],
+  ['taxi', ['Transportation']],
+  ['bills utilities', ['Utilities']],
+  ['health wellness', ['Medical']],
+  ['health fitness', ['Medical']],
+  ['health', ['Medical']],
+  ['healthcare', ['Medical']],
+  ['pharmacy', ['Medical']],
+  ['doctor', ['Medical']],
+  ['streaming', ['Subscriptions']],
+  ['salary', ['Paycheck']],
+  ['payroll', ['Paycheck']],
+  ['wages', ['Paycheck']],
+];
+
+/**
+ * The category a statement's own category text names (QIF `L`: "Housing:Rent"; a CSV category column: "Shopping",
+ * "Food & Drink"), as Rust `category_for_file_text`: the most specific part first, word for word, then through the
+ * common bank names in {@link FILE_CATEGORY_SYNONYMS}; an "Income" part picks an income category.
  */
 function categoryForFileText(l: Ledger, text: string, amount: number): Id | undefined {
   const words = (x: string) => x.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
@@ -997,6 +1056,12 @@ function categoryForFileText(l: Ledger, text: string, amount: number): Id | unde
       return have.join(' ') === want.join(' ') || have[0] === want[0] || (want.length === 1 && have.includes(want[0]));
     });
     if (hit) return hit.id;
+    const key = want.filter((w) => w !== 'and').join(' ');
+    const names = FILE_CATEGORY_SYNONYMS.find(([k]) => k === key)?.[1] ?? [];
+    for (const n of names) {
+      const c = l.categories.find((x) => x.name.toLowerCase() === n.toLowerCase());
+      if (c) return c.id;
+    }
   }
   if (amount > 0 && parts.some((p) => p.toLowerCase() === 'income')) return l.categories.find((c) => c.income)?.id;
   return undefined;
@@ -1181,9 +1246,12 @@ function guessMapping(columns: string[], rows: string[][]): ImportMapping {
     }
   }
   mapping.payee = find(/payee|description|merchant|name|details|narrative/i);
-  mapping.memo = find(/memo|note|reference|category/i);
+  mapping.memo = find(/memo|note|reference/i);
   mapping.balance = find(/balance/i);
   if (mapping.memo === mapping.payee) mapping.memo = undefined;
+  // Rust `guess_mapping`: the bank's own category column (card exports carry one), matched to categories on preview.
+  mapping.category = find(/categor|kategorie|catégorie/i);
+  if (mapping.category !== undefined && [mapping.payee, mapping.memo, mapping.date, mapping.amount].includes(mapping.category)) mapping.category = undefined;
   if (mapping.date === undefined) mapping.date = columns.findIndex((_, i) => rows.slice(0, 5).every((r) => DATE_FORMATS.some((f) => parseDate(r[i] ?? '', f))));
   if (mapping.date !== undefined && mapping.date < 0) mapping.date = undefined;
   const amtCol = mapping.amount ?? mapping.debit;
@@ -1202,6 +1270,8 @@ interface ParsedRow {
   rawPayee: string;
   payee: string;
   memo: string;
+  /** The file's own category text (QIF `L`, or the mapped CSV category column). */
+  category: string;
   fitid?: string;
 }
 
@@ -1224,7 +1294,8 @@ function parseRows(s: ImportSession, mapping: ImportMapping): ParsedRow[] {
     const date = mapping.date !== undefined ? parseDate(r[mapping.date] ?? '', fmt) : null;
     const amount = rowAmount(r, mapping);
     const rawPayee = mapping.payee !== undefined ? (r[mapping.payee] ?? '') : '';
-    return { idx, date, amount, rawPayee, payee: normalizePayee(rawPayee || 'Unknown payee'), memo: mapping.memo !== undefined ? (r[mapping.memo] ?? '') : '', fitid: s.fitid !== undefined ? r[s.fitid] : undefined };
+    const category = s.format === 'qif' ? (s.qifCategory?.[idx] ?? '') : s.format === 'csv' && mapping.category !== undefined ? (r[mapping.category] ?? '').trim() : '';
+    return { idx, date, amount, rawPayee, payee: normalizePayee(rawPayee || 'Unknown payee'), memo: mapping.memo !== undefined ? (r[mapping.memo] ?? '') : '', category, fitid: s.fitid !== undefined ? r[s.fitid] : undefined };
   });
 }
 
@@ -1879,6 +1950,9 @@ export const handlers: MockHandlers = {
       toBeAssigned: set.method === 'zero_based' || set.method === 'envelopes' ? money(b.tba.get(month) ?? 0, cur) : undefined,
       // Like Rust `budget::compute`: zero-based and envelope budgets report To be assigned instead.
       leftToSpend: left ? money(left.left, cur) : undefined,
+      // Rust `Overview::left_budget` / `left_spent` (fix round 2C, MO-15): what Budget's hero is made of.
+      leftBudget: left ? money(left.budget, cur) : undefined,
+      leftSpent: left ? money(left.spent, cur) : undefined,
       savingsRate3m: savingsRate3m(l, today),
       income3m: money(flows(l, ...savingsWindow(today)).income, cur),
       efMonths: ess > 0 ? ef / ess : 0,
@@ -2128,11 +2202,12 @@ export const handlers: MockHandlers = {
     let ledger: OfxLedger[] | undefined;
     let qifC: string[] | undefined;
     let qifCat: string[] | undefined;
+    let qifSplits: QifSplit[][] | undefined;
     if (format === 'ofx' || format === 'qfx') {
       ({ columns, rows } = parseOfx(buf));
       fitid = 4;
       ledger = parseOfxLedgers(buf);
-    } else if (format === 'qif') ({ columns, rows, cleared: qifC, categories: qifCat } = parseQif(buf));
+    } else if (format === 'qif') ({ columns, rows, cleared: qifC, categories: qifCat, splits: qifSplits } = parseQif(buf));
     else {
       const all = parseCsv(buf);
       if (!all.length) ctx.fail('INVALID', 'That file has no rows');
@@ -2147,12 +2222,14 @@ export const handlers: MockHandlers = {
     const prof = profiles(ctx).find((p) => p.setId === set.id && p.fingerprint === fingerprint);
     const mapping = prof ? prof.mapping : guessMapping(columns, rows);
     const l = readLedger(ctx, set);
+    // Rust `account_guess_of`: a saved layout's account first, while it is open (MO-17).
+    const profAcct = prof?.accountId ? l.acctById.get(prof.accountId) : undefined;
     const accountGuess =
-      prof?.accountId ??
+      (profAcct && !profAcct.closed ? profAcct.id : undefined) ??
       l.accounts.find((a) => lower.includes(a.name.toLowerCase().split(' ')[0]) || lower.includes(a.type.replace('_', '')) || (a.type === 'credit_card' && /card|visa|amex|master/.test(lower)))?.id ??
       l.accounts.find((a) => a.type === 'checking')?.id;
     const id = ctx.id();
-    sessionsOf(ctx).set(id, { id, setId: set.id, format, columns, rows, fingerprint, fileName: file.name, fitid, ledger, qifCleared: qifC, qifCategory: qifCat, createdAt: ctx.clock.now() });
+    sessionsOf(ctx).set(id, { id, setId: set.id, format, columns, rows, fingerprint, fileName: file.name, fitid, ledger, qifCleared: qifC, qifCategory: qifCat, qifSplits, createdAt: ctx.clock.now() });
     return {
       importId: id,
       format,
@@ -2229,6 +2306,29 @@ export const handlers: MockHandlers = {
       if (cat && l.catById.has(cat)) values[R['txn.category']] = V.rel([cat]);
       if (pr.transferPair && R['txn.transfer']) values[R['txn.transfer']] = V.rel([pr.transferPair]);
       const row = createRow(ctx, set.dbs.txns, { values, silent: true });
+      // Rust `commit_import` (fix round 2C, MO-16): the file's split lines become the row's split parts unless the
+      // user picked one category for it — same date, account, status and bank text, the line's category, and its
+      // memo (with the file's text when it names no category).
+      if (!o.categoryId && pr.splits?.length && R['txn.split_parent']) {
+        for (const line of pr.splits) {
+          const pv: Record<Id, CellValue> = {
+            [l.primary.txn]: values[l.primary.txn],
+            [R['txn.date']]: values[R['txn.date']],
+            [R['txn.amount']]: V.money(strToCents(line.amount), acct!.currency),
+            [R['txn.account']]: values[R['txn.account']],
+            [R['txn.raw']]: values[R['txn.raw']],
+            [R['txn.split_parent']]: V.rel([row.id]),
+          };
+          if (R['txn.cleared']) pv[R['txn.cleared']] = values[R['txn.cleared']];
+          if (R['txn.source']) pv[R['txn.source']] = values[R['txn.source']];
+          if (R['txn.reviewed']) pv[R['txn.reviewed']] = V.check(false);
+          if (line.categoryId && l.catById.has(line.categoryId)) pv[R['txn.category']] = V.rel([line.categoryId]);
+          const label = line.label.trim();
+          const note = !line.categoryId && label ? (line.memo ? `${label} · ${line.memo}` : label) : line.memo;
+          if (note) pv[R['txn.memo']] = V.text(note);
+          createRow(ctx, set.dbs.txns, { values: pv, silent: true });
+        }
+      }
       if (statementDate && pr.date <= statementDate) throughStatement += strToCents(pr.amount);
       if (pr.transferPair && R['txn.transfer'] && rows.has(pr.transferPair)) {
         rows.update(pr.transferPair, (x) => void (x.values[R['txn.transfer']] = V.rel([row.id])));
@@ -2470,6 +2570,7 @@ function previewRows(ctx: MockCtx, l: Ledger, s: ImportSession, mapping: ImportM
   const keys = new Map<number, string>();
   let duplicates = 0;
   let categorized = 0;
+  let unsplit = 0;
   const usedPairs = new Set<Id>();
   // Payee alias table (§15.2): a raw description seen before maps to the payee name and category used then.
   const alias = new Map<string, { payee: string; categoryId: Id | null }>();
@@ -2510,13 +2611,23 @@ function previewRows(ctx: MockCtx, l: Ledger, s: ImportSession, mapping: ImportM
     let confidence: 'rule' | 'learned' | 'none' = rule && categoryId ? 'rule' : 'none';
     const twinAcct = transferPair ? l.acctById.get(l.txnById.get(transferPair)?.accountId ?? '') : undefined;
     const payee = then.renamePayee ?? (twinAcct ? twinAcct.name : r.payee);
-    if (!categoryId && !transferPair) {
+    // Rust `file_splits` (fix round 2C, MO-16): two or more split lines that add up to the row with its sign make the
+    // row a split; lines that do not are counted (`unsplit`) and the row imports whole; one line is its category.
+    const fileSplits = fileSplitsOf(l, s.qifSplits?.[r.idx] ?? [], r.amount as number, mapping.decimalComma);
+    if (fileSplits === 'bad') unsplit++;
+    const splits = Array.isArray(fileSplits) && !duplicateOf && !transferPair ? fileSplits : undefined;
+    if (splits) {
+      categoryId = undefined;
+      confidence = 'learned';
+    } else if (!categoryId && !transferPair) {
       categoryId = learnedCategory(l, payee) ?? alias.get(r.payee.toLowerCase())?.categoryId ?? undefined;
-      if (!categoryId && !duplicateOf && s.qifCategory?.[r.idx]) categoryId = categoryForFileText(l, s.qifCategory[r.idx], r.amount as number);
+      // A category the file itself carries (QIF `L` or a single split line, or a CSV category column).
+      const fileText = r.category || (s.qifSplits?.[r.idx]?.length === 1 ? (s.qifSplits[r.idx][0].category ?? '') : '');
+      if (!categoryId && !duplicateOf && fileText) categoryId = categoryForFileText(l, fileText, r.amount as number);
       if (categoryId) confidence = 'learned';
     }
     if (duplicateOf) duplicates++;
-    if (categoryId) categorized++;
+    if (splits ? splits.every((x) => x.categoryId) : categoryId) categorized++;
     out.push({
       idx: r.idx,
       date: r.date,
@@ -2525,14 +2636,34 @@ function previewRows(ctx: MockCtx, l: Ledger, s: ImportSession, mapping: ImportM
       amount: centsToStr(r.amount),
       categoryId: transferPair ? undefined : categoryId,
       confidence: transferPair ? 'none' : confidence,
-      ruleId: rule?.id,
+      ruleId: splits ? undefined : rule?.id,
       duplicateOf,
       possibleDuplicate,
       transferPair,
+      ...(splits ? { splits } : {}),
     });
   }
   const statement = closingBalance(s, mapping, acct.name);
-  return { result: { rows: out, newCount: out.filter((r) => !r.duplicateOf).length, duplicates, categorized, ...(statement ? { statement } : {}) }, keys };
+  return { result: { rows: out, newCount: out.filter((r) => !r.duplicateOf).length, duplicates, categorized, ...(unsplit ? { unsplit } : {}), ...(statement ? { statement } : {}) }, keys };
+}
+
+/**
+ * Rust `file_splits`: a row's QIF split lines as its parts — `null` with fewer than two, `'bad'` when a line is zero,
+ * has the other sign or the lines do not add up to the row, else the parts with the categories their text names.
+ */
+function fileSplitsOf(l: Ledger, lines: QifSplit[], amount: number, decimalComma: boolean): import('../../types').FinanceImportSplit[] | 'bad' | null {
+  if (lines.length < 2) return null;
+  const cents = lines.map((x) => parseAmount(x.amount ?? '', decimalComma));
+  if (cents.some((c) => c === null || c === 0 || c < 0 !== amount < 0)) return 'bad';
+  if ((cents as number[]).reduce((a, c) => a + c, 0) !== amount) return 'bad';
+  return lines.map((x, i) => {
+    const label = x.category ?? '';
+    const categoryId = categoryForFileText(l, label, cents[i] as number);
+    const memo = x.memo?.trim() ? x.memo : undefined;
+    // Rust writes the part's amount as `Decimal::normalize` does ("-12.00" → "-12", "-84.10" → "-84.1").
+    const amt = centsToStr(cents[i] as number).replace(/\.00$/, '').replace(/(\.\d)0$/, '$1');
+    return { ...(categoryId ? { categoryId } : {}), label, ...(memo ? { memo } : {}), amount: amt };
+  });
 }
 
 /**

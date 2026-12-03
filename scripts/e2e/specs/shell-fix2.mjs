@@ -12,7 +12,8 @@
 //   - sh-mo#3: the toast Save rule raises covers none of the Rules sheet's footer buttons, at 1280 and at 900 px;
 //   Encrypted workspace
 //   - fv-ee#1 / FV-18: Settings › Security shows the sleep and screen-lock switches as Rust reports the watchers
-//     (vault_status.lockTriggers): one the computer cannot report is off, disabled and says so;
+//     (vault_status.lockTriggers): one the computer cannot report is off, disabled and says so; with "Lock when idle"
+//     set to Never, the sidebar lock button names only the triggers that work ("Locks only when you lock it" if none);
 //   - docs-x-encexport: a page export asks for the password before the save dialog opens, then writes the file; a
 //     second export within five minutes goes straight to the save dialog.
 //
@@ -25,7 +26,7 @@ import { join } from 'node:path';
 import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
 import { endSession, holdDevReloads, onboardEncrypted, onboardPlain, waitBoot } from '../lib/flows.mjs';
-import { centreOf, nativeClick, pointer, releaseActions, removeOnExit, setWindowSize } from '../lib/shell.mjs';
+import { centreOf, exactFill, nativeClick, pointer, releaseActions, removeOnExit, setWindowSize } from '../lib/shell.mjs';
 import { gtkOpen, openApp, press, setInput } from './money.mjs';
 
 export const name = 'shell-fix2';
@@ -423,6 +424,46 @@ export default async function run({ shots }) {
       await answerSave(s, json).catch((e) => problems.push(`encrypted export (JSON): ${e.message}`));
       check(!!(await until(async () => existsSync(json), 15000)), 'encrypted export: the JSON file was not written');
     }
+
+    // ── fv-ee#1 / FV-18 (lock button): with "Lock when idle" set to Never, the sidebar lock button's tooltip names only
+    // the triggers Rust reports as working (sleep / screen lock), else that it locks only when the person locks it.
+    const lockLabel = () => s.exec(`return document.querySelector('button[aria-label^="Encrypted ·"]')?.getAttribute('aria-label') ?? null`);
+    const idleLabel = await lockLabel();
+    check(/Encrypted · Locks in \d+ min ·/.test(idleLabel ?? ''), `lock button with the idle lock on: ${JSON.stringify(idleLabel)}`);
+    await u.route('#/settings/security');
+    await sleep(1000);
+    await u.clickSel('button[aria-label="Lock when idle"]');
+    await sleep(300);
+    await u.click('Never', { selector: '[role=option]' });
+    const confirm = await until(() => s.exec(`return [...document.querySelectorAll('[role=dialog]')].some(d=>/Confirm it/.test(d.innerText))`), 1500);
+    if (confirm) {
+      // The re-auth window from the export above has closed (a slow run): confirm in the dialog over Settings.
+      await exactFill(s, u)('Password', PASSWORD);
+      await s.exec(`const d=[...document.querySelectorAll('[role=dialog]')].find(d=>/Confirm it/.test(d.innerText));[...(d?.querySelectorAll('button')??[])].find(b=>b.textContent.trim()==='Confirm')?.click()`);
+    }
+    const neverLabel = await until(async () => {
+      const l = await lockLabel();
+      return l && !/Locks in/.test(l) ? l : null;
+    }, 8000);
+    await u.shot('03-lock-button-idle-never');
+    const sleepOk = triggers?.sleep !== 'unavailable';
+    const screenOk = triggers?.screenLock !== 'unavailable';
+    const expected =
+      sleepOk && screenOk
+        ? 'Locks when your computer sleeps or you lock your screen'
+        : sleepOk
+          ? 'Locks when your computer sleeps'
+          : screenOk
+            ? 'Locks when you lock your screen'
+            : 'Locks only when you lock it';
+    check(!!neverLabel, `lock button: idle set to Never, but the tooltip still reads ${JSON.stringify(await lockLabel())}`);
+    if (neverLabel) {
+      check(neverLabel.includes(`Encrypted · ${expected} ·`), `lock button with idle off (triggers ${JSON.stringify(triggers)}): expected "${expected}", got ${JSON.stringify(neverLabel)}`);
+      if (!sleepOk) check(!/sleep/i.test(neverLabel), `lock button promises a sleep lock this computer cannot hear: ${JSON.stringify(neverLabel)}`);
+      if (!screenOk) check(!/screen/i.test(neverLabel), `lock button promises a screen-lock lock this computer cannot hear: ${JSON.stringify(neverLabel)}`);
+    }
+    await s.keys(KEY.escape);
+    await sleep(400);
     const errs = await u.errors();
     check(!errs.length, `console errors (encrypted): ${JSON.stringify(errs).slice(0, 400)}`);
   } catch (e) {

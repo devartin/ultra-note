@@ -1962,6 +1962,13 @@ pub struct Overview {
     to_be_assigned: Option<MoneyDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     left_to_spend: Option<MoneyDto>,
+    /// What the method allows for spending this month ([`BudgetMonth::left_budget`]), so Overview's Budget card and
+    /// "Left to spend" tile read the same figures as Budget's hero (fix round 2C, MO-15).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left_budget: Option<MoneyDto>,
+    /// Spending counted against it ([`BudgetMonth::left_spent`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left_spent: Option<MoneyDto>,
     savings_rate3m: f64,
     /// Income over the `savings_rate3m` window: none means there was nothing to keep from, and the rate (0) reads "—"
     /// rather than 0.0% (fix1 r3).
@@ -2468,6 +2475,8 @@ fn overview_of(
         essential_monthly: Some(MoneyDto::of(essential, &cur)),
         to_be_assigned: bm.to_be_assigned.map(|x| MoneyDto::of(x, &cur)),
         left_to_spend: bm.left_to_spend.map(|x| MoneyDto::of(x, &cur)),
+        left_budget: bm.left_budget.map(|x| MoneyDto::of(x, &cur)),
+        left_spent: bm.left_spent.map(|x| MoneyDto::of(x, &cur)),
         savings_rate3m: emp_finance::metrics::savings_rate_3m(&l.txns, &l.categories, today)
             .unwrap_or(0.0),
         income3m: {
@@ -2839,7 +2848,9 @@ struct GlanceSnapshot {
     /// Its month (`YYYY-MM`): the budget figures belong to it.
     month: String,
     currency: String,
-    /// Assigned minus spent in spending envelopes this month; `None` without a budget.
+    /// What is left this month as Budget's hero counts it: left to spend (50/30/20, pay yourself first, track
+    /// only) or assigned minus spent in spending envelopes (zero-based, envelopes); `None` without a budget (nothing
+    /// to spend and nothing assigned this month).
     left: Option<String>,
     /// The spending category most over budget this month: name and how much over.
     over: Option<(String, String)>,
@@ -2860,7 +2871,8 @@ pub struct GlanceDto {
     currency: String,
     /// `YYYY-MM` the budget figures belong to.
     month: String,
-    /// Assigned minus spent in spending envelopes this month (negative: over); `None` without a budget.
+    /// What is left this month as Budget's hero counts it ([`GlanceSnapshot::left`]; negative: over); `None`
+    /// without a budget.
     #[serde(skip_serializing_if = "Option::is_none")]
     left: Option<String>,
     to_review: usize,
@@ -2948,7 +2960,11 @@ fn glance_snapshot(
         day: today.to_string(),
         month: m.to_string(),
         currency: l.currency.clone(),
-        left: (assigned > Decimal::ZERO).then(|| s(assigned - spent)),
+        // The same "left" Budget's hero shows (fix round 2C, MO-15): left to spend under 50/30/20, pay yourself first
+        // and track only; assigned minus spent under envelopes and zero-based. Only with a budget: something to
+        // spend this month (income under those methods) or something assigned.
+        left: (assigned > Decimal::ZERO || bm.left_budget.is_some_and(|b| b > Decimal::ZERO))
+            .then(|| s(bm.left_to_spend.unwrap_or(assigned - spent))),
         // "Over budget" needs a budget: with nothing assigned this month Home suggests setting one instead, and no
         // category is called over (walk-enc#7).
         over: over
@@ -3850,6 +3866,10 @@ pub struct ImportProfile {
     pub name: String,
     /// Mapping.
     pub mapping: ImportMapping,
+    /// The account the layout was imported into: the next file with the same columns goes there too, while it is
+    /// open (fix round 2C, MO-17). Absent in profiles saved before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
 }
 
 /// `finance_import_start` request.
@@ -3877,6 +3897,36 @@ pub struct ImportStartDto {
     row_count: usize,
     encoding: String,
     warnings: Vec<String>,
+}
+
+/// The saved CSV layout for a header fingerprint, if any.
+fn profile_of(store: &Store, fingerprint: &str) -> ApiResult<Option<ImportProfile>> {
+    Ok(store
+        .kv_get_any(PROFILES_NS, fingerprint)?
+        .and_then(|v| serde_json::from_value::<ImportProfile>(v).ok()))
+}
+
+/// The account a statement most likely belongs to: a saved layout's account while it is open ("the mapping and
+/// account are applied automatically", fix round 2C, MO-17); else an account whose name carries the statement's last
+/// four digits; else the only open account, only when the statement names none (a savings statement must not land
+/// in Checking just because Checking is the only account).
+fn account_guess_of(
+    l: &Ledger,
+    profile: Option<&ImportProfile>,
+    last4: Option<&str>,
+) -> Option<String> {
+    let open: Vec<&Account> = l.accounts.iter().filter(|a| !a.closed).collect();
+    profile
+        .and_then(|p| p.account_id.as_deref())
+        .filter(|id| open.iter().any(|a| a.id == *id))
+        .map(str::to_owned)
+        .or_else(|| match last4 {
+            Some(l4) => open
+                .iter()
+                .find(|a| a.name.contains(l4))
+                .map(|a| a.id.clone()),
+            None => (open.len() == 1).then(|| open[0].id.clone()),
+        })
 }
 
 /// `finance_import_start({ instanceId, grantId }) → { importId, format, columns?, sample, mappingGuess, profileMatch?,
@@ -3911,11 +3961,11 @@ pub async fn finance_import_start(
         .map_err(fin_err)?;
         let mut mapping = st.mapping_guess.clone();
         let mut profile_match = None;
-        if let Some(fp) = &st.header_fingerprint
-            && let Some(p) = store
-                .kv_get_any(PROFILES_NS, fp)?
-                .and_then(|v| serde_json::from_value::<ImportProfile>(v).ok())
-        {
+        let profile = match &st.header_fingerprint {
+            Some(fp) => profile_of(&store, fp)?,
+            None => None,
+        };
+        if let Some(p) = &profile {
             mapping = p.mapping.clone();
             profile_match = Some(json!({ "id": p.id, "name": p.name }));
         }
@@ -3923,16 +3973,7 @@ pub async fn finance_import_start(
             .account
             .as_ref()
             .and_then(emp_finance::import::StatementAccount::last4);
-        let open: Vec<&Account> = l.accounts.iter().filter(|a| !a.closed).collect();
-        // An account whose name carries the statement's last four digits; the only account only when the statement
-        // names none (a savings statement must not land in Checking just because Checking is the only account).
-        let account_guess = match last4 {
-            Some(l4) => open
-                .iter()
-                .find(|a| a.name.contains(&l4))
-                .map(|a| a.id.clone()),
-            None => (open.len() == 1).then(|| open[0].id.clone()),
-        };
+        let account_guess = account_guess_of(&l, profile.as_ref(), last4.as_deref());
         let import_id = emp_store::model::ids::new_id();
         {
             let now = Instant::now();
@@ -3996,6 +4037,10 @@ pub struct PreviewRowDto {
     possible_duplicate: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     transfer_pair: Option<String>,
+    /// The split lines the file gives this row (QIF `S`/`$`/`E`), imported as the row's split parts (fix round 2C,
+    /// MO-16). Empty for a row without splits, a transfer or a duplicate.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    splits: Vec<PreviewSplitDto>,
     #[serde(skip)]
     import_key: String,
     #[serde(skip)]
@@ -4003,6 +4048,22 @@ pub struct PreviewRowDto {
     /// The bank has cleared this row: every OFX/QFX row (posted), QIF rows whose `C` field says so; never CSV.
     #[serde(skip)]
     cleared: bool,
+}
+
+/// One split line of a statement row (`FinanceImportPreviewRow.splits`).
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewSplitDto {
+    /// The category the file's text names, when one matches ([`category_for_file_text`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    category_id: Option<String>,
+    /// The file's category text for the line ("Household"), empty when it has none.
+    label: String,
+    /// The line's memo (QIF `E`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    memo: Option<String>,
+    /// Signed like the row.
+    amount: String,
 }
 
 /// `finance_import_preview` result.
@@ -4013,6 +4074,10 @@ pub struct PreviewDto {
     new_count: usize,
     duplicates: usize,
     categorized: usize,
+    /// Rows whose split lines do not add up to the row (or change sign): they are imported as one row, and the
+    /// review says so (fix round 2C, MO-16).
+    #[serde(skip_serializing_if = "is_zero_usize")]
+    unsplit: usize,
     /// The closing balance the file reports (OFX `<LEDGERBAL>`, CSV balance column); absent for QIF.
     #[serde(skip_serializing_if = "Option::is_none")]
     statement: Option<StatementDto>,
@@ -4042,6 +4107,43 @@ impl From<emp_finance::import::ClosingBalance> for StatementDto {
             source: c.source,
         }
     }
+}
+
+fn is_zero_usize(n: &usize) -> bool {
+    *n == 0
+}
+
+/// The split lines of a statement row as its parts: `None` when the file gives none, `Some(Err(()))` when they
+/// cannot be kept (a zero or opposite-sign line, or lines that do not add up to the row), else the parts with the
+/// categories their text names. A single line is the row's own category, not a split.
+#[allow(clippy::result_unit_err)]
+pub fn file_splits(
+    categories: &[emp_finance::ledger::Category],
+    row: &StatementTxn,
+) -> Option<Result<Vec<PreviewSplitDto>, ()>> {
+    if row.splits.len() < 2 {
+        return None;
+    }
+    let sum: Decimal = row.splits.iter().map(|p| p.amount).sum();
+    let bad = row.splits.iter().any(|p| {
+        p.amount.is_zero() || p.amount.is_sign_negative() != row.amount.is_sign_negative()
+    });
+    if bad || sum != row.amount {
+        return Some(Err(()));
+    }
+    Some(Ok(row
+        .splits
+        .iter()
+        .map(|p| {
+            let label = p.category.clone().unwrap_or_default();
+            PreviewSplitDto {
+                category_id: category_for_file_text(categories, &label, p.amount),
+                label,
+                memo: p.memo.clone().filter(|m| !m.trim().is_empty()),
+                amount: p.amount.normalize().to_string(),
+            }
+        })
+        .collect()))
 }
 
 fn rules_of(store: &Store, instance_id: &str) -> ApiResult<Vec<Rule>> {
@@ -4147,13 +4249,47 @@ fn run_preview(
         owned_accounts: &owned,
     };
     let mut p = emp_finance::import::preview::preview(&rows, &cx);
-    // A category the file itself carries (QIF `L`, e.g. "Housing:Rent") fills in a row nothing else categorised.
+    // A category the file itself carries (QIF `L`, e.g. "Housing:Rent", or a CSV category column, e.g. "Shopping";
+    // a single QIF split line names the row's category too) fills in a row nothing else categorised.
     let file_cats: HashMap<usize, String> = rows
         .iter()
-        .filter_map(|r| r.category.clone().map(|c| (r.idx, c)))
+        .filter_map(|r| {
+            r.category
+                .clone()
+                .or_else(|| match r.splits.as_slice() {
+                    [only] => only.category.clone(),
+                    _ => None,
+                })
+                .map(|c| (r.idx, c))
+        })
         .collect();
+    // Split lines the file gives (QIF `S`/`$`): the row becomes a split with those parts, whatever a rule or past
+    // choice would have picked for the whole row (fix round 2C, MO-16).
+    let mut splits: HashMap<usize, Vec<PreviewSplitDto>> = HashMap::new();
+    let mut unsplit = 0usize;
+    for r in &rows {
+        match file_splits(&l.categories, r) {
+            Some(Ok(parts)) => {
+                splits.insert(r.idx, parts);
+            }
+            Some(Err(())) => unsplit += 1,
+            None => {}
+        }
+    }
     for r in &mut p.rows {
-        if r.category_id.is_some() || r.transfer_pair.is_some() || r.duplicate_of.is_some() {
+        if r.transfer_pair.is_some() || r.duplicate_of.is_some() {
+            splits.remove(&r.idx);
+            continue;
+        }
+        if splits.contains_key(&r.idx) {
+            if r.category_id.take().is_some() {
+                p.categorized -= 1;
+            }
+            r.rule_id = None;
+            r.confidence = emp_finance::import::preview::Confidence::Learned;
+            continue;
+        }
+        if r.category_id.is_some() {
             continue;
         }
         if let Some(c) = file_cats
@@ -4165,6 +4301,11 @@ fn run_preview(
             p.categorized += 1;
         }
     }
+    // A split row counts as categorised when every part has a category.
+    p.categorized += splits
+        .values()
+        .filter(|parts| parts.iter().all(|x| x.category_id.is_some()))
+        .count();
     let memos: HashMap<usize, String> = rows
         .iter()
         .map(|r| (r.idx, r.memo.clone().unwrap_or_default()))
@@ -4198,20 +4339,57 @@ fn run_preview(
                 duplicate_of: r.duplicate_of,
                 possible_duplicate: r.possible_duplicate,
                 transfer_pair: r.transfer_pair,
+                splits: splits.remove(&r.idx).unwrap_or_default(),
                 import_key: r.import_id,
             })
             .collect(),
         new_count: p.new_count,
         duplicates: p.duplicates,
         categorized: p.categorized,
+        unsplit,
         statement,
     };
     Ok((instance_id, dto, l, fingerprint))
 }
 
+/// Bank and card-export category names that share no word with a Money category, and the categories they mean
+/// (the first that exists wins). Keys are the name's words, lower case, without "and". The browser mock keeps the
+/// same table (`FILE_CATEGORY_SYNONYMS` in `src/backend/mock/commands/finance.ts`).
+const FILE_CATEGORY_SYNONYMS: &[(&str, &[&str])] = &[
+    ("food drink", &["Dining out"]),
+    ("restaurants", &["Dining out"]),
+    ("restaurant", &["Dining out"]),
+    ("dining", &["Dining out"]),
+    ("fast food", &["Dining out"]),
+    ("coffee shops", &["Coffee"]),
+    ("coffee shop", &["Coffee"]),
+    ("gas", &["Transportation"]),
+    ("fuel", &["Transportation"]),
+    ("gas fuel", &["Transportation"]),
+    ("automotive", &["Transportation"]),
+    ("auto transport", &["Transportation"]),
+    ("public transportation", &["Transportation"]),
+    ("parking", &["Transportation"]),
+    ("rideshare", &["Transportation"]),
+    ("taxi", &["Transportation"]),
+    ("bills utilities", &["Utilities"]),
+    ("health wellness", &["Medical"]),
+    ("health fitness", &["Medical"]),
+    ("health", &["Medical"]),
+    ("healthcare", &["Medical"]),
+    ("pharmacy", &["Medical"]),
+    ("doctor", &["Medical"]),
+    ("streaming", &["Subscriptions"]),
+    ("salary", &["Paycheck"]),
+    ("payroll", &["Paycheck"]),
+    ("wages", &["Paycheck"]),
+];
+
 /// The category a statement's own category text names (QIF `L`: `Housing:Rent`, `Income:Salary`,
-/// `Utilities:Electric`): the most specific part first, matched to a category name word for word (`Rent` →
-/// "Rent / Mortgage"); an `Income` part picks an income category for money in. `None` when nothing matches.
+/// `Utilities:Electric`; a CSV category column: `Shopping`, `Food & Drink`): the most specific part first, matched to
+/// a category name word for word (`Rent` → "Rent / Mortgage"), then through the common bank names in
+/// [`FILE_CATEGORY_SYNONYMS`] (`Food & Drink` → "Dining out"); an `Income` part picks an income category for money
+/// in. `None` when nothing matches.
 #[must_use]
 pub fn category_for_file_text(
     categories: &[emp_finance::ledger::Category],
@@ -4244,6 +4422,23 @@ pub fn category_for_file_text(
         if let Some(c) = hit {
             return Some(c.id.clone());
         }
+        let key = want
+            .iter()
+            .filter(|w| *w != "and")
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let synonym = FILE_CATEGORY_SYNONYMS
+            .iter()
+            .find(|(k, _)| *k == key)
+            .and_then(|(_, names)| {
+                names
+                    .iter()
+                    .find_map(|n| categories.iter().find(|c| c.name.eq_ignore_ascii_case(n)))
+            });
+        if let Some(c) = synonym {
+            return Some(c.id.clone());
+        }
     }
     if amount > Decimal::ZERO && parts.iter().any(|p| p.eq_ignore_ascii_case("income")) {
         return categories
@@ -4265,7 +4460,7 @@ pub struct ImportPreviewReq {
 
 fn check_mapping(m: &ImportMapping) -> ApiResult<()> {
     for c in [
-        m.date, m.amount, m.debit, m.credit, m.payee, m.memo, m.balance,
+        m.date, m.amount, m.debit, m.credit, m.payee, m.memo, m.balance, m.category,
     ]
     .into_iter()
     .flatten()
@@ -4438,6 +4633,7 @@ fn commit_import(
     let skip: HashSet<usize> = skip.iter().copied().collect();
     let mut rows = Vec::new();
     let mut pairs = Vec::new();
+    let mut parts: Vec<Vec<PreviewSplitDto>> = Vec::new();
     let mut skipped = 0usize;
     // The first statement into an empty account with no opening balance sets the opening balance from the file's
     // closing balance (OFX `<LEDGERBAL>`), so the account then shows what the bank shows.
@@ -4520,9 +4716,14 @@ fn commit_import(
                 },
             );
         }
-        let category = o
-            .and_then(|o| o.category_id.clone())
-            .or_else(|| r.category_id.clone());
+        let chosen = o.and_then(|o| o.category_id.clone());
+        // The file's split lines become the row's split parts, unless the user picked one category for the row.
+        parts.push(if chosen.is_none() && !r.splits.is_empty() {
+            r.splits.clone()
+        } else {
+            Vec::new()
+        });
+        let category = chosen.or_else(|| r.category_id.clone());
         if let (Some(p), Some(cid)) = (&cat, category) {
             v.insert(p.clone(), CellValue::Relation { v: vec![cid] });
         }
@@ -4564,6 +4765,62 @@ fn commit_import(
     for chunk in rows.chunks(1_000) {
         ctx.check_cancelled()?;
         ids.extend(store.db_rows_insert_bulk(d.id(), chunk.to_vec(), None)?);
+    }
+    // Split parts (fix round 2C, MO-16): one row per file split line, linked to its parent like `txn_split`'s
+    // parts — same date, account, status and bank text, the line's category, and its memo. A line whose category
+    // text matches nothing stays uncategorised (the split dialog can pick one) and keeps the text in its memo.
+    let split_parent = c("txn.split_parent", "Split parent");
+    let mut part_rows = Vec::new();
+    if let Some(sp) = &split_parent {
+        for ((parent, row), lines) in ids.iter().zip(&rows).zip(&parts) {
+            for line in lines {
+                let mut v = BTreeMap::new();
+                for col in [
+                    Some(&raw),
+                    dt.as_ref(),
+                    acct.as_ref(),
+                    cleared_col.map(|p| &p.id),
+                    source.as_ref().map(|(p, _)| p),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if let Some(cell) = row.get(col) {
+                        v.insert(col.clone(), cell.clone());
+                    }
+                }
+                if let Some(p) = &am {
+                    v.insert(
+                        p.clone(),
+                        CellValue::Money {
+                            v: Some(line.amount.clone()),
+                            cur: cur.clone(),
+                        },
+                    );
+                }
+                if let (Some(p), Some(cid)) = (&cat, &line.category_id) {
+                    v.insert(p.clone(), rel_cell(Some(cid)));
+                }
+                let note = match (&line.category_id, line.label.trim(), line.memo.as_deref()) {
+                    (None, l, Some(m)) if !l.is_empty() => Some(format!("{l} · {m}")),
+                    (None, l, None) if !l.is_empty() => Some(l.to_owned()),
+                    (_, _, m) => m.map(str::to_owned),
+                };
+                if let (Some(p), Some(n)) = (&memo, note) {
+                    v.insert(p.clone(), CellValue::text(&n));
+                }
+                v.insert(sp.clone(), rel_cell(Some(parent)));
+                if let Some(p) = &reviewed {
+                    v.insert(p.clone(), CellValue::Check { v: false });
+                }
+                part_rows.push(v);
+            }
+        }
+    }
+    let mut undo_ids = ids.clone();
+    for chunk in part_rows.chunks(1_000) {
+        ctx.check_cancelled()?;
+        undo_ids.extend(store.db_rows_insert_bulk(d.id(), chunk.to_vec(), None)?);
     }
     ctx.report(2, 3, Some("Linking transfers"));
     let mut linked = 0usize;
@@ -4620,15 +4877,18 @@ fn commit_import(
         }
     }
     if let (Some(name), Some(fp)) = (save_profile_as, &fingerprint) {
+        // Saving the same layout again keeps its id; the account is the one this file went into.
+        let id = profile_of(store, fp)?.map_or_else(emp_store::model::ids::new_id, |p| p.id);
         let profile = ImportProfile {
-            id: emp_store::model::ids::new_id(),
+            id,
             name: name.trim().to_owned(),
             mapping: mapping.clone(),
+            account_id: Some(account_id.to_owned()),
         };
         store.kv_set_any(PROFILES_NS, fp, json!(profile), None)?;
     }
     let undo_id = emp_store::model::ids::new_id();
-    super::ics::save_row_undo(store, &undo_id, &ids)?;
+    super::ics::save_row_undo(store, &undo_id, &undo_ids)?;
     ctx.report(3, 3, Some("Done"));
     let mut out = json!({ "inserted": ids.len(), "skipped": skipped, "transfersLinked": linked, "importId": undo_id });
     if let Some(o) = opening {
@@ -7544,8 +7804,25 @@ mod file_categories {
             c("rent", "Rent / Mortgage", false),
             c("util", "Utilities", false),
             c("groc", "Groceries", false),
+            c("dine", "Dining out", false),
+            c("trans", "Transportation", false),
+            c("shop", "Shopping", false),
         ];
         let d = |s: &str| s.parse::<Decimal>().unwrap();
+        // A card export's own category column (MO-N06): common bank names map through the synonym table.
+        for (text, want) in [
+            ("Food & Drink", "dine"),
+            ("Gas", "trans"),
+            ("Bills & Utilities", "util"),
+            ("Shopping", "shop"),
+            ("Restaurants", "dine"),
+        ] {
+            assert_eq!(
+                category_for_file_text(&cats, text, d("-6.75")).as_deref(),
+                Some(want),
+                "{text}"
+            );
+        }
         assert_eq!(
             category_for_file_text(&cats, "Housing:Rent", d("-1500")).as_deref(),
             Some("rent")
@@ -10484,6 +10761,338 @@ mod tests {
             l.ef_balance(local_today(&store)),
             d("10504.12"),
             "not the goal's 500"
+        );
+    }
+
+    /// Stages a statement file for `run_preview`/`commit_import` the way `finance_import_start` does.
+    fn stage_file(
+        inst: &str,
+        name: &str,
+        bytes: Vec<u8>,
+    ) -> (String, ImportMapping, Option<String>) {
+        let opts = ImportOptions {
+            confirmed_large: true,
+            ..ImportOptions::default()
+        };
+        let st = emp_finance::import::start(&bytes, Some(name), &opts).unwrap();
+        let id = emp_store::model::ids::new_id();
+        IMPORTS.lock().insert(
+            id.clone(),
+            StagedImport {
+                instance_id: inst.to_owned(),
+                name: name.to_owned(),
+                bytes: Arc::new(bytes),
+                format: st.format,
+                fingerprint: st.header_fingerprint.clone(),
+                expires: Instant::now() + IMPORT_TTL,
+            },
+        );
+        (id, st.mapping_guess, st.header_fingerprint)
+    }
+
+    fn fixture(name: &str) -> Vec<u8> {
+        std::fs::read(format!(
+            "{}/../crates/emp-finance/tests/fixtures/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    }
+
+    /// MO-16: a QIF transaction's split lines (`S`/`E`/`$`) are previewed and imported as its split parts — the
+    /// parent keeps no category, each part keeps its line's category (or, when its text names none, the text in its
+    /// memo) and the import's undo removes the parts too.
+    #[test]
+    fn qif_split_lines_import_as_split_parts() {
+        let (_dir, store) = test_support::temp_store();
+        let inst = empty_money(&store);
+        let l = Ledger::load(&store, &inst).unwrap();
+        let acct = checking_of(&l);
+        let groceries = l
+            .categories
+            .iter()
+            .find(|c| c.name == "Groceries")
+            .unwrap()
+            .id
+            .clone();
+        let (id, mapping, _) = stage_file(&inst, "register.qif", fixture("register.qif"));
+        let (_, pv, _, _) = run_preview(&store, &id, &mapping, &acct).unwrap();
+        assert_eq!(pv.unsplit, 0);
+        let wf = pv
+            .rows
+            .iter()
+            .find(|r| r.raw_payee == "Whole Foods")
+            .unwrap();
+        assert_eq!(wf.category_id, None, "a split row has no single category");
+        assert_eq!(wf.splits.len(), 2);
+        assert_eq!(
+            wf.splits[0].category_id.as_deref(),
+            Some(groceries.as_str())
+        );
+        assert_eq!(wf.splits[0].amount, "-70.17");
+        assert_eq!(wf.splits[1].label, "Household");
+        assert_eq!(wf.splits[1].category_id, None, "no Household category");
+        assert_eq!(wf.splits[1].memo.as_deref(), Some("Paper towels"));
+        let json = serde_json::to_value(wf).unwrap();
+        assert_eq!(
+            json["splits"][1]["amount"], "-12",
+            "normalised like the row's amount"
+        );
+        assert!(
+            serde_json::to_value(&pv.rows[0])
+                .unwrap()
+                .get("splits")
+                .is_none(),
+            "rows without splits leave the field out"
+        );
+
+        let (undo, r) = commit_import(
+            &store,
+            &crate::jobs::JobCtx::detached(),
+            &id,
+            &mapping,
+            &acct,
+            &[],
+            &HashMap::new(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(r["inserted"], 4, "the file's four transactions");
+        let l = Ledger::load(&store, &inst).unwrap();
+        let parent = l
+            .txns
+            .iter()
+            .find(|t| t.raw == "Whole Foods" && t.split_parent.is_none())
+            .unwrap();
+        assert!(parent.has_splits);
+        assert_eq!(parent.category_id, None);
+        let mut parts: Vec<&Txn> = l
+            .txns
+            .iter()
+            .filter(|t| t.split_parent.as_deref() == Some(parent.id.as_str()))
+            .collect();
+        parts.sort_by_key(|t| t.amount);
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].amount, d("-70.17"));
+        assert_eq!(parts[0].category_id.as_deref(), Some(groceries.as_str()));
+        assert_eq!(parts[1].amount, d("-12.00"));
+        assert_eq!(parts[1].category_id, None);
+        assert_eq!(parts[1].memo, "Household · Paper towels");
+        assert!(
+            parts
+                .iter()
+                .all(|p| p.date == parent.date && p.account_id == acct)
+        );
+        // The parts count once: the account balance moves by the file's total, not twice the split row.
+        let a = l.accounts.iter().find(|a| a.id == acct).unwrap();
+        assert_eq!(
+            l.balance(a, "2026-01-31".parse().unwrap()),
+            d("3100.00") - d("1500.00") - d("82.17") - d("64.20")
+        );
+        // Undo removes the parents and their parts.
+        assert_eq!(
+            super::super::ics::undo_rows(&store, &undo).unwrap(),
+            Some(6)
+        );
+        assert!(Ledger::load(&store, &inst).unwrap().txns.is_empty());
+    }
+
+    /// MO-16: split lines that do not add up to the transaction are not kept as parts; the row imports whole and the
+    /// preview counts it so the review can say so.
+    #[test]
+    fn qif_splits_that_do_not_add_up_import_as_one_row() {
+        let (_dir, store) = test_support::temp_store();
+        let inst = empty_money(&store);
+        let acct = checking_of(&Ledger::load(&store, &inst).unwrap());
+        let qif = "!Type:Bank\nD01/07'26\nT-82.17\nPWhole Foods\nSGroceries\n$-70.17\nSHousehold\n$-10.00\n^\nD01/08'26\nT-5.00\nPCorner shop\nSGroceries\n$-5.00\n^\n";
+        let (id, mapping, _) = stage_file(&inst, "odd.qif", qif.as_bytes().to_vec());
+        let (_, pv, _, _) = run_preview(&store, &id, &mapping, &acct).unwrap();
+        assert_eq!(pv.unsplit, 1);
+        assert!(pv.rows.iter().all(|r| r.splits.is_empty()));
+        let shop = pv
+            .rows
+            .iter()
+            .find(|r| r.raw_payee == "Corner shop")
+            .unwrap();
+        assert!(
+            shop.category_id.is_some(),
+            "a single split line is the row's own category"
+        );
+    }
+
+    /// MO-17: a saved CSV layout remembers the account its file went into; the next file with the same columns is
+    /// guessed into it while it is open, and saving the layout again keeps its id.
+    #[test]
+    fn a_saved_import_layout_remembers_its_account() {
+        let (_dir, store) = test_support::temp_store();
+        let inst = empty_money(&store);
+        let card = account_create(
+            &store,
+            &serde_json::from_value(
+                json!({ "instanceId": inst, "name": "Sapphire card", "type": "credit_card" }),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let (id, mapping, fp) = stage_file(&inst, "card_export.csv", fixture("card_export.csv"));
+        let fp = fp.unwrap();
+        let l = Ledger::load(&store, &inst).unwrap();
+        assert_eq!(account_guess_of(&l, None, None), None, "two open accounts");
+        commit_import(
+            &store,
+            &crate::jobs::JobCtx::detached(),
+            &id,
+            &mapping,
+            &card,
+            &[],
+            &HashMap::new(),
+            Some("Sapphire export"),
+        )
+        .unwrap();
+        let saved = profile_of(&store, &fp).unwrap().unwrap();
+        assert_eq!(saved.account_id.as_deref(), Some(card.as_str()));
+        assert_eq!(
+            saved.mapping.category,
+            Some(3),
+            "the Category column is kept"
+        );
+        let l = Ledger::load(&store, &inst).unwrap();
+        assert_eq!(account_guess_of(&l, Some(&saved), None), Some(card.clone()));
+        // Saved again: same id.
+        let (id2, _, _) = stage_file(&inst, "card_export.csv", fixture("card_export.csv"));
+        commit_import(
+            &store,
+            &crate::jobs::JobCtx::detached(),
+            &id2,
+            &mapping,
+            &card,
+            &[],
+            &HashMap::new(),
+            Some("Sapphire export"),
+        )
+        .unwrap();
+        assert_eq!(profile_of(&store, &fp).unwrap().unwrap().id, saved.id);
+        // A profile saved before 2C has no account and still reads.
+        let old: ImportProfile =
+            serde_json::from_value(json!({ "id": "p1", "name": "Old", "mapping": serde_json::to_value(&mapping).unwrap() }))
+                .unwrap();
+        assert_eq!(old.account_id, None);
+        // An account that is gone (or closed) is not guessed: with two open accounts, nothing is.
+        let gone = ImportProfile {
+            account_id: Some("gone".into()),
+            ..saved.clone()
+        };
+        assert_eq!(account_guess_of(&l, Some(&gone), None), None);
+    }
+
+    /// MO-N06: a CSV's own Category column fills in rows nothing else categorised, through the same names and
+    /// card-export synonyms as a QIF category ("Food & Drink" → Dining out, "Gas" → Transportation).
+    #[test]
+    fn a_csv_category_column_categorises_rows() {
+        let (_dir, store) = test_support::temp_store();
+        let inst = empty_money(&store);
+        let l = Ledger::load(&store, &inst).unwrap();
+        let acct = checking_of(&l);
+        let cat = |n: &str| {
+            l.categories
+                .iter()
+                .find(|c| c.name == n)
+                .unwrap()
+                .id
+                .clone()
+        };
+        let (id, mapping, _) = stage_file(&inst, "card_export.csv", fixture("card_export.csv"));
+        assert_eq!(mapping.category, Some(3));
+        let (_, pv, _, _) = run_preview(&store, &id, &mapping, &acct).unwrap();
+        let of = |p: &str| {
+            pv.rows
+                .iter()
+                .find(|r| r.raw_payee.contains(p))
+                .unwrap()
+                .category_id
+                .clone()
+        };
+        assert_eq!(of("NETFLIX"), Some(cat("Entertainment")));
+        assert_eq!(of("SHELL OIL"), Some(cat("Transportation")));
+        assert_eq!(of("AMAZON"), Some(cat("Shopping")));
+        // Without the column mapped, nothing comes from the file.
+        let mut none = mapping.clone();
+        none.category = None;
+        let (_, pv, _, _) = run_preview(&store, &id, &none, &acct).unwrap();
+        assert!(
+            pv.rows
+                .iter()
+                .find(|r| r.raw_payee.contains("SHELL OIL"))
+                .unwrap()
+                .category_id
+                .is_none()
+        );
+    }
+
+    /// MO-15: under 50/30/20 Overview's "Left to spend", Budget's hero and Home's glance read one figure — the
+    /// needs and wants targets less what was spent in them — not $0 from empty envelopes.
+    #[test]
+    fn overview_budget_and_glance_agree_on_left_to_spend() {
+        let (_dir, store) = test_support::temp_store();
+        let inst = empty_money(&store);
+        store
+            .kv_set_any(
+                BUDGET_NS,
+                &inst,
+                json!({ "method": "fifty_thirty_twenty", "monthStartDay": 1 }),
+                None,
+            )
+            .unwrap();
+        let l = Ledger::load(&store, &inst).unwrap();
+        let acct = checking_of(&l);
+        let income = l
+            .categories
+            .iter()
+            .find(|c| c.is_income)
+            .unwrap()
+            .id
+            .clone();
+        let groceries = l
+            .categories
+            .iter()
+            .find(|c| c.name == "Groceries")
+            .unwrap()
+            .id
+            .clone();
+        drop(l);
+        let today = local_today(&store);
+        let mk = |p: &str, a: &str, c: &str| {
+            txn_create(
+                &store,
+                &TxnCreateReq {
+                    instance_id: inst.clone(),
+                    date: today.to_string(),
+                    payee: p.into(),
+                    amount: a.into(),
+                    account_id: acct.clone(),
+                    category_id: Some(c.into()),
+                    memo: None,
+                },
+            )
+            .unwrap()
+        };
+        mk("Payroll", "4000.00", &income);
+        mk("Market", "-250.00", &groceries);
+        let month = YearMonth::of(today);
+        let ov = serde_json::to_value(overview(&store, &inst, month, None).unwrap()).unwrap();
+        // Needs 50% + wants 30% of 4,000 = 3,200 to spend; 250 spent on needs.
+        let amt = |k: &str| d(ov[k]["amount"].as_str().unwrap());
+        assert_eq!(amt("leftBudget"), d("3200"));
+        assert_eq!(amt("leftSpent"), d("250"));
+        assert_eq!(amt("leftToSpend"), d("2950"));
+        assert!(ov.get("toBeAssigned").is_none());
+        let l = Ledger::load(&store, &inst).unwrap();
+        let bm = budget_month(&store, &inst, &l, month).unwrap();
+        assert_eq!(bm.left_to_spend, Some(d("2950")));
+        let g = glance(&store, &inst, true).unwrap();
+        assert_eq!(
+            g.left.as_deref().map(d),
+            Some(d("2950")),
+            "Home says the same"
         );
     }
 }

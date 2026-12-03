@@ -3134,12 +3134,18 @@ a chart drawn less than 48 px tall or wide (or wholly hidden) is not drawn at al
 selection dropped) until the filter shows its rows again. Charts are never stacked or pushed: two charts whose cells
 don't meet never meet on screen. A drag, a resize handle or an arrow key changes only that chart's anchor, snapping to
 the edges of rows and columns that show and counting shown rows (an arrow press moves it one shown row or column;
-Shift + arrow grows or shrinks its bottom or right edge by one, keeping at least 2 × 3 shown cells and 48 px). A chart
+Shift + arrow grows or shrinks its bottom or right edge by one, keeping at least 2 × 3 shown cells and 48 px). A move
+(drag or arrow) slides the anchor's cells together: it keeps its count of rows and columns, hidden rows at its edges
+included where the hidden rows at the new place allow, so the chart is as big as before once the filter is off; a run of
+arrow presses is worked out from where it started, so ↓ then ↑ gives back exactly the same cells; a move that would
+leave the chart too short to draw goes on to the next place where it is drawn (fix round 2B r2). A chart
 inserted while the filter is on is anchored over shown rows so it has its normal size (it grows when the filter is
 turned off). Every move goes through `sheet_chart_move` (one undo step, "Move chart"; "Move charts" for several):
 each id must be a chart of the sheet, once, and each anchor fits the sheet as in `sheet_chart_set` (`INVALID` /
 `NOT_FOUND` "chart not found" otherwise; nothing is written), so moving a chart deleted in another window never brings
-it back. Deleting a chart that is already gone counts as deleted. xlsx export writes each chart as a two-cell anchor
+it back. Deleting a chart that is already gone counts as deleted. The backend may run two commands at once, so the app
+sends a window's chart writes one at a time, in the order they were made (quick or held arrow keys are stored in order,
+and ⌘Z waits for them) (fix round 2B r3). xlsx export writes each chart as a two-cell anchor
 that moves and sizes with cells, sized over the anchor's stored row heights (hidden rows included), so import gives
 back the same anchor cells.
 
@@ -3156,6 +3162,47 @@ start is `unavailable`; Settings then shows its switch off and disabled with "No
 `details.markdownFiles` (the Markdown files inside) when it holds any, else `unknown` with `details.zip:true,
 markdownFiles:0`, so the dialog can say the zip has no Markdown and point to "Choose a folder…".
 <!-- /shell 2B -->
+
+<!-- finance 2C (append-only) -->
+**Money figures, imports and the tax range (1.0, fix round 2C, finance; all additive).**
+- `finance_overview` also returns `leftBudget?:Money` and `leftSpent?:Money` (the `finance_budget_month` fields of the
+  same names), so Overview's "Left to spend" tile and Budget card read the figures Budget's hero reads under 50/30/20,
+  pay yourself first and track only (`leftToSpend = leftBudget − leftSpent`). `finance_glance.left` is the same
+  left-to-spend under those methods (when the month has something to spend) and assigned − spent under zero-based and
+  envelopes.
+- `ImportMapping` gains `category?:number`, the file's own category column; its text fills in rows nothing else
+  categorised, through category names and common card-export names ("Food & Drink" → Dining out, "Gas" →
+  Transportation), like a QIF `L` field.
+- `finance_import_preview` rows gain `splits?:{ categoryId?:Id; label:string; memo?:string; amount:string }[]`, a QIF
+  row's split lines (`S`/`E`/`$`) when two or more add up to the row with its sign; the row then has no single
+  category and `finance_import_commit` writes each line as a split part (`txn.split_parent`), unless an override picks
+  one category for the row. A line whose text names no category is imported uncategorised with that text in its memo.
+  `unsplit?:number` counts rows whose split lines do not add up (imported as one row). One split line is the row's
+  category text.
+- A saved import profile remembers the account its file went into; `finance_import_start` returns it as
+  `accountGuess` while that account is open.
+- `TaxInput` gains `incomplete?:boolean` (already read by the engine): true adds `range`. The Taxes screens send it
+  when "Some of these numbers are guesses" is on.
+- `market_search` without a provider (offline, or nothing found) returns the securities in Investments, then every
+  watchlist's symbols (the starter list until one is saved) and the built-in symbols, matched by ticker prefix (first)
+  or name; built-in names come from one table shared with the browser mock.
+<!-- /finance 2C -->
+
+<!-- fix2c-apps r2 (append-only) -->
+**What a tune-up takes away (1.0, fix round 2C, apps; additive).** `PlanDiff` gains `remove:PlanDiffItem[]` and
+`stay:PlanDiffItem[]` (optional on the frontend; older backends omit them), with `PlanDiffItem = GenerationPlanItem`
+whose `kind` may also be `'row'`. They list records the app made for the answers it has that the tune-up's answers no
+longer make (Taxes from the United States to Canada: the Estimator, Quarterly payments, Year-end planning checklist and
+Record retention guide pages, the Estimated payments database, the W-2 and other US forms, the US deadline rows and
+the deadline and estimated-payment reminders). `remove` is what `lifeapp_tuneup_apply` takes away: a page, dashboard,
+database or spreadsheet unchanged since the app made it, with nothing added inside and no relation from a database the
+app keeps, goes to the Trash; a generated row unchanged since it was made is deleted (unless other databases relate to
+its database); a reminder still to come (or repeating) is deleted, fired one-off reminders stay. `stay` is what the
+user changed or added to, or what other items use: it is left as it is. A row carries its database's template key in `parentKey`; a reminder its template's
+key, titled as the template. A later tune-up whose answers make them again restores the pages from the Trash and makes
+the rows and reminders again. The wizard's review shows `remove` as "To Trash" / "Remove" lines and `stay` as
+"Stays".
+<!-- /fix2c-apps r2 -->
 
 **Normative list.** The commands named above are the complete `ALL_COMMANDS` list. `build.rs` and the isolation hook read it from `src-tauri/src/commands/mod.rs::ALL_COMMANDS`. A unit test checks that this list, the capability file and `contract.ts` all match.
 

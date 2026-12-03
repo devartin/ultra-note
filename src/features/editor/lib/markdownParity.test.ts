@@ -9,6 +9,7 @@
 import { describe, expect, test } from 'vitest';
 import parity from './markdownParity.json';
 import { mdEvents } from './commonmark';
+import { HTML_ENTITIES } from './htmlEntities';
 import { docToMarkdown } from '@/backend/mock/commands/export';
 import { parseMarkdown } from '@/backend/mock/commands/import';
 import type { TipTapDoc, TipTapNode } from '@/backend/types';
@@ -151,17 +152,33 @@ describe('round trips (docs-2a2-r3)', () => {
     const c = file.export.find((x) => x.name === 'line starts that would start a block');
     expect(c).toBeDefined();
     const md = docToMarkdown(c?.doc);
-    expect(md).toContain('Shopping:  \n\\- milk');
-    expect(md).toContain('Steps:  \n1\\. first');
-    expect(md).toContain('Rule  \n\\---');
-    expect(md).toContain('Underline  \n\\===');
+    expect(md).toContain('Shopping:\\\n\\- milk');
+    expect(md).toContain('Steps:\\\n1\\. first');
+    expect(md).toContain('Rule\\\n\\---');
+    expect(md).toContain('Underline\\\n\\===');
     const back = parseMarkdown(md);
     expect(back.blocks.every((b) => b.content?.[0]?.type === 'paragraph')).toBe(true);
-    // Leading spaces after a line break are not kept (as in Rust); after that one change the file is stable.
+    // Breaks are a backslash at the end of the line and leading spaces a character reference, so the first trip is exact.
     const again = docToMarkdown({ type: 'doc', attrs: { schemaVersion: 1 }, content: [{ type: 'blockGroup', content: back.blocks }] });
-    expect(projImport(again)).toEqual(projImport(md));
-    const third = parseMarkdown(again);
-    expect(docToMarkdown({ type: 'doc', attrs: { schemaVersion: 1 }, content: [{ type: 'blockGroup', content: third.blocks }] })).toBe(again);
+    expect(again).toBe(md);
+  });
+
+  test('two breaks in a row, leading spaces or a tab, and spaces after a break come back as written (fix round 2B r2)', () => {
+    const c = file.export.find((x) => x.name === 'breaks, leading spaces and references');
+    expect(c).toBeDefined();
+    const md = docToMarkdown(c?.doc);
+    expect(md).toContain('Double\\\n\\\nbreak');
+    expect(md).not.toContain('  \n  \n');
+    expect(md).toContain('&#32;   four spaces lead');
+    expect(md).toContain('&#9;Tab lead');
+    const back = parseMarkdown(md);
+    const texts = back.blocks.map((b) => (projBlock(b) as { text?: Json } | null)?.text);
+    expect(texts).toContainEqual(['Double', { br: true }, { br: true }, 'break']);
+    expect(texts).toContainEqual(['    four spaces lead']);
+    expect(texts).toContainEqual(['\tTab lead']);
+    expect(texts).toContainEqual(['text', { br: true }, '    indented after break']);
+    const again = docToMarkdown({ type: 'doc', attrs: { schemaVersion: 1 }, content: [{ type: 'blockGroup', content: back.blocks }] });
+    expect(again).toBe(md);
   });
 
   test('escaped and numeric hashtags are not tags, so a round trip adds no "Tags:" line', () => {
@@ -189,5 +206,23 @@ describe('round trips (docs-2a2-r3)', () => {
     const md = 'a \\#b #c';
     const texts = mdEvents(md).filter((e) => e.t === 'text');
     for (const e of texts) if (e.t === 'text' && e.at !== null) expect(md.slice(e.at, e.at + e.text.length)).toBe(e.text);
+  });
+});
+
+describe('named references (fix round 2B r2)', () => {
+  const text = (md: string) =>
+    mdEvents(md)
+      .map((e) => (e.t === 'text' ? e.text : ''))
+      .join('');
+
+  test('the preview knows every name the desktop decodes', () => {
+    expect(HTML_ENTITIES.size).toBe(2125);
+    expect(text('&frac13; &Alpha; &OElig; &lowast; &bigstar; &NotEqualTilde; &ThinSpace; &sbquo; &prime; &not;')).toBe(
+      '\u2153 \u0391 \u0152 \u2217 \u2605 \u2242\u0338 \u2009 \u201a \u2032 \u00ac',
+    );
+  });
+
+  test('a name not in the list, or one an object would have, stays as written', () => {
+    expect(text('&bogus; &constructor; &toString; &amp &#xZZ;')).toBe('&bogus; &constructor; &toString; &amp &#xZZ;');
   });
 });

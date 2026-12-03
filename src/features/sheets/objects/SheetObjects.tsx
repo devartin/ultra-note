@@ -28,7 +28,7 @@ import { ChartBody, swatchOf } from './ChartBody';
 import { chartSummary, truncatedNote } from './chartModel';
 import { ChartEditor } from './ChartEditor';
 import { FilterMenu } from './FilterMenu';
-import { anchorBox, HANDLES, isDrawn, movedAnchor, nudgedAnchor, paneOf, pointerContent, resizedAnchor, sameRect, type Box, type Handle, type Pane } from './geometry';
+import { anchorBox, chartFit, HANDLES, isDrawn, movedAnchor, nudged, paneOf, pointerContent, resizedAnchor, sameRect, type Box, type ChartFit, type Handle, type Nudge, type Pane } from './geometry';
 import './objects.css';
 
 const PANES: Pane[] = ['main', 'top', 'left', 'corner'];
@@ -229,7 +229,9 @@ export default function SheetObjects({ ctrl, scrollRef }: SheetObjectsProps) {
       const b = d.box;
       const x = pointerContent(at.x - l.headerW, l.frozenW, ctrl.vp.scrollLeft, d.grabX);
       const y = pointerContent(at.y - l.headerH, l.frozenH, ctrl.vp.scrollTop, d.grabY);
-      d.next = movedAnchor(d.anchor, x - b.x, y - b.y, ctrl);
+      // Where its cells would be too short to draw (their rows filtered out), the outline stays where it last fitted.
+      const next = movedAnchor(d.anchor, x - b.x, y - b.y, ctrl);
+      if (isDrawn(anchorBox(next, ctrl))) d.next = next;
     } else {
       // Its edges move with the pointer, in the box's own pane (scrolling there moves them too).
       const dx = e.clientX - d.x + (scrollsX(d.pane) ? ctrl.vp.scrollLeft - d.scrollLeft : 0);
@@ -364,8 +366,11 @@ function ChartBox({ ctrl, chart, selected, editing, boxRef, onDragStart, onDragM
   const [data, setData] = useState<SheetChartData | null>(null);
   const plotRef = useRef<HTMLDivElement | null>(null);
   const elRef = useRef<HTMLDivElement | null>(null);
-  const [size, setSize] = useState({ w: 0, h: 0 });
+  const [size, setSize] = useState<{ w: number; h: number; fit: ChartFit }>({ w: 0, h: 0, fit: 'full' });
   const lastPointerDown = useRef(0);
+  /** The run of arrow presses in progress, the cells its last press gave and the rows and columns it was worked out
+   *  over (a change from elsewhere, or rows the filter now hides or shows, starts a new run). */
+  const nudging = useRef<{ run: Nudge; at: Rect; axes: string } | null>(null);
 
   // The chart's numbers: on a spec change and after any edit (a cell in its range may have changed).
   useEffect(() => {
@@ -384,17 +389,23 @@ function ChartBox({ ctrl, chart, selected, editing, boxRef, onDragStart, onDragM
     };
   }, [sheetId, specKey, dataVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // The plot's size, and what the box has room for by the height the layer gives it (`chartFit`): a filter that
+  // shrinks the chart with its rows leaves out its legend and axes rather than piling them up or spilling them out.
   useLayoutEffect(() => {
     const el = plotRef.current;
+    const box = elRef.current;
     if (!el) return;
     const measure = () => {
       const w = Math.floor(el.clientWidth);
       const h = Math.floor(el.clientHeight);
-      setSize((s) => (s.w === w && s.h === h ? s : { w, h }));
+      const boxH = box ? parseFloat(box.style.height) : NaN;
+      const fit = Number.isFinite(boxH) && boxH > 0 ? chartFit(boxH) : 'full';
+      setSize((s) => (s.w === w && s.h === h && s.fit === fit ? s : { w, h, fit }));
     };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
+    if (box) ro.observe(box);
     return () => ro.disconnect();
   }, []);
 
@@ -410,10 +421,15 @@ function ChartBox({ ctrl, chart, selected, editing, boxRef, onDragStart, onDragM
     if (k === 'ArrowUp' || k === 'ArrowDown' || k === 'ArrowLeft' || k === 'ArrowRight') {
       if (mod(e)) return;
       e.preventDefault();
-      // By a row that shows, so each press moves it on screen; nothing else moves.
-      const next = nudgedAnchor(chart.anchor, k, e.shiftKey, ctrl);
-      if (sameRect(next, chart.anchor)) return;
-      void ctrl.moveChart(chart.id, next);
+      // By a row that shows, so each press moves it on screen; nothing else moves. Worked out from where this run of
+      // presses started, so ↓ then ↑ gives back the same cells, hidden ones included.
+      const cur = nudging.current;
+      const axes = `${ctrl.rows.rev}|${ctrl.cols.rev}`;
+      const run = cur && cur.run.resize === e.shiftKey && cur.axes === axes && sameRect(cur.at, chart.anchor) ? cur.run : { from: chart.anchor, rows: 0, cols: 0, resize: e.shiftKey };
+      const next = nudged(run, k, ctrl);
+      if (!next || sameRect(next.anchor, chart.anchor)) return;
+      nudging.current = { run: next.nudge, at: next.anchor, axes };
+      void ctrl.moveChart(chart.id, next.anchor);
     } else if (k === 'Delete' || k === 'Backspace') {
       e.preventDefault();
       void ctrl.deleteChart(chart.id);
@@ -437,9 +453,10 @@ function ChartBox({ ctrl, chart, selected, editing, boxRef, onDragStart, onDragM
     }
   };
 
-  const title = chart.spec.title?.trim();
+  const fit = size.fit;
+  const title = fit === 'tiny' ? undefined : chart.spec.title?.trim();
   const note = truncatedNote(data);
-  const legend = chart.spec.type === 'pie' ? 'none' : (chart.spec.legend ?? 'bottom');
+  const legend = chart.spec.type === 'pie' || fit !== 'full' ? 'none' : (chart.spec.legend ?? 'bottom');
   const names = data?.series.map((s) => s.name) ?? [];
   const legendEl =
     legend !== 'none' && names.length ? (
@@ -475,6 +492,7 @@ function ChartBox({ ctrl, chart, selected, editing, boxRef, onDragStart, onDragM
               boxRef(el);
             }}
             className="emp-chart-box"
+            data-fit={fit === 'full' ? undefined : fit}
             data-selected={selected ? '' : undefined}
             data-chart-id={chart.id}
             tabIndex={0}
@@ -518,11 +536,11 @@ function ChartBox({ ctrl, chart, selected, editing, boxRef, onDragStart, onDragM
             {title ? <div className="emp-chart-title">{title}</div> : null}
             <div className="emp-chart-main" data-legend={legend}>
               <div ref={plotRef} className="emp-chart-plot">
-                <ChartBody spec={chart.spec} data={data} width={size.w} height={size.h} />
+                <ChartBody spec={chart.spec} data={data} width={size.w} height={size.h} fit={fit} />
               </div>
               {legendEl}
             </div>
-            {note ? <div className="emp-chart-note">{note}</div> : null}
+            {note && fit === 'full' ? <div className="emp-chart-note">{note}</div> : null}
             {selected ? (
               <>
                 {HANDLES.map((h) => (

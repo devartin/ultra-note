@@ -352,7 +352,8 @@ export function buildPlan(m: LifeAppManifest, user: Record<string, unknown>, mod
     // As Rust `plan::preview`: only items that are made carry a count.
     const n = enabled ? templateCount(m, t, scope, now) : undefined;
     if (n !== undefined && n > 0 && kind !== 'page' && kind !== 'dashboard' && kind !== 'view' && kind !== 'sheet') item.count = n;
-    items.push(item);
+    // As Rust `plan::preview`: a reminder template that makes no reminder is not listed (a switched-off one is).
+    if (!(enabled && kind === 'reminder' && n === 0)) items.push(item);
     // Keyed by item kind, as Rust's `plan::preview` (`{ page: 5, database: 10, reminder: 14, … }`).
     const add = kind === 'reminder' || kind === 'rule' || kind === 'recurring' || kind === 'goal' ? (n ?? 0) : 1;
     if (enabled && add > 0) counts[kind] = (counts[kind] ?? 0) + add;

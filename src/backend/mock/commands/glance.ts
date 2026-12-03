@@ -1,6 +1,6 @@
 /**
- * Mock `finance_glance` (3c perf M2): Money's one line on Home, by the rules of Rust `glance_snapshot` — spending
- * envelopes (not income, not savings) for "left", the category most over budget, else a bill (not income) due within
+ * Mock `finance_glance` (3c perf M2): Money's one line on Home, by the rules of Rust `glance_snapshot` — Budget's
+ * "left" (left to spend, or what spending envelopes have left under envelopes and zero-based), the category most over budget, else a bill (not income) due within
  * 3 days, rows not marked Reviewed (or uncategorised rows when there is no Reviewed column) and when the newest
  * imported row was created. The mock has no cold ledger to avoid, so it always answers fresh (`stale: false`).
  */
@@ -58,7 +58,13 @@ export const handlers: MockHandlers = {
     const out: FinanceGlance = {
       currency: o.netWorth.currency,
       month,
-      left: assigned > 0 ? dec(assigned - spent) : undefined,
+      // Rust `glance_snapshot` (fix round 2C, MO-15): the "left" Budget's hero shows — left to spend under 50/30/20,
+      // pay yourself first and track only, assigned minus spent under envelopes — only with a budget (something to
+      // spend this month, or something assigned).
+      left:
+        assigned > 0 || Number(o.leftBudget?.amount ?? 0) > 0
+          ? dec(o.leftToSpend ? Number(o.leftToSpend.amount) : assigned - spent)
+          : undefined,
       toReview,
       reviewKind: reviewed ? 'review' : 'categorise',
       lastImportAt,

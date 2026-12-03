@@ -10,9 +10,11 @@
  * written carry their offset (`at`), as pulldown's offset iterator gives, so `#tags` are read from the source the same
  * way on both sides.
  *
- * Not covered (rare in notes; the desktop reads them, the preview reads them as text): definition lists, the `+++`
- * metadata style and named entities outside the common set below.
+ * Not covered (rare in notes; the desktop reads them, the preview reads them as text): definition lists and the `+++`
+ * metadata style. Named references use the full HTML5 list pulldown decodes (`htmlEntities.ts`).
  */
+
+import { HTML_ENTITIES } from './htmlEntities';
 
 export type AlertKind = 'note' | 'tip' | 'important' | 'warning' | 'caution';
 
@@ -81,26 +83,12 @@ function charBefore(s: string, i: number): string | undefined {
 
 // ───────────────────────────────────────────────────────────────────────────── entities
 
-/** Named references most often written by hand or by other tools (pulldown knows the full HTML5 list). */
-const ENTITIES: Record<string, string> = {
-  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0', copy: '©', reg: '®', trade: '™', hellip: '…',
-  mdash: '—', ndash: '–', lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”', laquo: '«', raquo: '»', bull: '•',
-  middot: '·', deg: '°', plusmn: '±', times: '×', divide: '÷', euro: '€', pound: '£', yen: '¥', cent: '¢', sect: '§',
-  para: '¶', dagger: '†', Dagger: '‡', permil: '‰', larr: '←', rarr: '→', uarr: '↑', darr: '↓', harr: '\u2194',
-  rArr: '⇒', lArr: '⇐', hArr: '⇔', le: '≤', ge: '≥', ne: '≠', asymp: '≈', infin: '∞', minus: '−', frac12: '½',
-  frac14: '¼', frac34: '¾', sup2: '²', sup3: '³', micro: 'µ', alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ',
-  pi: 'π', sigma: 'σ', mu: 'μ', lambda: 'λ', omega: 'Ω', Delta: 'Δ', check: '✓', star: '☆', hearts: String.fromCharCode(0x2665),
-  ensp: '\u2002', emsp: '\u2003', thinsp: '\u2009', zwj: '\u200d', zwnj: '\u200c', shy: '\u00ad', iexcl: '¡',
-  iquest: '¿', szlig: 'ß', auml: 'ä', ouml: 'ö', uuml: 'ü', Auml: 'Ä', Ouml: 'Ö', Uuml: 'Ü', eacute: 'é',
-  egrave: 'è', aacute: 'á', agrave: 'à', ccedil: 'ç', ntilde: 'ñ', oacute: 'ó', uacute: 'ú', iacute: 'í',
-};
-
 /** An entity or numeric character reference at `i` (`&…;`): its length and value. */
 function scanEntity(s: string, i: number): { n: number; v: string } | null {
   const m = /^&(?:#[xX]([0-9a-fA-F]{1,6});|#([0-9]{1,7});|([A-Za-z][A-Za-z0-9]{1,31});)/.exec(s.slice(i, i + 40));
   if (!m) return null;
   if (m[3] !== undefined) {
-    const v = ENTITIES[m[3]];
+    const v = HTML_ENTITIES.get(m[3]);
     return v === undefined ? null : { n: m[0].length, v };
   }
   const code = m[1] !== undefined ? parseInt(m[1], 16) : parseInt(m[2] ?? '0', 10);

@@ -1388,6 +1388,7 @@
       "key": "deadline_first",
       "kind": "reminder",
       "optional": true,
+      "when": "answers.jurisdiction_country == \"US\"",
       "spec": {
         "title": "Deadline reminders",
         "text": "${item.name} in ${answers.reminders.first} days",
@@ -1402,6 +1403,7 @@
       "key": "deadline_second",
       "kind": "reminder",
       "optional": true,
+      "when": "answers.jurisdiction_country == \"US\"",
       "spec": {
         "title": "Final deadline reminders",
         "text": "${item.name} in ${answers.reminders.second} days",
@@ -1416,6 +1418,7 @@
       "key": "estimate_reminders",
       "kind": "reminder",
       "optional": true,
+      "when": "answers.jurisdiction_country == \"US\"",
       "spec": {
         "title": "Estimated payment reminders",
         "text": "Estimated tax payment ${item.id} is due in ${answers.reminders.first} days",

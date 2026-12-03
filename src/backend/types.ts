@@ -2060,3 +2060,59 @@ export interface VaultStatus {
   /** Filled in by the app from its native signal watchers (absent from older backends: treat as available). */
   lockTriggers?: LockTriggers;
 }
+
+// --- finance 2C: one "left to spend", file categories and splits, saved import account, tax range ---------------
+
+export interface FinanceOverview {
+  /**
+   * What the budget method allows for spending this month (50/30/20: the needs and wants targets; pay yourself first:
+   * income less the savings target; track only: income), so Overview reads the figures Budget's hero reads (MO-15).
+   * Absent under zero-based and envelopes (they use `toBeAssigned`).
+   */
+  leftBudget?: Money;
+  /** Spending counted against `leftBudget` (`leftToSpend = leftBudget − leftSpent`). */
+  leftSpent?: Money;
+}
+
+export interface ImportMapping {
+  /** The file's own category column (card exports: "Food & Drink", "Shopping"…), matched to a category (MO-N06). */
+  category?: number;
+}
+
+/** One split line of a statement row (QIF `S`/`E`/`$`), imported as a split part of the row (MO-16). */
+export interface FinanceImportSplit {
+  /** The category the line's text names, when one matches. */
+  categoryId?: Id;
+  /** The file's category text for the line, empty when it has none. */
+  label: string;
+  memo?: string;
+  /** Signed like the row. */
+  amount: string;
+}
+
+export interface FinanceImportPreviewRow {
+  /** The file's split lines; the row imports as a split with these parts unless a category is picked for it. */
+  splits?: FinanceImportSplit[];
+}
+
+export interface FinanceImportPreview {
+  /** Rows whose split lines do not add up to the row: they import as one row (MO-16). */
+  unsplit?: number;
+}
+
+export interface TaxInput {
+  /** Some answers are guesses: the estimate adds `range`, the likely balance if income is 10% lower or higher (MO-31). */
+  incomplete?: boolean;
+}
+
+// ---- fix2c-apps r2 (append-only): a tune-up's review also lists what it takes away ----
+/** A record a tune-up takes away or leaves: a plan item, or a generated row (`kind: 'row'`, its database's key in
+ * `parentKey`); a reminder carries its template's key in `parentKey` and the template's title. */
+export type PlanDiffItem = Omit<GenerationPlanItem, 'kind'> & { kind: GenerationItemKind | 'row' };
+export interface PlanDiff {
+  /** Records the new answers no longer make, unchanged since the app made them: pages, databases and sheets go to
+   * the Trash, generated rows and pending reminders are deleted. Absent from older backends. */
+  remove?: PlanDiffItem[];
+  /** Records the new answers no longer make that the user changed: the tune-up leaves them as they are. */
+  stay?: PlanDiffItem[];
+}

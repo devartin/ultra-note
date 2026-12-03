@@ -19,8 +19,10 @@
 //               trade shows at once (walk-plain#11) and, unpriced, claims no change today (fix1 review); tile ink
 //               reads at ≥ 4.5:1 in Dark (walk-enc#11); after a
 //               relaunch the positions show without waiting for prices (walk-enc#12). With a holding, at 900, 1000
-//               and 1100 px with the side panel, the hero's six ranges and its figures stay in view (fix1 r4 review).
-//   Markets     a first visit reads the watchlists and the Investments summary once each (K2).
+//               and 1100 px with the side panel, the hero's six ranges and its figures stay in view (fix1 r4 review),
+//               and a click on each reaches it, not the chart's hidden "View as table" chip (fix 2C r1-fin-r4#1).
+//   Markets     a first visit reads the watchlists and the Investments summary once each (K2), and asks for prices,
+//               names and sparklines once, the watchlist rows with the strip (fix 2C marketdup).
 //   Debt plan   a card added while the Debt planner is open shows up in it (K3).
 //
 // Market data is not needed (holdings without quotes are valued at cost).
@@ -406,9 +408,11 @@ export default async function run({ shots }) {
           if (r[0] === 'investments') {
             const range = await s.exec(
               `const h=document.querySelector('main .fh-hero');const g=h&&h.querySelector('[role=radiogroup][aria-label="Range"]');if(!g)return null;const hb=h.getBoundingClientRect();` +
-                `return [...g.querySelectorAll('[role=radio]')].map(e=>{const b=e.getBoundingClientRect();return{t:e.textContent,in:b.left>=hb.left-1&&b.right<=hb.right+1&&e.scrollWidth<=e.clientWidth+1}})`,
+                // `hit`: a click at the option's centre reaches it (fix 2C r1-fin-r4#1: the chart's invisible "View as
+                // table" chip lay over the options and took their clicks).
+                `return [...g.querySelectorAll('[role=radio]')].map(e=>{const b=e.getBoundingClientRect();const x=document.elementFromPoint(b.left+b.width/2,b.top+b.height/2);return{t:e.textContent,in:b.left>=hb.left-1&&b.right<=hb.right+1&&e.scrollWidth<=e.clientWidth+1,hit:!!x&&(x===e||e.contains(x))}})`,
             );
-            expect(range && range.length === 6 && range.every((x) => x.in), `the Range options in the hero at ${w} px with the side panel: ${JSON.stringify(range)}`);
+            expect(range && range.length === 6 && range.every((x) => x.in && x.hit), `the Range options in the hero at ${w} px with the side panel: ${JSON.stringify(range)}`);
             await u.shot(`investments-${w}-panel`);
           }
         }
@@ -423,15 +427,21 @@ export default async function run({ shots }) {
       await u.route('#/home');
       await sleep(1200);
       // Commands go out as fetches to the IPC protocol (__TAURI_INTERNALS__.invoke itself cannot be replaced).
+      // Each call with its time from the route change, and the window's visibility changes, for the failure message.
       await s.exec(
-        `window.__e2eIpc=[];if(!window.__e2eFetch){window.__e2eFetch=1;const of=window.fetch;window.fetch=function(x){const c=decodeURIComponent(String(x&&x.url||x).split('?')[0].split('/').pop()||'');if(c&&window.__e2eIpc)window.__e2eIpc.push(c);return of.apply(this,arguments)}}`,
+        `window.__e2eIpc=[];window.__e2eT0=performance.now();if(!window.__e2eFetch){window.__e2eFetch=1;const of=window.fetch;window.fetch=function(x){const c=decodeURIComponent(String(x&&x.url||x).split('?')[0].split('/').pop()||'');if(c&&window.__e2eIpc)window.__e2eIpc.push(c+'@'+Math.round(performance.now()-window.__e2eT0));return of.apply(this,arguments)};document.addEventListener('visibilitychange',()=>window.__e2eIpc&&window.__e2eIpc.push('visibility:'+document.visibilityState+'@'+Math.round(performance.now()-window.__e2eT0)))}`,
       );
       await u.route('#/markets');
       await sleep(4000);
-      const calls = await s.exec('return window.__e2eIpc');
+      const timeline = await s.exec('return window.__e2eIpc');
+      const calls = timeline.map((x) => x.split('@')[0]);
       const n = (c) => calls.filter((x) => x === c).length;
       expect(calls.some((c) => /^market_/.test(c)), `no market reads seen on the Markets visit (is the IPC hook working?): ${calls.join(', ')}`);
       expect(n('watchlist_list') <= 1 && n('portfolio_summary') <= 1, `Markets' first visit read watchlist_list ×${n('watchlist_list')} and portfolio_summary ×${n('portfolio_summary')}`);
+      // fix 2C marketdup: the strip, the chart and the watchlist rows (which mount after watchlist_list answers) share
+      // one wave of price, name and sparkline reads, and one live subscription.
+      const once = ['market_quotes', 'market_symbols', 'market_bars_batch', 'market_subscribe'].filter((c) => n(c) > 1);
+      expect(!once.length, `Markets' first visit asked more than once: ${once.map((c) => `${c} ×${n(c)}`).join(', ')} (${timeline.join(', ')})`);
       await u.shot('markets');
     });
 

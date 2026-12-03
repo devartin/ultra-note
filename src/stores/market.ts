@@ -39,6 +39,13 @@ interface MarketState {
 const FLASH_MIN_INTERVAL = 1000;
 const refs = new Map<SymbolKey, number>();
 let subId: string | null = null;
+/**
+ * The symbols of the live subscription, or of the one being opened (sorted keys joined by `|`); null when none.
+ * A change that ends with the same symbols (a screen part unmounting while another mounts with its symbol, or
+ * React's development double effects for parts that just mounted) keeps it instead of opening it again (fix 2C
+ * marketdup: Markets' first visit sent `market_subscribe` twice with the same symbols).
+ */
+let subKey: string | null = null;
 let resubTimer: ReturnType<typeof setTimeout> | null = null;
 let generation = 0;
 
@@ -53,6 +60,37 @@ let queued: { symbols: Set<SymbolKey>; done: Promise<void> } | null = null;
 const fetching = new Map<SymbolKey, Promise<void>>();
 /** Bumped by `resetMarket`: a batch from before a lock must not write into the next session. */
 let epoch = 0;
+
+/**
+ * Holds (fix 2C marketdup): while a screen is still reading which symbols it shows (the Markets page's watchlists),
+ * quote, name and bar batches and the live subscription wait, so a visit asks once for the strip, the rows and the
+ * chart together instead of once before the watchlist arrives and again after it. A batch keeps taking asks while it
+ * waits. Bounded: a hold never delays prices by more than {@link HOLD_MAX_MS}.
+ */
+let holds = 0;
+const parked: (() => void)[] = [];
+const HOLD_MAX_MS = 400;
+
+/** Hold market reads until the returned release runs (or {@link HOLD_MAX_MS} passes). Releasing twice is harmless. */
+export function holdMarketReads(): () => void {
+  holds++;
+  let done = false;
+  const release = () => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    holds--;
+    if (holds === 0) for (const send of parked.splice(0)) send();
+  };
+  const timer = setTimeout(release, HOLD_MAX_MS);
+  return release;
+}
+
+/** Runs `send` now, or as soon as every hold is released. */
+export function whenMarketReadsFree(send: () => void): void {
+  if (holds > 0) parked.push(send);
+  else send();
+}
 
 function sendBatch(symbols: SymbolKey[], done: Promise<void>, resolve: () => void) {
   const at = epoch;
@@ -89,11 +127,16 @@ function requestQuotes(symbols: SymbolKey[]): Promise<void> {
       queued = { symbols: batch, done };
       const at = epoch;
       // A macrotask, not a microtask: sibling tiles mount in one commit, and their effects may run in a later task.
-      setTimeout(() => {
-        if (queued?.done === done) queued = null;
-        if (at !== epoch) resolveBatch();
-        else sendBatch([...batch], done, resolveBatch);
-      }, 0);
+      // Held (see `holdMarketReads`): the batch stays open and goes out on release.
+      setTimeout(
+        () =>
+          whenMarketReadsFree(() => {
+            if (queued?.done === done) queued = null;
+            if (at !== epoch) resolveBatch();
+            else sendBatch([...batch], done, resolveBatch);
+          }),
+        0,
+      );
     }
     queued.symbols.add(k);
     fetching.set(k, queued.done);
@@ -117,21 +160,31 @@ if (typeof document !== 'undefined') {
   });
 }
 
+/** A resubscribe waiting for a hold to end (one, however many changes come meanwhile). */
+let resubParked = false;
+
 function scheduleResubscribe() {
-  if (resubTimer) return;
+  if (resubTimer || resubParked) return;
   resubTimer = setTimeout(() => {
     resubTimer = null;
-    void resubscribe();
+    resubParked = true;
+    whenMarketReadsFree(() => {
+      resubParked = false;
+      void resubscribe();
+    });
   }, 40);
 }
 
 async function resubscribe() {
-  const gen = ++generation;
   const symbols = Array.from(refs.keys()).sort();
+  const key = symbols.length && !paused ? symbols.join("|") : null;
+  if (key !== null && key === subKey) return;
+  const gen = ++generation;
   const old = subId;
   subId = null;
+  subKey = key;
   if (old) api.market.unsubscribe({ subId: old }).catch(() => undefined);
-  if (!symbols.length || paused) return;
+  if (key === null) return;
   try {
     const res = await api.market.subscribe({
       symbols,
@@ -145,7 +198,8 @@ async function resubscribe() {
     }
     subId = res.subId;
   } catch {
-    /* market data unavailable (offline, locked) — cached quotes remain */
+    /* market data unavailable (offline, locked) — cached quotes remain; the next change of symbols asks again */
+    if (gen === generation) subKey = null;
   }
 }
 
@@ -250,5 +304,6 @@ export function resetMarket(): void {
   queued = null;
   if (subId) api.market.unsubscribe({ subId }).catch(() => undefined);
   subId = null;
+  subKey = null;
   useMarket.setState({ quotes: {}, flashes: {}, missing: {} });
 }

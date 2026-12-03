@@ -2036,6 +2036,11 @@ mod tests {
                 same(&Value::Object(recs.clone()), &case["recommendations"]),
                 "{label}: recommendations {recs:?}"
             );
+            // Every item "What gets created" lists, when the case says (fix2c-apps r2: no reminders that make nothing).
+            if let Some(listed) = case.get("listed") {
+                let keys: Vec<&str> = plan.items.iter().map(|i| i.key.as_str()).collect();
+                assert_eq!(json!(keys), *listed, "{label}: listed");
+            }
         }
     }
 

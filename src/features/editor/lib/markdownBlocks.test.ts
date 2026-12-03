@@ -189,7 +189,7 @@ describe('emp-block fences', () => {
       ],
     };
     const md = docToMarkdown(doc);
-    expect(md).toContain('1. Step 1  \n   second line\n\n   Note under one\n');
+    expect(md).toContain('1. Step 1\\\n   second line\n\n   Note under one\n');
     const back = markdownToDoc(md);
     expect(tree(back)).toEqual(['bulletItem', '  chart', '  bulletItem', 'numberedItem', '  paragraph', 'numberedItem', 'paragraph']);
     expect(back.content[0].content?.[1]?.content?.[0]?.content).toEqual([...text('Step 1'), { type: 'hardBreak' }, ...text('second line')]);

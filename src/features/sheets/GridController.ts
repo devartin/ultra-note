@@ -17,8 +17,20 @@ import { adjustDecimals } from './engine/numfmt';
 import { toTSV } from './engine/tsv';
 import { shiftFormula } from './engine/refs';
 
-/** The chart and filter commands, loaded on first use (the first paint of a spreadsheet doesn't need them). */
-const objectActions = () => import('./objects/objectActions');
+type ObjectActions = typeof import('./objects/objectActions');
+/** The chart and filter commands, loaded on first use (the first paint of a spreadsheet doesn't need them). Once loaded
+ *  they are called in the same turn, so a chart move takes its place in the write queue (and on screen) the moment it
+ *  is asked for, ahead of an ⌘Z that follows it. */
+let actionsMod: ObjectActions | null = null;
+let actionsLoad: Promise<ObjectActions> | null = null;
+const objectActions = (): Promise<ObjectActions> =>
+  (actionsLoad ??= import('./objects/objectActions').then(
+    (m) => (actionsMod = m),
+    (e: unknown) => {
+      actionsLoad = null;
+      throw e;
+    },
+  ));
 
 export const TILE_ROWS = 256;
 export const TILE_COLS = 32;
@@ -329,8 +341,9 @@ export class GridController {
 
   async refreshMeta(): Promise<void> {
     try {
+      const epoch = this.chartEpoch;
       const wb = await api.sheet.workbookGet({ id: this.workbookId });
-      this.sheets = wb.sheets;
+      this.sheets = this.withLocalCharts(wb.sheets, epoch);
       this.styles = wb.styles;
       this.names = wb.namedRanges;
       if (!this.sheets.some((s) => s.id === this.sheetId)) {
@@ -456,22 +469,35 @@ export class GridController {
 
   /** Changes a chart (what it shows and / or where it sits). */
   async updateChart(id: string, patch: { spec?: SheetChartSpec; anchor?: Rect }): Promise<void> {
-    await (await objectActions()).updateChart(this, id, patch);
+    await (actionsMod ?? (await objectActions())).updateChart(this, id, patch);
   }
 
   /** Moves or resizes a chart (its new cells; nothing else moves). */
   async moveChart(id: string, anchor: Rect): Promise<void> {
-    await (await objectActions()).moveChart(this, id, anchor);
+    await (actionsMod ?? (await objectActions())).moveChart(this, id, anchor);
   }
 
   /** Deletes a chart (⌘Z, or Undo on the toast, brings it back). */
   async deleteChart(id: string): Promise<void> {
-    await (await objectActions()).deleteChart(this, id);
+    await (actionsMod ?? (await objectActions())).deleteChart(this, id);
   }
 
   /** @internal objects/objectActions: chart writes in flight — a meta refresh that lands meanwhile keeps the charts
    *  shown (they are newer). */
   chartWrites = 0;
+  /** @internal objects/objectActions: chart writes started so far — a meta read that one started during keeps the
+   *  charts shown too (it may have read the cells before the write; the write's own refresh follows). */
+  chartEpoch = 0;
+  /** @internal objects/objectActions: the chart writes, one after another. The backend runs commands side by side, so
+   *  two moves sent at once (quick arrow presses) could be stored in either order. Undo waits for them. */
+  chartQueue: Promise<void> = Promise.resolve();
+
+  /** The workbook's sheets as read, with the charts on screen kept for the active sheet while a chart write is in
+   *  flight or started after the read went out (`epoch`). */
+  private withLocalCharts(sheets: SheetMeta[], epoch: number): SheetMeta[] {
+    const local = this.chartWrites || this.chartEpoch !== epoch ? this.sheet : undefined;
+    return local ? sheets.map((s) => (s.id === local.id ? { ...s, charts: local.charts } : s)) : sheets;
+  }
 
   private async refreshStyles(): Promise<void> {
     if (this.stylesFetching) return;
@@ -1217,11 +1243,11 @@ export class GridController {
       this.metaTimer = setTimeout(() => {
         this.metaTimer = null;
         const waiters = this.metaWaiters.splice(0);
+        const epoch = this.chartEpoch;
         void api.sheet
           .workbookGet({ id: this.workbookId })
           .then((wb) => {
-            const local = this.chartWrites ? this.sheet : undefined;
-            this.sheets = local ? wb.sheets.map((s) => (s.id === local.id ? { ...s, charts: local.charts } : s)) : wb.sheets;
+            this.sheets = this.withLocalCharts(wb.sheets, epoch);
             this.styles = wb.styles;
             this.names = wb.namedRanges;
             this.metaChanged();
@@ -1612,6 +1638,9 @@ export class GridController {
 
   private async undoRedo(kind: 'undo' | 'redo'): Promise<void> {
     this.lastMutation = performance.now();
+    // After the chart moves already made (quick arrow presses still on their way), not between them.
+    if (actionsLoad && !actionsMod) await actionsLoad.catch(() => undefined);
+    await this.chartQueue;
     try {
       const res = kind === 'undo' ? await api.sheet.undo({ workbookId: this.workbookId }) : await api.sheet.redo({ workbookId: this.workbookId });
       this.lastMutation = performance.now();

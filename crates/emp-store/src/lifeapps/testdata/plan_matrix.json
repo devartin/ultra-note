@@ -1,5 +1,5 @@
 {
- "about": "Wizard plans both backends must produce on 2026-12-02 (guided mode, nothing switched off): what gets created and how many, the warnings and the recommendations. Read by build.rs `plan_matrix` (Rust) and src/features/lifeapps/engine/manifests.test.ts (browser preview).",
+ "about": "Wizard plans both backends must produce on 2026-12-02 (guided mode, nothing switched off): what gets created and how many, the warnings and the recommendations; `listed`, when given, is every item key the plan lists, in order. Read by build.rs `plan_matrix` (Rust) and src/features/lifeapps/engine/manifests.test.ts (browser preview).",
  "today": "2026-12-02",
  "cases": [
   {
@@ -308,7 +308,46 @@
     "jurisdiction": {
      "year": 2026
     }
-   }
+   },
+   "listed": [
+    "hub",
+    "documents",
+    "deductions",
+    "deadlines"
+   ]
+  },
+  {
+   "app": "tax-organizer",
+   "answers": {
+    "jurisdiction": {
+     "country": "OTHER",
+     "year": 2026
+    },
+    "income": [
+     "employment",
+     "self_employment"
+    ]
+   },
+   "counts": {
+    "dashboard": 1,
+    "database": 4
+   },
+   "items": {
+    "documents": 1
+   },
+   "warnings": [],
+   "recommendations": {
+    "jurisdiction": {
+     "year": 2026
+    }
+   },
+   "listed": [
+    "hub",
+    "documents",
+    "deductions",
+    "deadlines",
+    "mileage"
+   ]
   },
   {
    "app": "life-os",

@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest';
 import type { Rect, SheetChart, SheetChartData } from '@/backend/types';
 import { Axis } from '../axis';
 import { categoryLabel, chartRows, chartSummary, dataSummary, emptyReason, hasPoints, pieLayout, pieSlices, scatterPoints, snapZero, truncatedNote, valueFormat } from './chartModel';
-import { anchorBox, isDrawn, MIN_DRAWN, movedAnchor, nearestEdge, nudgedAnchor, paneOf, pointerContent, resizedAnchor, sameRect, type Axes, type Box } from './geometry';
+import { anchorBox, chartFit, isDrawn, MIN_DRAWN, movedAnchor, nearestEdge, nudged, nudgedAnchor, paneOf, pointerContent, resizedAnchor, sameRect, type Axes, type Box, type Nudge } from './geometry';
+import { valueAxisFits } from './ChartBody';
 import { chartSlot } from './objectActions';
 
 const axes = () => ({ rows: new Axis(20, 1000), cols: new Axis(100, 100) });
@@ -84,6 +85,22 @@ describe('charts move and size with cells (fix round 2B)', () => {
     // Two rows (48 px) are enough.
     expect(isDrawn(anchorBox(a, sheet([[3, 12]])))).toBe(true);
     expect(MIN_DRAWN).toBe(48);
+  });
+
+  it('a chart a filter shrank leaves out what it has no room for, down to the smallest drawn box', () => {
+    // 48-99 px: the shape alone; 100-139 px: title and category labels; 140 px and taller: everything.
+    expect([MIN_DRAWN, 72, 96, 99].map(chartFit)).toEqual(['tiny', 'tiny', 'tiny', 'tiny']);
+    expect([100, 120, 139.5].map(chartFit)).toEqual(['compact', 'compact', 'compact']);
+    expect([140, 240, 480].map(chartFit)).toEqual(['full', 'full', 'full']);
+  });
+
+  it('draws a value axis only where its labels have room', () => {
+    // The kit keeps 8 px over the plot and 24 px under it for the category labels; 11 px labels need 14 px apart.
+    const five = [100, 120, 140, 160, 180];
+    expect(valueAxisFits(100, five)).toBe(true); // 68 px for 4 gaps: 17 px each
+    expect(valueAxisFits(78, five)).toBe(false); // a 144 px box under a title and a legend: 11.5 px each
+    expect(valueAxisFits(78, [0, 100, 200])).toBe(true);
+    expect(valueAxisFits(16, [5])).toBe(true);
   });
 
   it('charts whose cells do not meet never meet on screen, whatever the filter hides', () => {
@@ -214,18 +231,145 @@ describe('charts move and size with cells (fix round 2B)', () => {
     expect(resizedAnchor(B, 'se', 3, 4, ax)).toEqual(B);
   });
 
-  it('keeps every move within what a chart may cover (2,000 rows)', () => {
-    // Rows 0-100 show, then one row in 500: twenty rows that show would cover thousands of rows down there.
+  it('a move keeps the cells’ count, however many rows the filter hides there; a resize stays within 2,000 rows', () => {
+    // Rows 0-100 show, then one row in 500.
     const hide: [number, number][] = [];
     for (let r = 101; r < 11_000; r += 500) hide.push([r, r + 498]);
     const ax = sheet(hide);
     const a = { r0: 70, c0: 0, r1: 89, c1: 4 };
     const moved = movedAnchor(a, 0, 24 * 25, ax);
-    expect(moved.r0).toBe(95);
-    expect(moved.r1 - moved.r0 + 1).toBeLessThanOrEqual(2000);
-    expect(ax.rows.isHidden(moved.r1)).toBe(false);
+    expect(moved).toEqual({ r0: 95, c0: 0, r1: 114, c1: 4 });
+    // Dragged past the sheet's last row it ends there, its size kept.
+    const end = movedAnchor(a, 0, 24 * 5_000, ax);
+    expect(end.r1 - end.r0).toBe(a.r1 - a.r0);
+    expect(end.r1).toBeLessThanOrEqual(1_048_575);
     const grown = nudgedAnchor({ r0: 90, c0: 0, r1: 1600, c1: 4 }, 'ArrowDown', true, ax);
     expect(grown).toEqual({ r0: 90, c0: 0, r1: 1600, c1: 4 });
+  });
+});
+
+/** The desktop review's layout (fix round 2B r2): an 80-row table whose filter shows two rows in four (rows 2, 3, 6,
+ *  7, …; the heading row 0 shows), and three charts in D:H that were placed with the filter off. */
+const review = () => {
+  const hide: [number, number][] = [];
+  for (let r = 1; r <= 80; r++) if (r % 4 === 0 || r % 4 === 1) hide.push([r, r]);
+  return sheet(hide);
+};
+const A = { r0: 1, c0: 3, r1: 12, c1: 7 }; // row 1 hidden above, row 12 below
+const B = { r0: 14, c0: 3, r1: 25, c1: 7 }; // 24, 25 hidden below
+const C = { r0: 28, c0: 3, r1: 39, c1: 7 }; // 28, 29 hidden above
+/** Presses `keys` as one run from `a` (as the chart's keyboard does), giving the cells after each. */
+const presses = (a: Rect, keys: ('ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight')[], ax: Axes, resize = false): Rect[] => {
+  let run: Nudge = { from: a, rows: 0, cols: 0, resize };
+  let at = a;
+  return keys.map((k) => {
+    const next = nudged(run, k, ax);
+    if (next) {
+      run = next.nudge;
+      at = next.anchor;
+    }
+    return at;
+  });
+};
+const rowsOf = (a: Rect) => a.r1 - a.r0 + 1;
+
+describe('chart moves keep the chart’s cells (fix round 2B r2)', () => {
+  it('↓ then ↑ gives back the same cells, hidden ones at the edges included; every press is a row on screen', () => {
+    const ax = review();
+    for (const a of [A, B, C]) {
+      const box = anchorBox(a, ax);
+      expect(box.h).toBe(144);
+      const [down, back] = presses(a, ['ArrowDown', 'ArrowUp'], ax);
+      expect(anchorBox(down, ax), JSON.stringify(down)).toEqual({ ...box, y: box.y + 24 });
+      expect(rowsOf(down)).toBe(rowsOf(a));
+      expect(back).toEqual(a);
+      // Six down, six up: each a row on screen, back on the same cells.
+      const run = presses(a, [...Array(6).fill('ArrowDown'), ...Array(6).fill('ArrowUp')], ax);
+      run.slice(0, 6).forEach((r, i) => expect(anchorBox(r, ax).y).toBe(box.y + 24 * (i + 1)));
+      run.slice(6).forEach((r, i) => expect(anchorBox(r, ax).y).toBe(box.y + 24 * (5 - i)));
+      expect(run.every((r) => rowsOf(r) === rowsOf(a))).toBe(true);
+      expect(run[11]).toEqual(a);
+      // Sideways and back, and Shift+↓ then Shift+↑: the same cells.
+      expect(presses(a, ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp'], ax)[3]).toEqual(a);
+      expect(presses(a, ['ArrowDown', 'ArrowDown', 'ArrowUp', 'ArrowUp'], ax, true)[3]).toEqual(a);
+    }
+    // The review's runs: A 1-12 → 3-14, B 14-25 → 15-26, C 28-39 → 31-42 (12 rows each), and back.
+    expect(presses(A, ['ArrowDown'], ax)[0]).toEqual({ ...A, r0: 3, r1: 14 });
+    expect(presses(B, ['ArrowDown'], ax)[0]).toEqual({ ...B, r0: 15, r1: 26 });
+    expect(presses(C, ['ArrowDown'], ax)[0]).toEqual({ ...C, r0: 31, r1: 42 });
+  });
+
+  it('with the filter off a moved chart is as big as before', () => {
+    const ax = review();
+    const down = presses(B, ['ArrowDown'], ax)[0];
+    const dragged = movedAnchor(B, 0, 60, ax);
+    ax.rows.setHidden([]);
+    for (const m of [down, dragged]) expect(anchorBox(m, ax).h).toBe(anchorBox(B, ax).h);
+  });
+
+  it('drags slide the cells together: 12, 30 and 60 px move 0, 1 and 2 rows on screen; the count of cells stays', () => {
+    const ax = review();
+    const box = anchorBox(B, ax);
+    for (const [dy, shown] of [[12, 0], [30, 1], [60, 2], [-30, -1], [300, 12]] as const) {
+      const m = movedAnchor(B, 0, dy, ax);
+      expect(anchorBox(m, ax).y, `drag ${dy}`).toBe(box.y + 24 * shown);
+      expect(rowsOf(m), `drag ${dy}`).toBe(12);
+      expect(anchorBox(m, ax).h, `drag ${dy}`).toBe(144);
+    }
+    expect(movedAnchor(B, 0, 60, ax)).toEqual({ ...B, r0: 18, r1: 29 });
+    // Back where it started: the same cells.
+    expect(movedAnchor(B, 0, 0, ax)).toEqual(B);
+  });
+
+  it('any filter, any chart: a run of presses there and back gives the same cells; every move keeps the count', () => {
+    let seed = 11;
+    const rnd = (n: number) => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed % n;
+    };
+    const keys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'] as const;
+    const back = { ArrowUp: 'ArrowDown', ArrowDown: 'ArrowUp', ArrowLeft: 'ArrowRight', ArrowRight: 'ArrowLeft' } as const;
+    let checked = 0;
+    for (let round = 0; round < 300; round++) {
+      const hide: [number, number][] = [];
+      for (let k = rnd(14); k > 0; k--) {
+        const r = 1 + rnd(120);
+        hide.push([r, r + rnd(4)]);
+      }
+      const ax = sheet(hide);
+      const r0 = 4 + rnd(80);
+      const c0 = 1 + rnd(20);
+      const a = { r0, c0, r1: r0 + 2 + rnd(14), c1: c0 + 1 + rnd(5) };
+      if (!isDrawn(anchorBox(a, ax))) continue;
+      const there = Array.from({ length: 1 + rnd(5) }, () => keys[rnd(4)]);
+      const run = presses(a, [...there, ...[...there].reverse().map((k) => back[k])], ax);
+      const ctx = JSON.stringify({ a, hide, there });
+      // Unless a press found nowhere to go (the sheet's edge), the run ends on the cells it started on.
+      if (run.every((r, i) => !sameRect(r, i ? run[i - 1] : a))) {
+        expect(run[run.length - 1], ctx).toEqual(a);
+        checked++;
+      }
+      for (const r of run) {
+        expect(rowsOf(r), ctx).toBe(rowsOf(a));
+        expect(isDrawn(anchorBox(r, ax)), ctx).toBe(true);
+      }
+      const dragged = movedAnchor(a, rnd(400) - 200, rnd(400) - 200, ax);
+      expect(rowsOf(dragged), ctx).toBe(rowsOf(a));
+      expect(dragged.c1 - dragged.c0, ctx).toBe(a.c1 - a.c0);
+    }
+    expect(checked).toBeGreaterThan(200);
+  });
+
+  it('a press that would leave a chart too short to draw goes on to where it is drawn, and back', () => {
+    const ax = review();
+    const small = { r0: 2, c0: 3, r1: 4, c1: 7 }; // rows 2 and 3 show: 48 px
+    const [down, back] = presses(small, ['ArrowDown', 'ArrowUp'], ax);
+    // 3-5 would show one row (24 px): it goes on to 6-8 (rows 6 and 7).
+    expect(down).toEqual({ ...small, r0: 6, r1: 8 });
+    expect(isDrawn(anchorBox(down, ax))).toBe(true);
+    expect(back).toEqual(small);
+    // Shift+↑ that would make it too short does nothing.
+    expect(nudgedAnchor({ r0: 2, c0: 3, r1: 6, c1: 7 }, 'ArrowUp', true, ax)).toEqual({ r0: 2, c0: 3, r1: 6, c1: 7 });
   });
 });
 

@@ -196,14 +196,16 @@ function miniContent(manifest: LifeAppManifest, a: Record<string, unknown>, curr
       const income = Array.isArray(a.income) ? (a.income as string[]) : [];
       // As many documents as the checklist the plan creates (the same number "What gets created" shows beside it).
       const docs = plan?.items.find((i) => i.kind === "database" && i.key === "documents")?.count ?? 0;
+      // Only the United States has a deadline pack; elsewhere the organizer keeps the deadlines the person adds.
+      const us = typeof j.country !== "string" || !j.country || j.country.toUpperCase() === "US";
       return {
-        key: `${j.year}-${income.join()}-${docs}`,
+        key: `${j.year}-${us}-${income.join()}-${docs}`,
         title: `Taxes ${j.year ?? new Date().getFullYear()}`,
         node: (
           <>
             <div className="grid grid-cols-2 gap-1.5">
               <Kpi label="Documents" value={docs ? `0 of ${docs}` : "—"} />
-              <Kpi label="Next deadline" value={income.includes("self_employment") ? "Jan 15" : "Apr 15"} />
+              {us ? <Kpi label="Next deadline" value={income.includes("self_employment") ? "Jan 15" : "Apr 15"} /> : <Kpi label="Deadlines" value="You add them" />}
             </div>
             <div className="flex flex-wrap gap-1">
               {income.slice(0, 5).map((i) => (

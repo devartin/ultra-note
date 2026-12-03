@@ -375,7 +375,7 @@ function Allocation({ summary: s, onRebalance }: { summary?: PortfolioSummary; o
   return (
     <Section
       title="Allocation vs target"
-      subtitle={s ? (outside ? `Outside the band: ${outsideRows.map((r) => r.cls).join(", ")}` : "Every class is within its band") : "\u00a0"}
+      subtitle={s ? (outside ? `Off target: ${outsideRows.map((r) => r.cls).join(", ")}` : "Every class is close to its target") : "\u00a0"}
       actions={
         <Button size="xs" variant={outside ? "secondary" : "ghost"} iconRight={ChevronRight} onClick={onRebalance}>
           Rebalance
@@ -395,7 +395,15 @@ function Allocation({ summary: s, onRebalance }: { summary?: PortfolioSummary; o
               outside: r.status === "outside_band",
               note: (
                 <span className="tabular">
-                  {fmtPct(r.current / 100, 1)} now · {fmtPct(r.target / 100, 1)} target{r.status === "outside_band" ? " · outside the band" : ""}
+                  {fmtPct(r.current / 100, 1)} now · {fmtPct(r.target / 100, 1)} target
+                  {r.status === "outside_band" ? (
+                    <>
+                      {" · "}
+                      <Figure id="pf.drift" inputs={[{ label: "Now", value: fmtPct(r.current / 100, 1), sensitive: false }, { label: "Target", value: fmtPct(r.target / 100, 1), sensitive: false }, { label: "Difference", value: fmtPp(r.drift), sensitive: false }]}>
+                        off target
+                      </Figure>
+                    </>
+                  ) : null}
                 </span>
               ),
             }))}
@@ -404,7 +412,8 @@ function Allocation({ summary: s, onRebalance }: { summary?: PortfolioSummary; o
             active={active}
             onActive={setActive}
           />
-          <div className="text-caption text-tertiary mt-3">Drift from target in points. A class is outside the band when it drifts more than 5 pts or 25% of its target; those rows are marked.</div>
+          {/* Plain words for "pts" and the band (MO-N02); the same rule as `pf.drift` and the backend's band test. */}
+          <div className="text-caption text-tertiary mt-3">Each bar is how far a class is from its target share, in percentage points (pts): 35% now against a 30% target is +5 pts. A class is off target when it is more than 5 pts, or a quarter of its target, away; those rows are marked.</div>
         </div>
       )}
     </Section>
@@ -512,7 +521,7 @@ function PfInsights({ instanceId, summary: s }: { instanceId: Id; summary?: Port
     const tab = (t: string) => ({ t: "app" as const, instanceId, tab: t });
     const total = num(s.totalValue.amount);
     for (const a of s.allocation.filter((x) => x.status === "outside_band").slice(0, 2)) {
-      out.push({ id: `drift:${a.assetClass}`, appInstanceId: instanceId, ruleId: "drift-band", severity: "warn", title: `${a.assetClass} is ${fmtPp(a.drift)} from target`, body: `Now ${a.current.toFixed(1)}% against a ${a.target}% target.`, math: [{ label: "Current", value: `${a.current.toFixed(1)}%` }, { label: "Target", value: `${a.target}%` }, { label: "Band", value: "±5 pp or 25% of target" }], actions: [{ label: "Plan a rebalance", route: tab("rebalance") }] });
+      out.push({ id: `drift:${a.assetClass}`, appInstanceId: instanceId, ruleId: "drift-band", severity: "warn", title: `${a.assetClass} is ${fmtPp(a.drift)} from target`, body: `Now ${a.current.toFixed(1)}% against a ${a.target}% target.`, math: [{ label: "Current", value: `${a.current.toFixed(1)}%` }, { label: "Target", value: `${a.target}%` }, { label: "Allowed drift", value: "5 pts, or a quarter of the target" }], actions: [{ label: "Plan a rebalance", route: tab("rebalance") }] });
     }
     for (const h of s.holdings.filter((x) => x.weight > 0.1 && !/ETF|Fund/i.test(x.name)).slice(0, 1)) {
       out.push({ id: `conc:${h.symbol}`, appInstanceId: instanceId, ruleId: "concentration-10", severity: "tip", title: `${ticker(h.symbol)} is ${(h.weight * 100).toFixed(0)}% of the portfolio`, body: "One holding above 10% of the portfolio.", math: [{ label: "Value", value: fmtWhole(h.value.amount, { currency: h.value.currency }) }, { label: "Share", value: fmtPct(h.weight, 1) }], actions: [{ label: "Open holding", route: tab(`holding:${h.symbol}`) }] });
@@ -531,7 +540,7 @@ function PfInsights({ instanceId, summary: s }: { instanceId: Id; summary?: Port
           ))}
         </div>
       ) : (
-        <Quiet title="Nothing to flag" body="Every asset class is within its band." />
+        <Quiet title="Nothing to flag" body="Every asset class is close to its target." />
       )}
     </Section>
   );

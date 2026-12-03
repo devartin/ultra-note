@@ -303,7 +303,7 @@ export function Result({ est, loading, unsure, compact, scrubbing, live }: { est
           </m.div>
           {est.range ? (
             <div className="text-body-sm text-secondary">
-              Likely between <Sensitive>{fmtWhole(est.range.low)}</Sensitive> and <Sensitive>{fmtWhole(est.range.high)}</Sensitive> (±10% income)
+              Likely between <Sensitive>{fmtWhole(est.range.low)}</Sensitive> and <Sensitive>{fmtWhole(est.range.high)}</Sensitive> if your income ends up 10% lower or higher
             </div>
           ) : null}
         </div>

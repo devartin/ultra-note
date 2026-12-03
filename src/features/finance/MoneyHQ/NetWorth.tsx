@@ -45,6 +45,7 @@ export default function NetWorth() {
         <LineChart
           data={data}
           x="t"
+          xLabel="Month"
           series={[
             { key: "net", label: "Net worth", color: "var(--accent-solid)", area: true },
             { key: "assets", label: "Assets", color: "var(--gain)" },
@@ -54,7 +55,8 @@ export default function NetWorth() {
           startReference={false}
           height={300}
           xFormat={(v) => (long ? `${monthLabel(String(v).slice(0, 7), true)} '${String(v).slice(2, 4)}` : monthLabel(String(v).slice(0, 7), true))}
-          xTooltipFormat={(v) => String(v)}
+          // The month in words ("December 2026"), not the data's month key (MO-30).
+          xTooltipFormat={(v) => monthLabel(String(v).slice(0, 7))}
           summaryLabel="Net worth"
           loading={s.loading && !s.data}
           includeZero

@@ -193,9 +193,10 @@ const taxOrganizer: LifeAppManifest = {
     tpl('estimates', 'database', 'Estimated payments', { icon: 'calendar', when: US_TAX }),
     tpl('deadlines', 'database', 'Deadlines', { icon: 'alarm-clock' }),
     tpl('mileage', 'database', 'Mileage log', { icon: 'car', when: 'answers.income_self_employment' }),
-    tpl('deadline_first', 'reminder', 'Deadline reminders', { optional: true }),
-    tpl('deadline_second', 'reminder', 'Final deadline reminders', { optional: true }),
-    tpl('estimate_reminders', 'reminder', 'Estimated payment reminders', { optional: true }),
+    // The pack's deadline reminders: the United States only (elsewhere there is no pack, so they would make nothing).
+    tpl('deadline_first', 'reminder', 'Deadline reminders', { optional: true, when: US_TAX }),
+    tpl('deadline_second', 'reminder', 'Final deadline reminders', { optional: true, when: US_TAX }),
+    tpl('estimate_reminders', 'reminder', 'Estimated payment reminders', { optional: true, when: US_TAX }),
   ],
   metrics: ['docs_received_pct', 'next_deadline', 'est_balance', 'est_effective_rate', 'deductions_total', 'quarterly_next'].map((name) => ({ name, kind: 'rust' as const, fn: `tax.${name}`, deps: ['documents'] })),
   advisor: [

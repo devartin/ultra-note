@@ -332,9 +332,9 @@ export function estimate(input: TaxInput, today: string): TaxEstimate {
   const withheld = n(input.withheld);
   const estimatedPaid = n(input.estimatedPaid);
   const balance = c.totalTax - c.refundable - withheld - estimatedPaid;
-  const unsure = (input.custom as { unsure?: boolean } | undefined)?.unsure;
+  // Rust `estimate`: `incomplete` (some answers are guesses) adds the ±10% income range (fix round 2C, MO-31).
   let range: TaxEstimate['range'];
-  if (unsure) {
+  if (input.incomplete === true) {
     const b = (x: Core) => x.totalTax - x.refundable - withheld - estimatedPaid;
     const lo = b(compute(p, input, 0.9));
     const hi = b(compute(p, input, 1.1));
@@ -665,8 +665,8 @@ export const handlers: MockHandlers = {
       required = Math.max(0, n(est.balance));
       note = 'The estimated balance due, split evenly over the remaining periods.';
     }
-    // The same wording as Rust `estimated::plan`, the minimum balance written as money ("$1,000").
-    note += ' Estimates for planning only.';
+    // The same wording as Rust `estimated::plan`, the minimum balance written as money ("$1,000"). The "planning only"
+    // disclaimer is the screen's footer, not repeated here (MO-N08).
     const minBal = est0.minimumBalance !== undefined ? n(est0.minimumBalance) : null;
     if (minBal !== null && n(est.balance) < minBal) note += ` With an estimated balance under ${moneyWords(minBal, currencyOf(pk))}, quarterly payments may not be required.`;
     const each = Math.ceil(required / k);

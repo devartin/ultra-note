@@ -139,6 +139,23 @@ function appStart(dataHome) {
   return NaN;
 }
 
+/** Resident memory of the emp-app process of a data directory in MB (`VmRSS`), or NaN (fix 2C: the allocator A/B). */
+function appRssMb(dataHome) {
+  for (const p of readdirSync('/proc')) {
+    if (!/^\d+$/.test(p)) continue;
+    try {
+      const env = readFileSync(`/proc/${p}/environ`, 'utf8');
+      const cmd = readFileSync(`/proc/${p}/cmdline`, 'utf8');
+      if (!env.split('\0').includes(`XDG_DATA_HOME=${dataHome}`) || !/emp-app|ultranote/.test(cmd)) continue;
+      const kb = Number((readFileSync(`/proc/${p}/status`, 'utf8').match(/^VmRSS:\s+(\d+)/m) || [])[1]);
+      if (Number.isFinite(kb)) return Math.round(kb / 102.4) / 10;
+    } catch {
+      /* not ours */
+    }
+  }
+  return NaN;
+}
+
 /**
  * A desktop session, retried: right after the previous app exits, its WebDriver port or single-instance lock can
  * still be held for a moment ("fetch failed").
@@ -568,6 +585,8 @@ async function measureLaunches(dataHome, shots, log, { encrypted = false, seeded
         // Settle long enough for the after-paint work (Money warm-up, editor preload, search index resume) to finish.
         const idle = await idleWindow(s, { ms: 10000, settleMs: 8000, dataHome });
         row.idle = { home: { raf: idle.raf, cpu: Object.fromEntries(idle.cpu.map((c) => [c.name, c.pct])), subSecondTimers: idle.subSecondTimers, rafSources: idle.raf ? idle.rafSources : undefined } };
+        // The app's resident memory once Home has sat idle (its after-paint work done).
+        row.rssMb = appRssMb(dataHome);
         if (tableId) {
           row.queryWarm = await timeIpc(s, 'db_query', { databaseId: tableId, window: { offset: 0, limit: 50 }, reqId: 9 });
           row.scrollWindow = await timeIpc(s, 'db_query', { databaseId: tableId, window: { offset: Math.floor(N.table / 2), limit: 50 }, reqId: 10 });
@@ -665,7 +684,7 @@ export default async function run({ shots }) {
         `Money Overview right after Home ${p('moneyPrompt')} ms (${list('moneyPrompt')}; opened ${list('promptAfter')} ms after Home settled; its first-frame reads took ${list('promptReads')} ms in Rust, the last answered at ${list('promptReadsAt')} ms from the route change, asked again by the visit ${later.map((r) => r.promptAskedAgain?.length ?? '—').join('/') || '—'} of ${later.map((r) => r.promptIpc ?? '—').join('/') || '—'} calls; cold ledger build ${p('coldBuild')} ms: ${list('coldBuild')}; parts ${later.map((r) => JSON.stringify(r.coldParts ?? {})).join(' ')}), ` +
         `after Home's warm-up ${first.moneyOverview} ms, repeat ${first.moneyOverviewAgain} ms, after an edit elsewhere ${first.moneyAfterOtherEdit} ms ` +
         `(finance_overview ${first.overviewIpc} ms, finance_ledger ${first.ledgerIpc} ms), Tasks ${first.tasksRoute} ms, Habits ${first.habitsRoute} ms, ` +
-        `idle ${JSON.stringify(first.idle)}` +
+        `idle ${JSON.stringify(first.idle)}, idle RSS ${first.rssMb} MB` +
         (stale ? `, Money Overview right after Home when its data changed since the last session ${stale.moneyPrompt} ms (reads ${stale.promptReads} ms in Rust, answered at ${stale.promptReadsAt} ms, cold build ${stale.coldBuild} ms)` : '') +
         (first.editEvents ? `, one Money edit → ${JSON.stringify(first.editEvents)}` : '') +
         `, next ledger load ${first.ledgerAfterEdit} ms`,
