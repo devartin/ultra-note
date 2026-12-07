@@ -4,8 +4,9 @@
 //               "Checking is below zero") with the same amount as the net-worth Debts, never "Nothing owed" beside it
 //               (e2e-a#7, e2e-b#6, walk-plain#9, walk-enc#8); the net-worth chart asks for a second month rather than
 //               "2+ transactions", and no "(0.0%) since" change is claimed from one month (e2e-b#5); the Emergency fund
-//               caption is not clipped at 1280×820 (e2e-b#7). Home suggests a budget and calls nothing "over budget"
-//               while nothing is assigned (walk-enc#7).
+//               caption is not clipped at 1280×820 (e2e-b#7). Home calls nothing "over budget" while nothing is
+//               assigned (walk-enc#7); under the wizard's 50/30/20 budget its Money line reads the Overview's own left
+//               to spend, below zero before any income, never "Set a budget" (fix 2C r2, MO-15 no-income edge).
 //   Edit        a transaction's payee and amount are edited in place from the payee and from the row menu, the
 //               balance follows, and the toast's Undo puts them back (walk-enc#2).
 //               A new spelling of the payee (capitals only) is shown, and its Undo puts the old one back (fix1 review);
@@ -157,8 +158,22 @@ export default async function run({ shots }) {
     });
 
     await step('home glance', async () => {
+      // Groceries bought before any income this month. Under a method budget (50/30/20, the wizard's default) Home
+      // reads Overview's and Budget's own left to spend, below zero, never "Set a budget" (fix2c r2, MO-15 no-income
+      // edge); under zero-based with nothing assigned it suggests setting one. No category is "over budget" either way.
+      const ov = await inv('finance_overview', { instanceId: money, month: new Date().toISOString().slice(0, 7) });
+      const lts = ov.leftToSpend ? Number(ov.leftToSpend.amount) : null;
       await u.route('#/home');
-      await u.waitText('Set a budget for', 15000);
+      const want = lts === null ? 'Set a budget for' : `$${Math.round(Math.abs(lts)).toLocaleString('en-US')} ${lts < 0 ? 'over' : 'left'} in`;
+      let line = '';
+      const t0 = Date.now();
+      while (Date.now() - t0 < 15000) {
+        line = norm(await s.exec(`const m=document.querySelector('section[aria-label="Money"] .hm-money');return m?m.innerText:''`));
+        if (line.includes(want)) break;
+        await sleep(200);
+      }
+      expect(line.includes(want), `Home's Money line should read "${want}" (Overview left to spend ${lts}): ${JSON.stringify(line)}`);
+      if (lts !== null) expect(!/Set a budget/.test(line), `Home suggests setting a budget beside Overview's left to spend ${lts}: ${JSON.stringify(line)}`);
       await sleep(800);
       const t = norm(await u.text('body'));
       expect(!/over budget/.test(t), `Home calls something over budget with no budget set: ${(t.match(/.{40}over budget/) || [''])[0]}`);

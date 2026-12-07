@@ -66,8 +66,9 @@ async function sheetWithChart() {
   return { ctrl, stored, shown };
 }
 
+// Each test starts a mock workspace and loads the controller and the chart commands: seconds under a full, parallel run.
 describe('chart writes in order (fix round 2B r3)', () => {
-  it('stores the last of several quick moves, one at a time, and shows it after the refresh', async () => {
+  it('stores the last of several quick moves, one at a time, and shows it after the refresh', { timeout: 30_000 }, async () => {
     const { ctrl, stored, shown } = await sheetWithChart();
     hold.on = true;
     calls.length = 0;
@@ -89,7 +90,7 @@ describe('chart writes in order (fix round 2B r3)', () => {
     ctrl.dispose();
   });
 
-  it('undoes after the moves already made, not between them', async () => {
+  it('undoes after the moves already made, not between them', { timeout: 30_000 }, async () => {
     const { ctrl, stored, shown } = await sheetWithChart();
     hold.on = true;
     const moves = [3, 4, 5].map((r0) => ctrl.moveChart('k', at(r0)));
@@ -103,7 +104,7 @@ describe('chart writes in order (fix round 2B r3)', () => {
     ctrl.dispose();
   });
 
-  it('keeps the chart on screen when a meta read that a move overlapped lands after it', async () => {
+  it('keeps the chart on screen when a meta read that a move overlapped lands after it', { timeout: 30_000 }, async () => {
     const { ctrl, stored, shown } = await sheetWithChart();
     hold.on = true;
     hold.moveMs = 1;

@@ -379,3 +379,56 @@ fn a_tune_up_to_another_country_takes_away_the_us_records() {
         reminders_us
     );
 }
+
+/// fix2c-apps r3 #1, the same root cause on the other path that deletes rows for good: "Remove sample data" takes the
+/// sample rows out of search at once (a hit for one opened "This row doesn't exist" until the next launch), and
+/// adding sample data again makes them findable again. Plain and encrypted.
+#[test]
+fn removed_sample_rows_leave_search() {
+    for encrypted in [false, true] {
+        removed_sample_rows_leave_search_in(encrypted);
+    }
+}
+
+fn removed_sample_rows_leave_search_in(encrypted: bool) {
+    let e = common::env(encrypted);
+    let res = e
+        .store
+        .lifeapp_install_in(
+            &LifeappInstall {
+                app_id: "life-os".into(),
+                answers: obj(json!({"style": "gtd", "areas": ["work", "home"]})),
+                mode: Mode::Quick,
+                disabled_keys: vec![],
+                workspace_id: e.workspace(),
+                sample_data: true,
+            },
+            None,
+            &NoProgress,
+        )
+        .unwrap();
+    let row_hits = |q: &str| -> Vec<String> {
+        e.store
+            .search_query(q, None, 10, 1)
+            .unwrap()
+            .hits
+            .into_iter()
+            .filter(|h| h.kind == emp_store::model::SearchHitKind::Row)
+            .map(|h| h.title)
+            .collect()
+    };
+    assert_eq!(row_hits("summer vacation"), vec!["Plan summer vacation"]);
+    let off = e
+        .store
+        .lifeapp_sample_data(&res.instance_id, false)
+        .unwrap();
+    assert!(off.rows > 0, "sample rows were removed");
+    assert!(
+        row_hits("summer vacation").is_empty(),
+        "search still finds a removed sample row: {:?}",
+        row_hits("summer vacation")
+    );
+    let on = e.store.lifeapp_sample_data(&res.instance_id, true).unwrap();
+    assert_eq!(on.rows, off.rows, "the same sample rows come back");
+    assert_eq!(row_hits("summer vacation"), vec!["Plan summer vacation"]);
+}

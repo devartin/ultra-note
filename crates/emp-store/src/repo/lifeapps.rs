@@ -1943,14 +1943,7 @@ impl Store {
             let metas: Vec<PageMeta> = changed.iter().filter_map(|id| load_meta(tx, codec, id).ok().flatten()).collect();
             Ok((changed, metas, wb_changed, to_trash, dropped_rows))
         })?;
-        // Rows taken away leave search too, as rows deleted for good do (`db_rows_purge`): a hit for one would open
-        // "This row doesn't exist" until the next launch rebuilt the index (fix2c-apps r3 #1).
-        if !dropped_rows.is_empty() {
-            let mut idx = s.search.write();
-            for id in &dropped_rows {
-                idx.remove(id);
-            }
-        }
+        Self::unindex_rows(&s, &dropped_rows);
         if wb_changed {
             crate::repo::workbooks::prune_engines(true);
         }
@@ -1962,6 +1955,19 @@ impl Store {
         self.invalidate_metrics(instance_id);
         progress.progress(2, 2, "Done");
         Ok(TuneupResult { changed })
+    }
+
+    /// Rows an app deleted for good (a tune-up's "Remove", "Remove sample data") leave search at once, as rows deleted
+    /// for good do (`db_rows_purge`): a hit for one would open "This row doesn't exist" until the next launch rebuilt
+    /// the index (fix2c-apps r3 #1).
+    fn unindex_rows(s: &Arc<Session>, ids: &[String]) {
+        if ids.is_empty() {
+            return;
+        }
+        let mut idx = s.search.write();
+        for id in ids {
+            idx.remove(id);
+        }
     }
 
     fn strip_app(
@@ -2572,10 +2578,11 @@ impl Store {
         let now = self.now();
         let sess = Arc::clone(&s);
         if !on {
-            let n = self.write(move |tx| {
+            let (n, removed) = self.write(move |tx| {
                 let codec = &sess.codec;
                 let mut n = 0;
                 let mut dbs = BTreeSet::new();
+                let mut removed = Vec::new();
                 for id in &inst.payload.sample_rows {
                     let row: Option<(String, Option<i64>)> = tx
                         .query_row(
@@ -2593,6 +2600,7 @@ impl Store {
                             n += gone;
                         }
                         dbs.insert(db);
+                        removed.push(id.clone());
                     }
                 }
                 for db in &dbs {
@@ -2601,8 +2609,9 @@ impl Store {
                 let mut p = inst.payload.clone();
                 p.sample_rows.clear();
                 save_instance(tx, codec, &inst, &p)?;
-                Ok(n)
+                Ok((n, removed))
             })?;
+            Self::unindex_rows(&s, &removed);
             self.invalidate_metrics(instance_id);
             return Ok(SampleResult { rows: n });
         }

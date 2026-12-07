@@ -146,33 +146,54 @@ function appPid(dataHome) {
   }
   return '';
 }
-/** Answer this app's GTK file chooser (open or save) with `path`. */
+/** Answer this app's GTK file chooser (open or save) with `path`. Keys are sent only while the chooser is shown and
+ *  has the focus: typed into the app instead they would land in a cell (a path in A1) and Return would commit it. */
 export async function gtkFile(s, path, { save = false, ms = 15000 } = {}) {
   const pid = appPid(s.dataHome);
-  const t0 = Date.now();
-  let win = '';
-  while (!win && Date.now() - t0 < ms) {
-    for (const id of x(`xdotool search --all --onlyvisible --pid ${pid} --name '.'`).split('\n').filter((v) => /^\d+$/.test(v))) {
+  const shown = () => x(`xdotool search --all --onlyvisible --pid ${pid} --name '.'`).split('\n').filter((v) => /^\d+$/.test(v));
+  const chooser = () => {
+    let win = '';
+    for (const id of shown()) {
       if (x(`xdotool getwindowpid ${id}`) !== pid) continue;
       if (/^(open|select|choose|save|export|import)/i.test(x(`xdotool getwindowname ${id}`))) win = id;
     }
-    if (!win) await sleep(300);
-  }
+    return win;
+  };
+  const waitChooser = async () => {
+    for (const t0 = Date.now(); Date.now() - t0 < ms; await sleep(300)) {
+      const w = chooser();
+      if (w) return w;
+    }
+    return '';
+  };
+  let win = await waitChooser();
   if (!win) throw new Error('no native file chooser opened');
-  for (let attempt = 0; attempt < 4; attempt++) {
+  let typed = false;
+  for (let attempt = 0; attempt < 6; attempt++) {
     await sleep(attempt ? 1500 : 1200);
+    if (!shown().includes(win)) {
+      // Gone: it took the path last time, or it was one closing when it was found (wait for the one asked for).
+      if (typed) return;
+      win = await waitChooser();
+      if (!win) throw new Error('the native file chooser closed before it took the path');
+      continue;
+    }
     x(`xdotool windowactivate --sync ${win}`);
     await sleep(400);
+    if (x('xdotool getactivewindow') !== win) continue;
     if (!save) {
       x('xdotool key --clearmodifiers ctrl+l');
       await sleep(400);
     }
+    if (x('xdotool getactivewindow') !== win) continue;
     x('xdotool key --clearmodifiers ctrl+a');
     x(`xdotool type --delay 15 '${path.replace(/'/g, "'\\''")}'`);
     await sleep(400);
+    if (x('xdotool getactivewindow') !== win) continue;
     x('xdotool key --clearmodifiers Return');
-    await sleep(1500);
-    if (!x(`xdotool search --all --onlyvisible --pid ${pid} --name '.'`).split('\n').includes(win)) return;
+    typed = true;
+    for (const t0 = Date.now(); Date.now() - t0 < 3000 && shown().includes(win); ) await sleep(250);
+    if (!shown().includes(win)) return;
   }
   throw new Error('the file chooser did not take the path');
 }

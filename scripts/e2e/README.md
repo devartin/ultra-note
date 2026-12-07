@@ -123,8 +123,8 @@ the desktop engine.
   longer open) and Shift goes missing from typed text (`:` arrives as `;`, capitals as lower case). The app itself
   keeps case; a new WebDriver session restores normal input. So: open context menus with a dispatched event, e.g.
   `el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX, clientY }))`,
-  not a `pointerDown` with `button: 2` (sheets-grid keeps one real right-click on purpose, as its last pointer step,
-  and opens the next menu with a click); keep sessions short and start a fresh one (`endSession`, then
+  not a `pointerDown` with `button: 2` (sheets-grid's "right-click then left-click" step keeps real right-clicks on
+  purpose, since they are what it tests, and opens the toolbar menu after them with a click); keep sessions short and start a fresh one (`endSession`, then
   `desktopSession` on the same `dataHome`) rather than driving one app for many minutes; check typed text that has
   capitals or punctuation (`exactFill` in `lib/shell.mjs` fails loudly). When a walk needs real input after the
   degradation, `xdotool` still works (`xdotool type`, `xdotool mousemove … click 1`): a viewport point is at the
