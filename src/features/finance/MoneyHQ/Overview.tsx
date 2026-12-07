@@ -672,6 +672,15 @@ function Envelopes() {
             </Figure>{" "}
             left to spend · {Math.round(pace * 100)}% through {monthLabel(month, true)}
           </>
+        ) : ov && sb.assigned <= 0 ? (
+          // Envelopes and zero-based with nothing assigned this month: no budget to have anything "left" of (Home
+          // suggests setting one, and Budget's categories show what each has spent), so no "$0 left this month".
+          <>
+            <Figure id="budget.spent">
+              <Sensitive>{fmtWhole(sb.spent, { currency: cur })}</Sensitive>
+            </Figure>{" "}
+            spent · nothing assigned this month · {Math.round(pace * 100)}% through {monthLabel(month, true)}
+          </>
         ) : ov ? (
           <>
             <Figure id="budget.spent" inputs={[{ label: "Assigned to spending", value: fmtWhole(sb.assigned, { currency: cur }) }, { label: "Spent in budget", value: fmtWhole(sb.spent, { currency: cur }) }]}>

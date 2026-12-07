@@ -2885,6 +2885,25 @@ pub struct GlanceDto {
     stale: bool,
 }
 
+/// Home's "left" for a budget month: the figure Budget's hero and Overview show (fix round 2C, MO-15), or `None` when
+/// this month has no budget to measure yet (Home then suggests the first steps). `assigned` and `spent` cover the
+/// spending envelopes only (no income or savings groups).
+///
+/// - 50/30/20, pay yourself first and track only: left to spend, once anything counts toward it this month: income
+///   to spend, spending against it or an amount assigned. Spending before the first paycheck (rent on the 1st, pay on
+///   the 15th) reads below zero here as it does on Overview and Budget, never "Set a budget".
+/// - Envelopes and zero-based: assigned minus spent, once something is assigned this month.
+fn glance_left(bm: &BudgetMonth, assigned: Decimal, spent: Decimal) -> Option<Decimal> {
+    let nonzero = |x: Option<Decimal>| x.is_some_and(|x| !x.is_zero());
+    match bm.left_to_spend {
+        Some(left) => {
+            (assigned > Decimal::ZERO || nonzero(bm.left_budget) || nonzero(bm.left_spent))
+                .then_some(left)
+        }
+        None => (assigned > Decimal::ZERO).then(|| assigned - spent),
+    }
+}
+
 /// The glance figures of a loaded ledger on `today` (the same definitions as Home's old client-side glance and the
 /// Overview: spending envelopes exclude income and savings groups).
 fn glance_snapshot(
@@ -2960,11 +2979,7 @@ fn glance_snapshot(
         day: today.to_string(),
         month: m.to_string(),
         currency: l.currency.clone(),
-        // The same "left" Budget's hero shows (fix round 2C, MO-15): left to spend under 50/30/20, pay yourself first
-        // and track only; assigned minus spent under envelopes and zero-based. Only with a budget: something to
-        // spend this month (income under those methods) or something assigned.
-        left: (assigned > Decimal::ZERO || bm.left_budget.is_some_and(|b| b > Decimal::ZERO))
-            .then(|| s(bm.left_to_spend.unwrap_or(assigned - spent))),
+        left: glance_left(&bm, assigned, spent).map(s),
         // "Over budget" needs a budget: with nothing assigned this month Home suggests setting one instead, and no
         // category is called over (walk-enc#7).
         over: over
@@ -9164,12 +9179,21 @@ mod tests {
         assert!(!glance(&store, &inst, false).unwrap().stale);
     }
 
-    /// walk-enc#7: with nothing assigned this month, spending in a category is not "over budget" on Home (Home
-    /// suggests setting a budget instead); once the month has a budget, an overspent category is the alert.
+    /// walk-enc#7: with nothing assigned this month, spending in a category is not "over budget" on Home (under
+    /// zero-based Home suggests setting a budget instead); once the month has a budget, an overspent category is the
+    /// alert.
     #[test]
     fn the_glance_calls_nothing_over_budget_without_a_budget() {
         let (_dir, store) = test_support::temp_store();
         let inst = empty_money(&store);
+        store
+            .kv_set_any(
+                BUDGET_NS,
+                &inst,
+                json!({ "method": "zero_based", "monthStartDay": 1 }),
+                None,
+            )
+            .unwrap();
         let l = Ledger::load(&store, &inst).unwrap();
         let acct = checking_of(&l);
         let cat = l
@@ -11094,5 +11118,83 @@ mod tests {
             Some(d("2950")),
             "Home says the same"
         );
+    }
+
+    /// MO-15 (no paycheck yet this month): under 50/30/20 with rent and groceries paid before the first income,
+    /// Overview, Budget and Home all read the same −1,460 left to spend; Home never says "Set a budget". A month with
+    /// nothing in it yet, and a zero-based month with nothing assigned, have no figure on Home (its first steps).
+    #[test]
+    fn glance_reads_left_to_spend_before_the_first_paycheck() {
+        let (_dir, store) = test_support::temp_store();
+        let inst = empty_money(&store);
+        let set_method = |m: &str| {
+            store
+                .kv_set_any(
+                    BUDGET_NS,
+                    &inst,
+                    json!({ "method": m, "monthStartDay": 1 }),
+                    None,
+                )
+                .unwrap();
+        };
+        set_method("fifty_thirty_twenty");
+        let today = local_today(&store);
+        let month = YearMonth::of(today);
+        assert_eq!(
+            glance(&store, &inst, true).unwrap().left,
+            None,
+            "nothing counts yet: Home shows its first steps"
+        );
+        let l = Ledger::load(&store, &inst).unwrap();
+        let acct = checking_of(&l);
+        let spend: Vec<String> = [budget::GROUP_NEEDS, budget::GROUP_WANTS]
+            .iter()
+            .map(|g| {
+                l.categories
+                    .iter()
+                    .find(|c| c.group == *g)
+                    .unwrap()
+                    .id
+                    .clone()
+            })
+            .collect();
+        drop(l);
+        for (payee, amount, cat) in [
+            ("Rent", "-1400.00", &spend[0]),
+            ("Market", "-60.00", &spend[1]),
+        ] {
+            txn_create(
+                &store,
+                &TxnCreateReq {
+                    instance_id: inst.clone(),
+                    date: today.to_string(),
+                    payee: payee.into(),
+                    amount: amount.into(),
+                    account_id: acct.clone(),
+                    category_id: Some(cat.clone()),
+                    memo: None,
+                },
+            )
+            .unwrap();
+        }
+        let ov = serde_json::to_value(overview(&store, &inst, month, None).unwrap()).unwrap();
+        let l = Ledger::load(&store, &inst).unwrap();
+        let bm = budget_month(&store, &inst, &l, month).unwrap();
+        assert_eq!(bm.left_budget, Some(Decimal::ZERO));
+        assert_eq!(bm.left_to_spend, Some(d("-1460")));
+        assert_eq!(d(ov["leftToSpend"]["amount"].as_str().unwrap()), d("-1460"));
+        let g = glance(&store, &inst, true).unwrap();
+        assert_eq!(
+            g.left.as_deref().map(d),
+            Some(d("-1460")),
+            "Home reads the same −1,460"
+        );
+        assert!(
+            g.alert.is_none(),
+            "no category is over a budget nothing was assigned to"
+        );
+        // Zero-based with nothing assigned: no budget this month yet, so no figure on Home.
+        set_method("zero_based");
+        assert_eq!(glance(&store, &inst, true).unwrap().left, None);
     }
 }

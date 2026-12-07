@@ -149,15 +149,22 @@ export async function onboardEncrypted(s, u, { name = 'Alex', apps = [], tasks =
   await u.click('Lock with a password');
   await u.fill('Password', password);
   await u.fill('Confirm password', password);
-  // Continue enables once the strength check (debounced) says the password is strong enough.
+  // Continue enables once the strength check (debounced, answered by the backend) says the password is strong enough
+  // and both fields match. On a loaded machine that answer can take seconds: wait for it, and if it never comes say what
+  // the step shows, rather than clicking a disabled button and timing out on the next screen.
+  const step = () => s.exec(`return (document.querySelector('.onb-panel')?.innerText ?? document.body.innerText).replace(/\\s+/g,' ').trim().slice(0,400)`).catch(() => '?');
   const t0 = Date.now();
-  while (Date.now() - t0 < 10000) {
-    const ok = await s.exec(`const b=[...document.querySelectorAll('.onb-foot button')].find(e=>e.textContent.trim()==='Continue');return !!b&&!b.disabled`);
-    if (ok) break;
-    await sleep(200);
+  let enabled = false;
+  while (!enabled && Date.now() - t0 < 30000) {
+    enabled = await s.exec(`const b=[...document.querySelectorAll('.onb-foot button')].find(e=>e.textContent.trim()==='Continue');return !!b&&!b.disabled`);
+    if (!enabled) await sleep(200);
   }
+  if (!enabled) throw new Error(`first run: Continue stayed disabled after the password was typed: ${await step()}`);
   await u.click('Continue', { within: '.onb-foot' });
-  await u.waitText('Save your recovery key', 30000);
+  // Creating the encrypted workspace derives its key (Argon2id), which takes seconds on a loaded machine.
+  await u.waitText('Save your recovery key', 60000).catch(async () => {
+    throw new Error(`first run: the recovery key did not show after Continue: ${await step()}`);
+  });
   const words = await s.exec(`return [...document.querySelectorAll('.emp-words .emp-word-t')].map(e=>e.textContent.trim())`);
   if (saveTo) await saveRecoveryKeyFile(s, u, saveTo);
   await u.click("I've saved my recovery key");

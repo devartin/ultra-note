@@ -76,6 +76,22 @@ export default async function run({ shots }) {
     if (cur !== on) await u.clickSel('[role=switch][aria-label="Offline mode"]');
     await waitFor(`document.querySelector('[role=switch][aria-label="Offline mode"]').getAttribute('aria-checked')==='${on}'`, 5000, 'offline switch did not change');
   };
+  /**
+   * Wait until the connect step has started its sign-in (the sign-in link box, the "waiting" line or a network answer)
+   * and Cancel it, then check it stopped. The first answer ("Opening Google in your browser") shows before the sign-in
+   * job exists, and a Cancel in that moment does nothing yet (cross-lane request), so that one is not the moment to
+   * press it.
+   */
+  const cancelSignIn = async (what) => {
+    const started = await waitFor(
+      `!!document.querySelector('[data-google-signin-link]') || /Waiting for you to finish|Sign in to Google in your browser|Couldn.t reach|Offline/.test([...document.querySelectorAll('[role=dialog]')].pop()?.innerText ?? '')`,
+      20000,
+      `${what}: the sign-in did not start`,
+    );
+    if (started) await sleep(300);
+    await s.exec(`[...document.querySelectorAll('[role=dialog] button')].filter(b=>b.textContent.trim()==='Cancel').pop()?.click()`);
+    await waitFor(`!document.querySelector('[data-google-signin-link]') && !/Waiting for you to finish/.test(document.body.innerText)`, 10000, `${what}: Cancel did not stop the sign-in`);
+  };
   const provText = (id) => s.exec(`return document.querySelector('[data-provider="${id}"]')?.innerText ?? ''`);
   /** A new document, opened, then its top-bar Export menu → "Google Docs…" (the way in to export to Google). */
   const exportFromPage = async (title) => {
@@ -222,8 +238,7 @@ export default async function run({ shots }) {
     const gs = await ipc('google_status');
     check(gs.ok?.clientConfigured === true, `the Google client was not saved: ${JSON.stringify(gs)}`);
     // Cancel stops waiting and goes back to the dialog's first step.
-    await s.exec(`[...document.querySelectorAll('[role=dialog] button')].filter(b=>b.textContent.trim()==='Cancel').pop()?.click()`);
-    await waitFor(`!document.querySelector('[data-google-signin-link]') && !/Waiting for you to finish/.test(document.body.innerText)`, 10000, 'Cancel did not stop the sign-in');
+    await cancelSignIn('connect after saving the client');
     await s.exec(`[...document.querySelectorAll('[role=dialog] button')].filter(b=>b.textContent.trim()==='Not now').forEach(b=>b.click())`);
     await sleep(500);
     await s.exec(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
@@ -247,8 +262,7 @@ export default async function run({ shots }) {
     await u.click('Save and connect');
     await waitFor(`/browser|Couldn.t reach|Offline/.test([...document.querySelectorAll('[role=dialog]')].pop()?.innerText ?? '')`, 20000, 'change client: connect');
     check(!/Paste (this client.s|the client) secret/.test(await dialogText()), 'change client with an empty secret was refused');
-    await s.exec(`[...document.querySelectorAll('[role=dialog] button')].filter(b=>b.textContent.trim()==='Cancel').pop()?.click()`);
-    await sleep(600);
+    await cancelSignIn('change client');
     await s.exec(`[...document.querySelectorAll('[role=dialog] button')].filter(b=>b.textContent.trim()==='Not now').forEach(b=>b.click())`);
     await sleep(400);
     await u.click('More options').catch(() => undefined);

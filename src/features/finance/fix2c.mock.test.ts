@@ -1,6 +1,7 @@
 /**
  * Fix round 2C, finance (mock backend, the same behaviour the Rust tests in `src-tauri/src/commands/{finance,market}.rs`
  * pin down):
+ *   - MO-15: Home's glance reads left to spend before the first paycheck, as Overview and Budget do.
  *   - MO-12: offline search finds watchlist and built-in symbols, not only securities in Investments.
  *   - MO-16: a QIF file's split lines are previewed and imported as split parts.
  *   - MO-17: a saved import layout remembers its account.
@@ -131,6 +132,37 @@ describe('fix round 2C finance (mock backend)', () => {
     const l = await api.finance.ledger({ instanceId: inst });
     const name = (id?: string | null) => l.categories.find((c) => c.id === id)?.name;
     expect(pv.rows.map((r) => name(r.categoryId))).toEqual(['Entertainment', 'Fuel', 'Dining out']);
+  });
+
+  it('reads left to spend on Home before the first paycheck, as Overview and Budget do (MO-15)', async () => {
+    const { api, backend } = await mockApi({ seed: 'empty' });
+    await api.vault.create({ profile: 'standard', autoLock: { idleMinutes: 15, onSleep: true, onScreenLock: true, onBlurMinutes: null, maxSessionHours: null } });
+    const [ws] = await api.workspace.list();
+    const { instanceId: inst } = await (await api.lifeapp.install({ appId: 'money-hq', answers: { method: 'track_only' }, mode: 'quick', disabledKeys: [], workspaceId: ws.id, sampleData: false })).result;
+    // The mock keeps its budget method on the set (Rust reads the wizard's answer). Track only: its categories have no
+    // Needs and Wants groups for 50/30/20 to count (the Rust test covers 50/30/20); the glance rule is the same.
+    const set = resolveSet(backend.ctx, inst);
+    set.method = 'track_only';
+    const today = backend.ctx.clock.today();
+    const month = today.slice(0, 7);
+    // Nothing counts yet: Home shows its first steps.
+    expect((await api.finance.glance({ instanceId: inst, fresh: true })).left).toBeUndefined();
+    const l = await api.finance.ledger({ instanceId: inst });
+    const acct = l.accounts.find((a) => !a.closed) ?? { id: (await api.finance.accountCreate({ instanceId: inst, name: 'Checking', type: 'checking', opening: '0' })).id };
+    const spend = ['Rent', 'Groceries'].map((n) => l.categories.find((c) => c.name === n)!);
+    // Rent on the 1st, pay on the 15th: no income yet this month.
+    await api.finance.txnCreate({ instanceId: inst, date: today, payee: 'Rent', amount: '-1400.00', accountId: acct.id, categoryId: spend[0].id });
+    await api.finance.txnCreate({ instanceId: inst, date: today, payee: 'Market', amount: '-60.00', accountId: acct.id, categoryId: spend[1].id });
+    const ov = await api.finance.overview({ instanceId: inst, month });
+    const bm = await api.finance.budgetMonth({ instanceId: inst, month });
+    const g = await api.finance.glance({ instanceId: inst, fresh: true });
+    expect(Number(ov.leftToSpend?.amount)).toBeCloseTo(-1460, 2);
+    expect(Number(bm.leftToSpend)).toBeCloseTo(-1460, 2);
+    expect(g.left).toBe('-1460');
+    expect(g.alert).toBeUndefined();
+    // Zero-based with nothing assigned this month: no budget yet, so no figure on Home.
+    set.method = 'zero_based';
+    expect((await api.finance.glance({ instanceId: inst, fresh: true })).left).toBeUndefined();
   });
 
   it('gives a likely range when some answers are guesses (MO-31)', async () => {

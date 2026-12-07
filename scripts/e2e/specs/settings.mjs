@@ -8,7 +8,7 @@
 // reached, "start page: where I left off" not reopening Settings, and a restore from the history followed by a
 // switch back to the original workspace.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
@@ -19,6 +19,25 @@ import { endSession, onboardPlain, waitBoot, waitHome } from '../lib/flows.mjs';
 export const name = 'settings';
 
 const BACKUP_PASSWORD = 'harbour-lantern-quill-77';
+/** The release version (package.json): what About, the update check and the log must report. */
+const VERSION = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')).version;
+
+/** The "Ultranote starting" lines of the app's log files in `dir` (one per launch). */
+function startLines(dir) {
+  let names = [];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return [];
+  }
+  return names.flatMap((n) => {
+    try {
+      return readFileSync(join(dir, n), 'utf8').split('\n').filter((l) => l.includes('Ultranote starting'));
+    } catch {
+      return [];
+    }
+  });
+}
 
 /** Every `.empsnap` under `dir` (recursive). */
 function snapshotsIn(dir) {
@@ -376,6 +395,17 @@ export default async function run({ shots }) {
     }
     check(!!said, 'the update check said nothing understandable');
     check(!(await u.has('Couldn’t check for updates')), 'the update check failed with an error');
+    // The version the app reports is the release's (package.json, which tauri.conf.json and Cargo's workspace version
+    // follow): in About, in the update check's answer, and in the log's start line (e2e-a#9: 1.0.0 builds said 0.3.0).
+    {
+      const about = (await u.text('.st-pane')).replace(/\s+/g, ' ');
+      check(about.includes(`Version ${VERSION}`), `About should say "Version ${VERSION}": ${about.slice(0, 200)}`);
+      if (said === 'You’re up to date' || said === 'No release is published yet') {
+        check(about.includes(`(${VERSION})`) || about.includes(`You have ${VERSION}`), `the update check should name ${VERSION}: ${about.slice(0, 300)}`);
+      }
+      const started = startLines(join(dataHome, 'com.devartin.ultranote', 'logs'));
+      check(started.length > 0 && started.every((l) => l.includes(`version="${VERSION}"`)), `the log's start line should say version="${VERSION}": ${JSON.stringify(started.slice(-2))}`);
+    }
     const switches = await s.exec(`return [...document.querySelectorAll('.st-pane button[role=switch]')].map(b=>b.getAttribute('aria-label'))`);
     check(JSON.stringify(switches) === JSON.stringify(['Check for updates automatically']), `About switches: ${JSON.stringify(switches)}`);
     await u.shot('05-about');

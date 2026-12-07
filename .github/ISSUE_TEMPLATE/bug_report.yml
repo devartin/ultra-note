@@ -29,7 +29,7 @@ body:
     attributes:
       label: Ultranote version
       description: The release you downloaded, or the commit you built from.
-      placeholder: "0.3.0"
+      placeholder: "1.0.0"
     validations:
       required: true
   - type: dropdown

@@ -29,6 +29,7 @@
 import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
 import { waitBoot, onboardPlain, endSession, waitHome } from '../lib/flows.mjs';
+import { fakeCommand } from '../lib/ipc.mjs';
 
 export const name = 'crosslane-apps';
 
@@ -224,13 +225,12 @@ export default async function run({ shots }) {
     const net = await ipc(s, 'market_bars', { symbol: 'ZZQX:XNAS', interval: '1d', from: '2026-01-02', to: '2026-03-02', adjusted: true });
     if (net.err) check(!RAW.test(net.err.message) && /^[A-Z]/.test(net.err.message), `market data error text: ${JSON.stringify(net.err)}`);
 
-    // ── Calendar: a Google account whose client was deleted is not "connected" (dev server only: google_status is
-    // answered in the UI, there is no real Google account here).
-    const faked = await s.execAsync(
-      `const done=arguments[arguments.length-1];const url=performance.getEntriesByType('resource').map(e=>e.name).find(n=>n.includes('/src/backend/index.ts'));` +
-        `if(!url){done('no dev server');return}import(url).then(m=>{m.api.google.status=async()=>({clientConfigured:false,accounts:[{id:'00000000-0000-4000-8000-0000000000aa',email:'kim@example.com',scopes:['openid','email','https://www.googleapis.com/auth/calendar.readonly'],connectedAt:Date.now(),status:'ok'}],kept:[]});m.api.gcal.calendars=async()=>[];done(true)}).catch(e=>done(String(e)))`,
-    );
-    if (faked === true) {
+    // ── Calendar: a Google account whose client was deleted is not "connected". There is no real Google account here,
+    // so google_status and gcal_calendars are answered in the page (fakeCommand, at Tauri's IPC: the dev-server binary
+    // and a release build alike).
+    const account = { id: '00000000-0000-4000-8000-0000000000aa', email: 'kim@example.com', scopes: ['openid', 'email', 'https://www.googleapis.com/auth/calendar.readonly'], connectedAt: Date.now(), status: 'ok' };
+    const faked = (await fakeCommand(s, 'google_status', { clientConfigured: false, accounts: [account], kept: [] })) === true && (await fakeCommand(s, 'gcal_calendars', [])) === true;
+    if (faked) {
       await u.route('#/calendar');
       const rail = await waitFor(async () => {
         const t = await s.exec(`return document.querySelector('.cal-google')?.innerText ?? ''`);
@@ -238,7 +238,9 @@ export default async function run({ shots }) {
       }, 15000, 'the Calendar Google box').catch(() => '');
       check(/sign-in client was deleted/.test(rail) && /Set up Google/.test(rail) && !/Sync now/.test(rail), `Calendar with the client deleted: ${rail}`);
       await u.shot('calendar-client-deleted');
-    } else if (faked !== 'no dev server') check(false, `could not answer google_status in the UI: ${faked}`);
+    } else check(false, 'could not answer google_status and gcal_calendars in the page (fakeCommand)');
+    await fakeCommand(s, 'google_status');
+    await fakeCommand(s, 'gcal_calendars');
 
     // ── Reminders: an anchored reminder that fired is armed again when its event moves into the future.
     const db = await call(s, 'db_create', {
@@ -316,6 +318,11 @@ export default async function run({ shots }) {
         await u.waitText('Sample data added', 20000).catch(() => check(false, 'Money: no "Sample data added"'));
         const m2 = await appMenuUntil((m) => m.includes('Remove sample data'));
         check(m2.includes('Remove sample data') && !m2.includes('Add sample data'), `Money menu with sample rows: ${JSON.stringify(m2)}`);
+        // fix2c-apps r3 #1 (the same root cause as a tune-up's removed rows): sample rows leave search as soon as they
+        // are removed, not at the next launch (a hit opened "This row doesn't exist").
+        const sampleHits = async () => ((await call(s, 'search_query', { q: 'Rewards Visa', limit: 20, reqId: 8 }))?.hits ?? []).filter((h) => h.kind === 'row').map((h) => h.title);
+        const found = await waitFor(async () => ((await sampleHits()).includes('Rewards Visa') ? true : null), 10000, 'the sample account in search').catch(() => false);
+        check(found, `Money: search does not find the sample account "Rewards Visa": ${JSON.stringify(await sampleHits())}`);
         if (m2.includes('Remove sample data')) {
           await s.exec(`[...document.querySelectorAll('[role=menuitem]')].find(e=>e.textContent.trim()==='Remove sample data').click()`);
           const removed = await waitFor(async () => {
@@ -323,6 +330,8 @@ export default async function run({ shots }) {
             return /Sample data removed\s*\n\s*([\d,]+) rows?/.exec(t)?.[1] ?? null;
           }, 15000, 'the removed toast').catch(() => null);
           check(!!removed && removed !== '0', `Money: removing sample data said ${removed} rows`);
+          const stale = await sampleHits();
+          check(!stale.length, `Money: search still finds removed sample rows: ${JSON.stringify(stale)}`);
         } else await escape(s);
       } else await escape(s);
     }

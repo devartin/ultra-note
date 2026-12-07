@@ -1,6 +1,6 @@
 /**
  * Mock `finance_glance` (3c perf M2): Money's one line on Home, by the rules of Rust `glance_snapshot` — Budget's
- * "left" (left to spend, or what spending envelopes have left under envelopes and zero-based), the category most over budget, else a bill (not income) due within
+ * "left" (`glanceLeft`), the category most over budget, else a bill (not income) due within
  * 3 days, rows not marked Reviewed (or uncategorised rows when there is no Reviewed column) and when the newest
  * imported row was created. The mock has no cold ledger to avoid, so it always answers fresh (`stale: false`).
  */
@@ -12,6 +12,19 @@ import { addDays, handlers as finance, resolveSet } from './finance';
 
 /** Rust `s(d)`: two decimals at most, no trailing zeros. */
 const dec = (n: number): string => String(Number(n.toFixed(2)));
+
+/**
+ * Rust `glance_left` (fix round 2C, MO-15): the "left" Budget's hero and Overview show, or nothing when the month has
+ * no budget to measure yet (Home then shows its first steps). 50/30/20, pay yourself first and track only: left to
+ * spend, once anything counts toward it (income to spend, spending against it, or an amount assigned), so spending
+ * before the first paycheck reads below zero on Home as on Overview and Budget. Envelopes and zero-based: assigned
+ * minus spent, once something is assigned. `assigned` and `spent` cover the spending envelopes only.
+ */
+export function glanceLeft(o: Pick<FinanceOverview, 'leftToSpend' | 'leftBudget' | 'leftSpent'>, assigned: number, spent: number): string | undefined {
+  const nonzero = (m: { amount: string } | undefined) => Math.abs(Number(m?.amount ?? 0)) >= 0.005;
+  if (o.leftToSpend) return assigned > 0 || nonzero(o.leftBudget) || nonzero(o.leftSpent) ? dec(Number(o.leftToSpend.amount)) : undefined;
+  return assigned > 0 ? dec(assigned - spent) : undefined;
+}
 
 export const handlers: MockHandlers = {
   finance_glance: (req, ctx) => {
@@ -58,13 +71,7 @@ export const handlers: MockHandlers = {
     const out: FinanceGlance = {
       currency: o.netWorth.currency,
       month,
-      // Rust `glance_snapshot` (fix round 2C, MO-15): the "left" Budget's hero shows — left to spend under 50/30/20,
-      // pay yourself first and track only, assigned minus spent under envelopes — only with a budget (something to
-      // spend this month, or something assigned).
-      left:
-        assigned > 0 || Number(o.leftBudget?.amount ?? 0) > 0
-          ? dec(o.leftToSpend ? Number(o.leftToSpend.amount) : assigned - spent)
-          : undefined,
+      left: glanceLeft(o, assigned, spent),
       toReview,
       reviewKind: reviewed ? 'review' : 'categorise',
       lastImportAt,

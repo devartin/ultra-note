@@ -301,7 +301,8 @@ export default async function run({ shots }) {
     check((await rowInfo(s, 'Accidental tick')) !== null, 'the re-clicked task left the Inbox');
 
     // Several quick ticks (120 ms apart): each row keeps its tick, strike and exit (~340 ms), none is cut short by
-    // another's refresh; Rust ends with all three done.
+    // another's refresh; Rust ends with all three done. The row states are caught by a MutationObserver as well as the
+    // 5 ms poll: on a loaded machine a starved poll could miss the short "leaving" state (fix2c-apps r3 run).
     const rapidNames = ['Rapid one', 'Rapid two', 'Rapid three'];
     for (const n of rapidNames) await quickAdd(s, n, n);
     const rapidBase = await waitFor(async () => {
@@ -312,8 +313,11 @@ export default async function run({ shots }) {
     const rapid = await s.execAsync(
       `const [names,done]=arguments;const find=n=>[...document.querySelectorAll('.lo-task')].find(r=>r.querySelector('.lo-task-text')?.textContent===n);const t0=performance.now();const seen={};
        names.forEach((n,i)=>setTimeout(()=>{const r=find(n);if(r){r.querySelector('.lo-check').click();(seen[n]||(seen[n]={})).click=Math.round(performance.now()-t0)}},i*120));
-       const poll=()=>{const t=Math.round(performance.now()-t0);for(const n of names){const r=find(n);const x=seen[n]||(seen[n]={});if(r&&r.hasAttribute('data-done')&&x.done==null)x.done=t;if(r&&r.hasAttribute('data-leaving')&&x.leaving==null)x.leaving=t;if(!r&&x.gone==null&&x.done!=null)x.gone=t}
-         if(t>2500)return done(seen);setTimeout(poll,5)};poll()`,
+       const mark=(r,t)=>{const n=r.querySelector?.('.lo-task-text')?.textContent;if(!names.includes(n))return;const x=seen[n]||(seen[n]={});if(r.hasAttribute('data-done')&&x.done==null)x.done=t;if(r.hasAttribute('data-leaving')&&x.leaving==null)x.leaving=t};
+       const mo=new MutationObserver((recs)=>{const t=Math.round(performance.now()-t0);for(const m of recs)if(m.type==='attributes'&&m.target.classList?.contains('lo-task'))mark(m.target,t)});
+       mo.observe(document.body,{subtree:true,attributes:true,attributeFilter:['data-done','data-leaving']});
+       const poll=()=>{const t=Math.round(performance.now()-t0);for(const n of names){const r=find(n);const x=seen[n]||(seen[n]={});if(r)mark(r,t);if(!r&&x.gone==null&&x.done!=null)x.gone=t}
+         if(t>2500){mo.disconnect();return done(seen)}setTimeout(poll,5)};poll()`,
       [rapidNames],
     );
     for (const n of rapidNames) {
