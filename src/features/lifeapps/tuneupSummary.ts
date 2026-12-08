@@ -126,9 +126,20 @@ export function tuneupLines(diff: PlanDiff | null, plan: GenerationPlan | null):
   for (const g of grouped(added.filter((a) => a.kind === "option"), titleOf)) out.push({ key: `add:${g.key}`, tag: "add", title: g.title });
   for (const g of grouped(added.filter((a) => a.kind === "reminder"), titleOf)) out.push({ key: `add:${g.key}`, tag: "add", title: g.title, reminders: true });
   // Rows an update changes (Money's categories when the budget method changes) read once per database, "16 rows in
-  // Categories", not one "A page set up earlier" line each: the diff names a row by key only.
+  // Categories", not one "A page set up earlier" line each: the diff names a row by key only. Reminders whose time or
+  // text new answers change (`reminder:<template>:<item>`, `reminder:<template>`: a bill's reminder days, a habit's
+  // reminder time) read once per template, "Bill reminder", "Habit reminders (2)".
   const rowUpdates = new Map<string, { db: string; conflict: boolean; n: number }>();
+  const reminderUpdates = new Map<string, { template: string; conflict: boolean; n: number }>();
   for (const u of diff.update) {
+    const template = /^reminder:([^:]+)(?::\d+)?$/.exec(u.key)?.[1];
+    if (template) {
+      const g = `${template}:${u.conflict ? 1 : 0}`;
+      const r = reminderUpdates.get(g) ?? { template, conflict: u.conflict, n: 0 };
+      r.n += 1;
+      reminderUpdates.set(g, r);
+      continue;
+    }
     const db = /^(.+)\.row:/.exec(u.key)?.[1];
     if (db) {
       const g = `${db}:${u.conflict ? 1 : 0}`;
@@ -143,6 +154,9 @@ export function tuneupLines(diff: PlanDiff | null, plan: GenerationPlan | null):
     const where = titleOf(r.db);
     const what = r.n === 1 ? "A row" : `${r.n} rows`;
     out.push({ key: `update:${g}`, tag: r.conflict ? "conflict" : "update", title: where ? `${what} in ${where}` : `${what} set up earlier` });
+  }
+  for (const [g, r] of reminderUpdates) {
+    out.push({ key: `update:reminder:${g}`, tag: r.conflict ? "conflict" : "update", title: reminderLine(titleOf(r.template) ?? "", r.n), reminders: true });
   }
   for (const a of replaced) out.push({ key: `replace:${a.key}`, tag: "replace", title: a.title });
   for (const r of remove) {
@@ -209,8 +223,10 @@ export function tuneupRows(diff: PlanDiff | null, plan: GenerationPlan | null): 
   push("Added", titles((l) => l.tag === "add" && !!l.reminders));
   // "A page set up earlier", "A row in Categories" read mid-sentence in lower case.
   const lower = (t: string) => (/^A (page|row)\b/.test(t) ? `a${t.slice(1)}` : t);
-  push("Updated", titles((l) => l.tag === "update").map(lower));
-  push("Kept your edits to", titles((l) => l.tag === "conflict").map(lower));
+  push("Updated", titles((l) => l.tag === "update" && !l.reminders).map(lower));
+  push("Updated", titles((l) => l.tag === "update" && !!l.reminders));
+  push("Kept your edits to", titles((l) => l.tag === "conflict" && !l.reminders).map(lower));
+  push("Kept your edits to", titles((l) => l.tag === "conflict" && !!l.reminders));
   push("Replaced", titles((l) => l.tag === "replace"));
   push("Removed", titles((l) => (l.tag === "trash" || l.tag === "delete") && !l.reminders));
   push("Removed", titles((l) => l.tag === "delete" && !!l.reminders));

@@ -5,7 +5,7 @@ import { useId, useRef, useState, type ReactNode } from "react";
 import { cn } from "@/lib/cn";
 import { Field } from "./Field";
 import { GlideHighlight } from "./GlideHighlight";
-import { floatingZ, useInOverlay } from "./layer";
+import { floatingZ, keepOpenForTopLayer, useInOverlay } from "./layer";
 import { Tag, type TagColor } from "./Tag";
 
 export interface ComboOption {
@@ -112,8 +112,11 @@ export function Combobox({ value, onValueChange, options, onCreate, placeholder 
           style={z}
           onOpenAutoFocus={(e) => e.preventDefault()}
           onInteractOutside={(e) => {
+            // The field itself, a toast or an editor menu is not outside the list (ui/layer.ts, r4-sh-focus d).
+            keepOpenForTopLayer(e);
             if ((e.target as HTMLElement)?.closest?.(".emp-tagfield")) e.preventDefault();
           }}
+          onEscapeKeyDown={keepOpenForTopLayer}
         >
           <Command loop data-combobox-for={ids.id} className="outline-none" filter={(v, s, k) => ((k?.join(" ") ?? v).toLowerCase().includes(s.toLowerCase()) ? 1 : 0)}>
             <Command.Input value={query} onValueChange={setQuery} style={{ position: "absolute", opacity: 0, pointerEvents: "none", height: 0 }} tabIndex={-1} aria-hidden />

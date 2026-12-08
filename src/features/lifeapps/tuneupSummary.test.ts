@@ -221,3 +221,27 @@ describe("reminder lines read in the right number (round 3 review nit)", () => {
     expect(tuneupLines(two as never, null).map((l) => l.title)).toEqual(["Estimated payment reminders (2)"]);
   });
 });
+
+describe("reminders a tune-up moves read once per template (apps round 4 review)", () => {
+  it("bill and habit reminders whose time or text the answers change name the template, not a page", () => {
+    const p2 = plan([["recurring", "Recurring"], ["bill_reminders", "Bill reminders"], ["habit_reminders", "Habit reminders"], ["weekly_ritual", "Weekly money check-in"]]);
+    const d = diff({
+      update: [
+        { key: "recurring.row:bill:Phone", fields: ["values"], conflict: false },
+        { key: "reminder:bill_reminders:0", fields: ["fireAt", "text"], conflict: false },
+        { key: "reminder:habit_reminders:0", fields: ["fireAt"], conflict: false },
+        { key: "reminder:habit_reminders:2", fields: ["fireAt"], conflict: false },
+        { key: "reminder:weekly_ritual", fields: ["fireAt"], conflict: true },
+      ],
+    });
+    const lines = tuneupLines(d, p2);
+    expect(lines.map((l) => [l.tag, l.title, !!l.reminders])).toEqual([
+      ["update", "A row in Recurring", false],
+      ["update", "Bill reminder", true],
+      ["update", "Habit reminders (2)", true],
+      ["conflict", "Weekly money check-in reminder", true],
+    ]);
+    expect(new Set(lines.map((l) => l.key)).size).toBe(lines.length);
+    expect(tuneupRows(d, p2)).toEqual(["Updated a row in Recurring", "Updated Bill reminder and Habit reminders (2)", "Kept your edits to Weekly money check-in reminder"]);
+  });
+});

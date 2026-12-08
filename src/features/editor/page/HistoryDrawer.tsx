@@ -51,7 +51,7 @@ export function HistoryDrawer({ open, onOpenChange, pageId, workspaceId, title, 
       setVersions(list);
       setSelected((s) => s ?? list[0]?.id ?? null);
     } catch (e) {
-      notify.fromError(e, "Couldn't load the history");
+      notify.fromError(e, "Couldn’t load the history");
       setVersions([]);
     }
   };
@@ -113,7 +113,7 @@ export function HistoryDrawer({ open, onOpenChange, pageId, workspaceId, title, 
                 await reload();
                 setSelected(v.id);
               } catch (err) {
-                notify.fromError(err, "Couldn't save a version");
+                notify.fromError(err, "Couldn’t save a version");
               } finally {
                 setBusy(null);
               }
@@ -141,7 +141,7 @@ export function HistoryDrawer({ open, onOpenChange, pageId, workspaceId, title, 
                 notify.success(`Restored the version from ${formatDayLabel(current.createdAt)} ${formatTime(current.createdAt)}`);
                 onOpenChange(false);
               } catch (err) {
-                notify.fromError(err, "Couldn't restore that version");
+                notify.fromError(err, "Couldn’t restore that version");
               } finally {
                 setBusy(null);
               }

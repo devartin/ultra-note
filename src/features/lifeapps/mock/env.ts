@@ -38,6 +38,13 @@ export interface InstanceRecord {
    * template): a tune-up finds a row you renamed by it, and two rows with one title stay two rows (r3-apps#1/#2).
    */
   rowKeys?: Record<Id, string>;
+  /**
+   * What the app last wrote to a record (row id → cell keys, page id → content, reminder id → time and text) when a
+   * later tune-up left the record as it was: a conflict left unticked, or a record that already holds the new values.
+   * Rust keeps that record's generated fingerprint, so the next tune-up compares against what the app wrote, not the
+   * answers it was given since: a declined conflict is offered again (r4-apps#2).
+   */
+  basis?: Record<Id, Record<string, string>>;
 }
 
 export const instancesTable = (ctx: MockCtx) => ctx.db.table<InstanceRecord>('lifeapp_instances');
@@ -125,15 +132,19 @@ export function prng(seed: number): () => number {
   };
 }
 
+/** The title text of row `x` (its database's title property), trimmed. */
+function titleText(ctx: MockCtx, db: DbApi, dbId: Id, x: RowRecord): string {
+  const title = db.schema(ctx, dbId).properties.find((p) => p.type === 'title');
+  const v = title ? x.values[title.id] : undefined;
+  return v?.t === 'text' ? v.v.map((s) => s.text).join('').trim() : '';
+}
+
 /**
- * Setup with sample data (the demo, or "Add sample data" in the wizard): the preview's sample sets (the finance seed's
- * ledger, its US tax forms and payment periods) are laid down before the rows the answers make, and already hold rows
- * named as some of them (the emergency fund, the demo's accounts and paycheck, a W-2, Q1). Such a row becomes that
- * answer row, the first unclaimed one of each name: it stops being sample data (the seed leaves its accounts unflagged),
- * so "Remove sample data" leaves it as desktop leaves the rows the answers make, and a tune-up finds it by its key and
- * lists nothing to add (apps round 3 review #2). Returns the answer rows still to make. Call it only at setup, before
- * the answer rows are written. Desktop's own sample sets hold none of these names, so it makes every answer row next to
- * its sample rows.
+ * The demo seed only: its answers are the demo ledger's own accounts, paycheck, emergency fund, forms and payment
+ * periods (src/backend/mock/seed/lifeapps.ts), so each answer row is the demo row of that name, the first unclaimed one
+ * of each name. It stops being sample data, keeps the figures the demo shows, and a tune-up finds it by its key and
+ * lists nothing (apps round 3 review #2). Returns the answer rows still to make. A wizard setup with sample data never
+ * adopts: your rows hold your answers (r4-apps#1, see {@link setAsideSampleRows}).
  */
 export function adoptSampleRows<R extends { db: string; title: string }>(ctx: MockCtx, db: DbApi, keyMap: Record<string, Id>, rows: R[]): R[] {
   const table = ctx.db.table<RowRecord>('db_rows');
@@ -142,12 +153,7 @@ export function adoptSampleRows<R extends { db: string; title: string }>(ctx: Mo
   const changed = new Set<Id>();
   for (const r of rows) {
     const dbId = keyMap[r.db];
-    const title = dbId ? db.schema(ctx, dbId).properties.find((p) => p.type === 'title') : undefined;
-    const text = (x: RowRecord) => {
-      const v = title ? x.values[title.id] : undefined;
-      return v?.t === 'text' ? v.v.map((s) => s.text).join('').trim() : '';
-    };
-    const hit = title ? table.find((x) => x.databaseId === dbId && !x.deletedAt && !taken.has(x.id) && text(x) === r.title) : undefined;
+    const hit = dbId ? table.find((x) => x.databaseId === dbId && !x.deletedAt && !taken.has(x.id) && titleText(ctx, db, dbId, x) === r.title) : undefined;
     if (!hit) {
       left.push(r);
       continue;
@@ -160,6 +166,42 @@ export function adoptSampleRows<R extends { db: string; title: string }>(ctx: Mo
   }
   if (!ctx.seeding) for (const id of changed) db.emitChanged(ctx, id);
   return left;
+}
+
+/**
+ * A wizard setup with sample data, before the answer rows are written (r4-apps#1). Desktop's sample sets hold none of
+ * the rows the answers make, so it writes every answer row, with your values, next to its sample rows, and "Remove
+ * sample data" leaves exactly the rows the answers made. The preview's sample sets (the finance seed's ledger, US forms
+ * and payment periods) hold rows named as some answer rows (an emergency fund, a W-2, Q1 to Q4): for each answer row the
+ * first sample row of its name steps aside (it is deleted), so your row is the only one of that name, as on desktop.
+ * One another row relates to (a sample account its sample transactions use) stays next to yours, as desktop keeps its
+ * sample "Everyday Checking" next to yours.
+ */
+export function setAsideSampleRows(ctx: MockCtx, db: DbApi, keyMap: Record<string, Id>, rows: { db: string; title: string }[]): void {
+  const table = ctx.db.table<RowRecord>('db_rows');
+  const taken = new Set<Id>();
+  const changed = new Set<Id>();
+  const related = (id: Id) =>
+    !!table.find((x) => !x.deletedAt && x.id !== id && Object.values(x.values).some((v) => v?.t === 'relation' && v.v.includes(id)));
+  for (const r of rows) {
+    const dbId = keyMap[r.db];
+    const hit = dbId ? table.find((x) => x.databaseId === dbId && !!x.sample && !x.deletedAt && !taken.has(x.id) && titleText(ctx, db, dbId, x) === r.title) : undefined;
+    if (!hit) continue;
+    taken.add(hit.id);
+    if (related(hit.id)) continue;
+    table.delete(hit.id);
+    changed.add(dbId);
+  }
+  if (!ctx.seeding) for (const id of changed) db.emitChanged(ctx, id);
+}
+
+/**
+ * Records which row each answer row is (`InstanceRecord.rowKeys`: row id → `<db>.row:<key>`), as a generator writes
+ * them, so setup never has to guess a row by its title (r4-apps#1: a sample account of your account's name).
+ */
+export function keepRowKeys(inst: InstanceRecord, made: [{ db: string; key: string }, Id][]): void {
+  const keys = (inst.rowKeys ??= {});
+  for (const [r, id] of made) keys[id] = `${r.db}.row:${r.key}`;
 }
 
 // ───────────────────────────────────────────────────────────────────────────── env factory

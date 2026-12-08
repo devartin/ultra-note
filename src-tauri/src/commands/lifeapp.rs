@@ -280,8 +280,14 @@ pub struct TuneupPreviewReq {
 pub async fn lifeapp_tuneup_preview(app: AppHandle, req: TuneupPreviewReq) -> ApiResult<PlanDiff> {
     validate::id("instanceId", &req.instance_id)?;
     answers("answers", &req.answers)?;
-    blocking(move || Ok(session(&app)?.lifeapp_tuneup_preview(&req.instance_id, &req.answers)?))
-        .await
+    blocking(move || {
+        let store = session(&app)?;
+        let mut diff = store.lifeapp_tuneup_preview(&req.instance_id, &req.answers)?;
+        // Portfolio's Lots follow a new cost-basis method, so the review names them (r3-fin-basis review#2).
+        super::portfolio::tuneup_lots(&store, &req.instance_id, &req.answers, &mut diff);
+        Ok(diff)
+    })
+    .await
 }
 
 /// `lifeapp_tuneup_apply` request.

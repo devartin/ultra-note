@@ -1,6 +1,6 @@
 import * as RP from "@radix-ui/react-popover";
 import { lazy, Suspense, useState, type ReactElement } from "react";
-import { floatingZ, useInOverlay } from "./layer";
+import { floatingZ, keepOpenForTopLayer, useInOverlay } from "./layer";
 
 /** The panel (and the curated set's search keywords) load on first open, outside the shared chunks. */
 const loadPanel = () => import("./IconPickerPanel");
@@ -38,7 +38,18 @@ export function IconPicker({ onSelect, onRemove, value, children, open: openProp
         {children}
       </RP.Trigger>
       <RP.Portal>
-        <RP.Content className="emp-popover emp-pop" data-opaque={z ? "" : undefined} style={z} side={side} align={align} sideOffset={6} collisionPadding={8}>
+        <RP.Content
+          className="emp-popover emp-pop"
+          data-opaque={z ? "" : undefined}
+          style={z}
+          side={side}
+          align={align}
+          sideOffset={6}
+          collisionPadding={8}
+          // A press, focus or Escape in a toast is not outside the picker (ui/layer.ts, r4-sh-focus d).
+          onInteractOutside={keepOpenForTopLayer}
+          onEscapeKeyDown={keepOpenForTopLayer}
+        >
           <Suspense fallback={<div className="emp-iconpick" data-loading="" aria-busy="true" />}>
             <IconPickerPanel
               value={value}

@@ -16,6 +16,7 @@ import type {
 } from '../../types';
 import type { MockCtx, MockHandlers } from '../ctx';
 import { mockDayFirst } from '../lib/settings';
+import { importCell, type ImportCell } from '../lib/tableImport';
 import { fnv1a } from '@/lib/hash';
 import { compareKeys, generateNKeysBetween } from '@/lib/fractional-index';
 import { aggregate, aggregateNumber } from '@/features/databases/engine/aggregate';
@@ -1383,65 +1384,28 @@ function columnsOf(rows: string[][]) {
   });
 }
 
-function importValue(ctx: MockCtx, p: PropRecord, raw: string, optCache: Map<Id, Map<string, Id>>): CellValue | null {
-  const s = raw.trim();
-  if (!s) return null;
-  switch (p.type) {
-    case 'title':
-    case 'text':
-      return { t: 'text', v: rt(raw) };
-    case 'number': {
-      const n = parseNumber(s);
-      return n === null ? null : { t: 'number', v: n };
+/**
+ * One imported cell, read as Rust reads it (lib/tableImport.ts): 'bad' is text the property can't hold, left empty and
+ * counted in the warning. `created`: the column was made by this import, so its options come from the file (Rust's
+ * `specs_for` makes them before the rows go in, at most 200); an existing column keeps the options it has.
+ */
+function importValue(ctx: MockCtx, p: PropRecord, raw: string, optCache: Map<Id, Map<string, Id>>, created: boolean): ImportCell {
+  const option = (name: string): Id | null => {
+    let m = optCache.get(p.id);
+    if (!m) optCache.set(p.id, (m = new Map(optionsOf(p).map((o) => [o.name.toLowerCase(), o.id] as const))));
+    let id = m.get(name.toLowerCase());
+    if (!id && created) {
+      const opts = optionsOf(T.props(ctx).require(p.id));
+      if (opts.length >= 200) return null;
+      id = optionId(ctx);
+      const opt: SelectOption = { id, name: name.slice(0, 200), color: nextTagColor(name, opts.map((o) => o.color)) };
+      if (p.type === 'status') opt.group = 'todo';
+      T.props(ctx).update(p.id, (x) => void (x.config = { ...x.config, options: [...optionsOf(x), opt] }));
+      m.set(name.toLowerCase(), id);
     }
-    case 'money': {
-      const m = parseMoney(s);
-      return m === null ? null : { t: 'money', v: m, cur: String(p.config.currency ?? 'USD') };
-    }
-    case 'checkbox':
-      return { t: 'check', v: parseBool(s) };
-    case 'date': {
-      const d = parseDateInput(s, mockDayFirst(ctx));
-      return d ? { t: 'date', v: d } : null;
-    }
-    case 'url':
-    case 'email':
-    case 'phone':
-      return { t: p.type, v: s };
-    case 'select':
-    case 'status':
-    case 'multi_select': {
-      let m = optCache.get(p.id);
-      if (!m) optCache.set(p.id, (m = new Map(optionsOf(p).map((o) => [o.name.toLowerCase(), o.id] as const))));
-      const names = p.type === 'multi_select' ? s.split(',').map((x) => x.trim()).filter(Boolean) : [s];
-      const ids: Id[] = [];
-      for (const n of names) {
-        let id = m.get(n.toLowerCase());
-        if (!id) {
-          const opts = optionsOf(T.props(ctx).require(p.id));
-          if (opts.length >= 200) continue;
-          id = optionId(ctx);
-          const opt: SelectOption = { id, name: n.slice(0, 200), color: nextTagColor(n, opts.map((o) => o.color)) };
-          if (p.type === 'status') opt.group = 'todo';
-          T.props(ctx).update(p.id, (x) => void (x.config = { ...x.config, options: [...optionsOf(x), opt] }));
-          m.set(n.toLowerCase(), id);
-        }
-        ids.push(id);
-      }
-      if (p.type === 'multi_select') return { t: 'multi', v: ids };
-      return ids[0] ? { t: p.type, v: ids[0] } : null;
-    }
-    case 'rating': {
-      const n = parseNumber(s);
-      return n === null ? null : { t: 'rating', v: Math.round(n) };
-    }
-    case 'progress': {
-      const n = parseNumber(s);
-      return n === null ? null : { t: 'progress', v: n > 1 ? n / 100 : n };
-    }
-    default:
-      return null;
-  }
+    return id ?? null;
+  };
+  return importCell(p, raw, mockDayFirst(ctx), option);
 }
 
 // ───────────────────────────────────────────────────────────────────────────── handlers
@@ -2059,6 +2023,8 @@ export const handlers: MockHandlers = {
     const cols = columnsOf(rows);
     let dbId: Id;
     const mapping = new Map<number, PropRecord>();
+    /** Columns this import makes: their select options come from the file. */
+    const createdProps = new Set<Id>();
     ctx.progress(0, body.length, 'Preparing');
     if ('databaseId' in req.target) {
       dbId = req.target.databaseId;
@@ -2070,7 +2036,9 @@ export const handlers: MockHandlers = {
         if (to === 'skip') continue;
         if (to === 'new') {
           const t = cols[i].inferred === 'title' ? 'text' : cols[i].inferred;
-          mapping.set(i, createProperty(ctx, dbId, { name, type: t }, undefined, { silent: true }));
+          const made = createProperty(ctx, dbId, { name, type: t }, undefined, { silent: true });
+          mapping.set(i, made);
+          createdProps.add(made.id);
         } else {
           const p = requireProp(ctx, to);
           if (p.databaseId !== dbId) fail('INVALID', 'Mapping points at another database');
@@ -2089,17 +2057,24 @@ export const handlers: MockHandlers = {
       const props = propsOf(ctx, dbId);
       cols.forEach((c, i) => {
         const p = props.find((x) => x.name === c.name || (i === 0 && x.type === 'title'));
-        if (p) mapping.set(i, p);
+        if (p) {
+          mapping.set(i, p);
+          createdProps.add(p.id);
+        }
       });
     }
     const optCache = new Map<Id, Map<string, Id>>();
     let inserted = 0;
+    // r4-sh-csvwarn: text that doesn't read as its column's type is left empty and counted, worded as Rust words it.
+    let skipped = 0;
     for (const line of body) {
       ctx.checkCancelled();
       const values: Record<Id, CellValue> = {};
       for (const [i, p] of mapping) {
-        const v = importValue(ctx, T.props(ctx).require(p.id), line[i] ?? '', optCache);
-        if (v) values[p.id] = v;
+        const prop = T.props(ctx).require(p.id);
+        const v = importValue(ctx, prop, line[i] ?? '', optCache, createdProps.has(p.id));
+        if (v === 'bad') skipped++;
+        else if (v !== 'skip') values[p.id] = v.value;
       }
       createRow(ctx, dbId, { values, silent: true });
       inserted++;
@@ -2111,7 +2086,8 @@ export const handlers: MockHandlers = {
     refreshResultTypes(ctx, dbId);
     if (inserted) edited(ctx, dbId);
     bump(ctx, dbId, 'both');
-    return { databaseId: dbId, inserted };
+    const warnings = skipped ? [skipped === 1 ? '1 value couldn’t be converted and was left empty.' : `${skipped} values couldn’t be converted and were left empty.`] : [];
+    return { databaseId: dbId, inserted, warnings };
   },
 
   db_export: async (req, ctx) => {

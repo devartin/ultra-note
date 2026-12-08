@@ -5,15 +5,16 @@
  */
 import type { CellValue, Id } from '@/backend/types';
 import type { MockCtx } from '@/backend/mock/ctx';
-import type { DbApi } from '@/backend/mock/commands/db';
+import type { DbApi, RowRecord } from '@/backend/mock/commands/db';
 import { FINANCE_DISCLAIMER, MONEY_METHODS } from '../engine/manifests';
 import { nextOccurrence } from '../engine/recurrence';
+import { interpolate } from '../engine/expr';
 import { localDay, taxPack } from '../engine/reminderPlan';
 import { TAX_DEDUCTION_CATEGORIES } from '@/backend/taxDeductions';
 import { finSets } from '@/backend/mock/seed/finance';
 import { md } from './content';
 import { ritualReminders, ritualsFor, templateReminders } from './rituals';
-import { adoptSampleRows, c, DAY, F, isoDay, lucide, P, prng, sel, type DbHandle, type Env } from './env';
+import { adoptSampleRows, c, DAY, F, isoDay, keepRowKeys, lucide, P, prng, sel, setAsideSampleRows, type DbHandle, type Env } from './env';
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const listOf = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter(isObj) : isObj(v) && Array.isArray(v.items) ? (v.items as unknown[]).filter(isObj) : []);
@@ -86,80 +87,124 @@ function payRule(frequency: unknown): string {
   return frequency === 'weekly' ? 'FREQ=WEEKLY' : frequency === 'biweekly' ? 'FREQ=WEEKLY;INTERVAL=2' : frequency === 'semimonthly' ? 'FREQ=MONTHLY;BYMONTHDAY=1,15' : 'FREQ=MONTHLY';
 }
 
+/** The values an answer row is written with: by property id, and the row's icon (a lucide name) when it has one. */
+export interface RowValues {
+  values: Record<Id, CellValue>;
+  icon?: string;
+}
+
+/** Finds the Accounts row a bill pays from, by the account name the bill gives. */
+export type AccountLookup = (name: string) => Id | undefined;
+
+/** A database's rows titled `title` (trimmed text of its title property), in order. */
+export function rowsTitled(ctx: MockCtx, db: DbApi, dbId: Id | undefined, title: string): RowRecord[] {
+  if (!dbId || !title) return [];
+  const t = db.schema(ctx, dbId).properties.find((p) => p.type === 'title');
+  if (!t) return [];
+  return ctx.db.table<RowRecord>('db_rows').filter((r) => {
+    if (r.databaseId !== dbId || r.deletedAt) return false;
+    const v = r.values[t.id];
+    return v?.t === 'text' && v.v.map((x) => x.text).join('').trim() === title;
+  });
+}
+
+/** An Accounts row by name: one of yours first (never a sample account when you have one of that name). */
+export const accountByTitle = (ctx: MockCtx, db: DbApi, keyMap: Record<string, Id>): AccountLookup => (name) => {
+  const rows = rowsTitled(ctx, db, keyMap.accounts, name);
+  return (rows.find((r) => !r.sample) ?? rows[0])?.id;
+};
+
 /**
- * Writes the rows `rows` names (from {@link moneyAnswerRows}) to Money's Accounts, Recurring and Goals, as
- * money-hq.json makes them at setup and on a tune-up: the values the answers give, by role. Returns each row's id
- * with its key.
+ * The values money-hq.json writes for answer row `r` (from {@link moneyAnswerRows}) at setup and on a tune-up, by
+ * role: an account's type, currency, opening balance, APR, minimum payment, limit, budget flag and low-balance
+ * threshold; a bill's or paycheck's amount, schedule, kind, autopay, reminder days, account and category; a goal's kind,
+ * target, date, saved amount and priority. `null` when its database is gone.
  */
-export function addMoneyRows(ctx: MockCtx, db: DbApi, keyMap: Record<string, Id>, answers: Record<string, unknown>, rows: AnswerRow[]): [AnswerRow, Id][] {
-  const today = isoDay(ctx.clock.now());
+export function moneyRowValues(ctx: MockCtx, db: DbApi, keyMap: Record<string, Id>, answers: Record<string, unknown>, r: AnswerRow, o: { today: string; account: AccountLookup }): RowValues | null {
   const currency = moneyCurrency(answers);
-  const props = (id: Id) => db.schema(ctx, id).properties;
-  const role = (id: Id, r: string) => props(id).find((p) => p.role === r);
-  const titleOf = (id: Id) => props(id).find((p) => p.type === 'title');
-  const optId = (id: Id, r: string, key: string) => ((role(id, r)?.config.options as { id: string; name: string }[] | undefined) ?? []).find((o) => o.id === key || o.name.toLowerCase() === key.toLowerCase())?.id;
-  const rowByTitle = (id: Id | undefined, title: string) => {
-    if (!id || !title) return undefined;
-    const t = titleOf(id);
-    return t ? db.rows(ctx, id).find((r) => { const v = r.values[t.id]; return v?.t === 'text' && v.v.map((x) => x.text).join('') === title; })?.id : undefined;
+  const dbId = keyMap[r.db];
+  const page = dbId ? ctx.pages.get(dbId) : undefined;
+  if (!dbId || !page || page.deletedAt) return null;
+  const props = db.schema(ctx, dbId).properties;
+  const title = props.find((p) => p.type === 'title');
+  if (!title) return null;
+  const role = (rl: string) => props.find((p) => p.role === rl);
+  const optId = (rl: string, key: string) => ((role(rl)?.config.options as { id: string; name: string }[] | undefined) ?? []).find((x) => x.id === key || x.name.toLowerCase() === key.toLowerCase())?.id;
+  const category = (name: string) => {
+    const rows = rowsTitled(ctx, db, keyMap.categories, name);
+    return (rows.find((x) => !x.sample) ?? rows[0])?.id;
   };
   const money = (v: unknown) => (v === undefined || v === null || v === '' || !Number.isFinite(Number(v)) ? null : c.money(Number(v), currency));
-  const made: [AnswerRow, Id][] = [];
-  for (const r of rows) {
-    const dbId = keyMap[r.db];
-    const title = dbId ? titleOf(dbId) : undefined;
-    if (!dbId || !title) continue;
-    const values: Record<Id, CellValue> = { [title.id]: c.text(r.title)! };
-    const put = (rl: string, v: CellValue | null | undefined) => {
-      const p = role(dbId, rl);
-      if (p && v) values[p.id] = v;
-    };
-    const it = r.item ?? {};
-    let icon: string | undefined;
-    if (r.db === 'accounts') {
-      const type = optId(dbId, 'acct.type', String(it.type ?? 'checking'));
-      if (type) put('acct.type', { t: 'select', v: type });
-      put('acct.currency', c.text(currency));
-      put('acct.opening', money(it.balance));
-      put('acct.apr', c.num(it.apr === undefined || it.apr === null ? null : Number(it.apr)));
-      put('acct.min_payment', money(it.minPayment));
-      put('acct.limit', money(it.limit));
-      put('acct.on_budget', c.check(it.onBudget !== false));
-      put('acct.low_threshold', c.money(answers.method === 'track_only' ? 0 : 100, currency));
-    } else if (r.db === 'recurring') {
-      const income = r.key.startsWith('income:');
-      put('rec.amount', money(it.amount));
-      const rule = income ? payRule(it.frequency) : billRule(it);
-      const start = income && typeof it.nextPayDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(it.nextPayDate) ? it.nextPayDate : today;
-      if (rule) put('rec.schedule', c.recurrence(rule, start));
-      const kind = optId(dbId, 'rec.kind', income ? 'income' : 'bill');
-      if (kind) put('rec.kind', { t: 'select', v: kind });
-      if (!income) {
-        put('rec.autopay', c.check(it.autopay === true));
-        const days = isObj(answers.rituals) ? Number(answers.rituals.billDays ?? 3) : 3;
-        put('rec.reminder_days', c.num(Number.isFinite(days) ? days : 3));
-        put('rec.account', c.rel([rowByTitle(keyMap.accounts, typeof it.account === 'string' ? it.account.trim() : '')]));
-      }
-      put('rec.category', c.rel([rowByTitle(keyMap.categories, income ? 'Paycheck' : r.title)]));
-    } else if (r.db === 'goals') {
-      const em = isObj(answers.emergency) ? answers.emergency : {};
-      if (r.key === 'emergency') {
-        const months = Number(answers.emergency_months ?? em.months ?? 6) || 6;
-        put('goal.kind', optId(dbId, 'goal.kind', 'emergency') ? { t: 'select', v: optId(dbId, 'goal.kind', 'emergency')! } : null);
-        put('goal.target', c.money(Math.round(months * (Number(em.starter ?? 1000) || 0)), currency));
-        put('goal.saved', c.money(Number(em.current ?? 0) || 0, currency));
-        put('goal.priority', optId(dbId, 'goal.priority', 'high') ? { t: 'select', v: optId(dbId, 'goal.priority', 'high')! } : null);
-        icon = 'life-buoy';
-      } else {
-        put('goal.kind', optId(dbId, 'goal.kind', 'sinking') ? { t: 'select', v: optId(dbId, 'goal.kind', 'sinking')! } : null);
-        put('goal.target', money(it.target));
-        put('goal.date', typeof it.date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(it.date) ? c.date(it.date.slice(0, 10)) : null);
-        put('goal.saved', c.money(0, currency));
-        const prio = optId(dbId, 'goal.priority', String(it.priority ?? 'medium'));
-        if (prio) put('goal.priority', { t: 'select', v: prio });
-      }
+  const values: Record<Id, CellValue> = { [title.id]: c.text(r.title)! };
+  const put = (rl: string, v: CellValue | null | undefined) => {
+    const p = role(rl);
+    if (p && v) values[p.id] = v;
+  };
+  const choose = (rl: string, key: string) => {
+    const id = optId(rl, key);
+    if (id) put(rl, { t: 'select', v: id });
+  };
+  const it = r.item ?? {};
+  let icon: string | undefined;
+  if (r.db === 'accounts') {
+    choose('acct.type', String(it.type ?? 'checking'));
+    put('acct.currency', c.text(currency));
+    put('acct.opening', money(it.balance));
+    put('acct.apr', c.num(it.apr === undefined || it.apr === null ? null : Number(it.apr)));
+    put('acct.min_payment', money(it.minPayment));
+    put('acct.limit', money(it.limit));
+    put('acct.on_budget', c.check(it.onBudget !== false));
+    put('acct.low_threshold', c.money(answers.method === 'track_only' ? 0 : 100, currency));
+  } else if (r.db === 'recurring') {
+    const income = r.key.startsWith('income:');
+    put('rec.amount', money(it.amount));
+    const rule = income ? payRule(it.frequency) : billRule(it);
+    const start = income && typeof it.nextPayDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(it.nextPayDate) ? it.nextPayDate : o.today;
+    if (rule) put('rec.schedule', c.recurrence(rule, start));
+    choose('rec.kind', income ? 'income' : 'bill');
+    if (!income) {
+      put('rec.autopay', c.check(it.autopay === true));
+      const days = isObj(answers.rituals) ? Number(answers.rituals.billDays ?? 3) : 3;
+      put('rec.reminder_days', c.num(Number.isFinite(days) ? days : 3));
+      const name = typeof it.account === 'string' ? it.account.trim() : '';
+      put('rec.account', c.rel([name ? o.account(name) : undefined]));
     }
-    made.push([r, db.createRow(ctx, dbId, { values, ...(icon ? { icon: lucide(icon) } : {}), silent: true }).id]);
+    put('rec.category', c.rel([category(income ? 'Paycheck' : r.title)]));
+  } else if (r.db === 'goals') {
+    const em = isObj(answers.emergency) ? answers.emergency : {};
+    if (r.key === 'emergency') {
+      const months = Number(answers.emergency_months ?? em.months ?? 6) || 6;
+      choose('goal.kind', 'emergency');
+      put('goal.target', c.money(Math.round(months * (Number(em.starter ?? 1000) || 0)), currency));
+      put('goal.saved', c.money(Number(em.current ?? 0) || 0, currency));
+      choose('goal.priority', 'high');
+      icon = 'life-buoy';
+    } else {
+      choose('goal.kind', 'sinking');
+      put('goal.target', money(it.target));
+      put('goal.date', typeof it.date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(it.date) ? c.date(it.date.slice(0, 10)) : null);
+      put('goal.saved', c.money(0, currency));
+      choose('goal.priority', String(it.priority ?? 'medium'));
+    }
+  }
+  return icon ? { values, icon } : { values };
+}
+
+/**
+ * Writes the rows `rows` names (from {@link moneyAnswerRows}) to Money's Accounts, Recurring and Goals, as
+ * money-hq.json makes them at setup and on a tune-up: the values the answers give ({@link moneyRowValues}). A bill pays
+ * from the account of that name this call made, else one of yours, as Rust relates a template row to the rows the
+ * answers make before any sample row. Returns each row's id with its row.
+ */
+export function addMoneyRows(ctx: MockCtx, db: DbApi, keyMap: Record<string, Id>, answers: Record<string, unknown>, rows: AnswerRow[], account?: AccountLookup): [AnswerRow, Id][] {
+  const today = isoDay(ctx.clock.now());
+  const made: [AnswerRow, Id][] = [];
+  const mine = account ?? accountByTitle(ctx, db, keyMap);
+  const lookup: AccountLookup = (name) => made.find(([r]) => r.db === 'accounts' && r.title === name)?.[1] ?? mine(name);
+  for (const r of rows) {
+    const v = moneyRowValues(ctx, db, keyMap, answers, r, { today, account: lookup });
+    if (!v) continue;
+    made.push([r, db.createRow(ctx, keyMap[r.db], { values: v.values, ...(v.icon ? { icon: lucide(v.icon) } : {}), silent: true }).id]);
   }
   for (const k of new Set(made.map(([r]) => r.db))) if (keyMap[k] && !ctx.seeding) db.emitChanged(ctx, keyMap[k]);
   return made;
@@ -273,6 +318,73 @@ const CATEGORIES: { name: string; group: string; fifty: string; essential?: bool
   { name: 'Debt payments', group: 'Savings & Debt', fifty: 'Savings & Debt', target: 250, icon: 'credit-card' },
 ];
 
+/**
+ * The text of money-hq.json's pages that follow the emergency-fund answers, as Rust's build fills them in: `order`
+ * names your starter fund and how many months the full fund covers, and `ef_guide` your target and starter fund. A
+ * tune-up that changes either rewrites a page still as the app made it (r4-apps#2: the review lists both).
+ */
+export const MONEY_ANSWER_PAGES: Record<string, (answers: Record<string, unknown>) => string> = {
+  order: (answers) => orderMd(answers),
+  ef_guide: (answers) => efGuideMd(answers),
+};
+
+const fill = (text: string, answers: Record<string, unknown>) => interpolate(text, { answers, currency: moneyCurrency(answers) });
+
+/** money-hq.json `order`. */
+export function orderMd(answers: Record<string, unknown>): string {
+  const steps = [
+    '1. Budget, plus a starter emergency fund of {{fmt_money(coalesce(answers.emergency_starter, 1000))}}',
+    '2. Get the full employer retirement match (it is an instant return)',
+    '3. Pay off high-interest debt (roughly 10% APR and above)',
+    '4. Build the full emergency fund: {{coalesce(answers.emergency_months, 6)}} months of essential expenses',
+    '5. Save in tax-advantaged accounts (retirement, HSA)',
+    '6. Fund other goals: sinking funds, down payment, education',
+    '7. Invest in taxable accounts',
+  ];
+  return fill(
+    `Where **the next dollar** goes. Work down the list; it is fine to split money between two steps.
+
+${steps.map((x) => `- [ ] ${x}`).join('\n')}
+
+## Why this order
+- **A starter fund first** keeps a surprise bill from going on a credit card.
+- **The match** is free money; skipping it costs more than almost any debt.
+- **High-interest debt** is a guaranteed "return" equal to its APR.
+- **A full emergency fund** protects everything above it from a job loss.
+- **Tax-advantaged accounts** before taxable ones, because taxes compound too.
+
+> [!note] ${FINANCE_DISCLAIMER}`,
+    answers,
+  );
+}
+
+/** money-hq.json `ef_guide`. */
+export function efGuideMd(answers: Record<string, unknown>): string {
+  return fill(
+    `## Target
+Your target is **{{coalesce(answers.emergency_months, 6)}} months** of *essential* expenses: rent or mortgage, utilities, groceries, insurance, minimum payments and transport. It is not a share of income.
+
+| Situation | Typical target |
+|---|---|
+| Two stable incomes, no dependents | 3 months |
+| One income, or dependents | 6 months |
+| Irregular, commission or self-employed income | 9–12 months |
+
+## Start small
+A **starter fund** of {{fmt_money(coalesce(answers.emergency_starter, 1000))}} (about one month of essentials, or a common $1,000 minimum) comes before paying extra on debt.
+
+## Where to keep it
+- A separate, high-yield **savings account**: easy to reach, but not in your daily checking.
+- Not invested in stocks: the point is that it is there when markets and jobs are bad at the same time.
+
+## When to use it
+Job loss, medical bills, urgent car or home repairs. Predictable costs belong in sinking funds in **Goals**.
+
+> [!note] ${FINANCE_DISCLAIMER}`,
+    answers,
+  );
+}
+
 export async function installMoneyHq(env: Env): Promise<void> {
   const { ctx, answers } = env;
   const currency = moneyCurrency(answers);
@@ -296,45 +408,8 @@ ${fifty ? 'Split take-home pay into three buckets: about **50% for needs**, **30
 - A weekly check-in of ten minutes keeps it honest.
 ${disclaimer}`),
   });
-  env.page('order', {
-    title: 'Financial order of operations',
-    icon: lucide('list-todo'),
-    blocks: md(`Where the next dollar goes. Tick steps as you reach them.
-- [ ] 1. Budget plus a starter emergency fund (about one month of essentials)
-- [ ] 2. Capture any employer retirement match
-- [ ] 3. Pay down high-interest debt (above ~10% APR)
-- [ ] 4. Build the full emergency fund (3–6 months)
-- [ ] 5. Tax-advantaged saving (IRA, HSA, 401(k))
-- [ ] 6. Other goals: sinking funds, a home, education
-- [ ] 7. Taxable investing
-${disclaimer}`),
-  });
-  const em = isObj(answers.emergency) ? answers.emergency : {};
-  const efMonths = Number(em.months ?? 6) || 6;
-  const efStarter = Number(em.starter ?? 1000) || 1000;
-  env.page('ef_guide', {
-    title: 'Your emergency fund',
-    icon: lucide('life-buoy'),
-    blocks: md(`## Target
-Your target is **${efMonths} months** of *essential* expenses: rent or mortgage, utilities, groceries, insurance, minimum payments and transport. It is not a share of income.
-
-| Situation | Typical target |
-|---|---|
-| Two stable incomes, no dependents | 3 months |
-| One income, or dependents | 6 months |
-| Irregular, commission or self-employed income | 9–12 months |
-
-## Start small
-A **starter fund** of ${money0(efStarter, currency)} (about one month of essentials, or a common $1,000 minimum) comes before paying extra on debt.
-
-## Where to keep it
-- A separate, high-yield **savings account**: easy to reach, but not in your daily checking.
-- Not invested in stocks: the point is that it is there when markets and jobs are bad at the same time.
-
-## When to use it
-Job loss, medical bills, urgent car or home repairs. Predictable costs belong in sinking funds in **Goals**.
-${disclaimer}`),
-  });
+  env.page('order', { title: 'Financial order of operations', icon: lucide('list-todo'), blocks: md(orderMd(answers)) });
+  env.page('ef_guide', { title: 'Your emergency fund', icon: lucide('life-buoy'), blocks: md(efGuideMd(answers)) });
   if (env.on('debt_guide')) {
     const debt = isObj(answers.debt) ? answers.debt : {};
     const strategy = String(debt.strategy ?? 'avalanche');
@@ -386,10 +461,17 @@ ${disclaimer}`),
     }
     if (catId && env.on('rules')) made.push(rulesDb(env, catId));
     // money-hq.json's rows from the answers (the accounts, bills, paychecks and goals you entered, and the emergency
-    // fund), as desktop makes them with or without sample data (r3-apps#2: a tune-up compares with these); a sample
-    // row of the same name is that row (adoptSampleRows), so the demo's ledger keeps one emergency fund.
+    // fund), with your values, as desktop makes them with or without sample data (r3-apps#2: a tune-up compares with
+    // these). With sample data from the wizard the ledger's accounts are the sample set's ("Remove sample data" takes
+    // them away, as on desktop) and a sample row of an answer row's name steps aside (r4-apps#1); the demo's answers
+    // are its own ledger's rows (adoptSampleRows).
     const answerRows = moneyAnswerRows(answers);
-    addMoneyRows(ctx, env.db, env.inst.keyMap, answers, env.sample ? adoptSampleRows(ctx, env.db, env.inst.keyMap, answerRows) : answerRows);
+    if (env.sample && !ctx.seeding) {
+      markSample(ctx, env.db, env.inst.keyMap.accounts);
+      setAsideSampleRows(ctx, env.db, env.inst.keyMap, answerRows);
+    }
+    const rows = env.sample && ctx.seeding ? adoptSampleRows(ctx, env.db, env.inst.keyMap, answerRows) : answerRows;
+    keepRowKeys(env.inst, addMoneyRows(ctx, env.db, env.inst.keyMap, answers, rows));
     templateReminders(env, 'bill_reminders', env.inst.keyMap.recurring);
     for (const h of made) if (!ctx.seeding) env.db.emitChanged(ctx, h.id);
     return;
@@ -565,6 +647,9 @@ ${disclaimer}`),
   templateReminders(env, 'bill_reminders', recurring.id);
 
   // The emergency-fund goal is always there (money-hq.json `goals` rows: months × starter fund).
+  const em = isObj(answers.emergency) ? answers.emergency : {};
+  const efMonths = Number(em.months ?? 6) || 6;
+  const efStarter = Number(em.starter ?? 1000) || 1000;
   env.row(goals, { Name: c.text('Emergency fund'), Kind: sel('Emergency'), Target: c.money(env.sample ? efMonths * 3200 : Math.round(efMonths * efStarter), currency), Saved: c.money(env.sample ? 14800 : Number(em.current ?? 0), currency), Priority: sel('High'), Progress: c.progress(env.sample ? 14800 / (efMonths * 3200) : 0) }, { icon: lucide('life-buoy'), sample: false });
   const userGoals = listOf(answers.goals);
   const goalSource = env.sample && !userGoals.length ? [{ name: 'Lisbon trip', target: 3200, saved: 2100, date: 120 }, { name: 'Car replacement', target: 12000, saved: 3400, date: 700 }, { name: 'Holidays & gifts', target: 900, saved: 640, date: 28 }] : userGoals.map((g) => ({ name: String(g.name ?? 'Goal'), target: Number(g.target ?? 0), saved: 0, date: 365 }));
@@ -967,9 +1052,8 @@ export async function installTax(env: Env): Promise<void> {
     // tax-organizer.json `estimates` rows (the pack's periods) for self-employment or expected estimated payments; the
     // US sample set's period of the same name is that row.
     if (estimating && env.inst.keyMap.estimates) {
-      const periods = estimatePeriods(answers).map((p) => ({ db: 'estimates', title: p }));
-      const left = env.sample ? adoptSampleRows(ctx, env.db, env.inst.keyMap, periods) : periods;
-      addEstimateRows(ctx, env.db, env.inst.keyMap.estimates, answers, left.map((p) => p.title));
+      const periods = estimatePeriods(answers).map((p) => ({ db: 'estimates', key: p, title: p }));
+      keepRowKeys(env.inst, writeTitled(env, periods, (titles) => addEstimateRows(ctx, env.db, env.inst.keyMap.estimates, answers, titles)));
     }
     const mileage = env.on('mileage') ? mileageDb(env) : null;
     taxReminders(env);
@@ -1047,9 +1131,45 @@ function taxDeadlines(env: Env): DbHandle {
 function packDocuments(env: Env): void {
   const id = env.inst.keyMap.documents;
   if (!id) return;
-  const forms = packDocumentList(env.answers).map((d) => ({ db: 'documents', title: d.name }));
-  const left = env.sample ? adoptSampleRows(env.ctx, env.db, env.inst.keyMap, forms) : forms;
-  addPackDocuments(env.ctx, env.db, id, env.answers, new Set(left.map((d) => d.title)));
+  const forms = packDocumentList(env.answers).map((d) => ({ db: 'documents', key: d.name, title: d.name }));
+  keepRowKeys(env.inst, writeTitled(env, forms, (titles) => addPackDocuments(env.ctx, env.db, id, env.answers, new Set(titles))));
+}
+
+/**
+ * Writes Taxes' answer rows (forms, payment periods), each with the values the answers give: with sample data from the
+ * wizard a sample row of the same name steps aside first (r4-apps#1: no sample payments stand in for yours), and the
+ * demo's answers are its own sample rows (adoptSampleRows). Returns each row made with its answer row, matched by the
+ * title it was written with.
+ */
+function writeTitled<R extends { db: string; key: string; title: string }>(env: Env, rows: R[], write: (titles: string[]) => Id[]): [R, Id][] {
+  const { ctx } = env;
+  if (env.sample && !ctx.seeding) setAsideSampleRows(ctx, env.db, env.inst.keyMap, rows);
+  const left = env.sample && ctx.seeding ? adoptSampleRows(ctx, env.db, env.inst.keyMap, rows) : rows;
+  const ids = write(left.map((r) => r.title));
+  const table = ctx.db.table<RowRecord>('db_rows');
+  const out: [R, Id][] = [];
+  const open = [...left];
+  for (const id of ids) {
+    const row = table.get(id);
+    const dbId = row?.databaseId;
+    const title = dbId ? env.db.schema(ctx, dbId).properties.find((p) => p.type === 'title') : undefined;
+    const v = row && title ? row.values[title.id] : undefined;
+    const text = v?.t === 'text' ? v.v.map((x) => x.text).join('').trim() : '';
+    const i = open.findIndex((r) => r.title === text && env.inst.keyMap[r.db] === dbId);
+    if (i < 0) continue;
+    out.push([open[i], id]);
+    open.splice(i, 1);
+  }
+  return out;
+}
+
+/** Flags every row of database `id` as sample data (what the sample set laid down before the answer rows). */
+function markSample(ctx: MockCtx, db: DbApi, id: Id | undefined): void {
+  if (!id) return;
+  const table = ctx.db.table<RowRecord>('db_rows');
+  const rows = table.filter((r) => r.databaseId === id && !r.deletedAt && !r.sample);
+  for (const r of rows) table.update(r.id, (x) => void (x.sample = true));
+  if (rows.length && !ctx.seeding) db.emitChanged(ctx, id);
 }
 
 /** The documents the pack selects for the answers, then last year's return (tax-organizer.json `documents` rows). */
@@ -1059,23 +1179,77 @@ function packDocumentList(answers: Record<string, unknown>): { name: string; exp
 
 /** Adds the pack's documents to a Document checklist (`only`: just these titles, for a tune-up that makes them again). */
 function addPackDocuments(ctx: MockCtx, db: DbApi, id: Id, answers: Record<string, unknown>, only?: ReadonlySet<string>): Id[] {
+  const made: Id[] = [];
+  for (const d of packDocumentList(answers)) {
+    if (only && !only.has(d.name)) continue;
+    const v = docValues(ctx, db, id, d);
+    if (v) made.push(db.createRow(ctx, id, { values: v, silent: true }).id);
+  }
+  return made;
+}
+
+/** A pack document's values on the provisioned Document checklist: name, expected by, status Expected, for and notes. */
+function docValues(ctx: MockCtx, db: DbApi, id: Id, d: { name: string; expectedBy?: string; notes?: string }): Record<Id, CellValue> | null {
   const props = db.schema(ctx, id).properties;
   const role = (r: string) => props.find((p) => p.role === r)?.id;
   // The finance seed's title property carries no role (it renames the default title), so fall back to the title.
   const name = role('taxdoc.name') ?? props.find((p) => p.type === 'title')?.id;
   const [expected, status, purpose, notes] = [role('taxdoc.expected'), role('taxdoc.status'), role('taxdoc.for'), role('taxdoc.notes')];
-  if (!name) return [];
-  const made: Id[] = [];
-  for (const d of packDocumentList(answers)) {
-    if (only && !only.has(d.name)) continue;
-    const values: Record<Id, CellValue> = { [name]: c.text(d.name)! };
-    if (expected && d.expectedBy) values[expected] = c.date(d.expectedBy)!;
-    if (status) values[status] = { t: 'status', v: 'expected' };
-    if (purpose) values[purpose] = c.text('self')!;
-    if (notes && d.notes) values[notes] = c.text(d.notes)!;
-    made.push(db.createRow(ctx, id, { values, silent: true }).id);
+  if (!name) return null;
+  const values: Record<Id, CellValue> = { [name]: c.text(d.name)! };
+  if (expected && d.expectedBy) values[expected] = c.date(d.expectedBy)!;
+  if (status) values[status] = { t: 'status', v: 'expected' };
+  if (purpose) values[purpose] = c.text('self')!;
+  if (notes && d.notes) values[notes] = c.text(d.notes)!;
+  return values;
+}
+
+/** A pack deadline's values on Deadlines: name, date and kind Federal. */
+function deadlineValues(ctx: MockCtx, db: DbApi, id: Id, d: { name: string; date: string }): Record<Id, CellValue> | null {
+  const props = db.schema(ctx, id).properties;
+  const title = props.find((p) => p.type === 'title')?.id;
+  if (!title) return null;
+  const date = props.find((p) => p.name === 'Date')?.id;
+  const kind = props.find((p) => p.name === 'Kind');
+  const federal = ((kind?.config.options as { id: Id; name: string }[] | undefined) ?? []).find((o) => o.name === 'Federal')?.id;
+  const values: Record<Id, CellValue> = { [title]: c.text(d.name)! };
+  if (date) values[date] = c.date(d.date)!;
+  if (kind && federal) values[kind.id] = { t: 'select', v: federal };
+  return values;
+}
+
+/** A payment period's values on Estimated payments: period and due date. */
+function periodValues(ctx: MockCtx, db: DbApi, id: Id, p: { id: string; due: string }): Record<Id, CellValue> | null {
+  const props = db.schema(ctx, id).properties;
+  const title = props.find((x) => x.type === 'title')?.id;
+  if (!title) return null;
+  const due = props.find((x) => x.role === 'taxpay.due' || x.role === 'est.due')?.id;
+  const values: Record<Id, CellValue> = { [title]: c.text(p.id)! };
+  if (due) values[due] = c.date(p.due)!;
+  return values;
+}
+
+/**
+ * The values tax-organizer.json writes for its answer row `r` (a form on the Document checklist, a deadline, a payment
+ * period), as setup and a tune-up write them; `null` when the answers make no such row or its database is gone (and
+ * for the built-in Document checklist, which the mock fills only when the finance mock is absent).
+ */
+export function taxRowValues(ctx: MockCtx, db: DbApi, keyMap: Record<string, Id>, answers: Record<string, unknown>, r: { db: string; title: string }): RowValues | null {
+  const id = keyMap[r.db];
+  const page = id ? ctx.pages.get(id) : undefined;
+  if (!id || !page || page.deletedAt) return null;
+  let values: Record<Id, CellValue> | null = null;
+  if (r.db === 'documents') {
+    const d = ctx.services.get('tax.provision') ? packDocumentList(answers).find((x) => x.name === r.title) : undefined;
+    values = d ? docValues(ctx, db, id, d) : null;
+  } else if (r.db === 'deadlines') {
+    const d = taxPack(answers).deadlines.find((x) => x.name === r.title);
+    values = d ? deadlineValues(ctx, db, id, d) : null;
+  } else if (r.db === 'estimates') {
+    const p = periodsOf(answers).find((x) => x.id === r.title);
+    values = p ? periodValues(ctx, db, id, p) : null;
   }
-  return made;
+  return values ? { values } : null;
 }
 
 /**
@@ -1111,15 +1285,10 @@ function periodsOf(answers: Record<string, unknown>): { id: string; due: string 
 
 /** Writes the estimated-payment periods named in `ids` to the Estimated payments table (period and due date). */
 function addEstimateRows(ctx: MockCtx, db: DbApi, estimatesId: Id, answers: Record<string, unknown>, ids: string[]): Id[] {
-  const props = db.schema(ctx, estimatesId).properties;
-  const title = props.find((p) => p.type === 'title')?.id;
-  const due = props.find((p) => p.role === 'taxpay.due' || p.role === 'est.due')?.id;
-  if (!title) return [];
   const made: Id[] = [];
   for (const p of periodsOf(answers).filter((x) => ids.includes(x.id))) {
-    const values: Record<Id, CellValue> = { [title]: c.text(p.id)! };
-    if (due) values[due] = c.date(p.due)!;
-    made.push(db.createRow(ctx, estimatesId, { values, silent: true }).id);
+    const values = periodValues(ctx, db, estimatesId, p);
+    if (values) made.push(db.createRow(ctx, estimatesId, { values, silent: true }).id);
   }
   return made;
 }
@@ -1130,18 +1299,9 @@ export function addTaxRows(ctx: MockCtx, db: DbApi, keyMap: Record<string, Id>, 
   if (keyMap.documents && titles.documents?.length && ctx.services.get('tax.provision')) made.push(...addPackDocuments(ctx, db, keyMap.documents, answers, new Set(titles.documents)));
   const dl = keyMap.deadlines;
   if (dl && titles.deadlines?.length) {
-    const props = db.schema(ctx, dl).properties;
-    const byName = (n: string) => props.find((p) => p.name === n);
-    const title = props.find((p) => p.type === 'title')?.id;
-    const date = byName('Date')?.id;
-    const kind = byName('Kind');
-    const federal = ((kind?.config.options as { id: Id; name: string }[] | undefined) ?? []).find((o) => o.name === 'Federal')?.id;
     for (const d of taxPack(answers).deadlines) {
-      if (!title || !titles.deadlines.includes(d.name)) continue;
-      const values: Record<Id, CellValue> = { [title]: c.text(d.name)! };
-      if (date) values[date] = c.date(d.date)!;
-      if (kind && federal) values[kind.id] = { t: 'select', v: federal };
-      made.push(db.createRow(ctx, dl, { values, silent: true }).id);
+      const values = titles.deadlines.includes(d.name) ? deadlineValues(ctx, db, dl, d) : null;
+      if (values) made.push(db.createRow(ctx, dl, { values, silent: true }).id);
     }
   }
   if (keyMap.estimates && titles.estimates?.length) made.push(...addEstimateRows(ctx, db, keyMap.estimates, answers, titles.estimates));

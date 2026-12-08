@@ -5643,6 +5643,1488 @@
       },
       "md": "3. \n   ```js\n   x()\n   ```\n\n   After the code\n\nBetween\n\n- \n  ## Heading under\n\n  Text under\n\n- [ ] \n  - Sub task\n\n  Note\n\nEnd\n",
       "name": "items with no text keep the blocks under them (fix round 3 r2)"
+    },
+    {
+      "back": {
+        "blocks": [
+          {
+            "children": [
+              {
+                "start": 3,
+                "text": [
+                  "three"
+                ],
+                "type": "numberedItem"
+              },
+              {
+                "start": 3,
+                "text": [
+                  "four"
+                ],
+                "type": "numberedItem"
+              }
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "Between one"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "children": [
+              {
+                "start": 7,
+                "text": [
+                  "x"
+                ],
+                "type": "numberedItem"
+              }
+            ],
+            "start": 7,
+            "type": "numberedItem"
+          },
+          {
+            "text": [
+              "Between two"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "more"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "text": [
+              "world world"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "Between three"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "checked": false,
+            "children": [
+              {
+                "start": 3,
+                "text": [
+                  "three"
+                ],
+                "type": "numberedItem"
+              }
+            ],
+            "type": "todoItem"
+          },
+          {
+            "text": [
+              "Between four"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "children": [
+              {
+                "children": [
+                  {
+                    "start": 3,
+                    "text": [
+                      "deep"
+                    ],
+                    "type": "numberedItem"
+                  }
+                ],
+                "type": "bulletItem"
+              }
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "Between five"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "children": [
+              {
+                "type": "bulletItem"
+              }
+            ],
+            "text": [
+              "foo"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "children": [
+              {
+                "start": 1,
+                "type": "numberedItem"
+              },
+              {
+                "start": 1,
+                "text": [
+                  "b"
+                ],
+                "type": "numberedItem"
+              }
+            ],
+            "text": [
+              "bar"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "kid"
+                ],
+                "type": "bulletItem"
+              }
+            ],
+            "text": [
+              "baz"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "children": [
+              {
+                "start": 4,
+                "text": [
+                  "four"
+                ],
+                "type": "numberedItem"
+              }
+            ],
+            "text": [
+              "qux"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "Between six"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "children": [
+              {
+                "start": 5,
+                "text": [
+                  "five"
+                ],
+                "type": "numberedItem"
+              }
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "End"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "doc": {
+        "attrs": {
+          "schemaVersion": 1
+        },
+        "content": [
+          {
+            "content": [
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004003"
+                },
+                "content": [
+                  {
+                    "content": [],
+                    "type": "bulletItem"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000004001"
+                        },
+                        "content": [
+                          {
+                            "attrs": {
+                              "start": 3
+                            },
+                            "content": [
+                              {
+                                "text": "three",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "numberedItem"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      },
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000004002"
+                        },
+                        "content": [
+                          {
+                            "attrs": {
+                              "start": null
+                            },
+                            "content": [
+                              {
+                                "text": "four",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "numberedItem"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004004"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Between one",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004006"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "start": 7
+                    },
+                    "content": [],
+                    "type": "numberedItem"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000004005"
+                        },
+                        "content": [
+                          {
+                            "attrs": {
+                              "start": 7
+                            },
+                            "content": [
+                              {
+                                "text": "x",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "numberedItem"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004007"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Between two",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004010"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "type": "hardBreak"
+                      }
+                    ],
+                    "type": "bulletItem"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000004008"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "world world",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      },
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000004009"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "more",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004011"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Between three",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004013"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "checked": false
+                    },
+                    "content": [],
+                    "type": "todoItem"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000004012"
+                        },
+                        "content": [
+                          {
+                            "attrs": {
+                              "start": 3
+                            },
+                            "content": [
+                              {
+                                "text": "three",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "numberedItem"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004014"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Between four",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004017"
+                },
+                "content": [
+                  {
+                    "content": [],
+                    "type": "bulletItem"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000004016"
+                        },
+                        "content": [
+                          {
+                            "content": [],
+                            "type": "bulletItem"
+                          },
+                          {
+                            "content": [
+                              {
+                                "attrs": {
+                                  "bg": null,
+                                  "color": null,
+                                  "dir": "auto",
+                                  "id": "b00000004015"
+                                },
+                                "content": [
+                                  {
+                                    "attrs": {
+                                      "start": 3
+                                    },
+                                    "content": [
+                                      {
+                                        "text": "deep",
+                                        "type": "text"
+                                      }
+                                    ],
+                                    "type": "numberedItem"
+                                  }
+                                ],
+                                "type": "blockContainer"
+                              }
+                            ],
+                            "type": "blockGroup"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004018"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Between five",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004020"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "foo",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "bulletItem"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000004019"
+                        },
+                        "content": [
+                          {
+                            "content": [],
+                            "type": "bulletItem"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004023"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "bar",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "bulletItem"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000004021"
+                        },
+                        "content": [
+                          {
+                            "attrs": {
+                              "start": null
+                            },
+                            "content": [],
+                            "type": "numberedItem"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      },
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000004022"
+                        },
+                        "content": [
+                          {
+                            "attrs": {
+                              "start": null
+                            },
+                            "content": [
+                              {
+                                "text": "b",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "numberedItem"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004026"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "baz",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "bulletItem"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000004025"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "type": "hardBreak"
+                              }
+                            ],
+                            "type": "bulletItem"
+                          },
+                          {
+                            "content": [
+                              {
+                                "attrs": {
+                                  "bg": null,
+                                  "color": null,
+                                  "dir": "auto",
+                                  "id": "b00000004024"
+                                },
+                                "content": [
+                                  {
+                                    "content": [
+                                      {
+                                        "text": "kid",
+                                        "type": "text"
+                                      }
+                                    ],
+                                    "type": "paragraph"
+                                  }
+                                ],
+                                "type": "blockContainer"
+                              }
+                            ],
+                            "type": "blockGroup"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004028"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "qux",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "bulletItem"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000004027"
+                        },
+                        "content": [
+                          {
+                            "attrs": {
+                              "start": 4
+                            },
+                            "content": [
+                              {
+                                "text": "four",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "numberedItem"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004029"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Between six",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004031"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "type": "hardBreak"
+                      }
+                    ],
+                    "type": "toggle"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000004030"
+                        },
+                        "content": [
+                          {
+                            "attrs": {
+                              "start": 5
+                            },
+                            "content": [
+                              {
+                                "text": "five",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "numberedItem"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004032"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "End",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              }
+            ],
+            "type": "blockGroup"
+          }
+        ],
+        "type": "doc"
+      },
+      "md": "- \n  3. three\n  4. four\n\nBetween one\n\n7. \n   7. x\n\nBetween two\n\n- \n  world world\n\n  more\n\nBetween three\n\n- [ ] \n  3. three\n\nBetween four\n\n- \n  - \n    3. deep\n\nBetween five\n\n- foo\n\n  - \n- bar\n\n  1. \n  2. b\n- baz\n\n  - \n    kid\n\n- qux\n\n  4. four\n\nBetween six\n\n- \n  5. five\n\nEnd\n",
+      "name": "items with nothing after the marker keep the blocks under them (fix round 3 r3)"
+    },
+    {
+      "back": {
+        "blocks": [
+          {
+            "text": [
+              "Great!",
+              {
+                "marks": [
+                  "link:https://example.com/more"
+                ],
+                "text": "Read more"
+              },
+              " today"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Hi!Linked page"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Wow!",
+              {
+                "marks": [
+                  "bold",
+                  "link:https://example.com/b"
+                ],
+                "text": "bold link"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Escaped \\!",
+              {
+                "marks": [
+                  "link:https://x.io"
+                ],
+                "text": "x"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Spaced ! ",
+              {
+                "marks": [
+                  "link:https://y.io"
+                ],
+                "text": "y"
+              },
+              " and !",
+              {
+                "marks": [
+                  "code"
+                ],
+                "text": "code"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "headerRow": true,
+            "rows": [
+              [
+                [
+                  "h"
+                ]
+              ],
+              [
+                [
+                  "a!",
+                  {
+                    "marks": [
+                      "link:https://x.io"
+                    ],
+                    "text": "b"
+                  }
+                ]
+              ]
+            ],
+            "type": "table"
+          },
+          {
+            "text": [
+              "Item!",
+              {
+                "marks": [
+                  "link:https://z.io"
+                ],
+                "text": "link"
+              }
+            ],
+            "type": "bulletItem"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "doc": {
+        "attrs": {
+          "schemaVersion": 1
+        },
+        "content": [
+          {
+            "content": [
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004033"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Great!",
+                        "type": "text"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "attrs": {
+                              "href": "https://example.com/more"
+                            },
+                            "type": "link"
+                          }
+                        ],
+                        "text": "Read more",
+                        "type": "text"
+                      },
+                      {
+                        "text": " today",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004034"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Hi!",
+                        "type": "text"
+                      },
+                      {
+                        "attrs": {
+                          "kind": "page",
+                          "pageId": "p1"
+                        },
+                        "type": "mention"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004035"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Wow!",
+                        "type": "text"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "type": "bold"
+                          },
+                          {
+                            "attrs": {
+                              "href": "https://example.com/b"
+                            },
+                            "type": "link"
+                          }
+                        ],
+                        "text": "bold link",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004036"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Escaped \\!",
+                        "type": "text"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "attrs": {
+                              "href": "https://x.io"
+                            },
+                            "type": "link"
+                          }
+                        ],
+                        "text": "x",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004037"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Spaced ! ",
+                        "type": "text"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "attrs": {
+                              "href": "https://y.io"
+                            },
+                            "type": "link"
+                          }
+                        ],
+                        "text": "y",
+                        "type": "text"
+                      },
+                      {
+                        "text": " and !",
+                        "type": "text"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "type": "code"
+                          }
+                        ],
+                        "text": "code",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004038"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "headerRow": true
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "h",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "tableCell"
+                          }
+                        ],
+                        "type": "tableRow"
+                      },
+                      {
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "a!",
+                                "type": "text"
+                              },
+                              {
+                                "marks": [
+                                  {
+                                    "attrs": {
+                                      "href": "https://x.io"
+                                    },
+                                    "type": "link"
+                                  }
+                                ],
+                                "text": "b",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "tableCell"
+                          }
+                        ],
+                        "type": "tableRow"
+                      }
+                    ],
+                    "type": "table"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004039"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Item!",
+                        "type": "text"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "attrs": {
+                              "href": "https://z.io"
+                            },
+                            "type": "link"
+                          }
+                        ],
+                        "text": "link",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "bulletItem"
+                  }
+                ],
+                "type": "blockContainer"
+              }
+            ],
+            "type": "blockGroup"
+          }
+        ],
+        "type": "doc"
+      },
+      "md": "Great\\![Read more](https://example.com/more) today\n\nHi\\![Linked page](emp://page/p1)\n\nWow\\![**bold link**](https://example.com/b)\n\nEscaped \\\\\\![x](https://x.io)\n\nSpaced ! [y](https://y.io) and !`code`\n\n| h |\n| --- |\n| a\\![b](https://x.io) |\n\n- Item\\![link](https://z.io)\n",
+      "name": "an exclamation mark before a link or a page link stays text (fix round 3 r3)"
+    },
+    {
+      "back": {
+        "blocks": [
+          {
+            "level": 2,
+            "text": [
+              "Two",
+              {
+                "br": true
+              },
+              "lines"
+            ],
+            "type": "heading"
+          },
+          {
+            "children": [
+              {
+                "level": 3,
+                "text": [
+                  "Under",
+                  {
+                    "br": true
+                  },
+                  {
+                    "br": true
+                  },
+                  {
+                    "marks": [
+                      "link:https://x.io"
+                    ],
+                    "text": "Read more"
+                  }
+                ],
+                "type": "heading"
+              }
+            ],
+            "text": [
+              "item"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "After"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "doc": {
+        "attrs": {
+          "schemaVersion": 1
+        },
+        "content": [
+          {
+            "content": [
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004101"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "level": 2
+                    },
+                    "content": [
+                      {
+                        "text": "Two",
+                        "type": "text"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "text": "lines",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "heading"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004103"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "item",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "bulletItem"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000004102"
+                        },
+                        "content": [
+                          {
+                            "attrs": {
+                              "level": 3
+                            },
+                            "content": [
+                              {
+                                "text": "Under",
+                                "type": "text"
+                              },
+                              {
+                                "type": "hardBreak"
+                              },
+                              {
+                                "type": "hardBreak"
+                              },
+                              {
+                                "marks": [
+                                  {
+                                    "attrs": {
+                                      "href": "https://x.io"
+                                    },
+                                    "type": "link"
+                                  }
+                                ],
+                                "text": "Read more",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "heading"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004104"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "After",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              }
+            ],
+            "type": "blockGroup"
+          }
+        ],
+        "type": "doc"
+      },
+      "md": "## Two<br>lines\n\n- item\n\n  ### Under<br><br>[Read more](https://x.io)\n\nAfter\n",
+      "name": "a line break in a heading (fix round 3 r3)"
     }
   ],
   "import": [
@@ -10307,6 +11789,84 @@
       },
       "md": "3. \n   ```js\n   x()\n   ```\n\n   After the code\n\nPara\n\n- \n  # Heading\n\n  Text\n\nPara\n\n-\n  Only text\n  - sub\n",
       "name": "an item with no text keeps the blocks under it (fix round 3 r2)"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "checked": false,
+            "type": "todoItem"
+          },
+          {
+            "text": [
+              "para"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "checked": true,
+            "type": "todoItem"
+          },
+          {
+            "text": [
+              "x"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "checked": false,
+            "type": "todoItem"
+          },
+          {
+            "text": [
+              "after"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "children": [
+              {
+                "checked": false,
+                "type": "todoItem"
+              },
+              {
+                "text": [
+                  "quoted"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "quote"
+          },
+          {
+            "checked": false,
+            "children": [
+              {
+                "text": [
+                  "kept under a"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "text": [
+              "a"
+            ],
+            "type": "todoItem"
+          },
+          {
+            "checked": false,
+            "text": [
+              "joined"
+            ],
+            "type": "todoItem"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "md": "- [ ] \n\n  para\n\n- [x]\n\n  - x\n\n1. [ ] \n\n   after\n\n> - [ ] \n>\n>   quoted\n\n- [ ] a\n\n  kept under a\n\n- [ ] \n  joined\n",
+      "name": "a task item with only its marker ends at a blank line (fix round 3 r3)"
     }
   ],
   "note": "Markdown parity between the desktop importer/exporter (Rust) and the browser preview (fix round 2B). Inputs are hand-written; every `expect` is written by the Rust test `markdown_parity_fixture` (UPDATE_MD_PARITY=1 cargo test -p emp-store markdown_parity) and checked by markdownParity.test.ts."

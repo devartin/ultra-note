@@ -3242,8 +3242,32 @@ edited in its table), Securities or Investment transactions, and after a tune-up
 app as changed), app upkeep rebuilds the lots and rewrites the Lots database only when its rows differ (trades,
 deletions and `portfolio_rebuild` refresh it themselves; rewrites are serialised). A lot row reads "<ticker> ·
 <acquired>" with its security, account, shares, cost basis (as money) and term. The browser preview fills its Lots
-database the same way (a tune-up there is caught up on the next `portfolio_book`).
+database the same way: one upkeep pass after a burst of writes, whatever wrote them (a setup or sample data, a tune-up,
+an edit in a table, a restore from the Trash); reads never write, and its demo starts with the Lots filled.
+`lifeapp_tuneup_preview` for Portfolio lists `{ key: 'lots', fields: ['basis'], conflict: false }` in `update` (and
+not `lots` in `keep`) when the answers change the setup's method and an account without a method of its own has
+transactions, so the review reads "Update Lots" and the done screen "Updated Lots"; the browser preview answers the
+same.
 <!-- /finance round 3 -->
+
+<!-- shell round 4 (append-only) -->
+**Import warnings and Getting Started ticks (1.0, fix round 4, shell; additive).** `db_import_csv` resolves with
+`{ databaseId, inserted, importId, warnings:string[] }` (`importId` and `warnings` optional on the frontend). A value
+whose text doesn't read as its column's type is left empty and counted: "1 value couldn’t be converted and was left
+empty." / "N values couldn’t be converted and were left empty."; a file wider than 200 columns adds "Only the first
+200 columns were imported.". Both import dialogs show the warnings as worded. Text converts as `cells::from_text_order`
+then `validate` read it: checkbox yes/no words only, links that start with http://, https:// or mailto:, select and
+status names that are existing options (a column the import creates gets its options from the file first, at most 200),
+multi-select text with at least one known option, tickers of letters, digits and `: . - ^ =`, ratings within the
+property's maximum; files, relations and repeat rules never convert from text. Read-only properties, secrets and blank
+cells are skipped without a warning. The browser preview reads text the same way (`src/backend/mock/lib/tableImport.ts`),
+so the same file gives the same count and the same kept values (fixture `crates/emp-store/tests/fixtures/import_mixed.csv`,
+checked on both sides). `page:changed` gains `byApp?:{ baseRev:Rev; tickedBlockId:string }`
+when the app itself made `docRev` by ticking one to-do of the document at `baseRev` (Getting Started ticks its own
+to-dos as you try each thing). An editor at `baseRev` ticks that to-do in its copy, outside undo history, and carries on
+from `docRev`; a `page_save_doc` based on a rev that only such ticks have passed is saved on top of them (each ticked
+to-do stays ticked) instead of failing with `CONFLICT`. Any other save in between is still a `CONFLICT`.
+<!-- /shell round 4 -->
 
 **Normative list.** The commands named above are the complete `ALL_COMMANDS` list. `build.rs` and the isolation hook read it from `src-tauri/src/commands/mod.rs::ALL_COMMANDS`. A unit test checks that this list, the capability file and `contract.ts` all match.
 

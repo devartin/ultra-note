@@ -13,8 +13,11 @@
 //! `ui.editor/slashRecent`) and every key the UI reports through `kv_set('ui.gettingStarted', item, …)`
 //! (`open_palette`, `capture`, …). The app can also call [`Store::getting_started_tick`] directly.
 //! Every tracked tick is also written to `ui.gettingStarted/<item>`, the list Home's checklist reads. A tick checks
-//! the item's to-do block in the page document (a normal doc save, so it shows in history and other views get
-//! `page:changed`); ticking twice, or after the user deleted the page or the block, does nothing. A to-do the
+//! the item's to-do block in the page document (a doc save, so it shows in history and other views get
+//! `page:changed`); ticking twice, or after the user deleted the page or the block, does nothing. The tick never
+//! conflicts with typing on the page (r4-sh-gsconflict): its `page:changed` names the to-do and the rev it was made on
+//! ([`crate::StoreEvent::PageTicked`]), so an open editor ticks the same to-do in its own copy, and a save based on the
+//! rev before the tick is saved on top of it with the to-do ticked ([`ticks_between`]). A to-do the
 //! person ticks by hand on the page counts on Home too: the page and its item → block map are published at
 //! `ui.gettingStarted/tour` ([`UI_TOUR_KEY`]) so Home can read the page's to-dos.
 
@@ -26,12 +29,15 @@ use serde_json::{Value, json};
 use crate::doc::walk::find_block;
 use crate::import::markdown::{self, MdOptions, Resolve};
 use crate::model::{DocOwnerKind, Icon, PageCreate, PageKind, TipTapDoc};
+use crate::vault::Session;
 use crate::{Result, Store, StoreError};
 
 /// Internal kv namespace of the tour state.
 const NS: &str = "emp.tour";
 /// Key of the Getting Started state.
 const KEY: &str = "gettingStarted";
+/// Times a tick re-reads the page when a save of the person's landed while it was being ticked.
+const TICK_ATTEMPTS: usize = 3;
 /// The `ui.*` namespace the frontend reports UI-only checklist actions to (`src/stores/checklist.ts`).
 pub const UI_NAMESPACE: &str = "ui.gettingStarted";
 /// Lowercase spelling of [`UI_NAMESPACE`] (the IPC layer's namespace check only admits lowercase names).
@@ -330,7 +336,7 @@ fn lucide(v: &str) -> Icon {
 }
 
 /// Sets `checked` on the to-do block `block_id`. Returns whether the document changed.
-fn check_todo(doc: &mut TipTapDoc, block_id: &str) -> bool {
+pub(crate) fn check_todo(doc: &mut TipTapDoc, block_id: &str) -> bool {
     let Some(container) = find_block(doc, block_id).cloned() else {
         return false;
     };
@@ -346,6 +352,48 @@ fn check_todo(doc: &mut TipTapDoc, block_id: &str) -> bool {
         .get_or_insert_with(Default::default)
         .insert("checked".into(), Value::Bool(true));
     crate::doc::walk::replace_block(doc, block_id, container)
+}
+
+/// App ticks remembered per page; a save based on a rev older than these conflicts as before.
+const MAX_TICKS_KEPT: usize = 32;
+
+/// Remembers that saving the to-do `block` ticked made `rev` of `page` (called inside the save's transaction).
+pub(crate) fn record_tick(session: &Session, page: &str, rev: i64, block: String) {
+    let mut all = session.app_ticks.lock();
+    let ticks = all.entry(page.to_owned()).or_default();
+    ticks.retain(|(r, _)| *r < rev);
+    ticks.push((rev, block));
+    if ticks.len() > MAX_TICKS_KEPT {
+        let extra = ticks.len() - MAX_TICKS_KEPT;
+        ticks.drain(..extra);
+    }
+}
+
+/// The to-dos the app ticked in `page` after `base_rev`, oldest first, when every rev from `base_rev + 1` to
+/// `current_rev` is such a tick; `None` when anything else changed the page since `base_rev` (a real conflict).
+pub(crate) fn ticks_between(
+    session: &Session,
+    page: &str,
+    base_rev: i64,
+    current_rev: i64,
+) -> Option<Vec<String>> {
+    if base_rev >= current_rev {
+        return None;
+    }
+    let all = session.app_ticks.lock();
+    let ticks = all.get(page)?;
+    let count = usize::try_from(current_rev - base_rev).ok()?;
+    if count > ticks.len() {
+        return None;
+    }
+    (base_rev + 1..=current_rev)
+        .map(|rev| {
+            ticks
+                .iter()
+                .find(|(r, _)| *r == rev)
+                .map(|(_, b)| b.clone())
+        })
+        .collect()
 }
 
 impl Store {
@@ -469,25 +517,30 @@ impl Store {
         let Some(block) = st.items.get(item).cloned() else {
             return Ok(false);
         };
-        let Ok(page) = self.page_get(&st.page_id) else {
-            return Ok(false);
-        };
-        if page.meta.deleted_at.is_some() {
-            return Ok(false);
+        // A save of the person's can land between reading the page and saving the tick: read it again and tick that.
+        for _ in 0..TICK_ATTEMPTS {
+            let Ok(page) = self.page_get(&st.page_id) else {
+                return Ok(false);
+            };
+            if page.meta.deleted_at.is_some() {
+                return Ok(false);
+            }
+            let Some(mut doc) = page.doc else {
+                return Ok(false);
+            };
+            if !check_todo(&mut doc, &block) {
+                return Ok(false);
+            }
+            // The app ticks it, not the person: the page keeps its edited time (and its place in Home's Recent). An
+            // editor with unsaved typing on the page ticks the same to-do and saves on top of it (no conflict).
+            match self.page_save_doc_by_app(&st.page_id, doc, page.doc_rev, &block) {
+                Ok(_) => return Ok(true),
+                Err(StoreError::Conflict { .. }) => {}
+                Err(e) => return Err(e),
+            }
         }
-        let Some(mut doc) = page.doc else {
-            return Ok(false);
-        };
-        if !check_todo(&mut doc, &block) {
-            return Ok(false);
-        }
-        // The app ticks it, not the person: the page keeps its edited time (and its place in Home's Recent).
-        match self.page_save_doc_by_app(&st.page_id, doc, page.doc_rev) {
-            Ok(_) => Ok(true),
-            // The user is editing the page right now; their save wins and the item stays done in the state.
-            Err(StoreError::Conflict { .. }) => Ok(false),
-            Err(e) => Err(e),
-        }
+        // The page kept changing under the tick; the item stays done in the state (Home shows it ticked).
+        Ok(false)
     }
 
     /// Best-effort tick from a store hook: never fails the operation that triggered it.

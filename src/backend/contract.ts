@@ -243,7 +243,7 @@ export interface Commands {
   db_view_reorder: C<{ id: Id; beforeId?: Id; afterId?: Id }, T.View>;
   db_relation_options: C<{ propertyId: Id; search: string; limit: number }, { id: Id; title: string; icon?: T.Icon }[]>;
   db_formula_check: C<{ databaseId: Id; expression: string }, T.FormulaCheckResult>;
-  db_import_csv: J<{ grantId: Id; target: T.DbImportTarget }, { databaseId: Id; inserted: number }>;
+  db_import_csv: J<{ grantId: Id; target: T.DbImportTarget }, T.DbImportCsvResult>; // shell r4: + importId, warnings (see types.ts)
   db_import_preview: C<{ grantId: Id }, T.DbImportPreview>;
   db_export: J<{ databaseId: Id; viewId?: Id; format: 'csv' | 'xlsx'; grantId: Id }, { rows: number }>;
   row_secret_reveal: C<{ rowId: Id; propertyId: Id }, { value: string }>;

@@ -110,29 +110,41 @@ impl Store {
         doc: TipTapDoc,
         base_rev: i64,
     ) -> Result<i64> {
-        self.save_doc(owner_id, owner_kind, doc, base_rev, true)
+        self.save_doc(owner_id, owner_kind, doc, base_rev, None)
     }
 
-    /// A page document the app changes on the person's behalf (Getting Started ticking an item they did elsewhere):
-    /// saved like [`Store::page_save_doc`], but the page keeps its edited time, so it does not jump to the top of
-    /// Home's Recent as if the person had used it (review fix1-shell r4 #2).
+    /// A page document the app changes on the person's behalf: Getting Started ticking the to-do `ticked` for an
+    /// item they did elsewhere. Saved like [`Store::page_save_doc`], but the page keeps its edited time, so it does not
+    /// jump to the top of Home's Recent as if the person had used it (review fix1-shell r4 #2). It sends
+    /// [`StoreEvent::PageTicked`], and a save of the person's based on an earlier rev is saved on top of it (with the
+    /// to-do ticked in it too) rather than failing with a conflict (r4-sh-gsconflict).
     pub(crate) fn page_save_doc_by_app(
         &self,
         page_id: &str,
         doc: TipTapDoc,
         base_rev: i64,
+        ticked: &str,
     ) -> Result<i64> {
-        self.save_doc(page_id, DocOwnerKind::Page, doc, base_rev, false)
+        self.save_doc(
+            page_id,
+            DocOwnerKind::Page,
+            doc,
+            base_rev,
+            Some(ticked.to_owned()),
+        )
     }
 
+    /// `ticked`: `None` for the person's save; the to-do block the app ticked for an app save.
     fn save_doc(
         &self,
         owner_id: &str,
         owner_kind: DocOwnerKind,
         mut doc: TipTapDoc,
         base_rev: i64,
-        edited: bool,
+        ticked: Option<String>,
     ) -> Result<i64> {
+        let edited = ticked.is_none();
+        let tick_block = ticked.clone();
         let size = serde_json::to_vec(&doc)?.len();
         if size > MAX_DOC_BYTES {
             return Err(StoreError::TooLarge("document"));
@@ -143,8 +155,8 @@ impl Store {
         let sess = Arc::clone(&s);
         let owner = owner_id.to_owned();
         let new_text = extract(&doc).full_text();
-        let doc_for_tx = doc.clone();
-        let (rev, versioned, row_db) = self.write(move |tx| {
+        let mut doc_for_tx = doc.clone();
+        let (rev, versioned, row_db, rebased) = self.write(move |tx| {
             let codec = &sess.codec;
             match owner_kind {
                 DocOwnerKind::Page => {
@@ -166,8 +178,18 @@ impl Store {
             }
             let current = load_doc(tx, codec, &owner)?;
             let current_rev = current.as_ref().map_or(0, |c| c.1);
+            // Behind only by to-dos the app ticked since `base_rev` (Getting Started): the person's version is saved on
+            // top, with those to-dos ticked in it too, so typing while a tick lands is no conflict (r4-sh-gsconflict).
+            let mut rebased = None;
             if current_rev != base_rev {
-                return Err(StoreError::Conflict { current_rev });
+                let ticks = (edited && owner_kind == DocOwnerKind::Page)
+                    .then(|| crate::repo::tour::ticks_between(&sess, &owner, base_rev, current_rev))
+                    .flatten()
+                    .ok_or(StoreError::Conflict { current_rev })?;
+                for block in &ticks {
+                    crate::repo::tour::check_todo(&mut doc_for_tx, block);
+                }
+                rebased = Some(doc_for_tx.clone());
             }
             let new_rev = current_rev + 1;
             write_doc(
@@ -180,6 +202,9 @@ impl Store {
                 now,
                 edited,
             )?;
+            if let Some(block) = tick_block {
+                crate::repo::tour::record_tick(&sess, &owner, new_rev, block);
+            }
             // A row body edit is a row edit (§8.1 `updated_time`): touch the row, its database's data rev and edited time.
             let row_db = if owner_kind == DocOwnerKind::Row {
                 tx.prepare_cached("UPDATE db_rows SET updated_at = ?2 WHERE id = ?1")?
@@ -223,7 +248,7 @@ impl Store {
                     }
                 }
             }
-            Ok((new_rev, versioned, row_db))
+            Ok((new_rev, versioned, row_db, rebased))
         })?;
         let _ = versioned;
         if let Some(db) = row_db {
@@ -235,7 +260,7 @@ impl Store {
         if owner_kind == DocOwnerKind::Page
             && let Ok(Some(meta)) = self.read(|c| load_meta(c, &s.codec, owner_id))
         {
-            self.index_page(&s, &meta, Some(&doc));
+            self.index_page(&s, &meta, Some(rebased.as_ref().unwrap_or(&doc)));
             // The save moved the page's edited time: the tree (top bar, project contents, Home's Recent) gets it
             // before `page:changed`, so nothing shows the time of the edit before. A save by the app moved nothing.
             if edited {
@@ -243,11 +268,19 @@ impl Store {
                 self.tree_changed(&ws, vec![meta], Vec::new());
             }
         }
-        self.emit(StoreEvent::PageChanged {
-            id: owner_id.to_owned(),
-            meta_rev: None,
-            doc_rev: Some(rev),
-        });
+        match ticked {
+            Some(ticked) => self.emit(StoreEvent::PageTicked {
+                id: owner_id.to_owned(),
+                base_rev,
+                doc_rev: rev,
+                ticked,
+            }),
+            None => self.emit(StoreEvent::PageChanged {
+                id: owner_id.to_owned(),
+                meta_rev: None,
+                doc_rev: Some(rev),
+            }),
+        }
         Ok(rev)
     }
 

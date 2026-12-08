@@ -227,7 +227,8 @@ export const handlers: MockHandlers = {
     if (req.ownerKind === 'page') {
       const rec = ctx.pages.require(req.ownerId);
       if (rec.flags.locked) throw new BackendError('INVALID', 'This page is locked. Unlock it to edit.');
-      const saved = ctx.docs.save(req.ownerId, 'page', req.doc, req.baseRev);
+      const { doc, baseRev } = rebaseOnAppTicks(ctx, req.ownerId, req.doc, req.baseRev);
+      const saved = ctx.docs.save(req.ownerId, 'page', doc, baseRev);
       // As Rust: the tree gets the new edited time (touch sends tree:changed) before page:changed.
       ctx.pages.touch(rec.id);
       maybeAutoVersion(ctx, rec.id, saved.doc);
@@ -351,6 +352,39 @@ export const handlers: MockHandlers = {
 /** Checklist items the store records (`TRACKED` in crates/emp-store/src/repo/tour.rs). */
 const GS_TRACKED = new Set(['create_page', 'try_slash', 'open_palette', 'hide_numbers', 'lock', 'add_transaction', 'templates', 'capture', 'import']);
 
+/** Rust `MAX_TICKS_KEPT`: app ticks remembered per page. */
+const MAX_TICKS_KEPT = 32;
+/** To-dos the app ticked per page, `[doc rev the tick saved, block id]` oldest first (Rust `Session::app_ticks`), kept
+ * per mock database (each command gets its own `ctx`, the database is shared). */
+const appTicks = new WeakMap<MockCtx['db'], Map<Id, [number, string][]>>();
+
+/**
+ * As Rust `save_doc` (r4-sh-gsconflict): a save based on a rev that only app ticks (Getting Started) changed since is
+ * saved on top of them, with the same to-dos ticked in it; anything else changed in between stays a CONFLICT.
+ */
+function rebaseOnAppTicks(ctx: MockCtx, pageId: Id, doc: TipTapDoc, baseRev: number): { doc: TipTapDoc; baseRev: number } {
+  const current = ctx.docs.get(pageId)?.rev ?? 0;
+  if (baseRev >= current) return { doc, baseRev };
+  const ticks = appTicks.get(ctx.db)?.get(pageId) ?? [];
+  const blocks: string[] = [];
+  for (let rev = baseRev + 1; rev <= current; rev++) {
+    const t = ticks.find(([r]) => r === rev);
+    if (!t) return { doc, baseRev };
+    blocks.push(t[1]);
+  }
+  const rebased = structuredClone(doc);
+  for (const block of blocks) setTodoChecked(rebased, block, true);
+  return { doc: rebased, baseRev: current };
+}
+
+function recordTick(ctx: MockCtx, pageId: Id, rev: number, block: string): void {
+  let pages = appTicks.get(ctx.db);
+  if (!pages) appTicks.set(ctx.db, (pages = new Map()));
+  const ticks = (pages.get(pageId) ?? []).filter(([r]) => r < rev);
+  ticks.push([rev, block]);
+  pages.set(pageId, ticks.slice(-MAX_TICKS_KEPT));
+}
+
 export function setup(ctx: MockCtx): void {
   // Getting Started checklist (§6.2): items tick themselves as the user tries each thing.
   ctx.events.on('gettingStarted:tick', ({ item }) => {
@@ -364,7 +398,9 @@ export function setup(ctx: MockCtx): void {
     if (!blockId || !rec || !page || page.deletedAt) return;
     const doc = structuredClone(rec.doc);
     if (!setTodoChecked(doc, blockId, true)) return;
-    const saved = ctx.docs.save(gs.pageId, 'page', doc);
-    ctx.emit('page:changed', { id: gs.pageId, docRev: saved.rev });
+    const saved = ctx.docs.save(gs.pageId, 'page', doc, rec.rev);
+    recordTick(ctx, gs.pageId, saved.rev, blockId);
+    // As Rust (`StoreEvent::PageTicked`): the event names the to-do and the rev the tick was made on.
+    ctx.emit('page:changed', { id: gs.pageId, docRev: saved.rev, byApp: { baseRev: rec.rev, tickedBlockId: blockId } });
   });
 }

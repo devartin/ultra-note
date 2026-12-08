@@ -349,7 +349,16 @@ function renderInline(node: TipTapNode, r: MdOut): string {
   closeFrom(0);
   pushTrail();
   fixFlanking(toks);
-  return toks.map((t) => t.s).join('');
+  let out = '';
+  for (const t of toks) {
+    // A `!` right before a link's `[` (or a page link's) would turn the link into an image: it is written as `\!`.
+    if (t.s.startsWith('[') && out.endsWith('!')) {
+      const backslashes = /\\*$/.exec(out.slice(0, -1))?.[0].length ?? 0;
+      if (backslashes % 2 === 0) out = `${out.slice(0, -1)}\\!`;
+    }
+    out += t.s;
+  }
+  return out;
 }
 
 /**
@@ -490,8 +499,8 @@ function calloutHead(content: TipTapNode): [string, string | null] {
 /** Rust `allowed_image_url`. */
 const allowedImageUrl = (u: string) => /^https?:\/\//i.test(u) && !Array.from(u).some((c) => /\p{Cc}/u.test(c) || (c !== ' ' && /\p{White_Space}/u.test(c)));
 
-/** Renders one block's content; true when the whole block was written as an `emp-block` fence. `num`: a numbered item's number. */
-function renderBlock(block: TipTapNode, content: TipTapNode, r: MdOut, indent: string, num: number, out: string[]): boolean {
+/** Renders one block's content; true when the whole block was written as an `emp-block` fence. `num`: a numbered item's number; `lead`: the line the block starts right after. */
+function renderBlock(block: TipTapNode, content: TipTapNode, r: MdOut, indent: string, num: number, lead: Lead, out: string[]): boolean {
   const inline = () => escapeLineStarts(renderInline(content, r));
   const linkOf = () => attrStr(content, 'databaseId') ?? attrStr(content, 'workbookId') ?? '';
   switch (content.type) {
@@ -502,7 +511,8 @@ function renderBlock(block: TipTapNode, content: TipTapNode, r: MdOut, indent: s
     case 'heading': {
       const raw = (content.attrs as { level?: unknown } | undefined)?.level;
       const level = Math.min(3, Math.max(1, typeof raw === 'number' && raw >= 0 ? Math.floor(raw) : 1));
-      pushLines(out, indent, `${'#'.repeat(level)} `, inline());
+      // A heading is one line: a line break in it is written as `<br>`, which the importer reads back as one.
+      pushLines(out, indent, `${'#'.repeat(level)} `, inline().replace(/\\\n/g, '<br>'));
       blank(out, indent);
       return false;
     }
@@ -572,11 +582,14 @@ function renderBlock(block: TipTapNode, content: TipTapNode, r: MdOut, indent: s
       renderTable(content, r, indent, out);
       blank(out, indent);
       return false;
-    case 'columnList':
+    case 'columnList': {
+      // Columns pass the line they start after on to their first block.
+      const start = out.length;
       for (const col of kids(content))
         for (const g of kids(col))
-          if (renderGroup(g, r, indent, false, out)) blank(out, indent);
+          if (renderGroup(g, r, indent, out.length === start ? lead : 'free', out)) blank(out, indent);
       return false;
+    }
     default:
       break;
   }
@@ -615,15 +628,39 @@ function renderTable(t: TipTapNode, r: MdOut, indent: string, out: string[]) {
   });
 }
 
-/** Renders a group's blocks; true when the last line written belongs to a list item (Rust `render_group`). */
-/** Rust `no_text`: a block with nothing in it, or only empty text. */
-const noText = (content: TipTapNode) => kids(content).every((n) => n.type === 'text' && !n.text);
+/**
+ * Rust `Lead`: the line before a group. `free`: a blank line, another block's end or nothing; `text`: a list item's line
+ * with text (a block that cannot interrupt it needs a blank line first); `marker`: a list item's marker with nothing
+ * after it (a blank line would end the item, so none is written before the first block).
+ */
+type Lead = 'free' | 'text' | 'marker';
 
-function renderGroup(group: TipTapNode, r: MdOut, indent: string, underItem: boolean, out: string[]): boolean {
+/** Removes the last `n` characters written (each piece written is a non-empty line, so a count of pieces that has not
+ * grown means nothing was written). */
+function dropTail(out: string[], n: number) {
+  while (n > 0 && out.length) {
+    const last = out[out.length - 1];
+    if (last.length <= n) {
+      out.pop();
+      n -= last.length;
+    } else {
+      out[out.length - 1] = last.slice(0, last.length - n);
+      n = 0;
+    }
+  }
+}
+
+/** Rust `bare_marker`: a list item whose marker line has nothing after the marker (no text, or only a line break). */
+const bareMarker = (content: TipTapNode, r: MdOut) => renderInline(content, r) === '';
+
+/** Renders a group's blocks; true when the last line written belongs to a list item (Rust `render_group`). */
+function renderGroup(group: TipTapNode, r: MdOut, indent: string, lead: Lead, out: string[]): boolean {
   let nIndex = 0;
   let num = 0;
+  // Nothing written yet: the next block starts right after the group's lead line.
+  const start = out.length;
   // A paragraph straight under an item's line would be read as more of the item's text: it needs the blank line too.
-  let afterList = underItem;
+  let afterList = lead === 'text';
   for (const c of kids(group)) {
     if (c.type !== 'blockContainer') continue;
     const [content, ...parts] = kids(c);
@@ -633,11 +670,16 @@ function renderGroup(group: TipTapNode, r: MdOut, indent: string, underItem: boo
       num = nIndex === 1 ? listStart(content) : num + 1;
     } else nIndex = 0;
     const list = isListItem(content.type);
+    const bare = list && bareMarker(content, r);
+    const first = out.length === start;
     // Anything but another item straight after a list would be read as part of its last item (lazy continuation); so
-    // would a numbered list that does not start at 1.
+    // would a numbered list that does not start at 1, and an item with nothing after its marker right under an item's
+    // text. Right after a marker with nothing after it, a blank line would end that item: none is written.
     const lateStart = nIndex === 1 && num !== 1;
-    if (((afterList && !list) || lateStart) && !endsBlank(out, indent)) blank(out, indent);
-    const fenced = renderBlock(c, content, r, indent, num, out);
+    const emptyStart = bare && content.type !== 'todoItem' && first && lead === 'text';
+    if ((afterList && !list) || lateStart || emptyStart)
+      if (!endsBlank(out, indent) && !(first && lead === 'marker')) blank(out, indent);
+    const fenced = renderBlock(c, content, r, indent, num, first ? lead : 'free', out);
     afterList = list;
     if (fenced) continue;
     const groups = parts.filter((p) => p.type === 'blockGroup');
@@ -646,13 +688,9 @@ function renderGroup(group: TipTapNode, r: MdOut, indent: string, underItem: boo
       const inner = `${indent}> `;
       if (groups.some((g) => kids(g).length)) {
         blank(out, inner);
-        for (const g of groups) renderGroup(g, r, inner, false, out);
+        for (const g of groups) renderGroup(g, r, inner, 'free', out);
         const tail = `\n${inner.trimEnd()}\n`;
-        if (tailOf(out, tail.length).endsWith(tail)) {
-          const s = out.join('');
-          out.length = 0;
-          out.push(s.slice(0, s.length - tail.length + 1));
-        }
+        if (tailOf(out, tail.length).endsWith(tail)) dropTail(out, tail.length - 1);
       }
       blank(out, indent);
       afterList = false;
@@ -661,12 +699,12 @@ function renderGroup(group: TipTapNode, r: MdOut, indent: string, underItem: boo
     // Nested blocks start where the item's text does: two spaces under "- ", the marker's width under "1. ".
     const width = content.type === 'numberedItem' ? `${num}. `.length : 2;
     const childIndent = indent + ' '.repeat(width);
-    // An item with no text of its own: its first nested block follows the marker line straight away (a blank line there
-    // would end the item; Rust `render_group`, fix round 3 r2).
-    let lead = list && !noText(content);
+    // An item with nothing after its marker: its first nested block follows the marker line straight away (a blank line
+    // there would end the item; Rust `render_group`, fix round 3 r2 and r3).
+    let childLead: Lead = list ? (bare ? 'marker' : 'text') : 'free';
     for (const g of groups) {
-      afterList = renderGroup(g, r, childIndent, lead, out) || afterList;
-      lead = list;
+      afterList = renderGroup(g, r, childIndent, childLead, out) || afterList;
+      childLead = list ? 'text' : 'free';
     }
   }
   return afterList;
@@ -675,7 +713,7 @@ function renderGroup(group: TipTapNode, r: MdOut, indent: string, underItem: boo
 /** A document as Markdown, as Rust's `to_markdown` writes it. */
 export function docToMarkdown(doc: TipTapDoc | null | undefined, out: MdOut = {}): string {
   const parts: string[] = [];
-  for (const g of doc?.content ?? []) renderGroup(g, out, '', false, parts);
+  for (const g of doc?.content ?? []) renderGroup(g, out, '', 'free', parts);
   let s = parts.join('');
   while (s.endsWith('\n\n')) s = s.slice(0, -1);
   return s;

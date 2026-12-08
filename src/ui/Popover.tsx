@@ -39,8 +39,9 @@ export function PopoverContent({ children, side = "bottom", align = "start", sid
         collisionPadding={8}
         style={{ ...(inOverlay ? { zIndex: 70 } : null), ...style }}
         onOpenAutoFocus={noAutoFocus ? (e) => e.preventDefault() : onOpenAutoFocus}
-        // A press or focus in a toast or an editor menu is not outside the popover (ui/layer.ts).
+        // A press, focus or Escape in a toast or an editor menu is not outside the popover (ui/layer.ts).
         onInteractOutside={keepOpenForTopLayer}
+        onEscapeKeyDown={keepOpenForTopLayer}
       >
         {children}
       </RP.Content>

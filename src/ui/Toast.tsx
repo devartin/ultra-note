@@ -2,6 +2,7 @@ import { AlertCircle, AlertTriangle, Info, X } from "lucide-react";
 import { AnimatePresence, m, type PanInfo } from "motion/react";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Button } from "./Button";
+import { focusedElement, returnFocus } from "./focusReturn";
 import { IconButton } from "./IconButton";
 import { motionMs, motionSeconds, REGISTER } from "./motion/register";
 import { ease } from "./motion/tokens";
@@ -66,11 +67,32 @@ function upsert(o: ToastOptions): string {
   return id;
 }
 
+/**
+ * What had the focus before it moved into the toaster (⌘⇧., Tab, a press on a toast's button). When the focused toast
+ * goes away, the focus goes back there instead of dropping to <body> (r4-sh-focus a).
+ */
+let focusBefore: HTMLElement | null = null;
+
+/** The toast that has the focus (its card or one of its buttons), if any. */
+function focusedToastId(): string | null {
+  const card = focusedElement()?.closest<HTMLElement>(".emp-toast[data-toast-id]");
+  return card?.dataset.toastId ?? null;
+}
+
 function dismiss(id?: string) {
   const gone = id ? toasts.filter((t) => t.id === id) : toasts;
+  const focused = focusedToastId();
+  const hadFocus = focused !== null && gone.some((t) => t.id === focused);
   toasts = id ? toasts.filter((t) => t.id !== id) : [];
   gone.forEach((t) => t.onDismiss?.());
   emit();
+  // The card stays mounted for its exit, so the focus is still on it here: hand it back before the card is removed.
+  // An action that moved the focus on its own (a dialog it opened) is left alone: the focus is no longer in the toast.
+  if (hadFocus && focusedToastId() === focused) {
+    const back = focusBefore;
+    focusBefore = null;
+    returnFocus(back);
+  }
 }
 
 /**
@@ -190,6 +212,8 @@ export function Toaster() {
         const newest = items?.[items.length - 1];
         if (newest) {
           e.preventDefault();
+          const was = focusedElement();
+          if (was && !root.current?.contains(was)) focusBefore = was;
           newest.focus();
         }
       }
@@ -263,9 +287,17 @@ export function Toaster() {
         style={{ height: stackHeight, listStyle: "none", margin: 0, padding: 0, ...(spot ? { left: spot.x, bottom: spot.bottom } : null) }}
         onMouseEnter={() => setExpanded(true)}
         onMouseLeave={() => setExpanded(false)}
-        onFocus={() => setFocusWithin(true)}
+        onFocus={(e) => {
+          setFocusWithin(true);
+          // Coming from outside the toaster: remember where from (the ⌘⇧. handler has recorded it already).
+          const from = e.relatedTarget;
+          if (from instanceof HTMLElement && from !== document.body && !e.currentTarget.contains(from)) focusBefore = from;
+        }}
         onBlur={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node)) setFocusWithin(false);
+          if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+          setFocusWithin(false);
+          // The focus moved on into the page (not just the window losing it): nothing to hand back any more.
+          if (e.relatedTarget instanceof HTMLElement) focusBefore = null;
         }}
       >
         <AnimatePresence initial={false}>
@@ -358,6 +390,7 @@ function ToastCard({
       ref={ref}
       layout={false}
       className="emp-toast"
+      data-toast-id={t.id}
       data-type={t.type}
       data-behind={hiddenBehind ? "" : undefined}
       role={t.type === "error" ? "alert" : "status"}

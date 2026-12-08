@@ -66,7 +66,7 @@ export default function ImageView({ node, updateAttributes, editor, getPos, sele
         if (pendingUrl.startsWith('blob:')) URL.revokeObjectURL(pendingUrl);
         if (live) updateAttributes({ assetId: a.id, pendingUrl: null });
       } catch (e) {
-        notify.fromError(e, "Couldn't add that image");
+        notify.fromError(e, "Couldn’t add that image");
       } finally {
         if (live) setBusy(false);
       }
@@ -91,7 +91,7 @@ export default function ImageView({ node, updateAttributes, editor, getPos, sele
       const a = await uploadBlob(ctx.workspaceId, f, f.name);
       updateAttributes({ assetId: a.id, pendingUrl: null });
     } catch (e) {
-      notify.fromError(e, "Couldn't upload that image");
+      notify.fromError(e, "Couldn’t upload that image");
     } finally {
       setBusy(false);
     }
@@ -106,8 +106,8 @@ export default function ImageView({ node, updateAttributes, editor, getPos, sele
       setLinkMode(false);
     } catch (e) {
       // Network failures carry resolver text ("DNS lookup failed: …"); say what to do instead (ED-24).
-      if (hasCode(e, 'NETWORK')) notify.error("Couldn't load that image", { description: "Ultranote couldn't reach that address. Check the link and your connection, or upload the image instead." });
-      else notify.fromError(e, "Couldn't load that image");
+      if (hasCode(e, 'NETWORK')) notify.error("Couldn’t load that image", { description: "Ultranote couldn’t reach that address. Check the link and your connection, or upload the image instead." });
+      else notify.fromError(e, "Couldn’t load that image");
     } finally {
       setBusy(false);
     }

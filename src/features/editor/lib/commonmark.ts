@@ -397,8 +397,9 @@ class BlockParser {
       case 'footnoteDef': {
         const width = b.type === 'item' ? (b.list as ListData).markerOffset + (b.list as ListData).padding : 4;
         if (this.blank) {
-          // A list item can begin with at most one blank line.
-          if (b.type === 'item' && !b.children.length && b.task === undefined) return 1;
+          // A list item can begin with at most one blank line; one with only a task marker on its first line began with
+          // one, as pulldown-cmark reads it (fix round 3 r3: the preview kept `- [ ] ⏎⏎  para` open).
+          if (b.type === 'item' && !b.children.length) return 1;
           this.advanceNextNonspace();
           return 0;
         }

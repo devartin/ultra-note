@@ -399,9 +399,9 @@ fn picked_habits(answers: &Map<String, Value>) -> Vec<String> {
 
 fn habits(r: &mut Rows, rng: &mut Rng, today: NaiveDate, picked: &[String]) {
     let start = today - Duration::days(40);
-    // A sample habit the answers already make (the default pick "Walk 8k steps") is not made a second time: its sample
-    // log entries go to the answers' habit of that name instead (a relation finds a row by key, then by title), as the
-    // browser preview logs sample entries against the habits you picked.
+    // A sample habit the answers already make (the default pick "Walk 8k steps", or "Read 20 min" and "Floss" from the
+    // list) is not made a second time: its sample log entries go to the answers' habit of that name instead (a relation
+    // finds a row by key, then by title). Each is named as the wizard's list names it, so picking it is a match.
     let mut habit = |key: &str, values: Value| -> Value {
         let name = values
             .get("name")
@@ -421,7 +421,7 @@ fn habits(r: &mut Rows, rng: &mut Rng, today: NaiveDate, picked: &[String]) {
     );
     let read = habit(
         "read",
-        json!({"name": "Read 20 minutes", "type": "duration", "schedule": "daily", "target": 20, "unit": "min", "two_minute": "Read one page", "active": true, "started": day(start)}),
+        json!({"name": "Read 20 min", "type": "duration", "schedule": "daily", "target": 20, "unit": "min", "two_minute": "Read one page", "active": true, "started": day(start)}),
     );
     let floss = habit(
         "floss",
@@ -490,11 +490,14 @@ mod tests {
             (names, walks)
         };
         let (none, walks) = habits(json!({}));
-        assert_eq!(none, vec!["Walk 8k steps", "Read 20 minutes", "Floss"]);
+        assert_eq!(none, vec!["Walk 8k steps", "Read 20 min", "Floss"]);
         assert!(walks.iter().all(|h| h == &json!(["sample:walk"])));
         let (picked, walks) = habits(json!({"pick": [{"name": "Walk 8k steps"}, "floss"]}));
-        assert_eq!(picked, vec!["Read 20 minutes"]);
+        assert_eq!(picked, vec!["Read 20 min"]);
         assert!(!walks.is_empty() && walks.iter().all(|h| h == &json!(["Walk 8k steps"])));
+        // The list's own name ("Read 20 min") is the sample habit's name: picked, it is not made twice.
+        let (listed, _) = habits(json!({"pick": ["Read 20 min", "Walk 8k steps"]}));
+        assert_eq!(listed, vec!["Floss"]);
     }
 
     #[test]

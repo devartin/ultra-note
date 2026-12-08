@@ -285,6 +285,20 @@ pub enum StoreEvent {
         /// New doc rev.
         doc_rev: Option<i64>,
     },
+    /// `page:changed` of a page document the app changed on the person's behalf: it ticked the to-do `ticked` of the
+    /// document at `base_rev`, which made `doc_rev` (Getting Started). An editor at `base_rev` ticks the same to-do in
+    /// its own copy and carries on from `doc_rev`, unsaved typing included; a save based on `base_rev` is saved on top
+    /// of the tick, so nobody sees a conflict for it.
+    PageTicked {
+        /// Page id.
+        id: String,
+        /// The document rev the tick was made on.
+        base_rev: i64,
+        /// The document rev the tick made.
+        doc_rev: i64,
+        /// Block id of the to-do the app ticked.
+        ticked: String,
+    },
     /// `vault:status` should be re-sent (after toggles and migrations).
     StatusChanged,
     /// `db:changed`: a database's rows (`data_rev`) or schema / views (`schema_rev`) changed. Emitted after every
@@ -503,6 +517,10 @@ pub(crate) struct Session {
     pub reauth_until: Mutex<Option<i64>>,
     pub cancel: Arc<AtomicBool>,
     pub edits: Mutex<std::collections::HashMap<String, EditStats>>,
+    /// To-dos the app ticked in a page document on the person's behalf (Getting Started), per page: `(doc rev the
+    /// tick saved, to-do block id)`, oldest first. A save based on an earlier rev is saved on top of them, with the
+    /// same to-dos ticked in it ([`crate::repo::tour`]), instead of failing with a conflict.
+    pub app_ticks: Mutex<std::collections::HashMap<String, Vec<(i64, String)>>>,
     /// Cached reverse relation graph (target database → databases relating to it), keyed by
     /// `(sum(schema_rev), count(databases))`; see `Store::db_changes`.
     pub db_dependents: Mutex<Option<DbDependents>>,
@@ -545,6 +563,7 @@ impl Session {
             reauth_until: Mutex::new(None),
             cancel: Arc::new(AtomicBool::new(false)),
             edits: Mutex::new(std::collections::HashMap::new()),
+            app_ticks: Mutex::new(std::collections::HashMap::new()),
             db_dependents: Mutex::new(None),
             background_go: (Mutex::new(false), parking_lot::Condvar::new()),
         }

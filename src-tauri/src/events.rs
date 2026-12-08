@@ -90,6 +90,21 @@ pub struct PageChanged {
     /// New document revision.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doc_rev: Option<i64>,
+    /// Set when the app made this document rev on the person's behalf by ticking one to-do (Getting Started).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by_app: Option<PageChangedByApp>,
+}
+
+/// `page:changed.byApp`: the app ticked the to-do `ticked_block_id` of the document at `base_rev`, which made
+/// `docRev`. An editor at `base_rev` ticks the same to-do in its own copy (outside undo history) and carries on from
+/// `docRev`; a save based on `base_rev` is saved on top of the tick, so typing on the page never meets a conflict.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageChangedByApp {
+    /// The document rev the tick was made on.
+    pub base_rev: i64,
+    /// Block id of the to-do the app ticked.
+    pub ticked_block_id: String,
 }
 
 /// `search:ready` payload.
@@ -457,6 +472,24 @@ impl emp_store::EventSink for StoreEventSink {
                     id,
                     meta_rev,
                     doc_rev,
+                    by_app: None,
+                },
+            ),
+            E::PageTicked {
+                id,
+                base_rev,
+                doc_rev,
+                ticked,
+            } => self.events.emit(
+                PAGE_CHANGED,
+                PageChanged {
+                    id,
+                    meta_rev: None,
+                    doc_rev: Some(doc_rev),
+                    by_app: Some(PageChangedByApp {
+                        base_rev,
+                        ticked_block_id: ticked,
+                    }),
                 },
             ),
             E::DbChanged {
@@ -499,10 +532,24 @@ mod tests {
             serde_json::to_value(PageChanged {
                 id: "p".into(),
                 meta_rev: None,
-                doc_rev: Some(3)
+                doc_rev: Some(3),
+                by_app: None,
             })
             .unwrap(),
             serde_json::json!({ "id": "p", "docRev": 3 })
+        );
+        assert_eq!(
+            serde_json::to_value(PageChanged {
+                id: "p".into(),
+                meta_rev: None,
+                doc_rev: Some(4),
+                by_app: Some(PageChangedByApp {
+                    base_rev: 3,
+                    ticked_block_id: "b".into(),
+                }),
+            })
+            .unwrap(),
+            serde_json::json!({ "id": "p", "docRev": 4, "byApp": { "baseRev": 3, "tickedBlockId": "b" } })
         );
         assert_eq!(
             serde_json::to_value(IntegrityWarning {

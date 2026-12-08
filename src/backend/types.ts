@@ -1649,7 +1649,8 @@ export interface EventMap {
   'vault:status': VaultStatus;
   'vault:autolock-soon': { secondsLeft: number };
   'tree:changed': { workspaceId: Id; upserted: PageMeta[]; removed: Id[] };
-  'page:changed': { id: Id; metaRev?: Rev; docRev?: Rev };
+  /** `byApp` (shell r4, see `PageChangedByApp` below): the app made this rev by ticking one to-do. */
+  'page:changed': { id: Id; metaRev?: Rev; docRev?: Rev; byApp?: PageChangedByApp };
   /** `dependent`: sent only because a database this one reads through a relation changed (its own rows did not). */
   'db:changed': { databaseId: Id; dataRev: Rev; schemaRev: Rev; rowIds?: Id[]; dependent?: boolean };
   'sheet:changed': { workbookId: Id; sheetId: Id; rects: Rect[] };
@@ -2141,4 +2142,26 @@ export interface RealizedLot {
 export interface RealizedReport {
   /** The methods behind the year's sales (every account's when nothing was sold), sorted. */
   methods?: CostBasisMethod[];
+}
+
+// ---- shell r4 (append-only): a Getting Started tick never conflicts with typing on the page (r4-sh-gsconflict) ----
+/** `page:changed.byApp`: the app made `docRev` by ticking the to-do `tickedBlockId` of the document at `baseRev`
+ * (Getting Started ticks itself as you try each thing). An editor at `baseRev` ticks the same to-do in its own copy,
+ * outside undo history, and carries on from `docRev` with its unsaved typing; a `page_save_doc` based on `baseRev`
+ * is saved on top of the tick (the to-do ticked in it too) instead of failing with CONFLICT. */
+export interface PageChangedByApp {
+  baseRev: Rev;
+  tickedBlockId: string;
+}
+
+// ---- shell r4 (append-only): a table import's warnings reach the import result (r4-sh-csvwarn) ----
+/** `db_import_csv` result, as Rust returns it. `warnings` are shown as worded, for example "2 values couldn’t be
+ * converted and were left empty." (a cell whose text does not fit its column's type is left empty) or "Only the
+ * first 200 columns were imported.". Absent from older backends. */
+export interface DbImportCsvResult {
+  databaseId: Id;
+  inserted: number;
+  /** For `import_undo`. */
+  importId?: Id;
+  warnings?: string[];
 }

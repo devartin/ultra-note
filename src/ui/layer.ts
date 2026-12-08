@@ -18,7 +18,7 @@ export function inTopLayer(target: EventTarget | null): boolean {
 }
 
 /** True inside the toaster (not an editor menu). */
-function inToaster(target: EventTarget | null): boolean {
+export function inToaster(target: EventTarget | null): boolean {
   return typeof Element !== "undefined" && target instanceof Element && !!target.closest(`[${TOP_LAYER_ATTR}]`);
 }
 

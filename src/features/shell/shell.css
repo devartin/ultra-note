@@ -745,6 +745,19 @@
    transparent (theme.css) and a short page shows no thumb. Trash and the app gallery use the same column. Full-width
    pages (databases, spreadsheets, Calendar) scroll inside themselves and are left alone. */
 .emp-content:has(.hm-page, .emp-page, .la-gallery, .emp-route[data-route="trash"], .edb-rowpage:not(.is-peek)) { overflow-y: scroll; scrollbar-gutter: stable; }
+/* "Open in side peek" on the document the main view already shows: the main view lights up with a ring that holds,
+   then fades (SidePeek.tsx, r4-sh-focus e). Drawn by the main column itself (which does not scroll) over its content
+   and the top bar, below menus and overlays. Reduced motion: the ring shows and goes without fading. */
+.emp-main.emp-here::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-topbar);
+  pointer-events: none;
+  border: 2px solid var(--accent-ring);
+  animation: emp-fade-out var(--dur-slow) var(--ease-out) var(--dur-cinematic) both; /* motion: blockFlash */
+}
+:root[data-motion="reduced"] .emp-main.emp-here::after { animation: none; }
 .emp-route {
   min-height: 100%;
   display: flex;

@@ -2,6 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { sleep } from './wd.mjs';
+import { call } from './ipc.mjs';
 
 /**
  * End a desktop session and make sure the app process is gone. WebKitWebDriver closes the window, but the app can
@@ -216,4 +217,109 @@ export async function saveRecoveryKeyFile(s, u, path, { title = 'Save your recov
     if (ok) return;
   }
   throw new Error('the recovery key was not saved through the native dialog');
+}
+
+/** What the editor's conflict sheet says (src/features/editor/page/ConflictSheet.tsx). */
+const CONFLICT_TITLE = 'This page changed somewhere else';
+
+/**
+ * r4-sh-gsconflict: a newcomer does what Getting Started says, on the page itself: types `/` on an empty line, picks
+ * Heading 1 and keeps typing for about 3 s. The slash pick ticks "Add a heading, list or table" in the saved page while
+ * the editor still holds unsaved typing; that must never show the conflict sheet. Checks the to-do is ticked on screen
+ * within a second and in the store, the typed heading is saved, and both are still there after leaving the page and
+ * coming back. Starts anywhere, ends on Home. Returns a list of problems (empty: pass).
+ */
+export async function gettingStartedSlashWalk(s, u, { label = 'Getting Started', shot = null } = {}) {
+  const problems = [];
+  const tour = await call(s, 'kv_get', { ns: 'ui.gettingStarted', key: 'tour' });
+  const block = tour?.items?.try_slash;
+  if (!tour?.pageId || !block) return [`${label}: no Getting Started tour (${JSON.stringify(tour)})`];
+  if (await call(s, 'kv_get', { ns: 'ui.gettingStarted', key: 'try_slash' })) return [`${label}: "Add a heading, list or table" was ticked before the walk (it proves nothing)`];
+  const domTicked = () =>
+    s.exec(`const b=document.querySelector('main .ProseMirror [data-id="'+arguments[0]+'"] .emp-todo');return b?b.getAttribute('data-checked')==='true':null`, [block]);
+  const conflict = () => s.exec(`return (document.body.innerText||'').includes(arguments[0])`, [CONFLICT_TITLE]);
+  const typed = 'Plan for the week ahead, written while the checklist ticks';
+  const opened = async () => {
+    await u.route(`#/page/${tour.pageId}`);
+    const t0 = Date.now();
+    while (Date.now() - t0 < 15000) {
+      if ((await domTicked()) !== null) return true;
+      await sleep(150);
+    }
+    return false;
+  };
+  if (!(await opened())) return [`${label}: Getting Started did not open with its checklist`];
+  await sleep(600);
+  if ((await domTicked()) !== false) problems.push(`${label}: the "Add a heading, list or table" to-do is not unticked before the walk`);
+  // An empty line at the end of the page, as the to-do says.
+  await s.exec(`const pm=document.querySelector('main .ProseMirror');pm.focus();const sel=getSelection();sel.selectAllChildren(pm);sel.collapseToEnd();`);
+  await sleep(200);
+  await s.keys('\uE007');
+  await sleep(250);
+  await s.keys('/');
+  const menu = async () => s.exec(`return !!document.querySelector('.emp-slash:not(.emp-mention-menu)')`);
+  let t0 = Date.now();
+  while (!(await menu()) && Date.now() - t0 < 4000) await sleep(100);
+  if (!(await menu())) problems.push(`${label}: "/" on an empty line opened no menu`);
+  await s.keys('heading 1');
+  await sleep(400);
+  await s.keys('\uE007');
+  // Keep typing, a key at a time, for at least 3 s; watch for the conflict sheet and the tick throughout.
+  t0 = Date.now();
+  let conflictAt = null;
+  let tickedAt = null;
+  for (let i = 0; Date.now() - t0 < 3000 || i < typed.length; i++) {
+    if (i < typed.length) await s.keys(typed[i]);
+    await sleep(70);
+    if (tickedAt === null && (await domTicked()) === true) tickedAt = Date.now() - t0;
+    if (conflictAt === null && (await conflict())) conflictAt = Date.now() - t0;
+    if (Date.now() - t0 > 12000) break;
+  }
+  // The save after the last key (400 ms idle) and anything it could still bring up.
+  for (let k = 0; k < 20; k++) {
+    await sleep(100);
+    if (conflictAt === null && (await conflict())) conflictAt = Date.now() - t0;
+  }
+  if (shot) await u.shot(`${shot}-typed`);
+  if (conflictAt !== null) problems.push(`${label}: "${CONFLICT_TITLE}" showed ${conflictAt} ms after the slash pick`);
+  if (tickedAt === null) problems.push(`${label}: the to-do was not ticked on screen while typing`);
+  else if (tickedAt > 1500) problems.push(`${label}: the to-do ticked on screen only after ${tickedAt} ms`);
+  const heading = await s.exec(
+    `return [...document.querySelectorAll('main .ProseMirror h1, main .ProseMirror [data-content-type="heading"]')].map(e=>e.textContent.trim()).filter(Boolean)`,
+  );
+  if (!heading.includes(typed)) problems.push(`${label}: the typed text is not a Heading 1 on screen: ${JSON.stringify(heading)}`);
+  // Saved: the store has the heading and the ticked to-do.
+  const stored = async () => {
+    const page = await call(s, 'page_get', { id: tour.pageId });
+    let todo = null;
+    const walk = (n) => {
+      if (!n || typeof n !== 'object') return;
+      if (n.type === 'blockContainer' && n.attrs?.id === block) todo = n.content?.[0]?.attrs?.checked === true;
+      for (const c of n.content ?? []) walk(c);
+    };
+    walk(page?.doc);
+    const json = JSON.stringify(page?.doc ?? {});
+    return { todo, heading: json.includes(typed) && json.includes('"heading"') };
+  };
+  let st = await stored();
+  for (let k = 0; k < 30 && !(st.todo && st.heading); k++) {
+    await sleep(200);
+    st = await stored();
+  }
+  if (!st.heading) problems.push(`${label}: the typed heading was not saved`);
+  if (st.todo !== true) problems.push(`${label}: the to-do is not ticked in the saved page (${st.todo})`);
+  // Leave the page and come back: both are still there.
+  await u.route('#/home');
+  await sleep(1200);
+  if (!(await opened())) problems.push(`${label}: Getting Started did not open again`);
+  else {
+    await sleep(500);
+    if ((await domTicked()) !== true) problems.push(`${label}: after coming back the to-do is not ticked`);
+    if (!(await u.has(typed))) problems.push(`${label}: after coming back the typed heading is gone`);
+    if (await conflict()) problems.push(`${label}: "${CONFLICT_TITLE}" showed after coming back`);
+    if (shot) await u.shot(`${shot}-back`);
+  }
+  await u.route('#/home');
+  await waitHome(s).catch(() => problems.push(`${label}: Home did not open after the walk`));
+  return problems;
 }

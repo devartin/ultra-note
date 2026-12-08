@@ -9,6 +9,7 @@ import { api, errorMessage, hasCode } from '@/backend';
 import type { DbImportPreview, FileGrant, Id } from '@/backend/types';
 import { useDesktopDrop } from '@/features/shell/ImportDialog';
 import { notify } from '@/stores/toasts';
+import { Banner } from '@/ui/Banner';
 import { Button } from '@/ui/Button';
 import { Dialog } from '@/ui/Dialog';
 import { FileDropZone } from '@/ui/FileDropZone';
@@ -24,7 +25,7 @@ type Phase =
   | { t: 'reading' }
   | { t: 'map'; grant: FileGrant; preview: DbImportPreview }
   | { t: 'running'; done: number; total: number }
-  | { t: 'done'; inserted: number }
+  | { t: 'done'; inserted: number; warnings: string[] }
   | { t: 'error'; message: string };
 
 export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
@@ -37,7 +38,7 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
       const grants = await api.file.pick({ purpose: 'import', filters: [{ name: 'Spreadsheets', extensions: ['csv', 'tsv', 'xlsx', 'xls', 'ods'] }], multiple: false });
       if (grants[0]) await read(grants[0]);
     } catch (e) {
-      setPhase({ t: 'error', message: errorMessage(e) || "Couldn't read that file" });
+      setPhase({ t: 'error', message: errorMessage(e) || 'Couldn’t read that file' });
     }
   };
 
@@ -57,7 +58,7 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
       setMapping(m);
       setPhase({ t: 'map', grant: g, preview });
     } catch (e) {
-      setPhase({ t: 'error', message: errorMessage(e) || "Couldn't read that file" });
+      setPhase({ t: 'error', message: errorMessage(e) || 'Couldn’t read that file' });
     }
   };
 
@@ -72,7 +73,8 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
       const r = await job.result;
       await reloadSchema(databaseId);
       controller.reset();
-      setPhase({ t: 'done', inserted: r.inserted });
+      // Rust's warnings as worded ("2 values couldn’t be converted and were left empty."), r4-sh-csvwarn.
+      setPhase({ t: 'done', inserted: r.inserted, warnings: r.warnings ?? [] });
       notify.success(`Imported ${r.inserted} ${r.inserted === 1 ? 'row' : 'rows'}`);
     } catch (e) {
       if (hasCode(e, 'CANCELLED')) return setPhase({ t: 'pick' });
@@ -142,7 +144,7 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
                       onValueChange={(v) => setMapping((m0) => ({ ...m0, [c.name]: v }))}
                       options={[
                         { value: 'new', label: `New ${TYPE_META[c.inferred === 'title' ? 'text' : c.inferred].label} property`, icon: <TypeIcon type={c.inferred === 'title' ? 'text' : c.inferred} /> },
-                        { value: 'skip', label: "Don't import" },
+                        { value: 'skip', label: 'Don’t import' },
                         ...targets.map((p) => ({ value: p.id, label: p.name, icon: <TypeIcon type={p.type} />, group: 'Existing properties' })),
                       ]}
                     />
@@ -162,9 +164,16 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
               <Progress value={phase.total ? phase.done / phase.total : 0} indeterminate={!phase.total} />
             </div>
           ) : phase.t === 'done' ? (
-            <div className="py-6 text-body">
-              Added <b>{phase.inserted.toLocaleString()}</b> {phase.inserted === 1 ? 'row' : 'rows'}.
-              {Object.values(mapping).includes('new') ? ' New properties were created for unmatched columns.' : ''}
+            <div className="flex flex-col gap-4 py-6">
+              <p className="text-body">
+                Added <b>{phase.inserted.toLocaleString()}</b> {phase.inserted === 1 ? 'row' : 'rows'}.
+                {Object.values(mapping).includes('new') ? ' New properties were created for unmatched columns.' : ''}
+              </p>
+              {phase.warnings.length ? (
+                <Banner tone="warning" inline>
+                  {phase.warnings.slice(0, 4).join(' · ')}
+                </Banner>
+              ) : null}
             </div>
           ) : (
             <div className="flex flex-col gap-3">

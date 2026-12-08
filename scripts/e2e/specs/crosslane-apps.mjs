@@ -25,6 +25,12 @@
 //   asks no US questions, counts "3 databases · 1 dashboard" and opens the Generic organizer (Canada, "Last year's tax
 //   return", no US figures or pages), still so without its hub profile (read from the setup answers); "Your apps are
 //   ready" no longer names Habits (uninstalled) or Tasks (detached).
+// - Apps round 4 (r4-apps#2): a tune-up that only changes a bill's amount lists that row ("A row in Recurring"),
+//   Apply writes it and the done screen says "Updated a row in Recurring"; a bill you changed is a conflict kept.
+// - Apps round 4 review: the conflict left unticked is offered again by the same answers, and accepting it then
+//   writes the answers' amount; the bills' reminder days move the bill's reminder ("reminder:bill_reminders:<n>",
+//   "due in 5 days"); Habits with sample data makes Floss and "Read 20 min" as sample habits of their own next to
+//   yours (started today), with desktop's check-ins, and "Remove sample data" leaves exactly yours.
 // Ports: E2E_PORT (default 6300) + 10 and + 11.
 import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
@@ -937,6 +943,163 @@ export default async function run({ shots }) {
         const gone = await waitFor(async () => ((await recRows()).every((x) => x.title !== bill.name) ? true : null), 20000, 'the bill to go').catch(() => false);
         check(gone, 'Money: the dropped scheduled bill is still in Recurring');
       } else check(false, `Money: no Recurring database (${recId})`);
+    }
+
+    // Apps round 4 (r4-apps#2): a tune-up that changes only a value of a row the answers made (a bill's amount) lists
+    // that row by key, the review says "A row in Recurring", Apply writes the new amount and the done screen says it
+    // updated it; a row you changed since is a conflict that Apply keeps. The browser preview does the same
+    // (src/features/lifeapps/tuneup.mock.test.ts "your answers, as desktop writes them").
+    {
+      const money = (await call(s, 'lifeapp_instances', { workspaceId: ws })).find((i) => i.appId === 'money-hq');
+      const stored = money ? await call(s, 'kv_get', { ns: 'ui.lifeapps', key: `answers:${money.id}` }) : null;
+      const recId = money ? (await call(s, 'workspace_open', { id: ws })).pages.find((p) => p.appInstanceId === money.id && p.kind === 'database' && p.title === 'Recurring' && !p.deletedAt)?.id : null;
+      check(!!money && !!stored && !!recId, `Money: nothing to tune up (instance ${!!money}, answers ${!!stored}, Recurring ${!!recId})`);
+      if (money && stored && recId) {
+        const bill = { name: 'Gym membership', amount: 40, schedule: 'FREQ=MONTHLY;BYMONTHDAY=1', autopay: false, account: '' };
+        const base = { ...stored, bills: (Array.isArray(stored.bills) ? stored.bills : []).filter((b) => b?.name !== bill.name) };
+        const withBill = (amount) => ({ ...base, bills: [...base.bills, { ...bill, amount }] });
+        const sc = await call(s, 'db_get_schema', { id: recId });
+        const amountProp = sc.properties.find((p) => p.role === 'rec.amount')?.id;
+        const tp = sc.database.primaryPropId;
+        const amountOf = async () => {
+          const rows = (await call(s, 'db_query', { databaseId: recId, window: { offset: 0, limit: 300 }, reqId: 8 })).rows;
+          const row = rows.find((r) => r.values[tp]?.t === 'text' && r.values[tp].v.map((x) => x.text).join('') === bill.name);
+          return row ? { id: row.id, amount: row.values[amountProp]?.t === 'money' ? Number(row.values[amountProp].v) : null } : null;
+        };
+        const keysOf = (d) => (d.update ?? []).map((x) => `${x.key}${x.conflict ? ' (conflict)' : ''}`);
+        const aj = await ipc(s, 'lifeapp_tuneup_apply', { instanceId: money.id, answers: withBill(40), acceptConflicts: [], onEvent: '__CHANNEL__:4263' });
+        check(!aj.err, `Money tune-up adding a bill failed: ${JSON.stringify(aj.err)}`);
+        const made = await waitFor(async () => ((await amountOf())?.amount === 40 ? true : null), 20000, 'the bill').catch(() => false);
+        check(made, 'Money: the tune-up made no "Gym membership" bill of 40');
+        const pv = await call(s, 'lifeapp_tuneup_preview', { instanceId: money.id, answers: withBill(45) });
+        check(JSON.stringify(keysOf(pv)) === JSON.stringify(['recurring.row:bill:Gym membership']) && !pv.add.length && !(pv.remove ?? []).length, `a bill's amount 40 to 45: update ${JSON.stringify(keysOf(pv))}, add ${pv.add.length}, remove ${(pv.remove ?? []).length}`);
+        // The wizard: what the review lists, what Apply writes and what the done screen says.
+        await call(s, 'kv_set', { ns: 'ui.lifeapps', key: `answers:${money.id}`, value: withBill(45) });
+        await u.route('#/lifeapps');
+        const tune = await waitFor(async () => ((await s.exec(`return !!document.querySelector('button[aria-label="Tune up Money"]')`)) ? true : null), 15000, 'Tune up Money').catch(() => false);
+        check(tune, 'no "Tune up Money" in the Apps gallery');
+        if (tune) {
+          await s.exec(`document.querySelector('button[aria-label="Tune up Money"]').click()`);
+          let ready = false;
+          for (let i = 0; i < 30 && !ready; i++) {
+            await sleep(450);
+            ready = await s.exec(`return [...document.querySelectorAll('.la-wiz button')].some(b=>/^Apply tune-up/.test(b.textContent.trim())&&!b.disabled)`);
+            if (!ready) await wizButton('Continue');
+          }
+          await sleep(900);
+          const review = (await s.exec(`return document.querySelector('.la-wiz .la-diff')?.innerText ?? ''`)).replace(/\s+/g, ' ').trim();
+          check(/Update A row in Recurring/.test(review) && !/Kept|Stays|Remove|Add /.test(review), `Money tune-up of a bill's amount: the review says ${review.slice(0, 300)}`);
+          await u.shot('r4-value-review');
+          const go = await s.exec(`const b=[...document.querySelectorAll('.la-wiz button')].find(b=>/^Apply tune-up/.test(b.textContent.trim())&&!b.disabled);if(!b)return false;b.click();return true`);
+          check(go, 'Money tune-up: no "Apply tune-up"');
+          await u.waitText('Money is tuned up', 30000).catch(() => check(false, 'the Money tune-up of a bill did not finish'));
+          const doneRows = await s.exec(`return [...document.querySelectorAll('.la-wiz .la-build-row')].map(r=>r.innerText.replace(/\\s+/g,' ').trim())`);
+          check(doneRows.includes('Updated a row in Recurring'), `Money tune-up of a bill's amount, done rows: ${JSON.stringify(doneRows)}`);
+          await u.shot('r4-value-done');
+          await s.keys(KEY.escape).catch(() => undefined);
+          await sleep(400);
+        }
+        const now = await waitFor(async () => ((await amountOf())?.amount === 45 ? true : null), 15000, 'the new amount').catch(() => false);
+        check(now, `Money: the bill's amount after the tune-up is ${JSON.stringify(await amountOf())}, not 45`);
+        // A bill you changed: listed as a conflict, kept on Apply.
+        const row = await amountOf();
+        if (row && amountProp) await call(s, 'db_rows_update', { updates: [{ id: row.id, values: { [amountProp]: { t: 'money', v: '47.00', cur: 'USD' } } }] });
+        const pv2 = await call(s, 'lifeapp_tuneup_preview', { instanceId: money.id, answers: withBill(50) });
+        check(JSON.stringify(keysOf(pv2)) === JSON.stringify(['recurring.row:bill:Gym membership (conflict)']), `a bill you changed, its amount tuned to 50: update ${JSON.stringify(keysOf(pv2))}`);
+        const cj = await ipc(s, 'lifeapp_tuneup_apply', { instanceId: money.id, answers: withBill(50), acceptConflicts: [], onEvent: '__CHANNEL__:4264' });
+        check(!cj.err, `Money tune-up over an edited bill failed: ${JSON.stringify(cj.err)}`);
+        await sleep(1500);
+        check((await amountOf())?.amount === 47, `Money: a bill you changed was overwritten by a tune-up: ${JSON.stringify(await amountOf())}`);
+        await call(s, 'kv_set', { ns: 'ui.lifeapps', key: `answers:${money.id}`, value: withBill(50) });
+
+        // Apps round 4 review (D2): the conflict left unticked is offered again by the same answers (Rust keeps what it
+        // last wrote to the row), and accepting it then writes the answers' amount; nothing is left to list after.
+        const pv3 = await call(s, 'lifeapp_tuneup_preview', { instanceId: money.id, answers: withBill(50) });
+        check(JSON.stringify(keysOf(pv3)) === JSON.stringify(['recurring.row:bill:Gym membership (conflict)']), `a declined conflict, the same answers again: update ${JSON.stringify(keysOf(pv3))}`);
+        const dj = await ipc(s, 'lifeapp_tuneup_apply', { instanceId: money.id, answers: withBill(50), acceptConflicts: ['recurring.row:bill:Gym membership'], onEvent: '__CHANNEL__:4265' });
+        check(!dj.err, `Money tune-up accepting the conflict failed: ${JSON.stringify(dj.err)}`);
+        const accepted = await waitFor(async () => ((await amountOf())?.amount === 50 ? true : null), 15000, 'the accepted amount').catch(() => false);
+        check(accepted, `Money: the accepted conflict did not write 50: ${JSON.stringify(await amountOf())}`);
+        const pv4 = await call(s, 'lifeapp_tuneup_preview', { instanceId: money.id, answers: withBill(50) });
+        check(!keysOf(pv4).some((k) => k.includes('Gym membership')), `after accepting, the bill is still listed: ${JSON.stringify(keysOf(pv4))}`);
+
+        // Apps round 4 review (D1): the bills' reminder days move each bill's reminder: the review lists
+        // `reminder:bill_reminders:<its place>` next to the row, reads "Bill reminders", and Apply sets it N days before.
+        const gymRem = async () => (await call(s, 'reminder_list', { from: Date.now() - 86400000, to: Date.now() + 400 * 86400000 })).filter((r) => /^Gym membership is due/.test(r.text ?? '') && !r.fired).map((r) => r.text);
+        const was = withBill(50);
+        const days = Number(was.rituals?.billDays ?? 3);
+        const nd = days === 5 ? 4 : 5;
+        const remBefore = await gymRem();
+        check(remBefore.length === 1 && remBefore[0] === `Gym membership is due in ${days} days`, `the bill's reminder before the tune-up: ${JSON.stringify(remBefore)} (reminder days ${days})`);
+        const moved = { ...was, rituals: { ...(was.rituals ?? {}), billDays: nd } };
+        const pv5 = await call(s, 'lifeapp_tuneup_preview', { instanceId: money.id, answers: moved });
+        const remKey = `reminder:bill_reminders:${was.bills.length - 1}`;
+        check(keysOf(pv5).includes(remKey) && keysOf(pv5).includes('recurring.row:bill:Gym membership'), `reminder days ${days} to ${nd}: update ${JSON.stringify(keysOf(pv5))}, wanted ${remKey}`);
+        const ej = await ipc(s, 'lifeapp_tuneup_apply', { instanceId: money.id, answers: moved, acceptConflicts: [], onEvent: '__CHANNEL__:4266' });
+        check(!ej.err, `Money tune-up of the reminder days failed: ${JSON.stringify(ej.err)}`);
+        const remAfter = await waitFor(async () => {
+          const r = await gymRem();
+          return r.length === 1 && r[0] === `Gym membership is due in ${nd} days` ? r : null;
+        }, 15000, 'the moved reminder').catch(async () => gymRem());
+        check(remAfter.length === 1 && remAfter[0] === `Gym membership is due in ${nd} days`, `the bill's reminder after reminder days ${days} to ${nd}: ${JSON.stringify(remAfter)}`);
+        check(!keysOf(await call(s, 'lifeapp_tuneup_preview', { instanceId: money.id, answers: moved })).some((k) => k.startsWith('reminder:')), 'the moved reminder is listed again by the same answers');
+        await call(s, 'kv_set', { ns: 'ui.lifeapps', key: `answers:${money.id}`, value: moved });
+      }
+    }
+
+    // Apps round 4 review (D3): Habits set up with sample data makes the sample habits (Floss, "Read 20 min") as
+    // sample rows of their own, started 40 days ago, next to yours, which start today with your targets; the sample
+    // check-ins are desktop's (Floss 40, Read 8, your Walk 25), and "Remove sample data" leaves exactly your habits.
+    // The browser preview matches it (tuneup.mock.test.ts "as desktop (apps round 4 review)").
+    {
+      const hws = (await call(s, 'workspace_create', { name: 'Habits sample' })).id;
+      const pick = [
+        { name: 'Walk 8k steps', type: 'count', schedule: 'daily', target: 9000, unit: 'steps' },
+        { name: 'Meditate', type: 'duration', schedule: 'daily', target: 10, unit: 'min' },
+      ];
+      const hj = await ipc(s, 'lifeapp_install', { appId: 'habits', answers: { pick }, mode: 'quick', disabledKeys: [], workspaceId: hws, sampleData: true, onEvent: '__CHANNEL__:4267' });
+      check(!hj.err, `Habits with sample data failed to set up: ${JSON.stringify(hj.err)}`);
+      const dbOf = async (inst, title) => (await call(s, 'workspace_open', { id: hws })).pages.find((p) => p.appInstanceId === inst && p.kind === 'database' && p.title === title && !p.deletedAt)?.id;
+      const habits = await waitFor(async () => (await call(s, 'lifeapp_instances', { workspaceId: hws })).find((i) => i.appId === 'habits') ?? null, 30000, 'Habits').catch(() => null);
+      const hId = habits ? await waitFor(async () => (await dbOf(habits.id, 'Habits')) ?? null, 30000, 'the Habits database').catch(() => null) : null;
+      const lId = habits ? await waitFor(async () => (await dbOf(habits.id, 'Habit log')) ?? null, 30000, 'the Habit log').catch(() => null) : null;
+      check(!!habits && !!hId && !!lId, `Habits with sample data: instance ${!!habits}, Habits ${!!hId}, log ${!!lId}`);
+      if (habits && hId && lId) {
+        const hs = await call(s, 'db_get_schema', { id: hId });
+        const started = hs.properties.find((p) => p.name === 'Started')?.id;
+        const target = hs.properties.find((p) => p.name === 'Target')?.id;
+        const rowsNow = async () => (await call(s, 'db_query', { databaseId: hId, window: { offset: 0, limit: 100 }, reqId: 9 })).rows.map((r) => {
+          const t = r.values[hs.database.primaryPropId];
+          return { id: r.id, name: t?.t === 'text' ? t.v.map((x) => x.text).join('') : '', sample: !!r.sample, started: r.values[started]?.v?.start ?? null, target: r.values[target]?.v ?? null };
+        }).sort((a, b) => a.name.localeCompare(b.name));
+        const all = await waitFor(async () => {
+          const r = await rowsNow();
+          return r.length >= 4 ? r : null;
+        }, 30000, 'the habits').catch(async () => rowsNow());
+        const shape = all.map((r) => `${r.name}:${r.sample ? 'sample' : 'yours'}:${r.target ?? ''}`);
+        check(JSON.stringify(shape) === JSON.stringify(['Floss:sample:', 'Meditate:yours:10', 'Read 20 min:sample:20', 'Walk 8k steps:yours:9000']), `Habits with sample data, the habits: ${JSON.stringify(shape)}`);
+        const yours = all.filter((r) => !r.sample);
+        const theirs = all.filter((r) => r.sample);
+        const daysApart = (a, b) => Math.round((Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / 86400000);
+        check(yours.length === 2 && yours[0].started && yours.every((r) => r.started === yours[0].started) && theirs.every((r) => r.started && daysApart(yours[0].started, r.started) === 40), `Habits with sample data, started: ${JSON.stringify(all.map((r) => [r.name, r.started]))}`);
+        const ls = await call(s, 'db_get_schema', { id: lId });
+        const rel = ls.properties.find((p) => p.name === 'Habit')?.id;
+        const byId = new Map(all.map((r) => [r.id, r.sample ? `${r.name} (sample habit)` : r.name]));
+        const counts = {};
+        for (const r of (await call(s, 'db_query', { databaseId: lId, window: { offset: 0, limit: 500 }, reqId: 10 })).rows) {
+          const k = `${byId.get(r.values[rel]?.v?.[0]) ?? '?'}${r.sample ? '' : ' (yours)'}`;
+          counts[k] = (counts[k] ?? 0) + 1;
+        }
+        check(JSON.stringify(counts, Object.keys(counts).sort()) === JSON.stringify({ 'Floss (sample habit)': 40, 'Read 20 min (sample habit)': 8, 'Walk 8k steps': 25 }), `Habits with sample data, check-ins: ${JSON.stringify(counts)}`);
+        const same = await call(s, 'lifeapp_tuneup_preview', { instanceId: habits.id, answers: { pick } });
+        check(!(same.update ?? []).length && !(same.add ?? []).length, `Habits with sample data, a tune-up from the same answers: ${JSON.stringify({ update: same.update, add: same.add })}`);
+        await call(s, 'lifeapp_sample_data', { instanceId: habits.id, on: false });
+        const left = await waitFor(async () => {
+          const r = await rowsNow();
+          return r.length === 2 ? r : null;
+        }, 15000, 'the sample habits to go').catch(async () => rowsNow());
+        check(JSON.stringify(left.map((r) => `${r.name}:${r.sample}:${r.started === yours[0].started}`)) === JSON.stringify(['Meditate:false:true', 'Walk 8k steps:false:true']), `Habits after "Remove sample data": ${JSON.stringify(left)}`);
+      }
     }
 
     const errs = (await u.errors()).filter((e) => !/ResizeObserver/.test(e));

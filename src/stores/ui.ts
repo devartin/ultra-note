@@ -42,6 +42,11 @@ interface UiState extends ShellPrefs {
   paletteQuery: string;
   /** Side peek target (rows, pages opened with ⇧↵). */
   peek: AppRoute | null;
+  /**
+   * Set when a peek was asked for the document the main view already shows (and so not opened): the side peek answers
+   * with visible feedback (r4-sh-focus e). `at` makes each refusal a new value.
+   */
+  peekHere: { at: number; route: AppRoute } | null;
   shortcutsOpen: boolean;
   templatesOpen: boolean;
   importOpen: boolean;
@@ -186,7 +191,7 @@ function savePrefs(s: ShellPrefs) {
 }
 
 /** The document a route shows (pages, databases, spreadsheets and rows share one id space), if any. */
-const docOf = (r: AppRoute): Id | null => (r.t === 'page' || r.t === 'db' || r.t === 'sheet' || r.t === 'row' ? r.id : null);
+export const docOf = (r: AppRoute): Id | null => (r.t === 'page' || r.t === 'db' || r.t === 'sheet' || r.t === 'row' ? r.id : null);
 
 export const useUi = create<UiState>()((set, get) => {
   const setPrefs = (p: Partial<ShellPrefs>) => {
@@ -213,6 +218,7 @@ export const useUi = create<UiState>()((set, get) => {
     paletteMode: 'all',
     paletteQuery: '',
     peek: null,
+    peekHere: null,
     shortcutsOpen: false,
     templatesOpen: false,
     importOpen: false,
@@ -239,10 +245,13 @@ export const useUi = create<UiState>()((set, get) => {
     setSidebarPeeking: (sidebarPeeking) => set({ sidebarPeeking }),
 
     // The document already open in the main view is not opened again beside itself: both would share its one pooled
-    // editor, and the main view would show an empty page while the peek is open.
+    // editor, and the main view would show an empty page while the peek is open. The side peek says so instead.
     openPeek: (peek) => {
       const open = docOf(useNav.getState().route);
-      if (open && open === docOf(peek)) return;
+      if (open && open === docOf(peek)) {
+        set({ peekHere: { at: Date.now(), route: peek } });
+        return;
+      }
       set({ peek });
     },
     closePeek: () => set({ peek: null }),

@@ -18,7 +18,7 @@ use crate::model::{TipTapDoc, TipTapNode};
 pub fn to_markdown(doc: &TipTapDoc, resolver: &dyn PageResolver) -> String {
     let mut out = String::new();
     for g in &doc.content {
-        render_group(g, resolver, "", false, &mut out);
+        render_group(g, resolver, "", Lead::Free, &mut out);
     }
     while out.ends_with("\n\n") {
         out.pop();
@@ -51,19 +51,33 @@ fn list_start(content: &TipTapNode) -> u64 {
         .unwrap_or(1)
 }
 
-/// Renders the blocks of a group; returns whether the last line written belongs to a list item. `under_item`: the
-/// group is nested under a list item, so it starts right after the item's line.
+/// What the line before a group is, which decides whether its first block may need a blank line first.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lead {
+    /// A blank line, the end of another block, or nothing.
+    Free,
+    /// A list item's line with text: a block that cannot interrupt that text needs a blank line before it.
+    Text,
+    /// A list item's marker with nothing after it: a blank line there would end the item, so none is written before
+    /// the first block (fix round 3 r3).
+    Marker,
+}
+
+/// Renders the blocks of a group; returns whether the last line written belongs to a list item. `lead`: the line the
+/// group starts right after.
 fn render_group(
     group: &TipTapNode,
     r: &dyn PageResolver,
     indent: &str,
-    under_item: bool,
+    lead: Lead,
     out: &mut String,
 ) -> bool {
     let mut n_index = 0u64;
     let mut number = 0u64;
+    // Nothing written yet: the next block starts right after the group's lead line.
+    let start = out.len();
     // A paragraph straight under an item's line would be read as more of the item's text: it needs the blank line too.
-    let mut after_list = under_item;
+    let mut after_list = lead == Lead::Text;
     for c in group.children() {
         if c.kind != "blockContainer" {
             continue;
@@ -83,14 +97,23 @@ fn render_group(
             n_index = 0;
         }
         let list = is_list_item(&content.kind);
+        let bare = list && bare_marker(content, r);
+        let first = out.len() == start;
         // Anything but another item straight after a list would be read as part of its last item (CommonMark lazy
         // continuation): a paragraph or a table needs the blank line between them. So does a numbered list that does
-        // not start at 1, which cannot interrupt the text before it (fix round 3).
+        // not start at 1, which cannot interrupt the text before it (fix round 3), and an item with nothing after its
+        // marker right under an item's text (`- ` would underline the text as a heading, `1. ` would join it) (fix
+        // round 3 r3). Right after a marker with nothing after it, a blank line would end that item: none is written.
         let late_start = n_index == 1 && number != 1;
-        if ((after_list && !list) || late_start) && !ends_blank(out, indent) {
+        let empty_start = bare && content.kind != "todoItem" && first && lead == Lead::Text;
+        if ((after_list && !list) || late_start || empty_start)
+            && !ends_blank(out, indent)
+            && !(first && lead == Lead::Marker)
+        {
             blank(out, indent);
         }
-        let fenced = render_block(c, content, r, indent, number, out);
+        let lead_here = if first { lead } else { Lead::Free };
+        let fenced = render_block(c, content, r, indent, number, lead_here, out);
         after_list = list;
         if fenced {
             // The fence carries the block's nested blocks too.
@@ -104,7 +127,7 @@ fn render_group(
             if groups.iter().any(|g| !g.children().is_empty()) {
                 blank(out, &inner);
                 for g in &groups {
-                    render_group(g, r, &inner, false, out);
+                    render_group(g, r, &inner, Lead::Free, out);
                 }
                 let tail = format!("\n{}\n", inner.trim_end());
                 if out.ends_with(&tail) {
@@ -123,24 +146,26 @@ fn render_group(
             2
         };
         let child_indent = format!("{indent}{}", " ".repeat(width));
-        // An item with no text of its own: its first nested block follows the marker line straight away. A blank line
-        // there would end the item (it may start with at most one blank line), and its blocks would come back after it
-        // (fix round 3 r2).
-        let mut lead = list && !no_text(content);
+        // An item with nothing after its marker: its first nested block follows the marker line straight away. A blank
+        // line there would end the item (it may start with at most one blank line), and its blocks would come back after
+        // it (fix round 3 r2; an item with only a line break counts too, fix round 3 r3).
+        let mut lead = match (list, bare) {
+            (true, true) => Lead::Marker,
+            (true, false) => Lead::Text,
+            _ => Lead::Free,
+        };
         for g in groups {
             after_list |= render_group(g, r, &child_indent, lead, out);
-            lead = list;
+            lead = if list { Lead::Text } else { Lead::Free };
         }
     }
     after_list
 }
 
-/// A block with no text: nothing in it, or only empty text.
-fn no_text(content: &TipTapNode) -> bool {
-    content
-        .children()
-        .iter()
-        .all(|n| n.kind == "text" && n.text.as_deref().is_none_or(str::is_empty))
+/// A list item whose marker line has nothing after the marker: no text, or only what cannot be written there (a line
+/// break with nothing around it) (fix round 3 r3).
+fn bare_marker(content: &TipTapNode, r: &dyn PageResolver) -> bool {
+    render_inline(content, r).is_empty()
 }
 
 fn push_lines(out: &mut String, indent: &str, prefix: &str, text: &str) {
@@ -245,14 +270,16 @@ fn callout_head(content: &TipTapNode) -> (String, Option<String>) {
 }
 
 /// Renders one block's content node; returns true when the whole block (`block`, its container) was written as an
-/// `emp-block` fence, nested blocks included. `number`: a numbered item's number. A quote or a callout writes no blank
-/// line after itself (its nested blocks follow it inside the quote).
+/// `emp-block` fence, nested blocks included. `number`: a numbered item's number; `lead`: the line the block starts
+/// right after (columns pass it on to their first block). A quote or a callout writes no blank line after itself (its
+/// nested blocks follow it inside the quote).
 fn render_block(
     block: &TipTapNode,
     content: &TipTapNode,
     r: &dyn PageResolver,
     indent: &str,
     number: u64,
+    lead: Lead,
     out: &mut String,
 ) -> bool {
     // Text lines that would start a block (a list item, a rule, a setext underline) say so with a backslash.
@@ -268,11 +295,13 @@ fn render_block(
                 .and_then(Value::as_u64)
                 .unwrap_or(1)
                 .clamp(1, 3);
+            // A heading is one line: a line break in it is written as `<br>`, which the importer reads back as one (a
+            // backslash break would end the heading and start a code block) (fix round 3 r3).
             push_lines(
                 out,
                 indent,
                 &format!("{} ", "#".repeat(level as usize)),
-                &inline(),
+                &inline().replace("\\\n", "<br>"),
             );
             blank(out, indent);
         }
@@ -367,9 +396,11 @@ fn render_block(
             blank(out, indent);
         }
         "columnList" => {
+            let start = out.len();
             for col in content.children() {
                 for g in col.children() {
-                    if render_group(g, r, indent, false, out) {
+                    let lead = if out.len() == start { lead } else { Lead::Free };
+                    if render_group(g, r, indent, lead, out) {
                         blank(out, indent);
                     }
                 }
@@ -998,7 +1029,21 @@ fn render_inline(node: &TipTapNode, r: &dyn PageResolver) -> String {
     close_from(&mut active, 0, &mut toks);
     push_text(&mut toks, &mut trail);
     fix_flanking(&mut toks);
-    toks.iter().map(Tok::as_str).collect()
+    let mut out = String::new();
+    for t in &toks {
+        let s = t.as_str();
+        // A `!` right before a link's `[` (or a page link's) would turn the link into an image: it is written as `\!`
+        // (fix round 3 r3).
+        if s.starts_with('[') && out.ends_with('!') {
+            let before = &out[..out.len() - 1];
+            let backslashes = before.len() - before.trim_end_matches('\\').len();
+            if backslashes.is_multiple_of(2) {
+                out.insert(out.len() - 1, '\\');
+            }
+        }
+        out.push_str(s);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1789,5 +1834,145 @@ mod tests {
             .collect();
         assert_eq!(kinds, vec!["text", "hardBreak", "text"], "{md}");
         assert_eq!(to_markdown(&back.doc, &NoResolver), md);
+    }
+
+    /// The shape of blocks as `kind:text` with their nested blocks, for round-trip checks.
+    fn shape(group: &TipTapNode) -> Vec<String> {
+        group
+            .children()
+            .iter()
+            .map(|c| {
+                let mut parts = c.children().iter();
+                let content = parts.next().map_or_else(String::new, |n| {
+                    format!("{}:{}", n.kind, inline_text(n).replace('\n', "/"))
+                });
+                let kids: Vec<String> = parts
+                    .filter(|p| p.kind == "blockGroup")
+                    .flat_map(shape)
+                    .collect();
+                if kids.is_empty() {
+                    content
+                } else {
+                    format!("{content}[{}]", kids.join(", "))
+                }
+            })
+            .collect()
+    }
+
+    /// An item with nothing after its marker keeps its nested blocks when the first is a list that cannot interrupt text
+    /// (a number other than 1) or when the item holds only a line break; an empty item right under an item's text stays
+    /// an item under it (`- ` there would underline the text, `1. ` would join it); a `!` before a link or a page link
+    /// stays text instead of making an image; a line break in a heading comes back (fix round 3 r3).
+    #[test]
+    fn bare_items_and_exclamation_marks_before_links_round_trip() {
+        use crate::import::markdown::{MdOptions, NoResolve, convert};
+        let item = |kind: &str, nodes: Vec<TipTapNode>, children: Option<Vec<TipTapNode>>| {
+            container(TipTapNode::new(kind).with_content(nodes), children).unwrap()
+        };
+        let num = |start: u64, s: &str| {
+            container(
+                TipTapNode::new("numberedItem")
+                    .with_attr("start", json!(start))
+                    .with_content(vec![t(s)]),
+                None,
+            )
+            .unwrap()
+        };
+        let para = |nodes: Vec<TipTapNode>| {
+            container(TipTapNode::new("paragraph").with_content(nodes), None).unwrap()
+        };
+        let br = || TipTapNode::new("hardBreak");
+        let mut link = t("Read more");
+        link.marks = Some(vec![TipTapMark {
+            kind: "link".into(),
+            attrs: json!({ "href": "https://example.com/more" })
+                .as_object()
+                .cloned(),
+        }]);
+        let blocks = vec![
+            item(
+                "bulletItem",
+                vec![],
+                Some(vec![num(3, "three"), num(4, "four")]),
+            ),
+            para(vec![t("A")]),
+            container(
+                TipTapNode::new("numberedItem").with_attr("start", json!(7)),
+                Some(vec![num(7, "x")]),
+            )
+            .unwrap(),
+            para(vec![t("B")]),
+            item(
+                "bulletItem",
+                vec![br()],
+                Some(vec![num(2, "two"), para(vec![t("tail")])]),
+            ),
+            para(vec![t("C")]),
+            item(
+                "bulletItem",
+                vec![t("foo")],
+                Some(vec![item("bulletItem", vec![], None)]),
+            ),
+            item(
+                "bulletItem",
+                vec![t("bar")],
+                Some(vec![item("numberedItem", vec![br()], None)]),
+            ),
+            para(vec![t("Great!"), link.clone(), t(" today")]),
+            para(vec![
+                t("Hi!"),
+                TipTapNode::new("mention")
+                    .with_attr("kind", json!("page"))
+                    .with_attr("pageId", json!("p1")),
+            ]),
+            container(
+                TipTapNode::new("heading")
+                    .with_attr("level", json!(2))
+                    .with_content(vec![t("Two"), br(), t("lines")]),
+                None,
+            )
+            .unwrap(),
+        ];
+        let md = to_markdown(&TipTapDoc::from_blocks(blocks), &NoResolver);
+        assert!(
+            md.starts_with("- \n  3. three\n  4. four\n\nA\n\n7. \n   7. x\n\nB\n\n- \n  2. two\n\n  tail\n\nC\n\n- foo\n\n  - \n- bar\n\n  1. \n"),
+            "{md}"
+        );
+        assert!(
+            md.contains("Great\\![Read more](https://example.com/more) today\n"),
+            "{md}"
+        );
+        assert!(md.contains("Hi\\![Linked page](emp://page/p1)\n"), "{md}");
+        // A line break in a heading is written as `<br>` (a heading is one line).
+        assert!(md.ends_with("## Two<br>lines\n"), "{md}");
+        let back = convert(&md, MdOptions::default(), &mut NoResolve).unwrap();
+        assert_eq!(
+            shape(&back.doc.content[0]),
+            vec![
+                "bulletItem:[numberedItem:three, numberedItem:four]",
+                "paragraph:A",
+                "numberedItem:[numberedItem:x]",
+                "paragraph:B",
+                "bulletItem:[numberedItem:two, paragraph:tail]",
+                "paragraph:C",
+                "bulletItem:foo[bulletItem:]",
+                "bulletItem:bar[numberedItem:]",
+                "paragraph:Great!Read more today",
+                "paragraph:Hi!Linked page",
+                "heading:Two/lines",
+            ],
+            "{md}"
+        );
+        let great = &back.doc.content[0].children()[8].children()[0];
+        assert!(
+            great.children().iter().all(|n| n.kind == "text"),
+            "no image: {md}"
+        );
+        // The page link to a page the import does not know comes back as its text; everything else is written again
+        // as it was.
+        assert_eq!(
+            to_markdown(&back.doc, &NoResolver),
+            md.replace("Hi\\![Linked page](emp://page/p1)", "Hi!Linked page")
+        );
     }
 }

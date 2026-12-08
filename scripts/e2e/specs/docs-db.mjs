@@ -49,7 +49,9 @@
 //      first is removed; in the Markdown export a sub-list after a block under an item, and a paragraph under an item,
 //      stay under the item. Review 2A-2 r3: hand-written Markdown imports as CommonMark reads it (and as the browser
 //      preview does): a block or sub-list indented past an item's marker but not to its text is not under the item,
-//      a line end is a space unless two spaces break it, a lazy line carries an item's text on.
+//      a line end is a space unless two spaces break it, a lazy line carries an item's text on. Fix round 3 (r2, r3):
+//      a Markdown round trip keeps callout kinds, blocks under quotes, callouts and items (also items with nothing after
+//      the marker), marks, list starts, a `!` before a link as text and a line break in a heading.
 // Port: E2E_PORT (default 5100; the native port is E2E_PORT + 1).
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -1534,6 +1536,7 @@ export default async function run({ shots }) {
         // fetched keeps its address, and a line break in a table cell comes back (r3-md-callout, r3-md-marks, r3-md-misc).
         const tx = (text, marks) => (marks ? { type: 'text', text, marks: marks.map((m) => ({ type: m })) } : { type: 'text', text });
         const callout = (v, color, text, kids, t = 'lucide') => B({ type: 'callout', attrs: { icon: { t, v }, color }, content: text ? words(text) : [] }, kids);
+        const bangTarget = (await invoke(s, 'page_create', { workspaceId: ws, parentId: null, kind: 'doc', title: 'Bang target' })).meta;
         const r3Page = (
           await invoke(s, 'page_create', {
             workspaceId: ws,
@@ -1569,6 +1572,20 @@ export default async function run({ shots }) {
                     B({ type: 'paragraph', content: [tx('Read the '), { type: 'text', text: 'guide', marks: [{ type: 'link', attrs: { href: 'https://example.com/' } }] }, { type: 'hardBreak' }, tx('for more')] }),
                     // An item with no text keeps the blocks under it (its first block follows the marker line).
                     B({ type: 'bulletItem', content: [] }, [B({ type: 'codeBlock', attrs: { language: 'js' }, content: words('x()') }), B({ type: 'paragraph', content: words('After the code') })]),
+                    // Fix round 3 r3: an item with nothing after its marker keeps its blocks when the first is a list
+                    // that starts at another number, or when the item holds only a line break; an empty item right
+                    // under an item's text stays under it; a `!` before a link or a page link stays text; a line break
+                    // in a heading comes back.
+                    B({ type: 'paragraph', content: words('Bare items') }),
+                    B({ type: 'bulletItem', content: [] }, [B({ type: 'numberedItem', attrs: { start: 3 }, content: words('Three under') }), B({ type: 'numberedItem', attrs: { start: 3 }, content: words('Four under') })]),
+                    B({ type: 'paragraph', content: words('Then') }),
+                    B({ type: 'numberedItem', attrs: { start: 7 }, content: [] }, [B({ type: 'numberedItem', attrs: { start: 7 }, content: words('Seven under') })]),
+                    B({ type: 'paragraph', content: words('And') }),
+                    B({ type: 'bulletItem', content: [{ type: 'hardBreak' }] }, [B({ type: 'numberedItem', attrs: { start: 2 }, content: words('Two under') }), B({ type: 'paragraph', content: words('Tail under') })]),
+                    B({ type: 'bulletItem', content: words('Foo') }, [B({ type: 'bulletItem', content: [] })]),
+                    B({ type: 'paragraph', content: [tx('Great!'), { type: 'text', text: 'Read more', marks: [{ type: 'link', attrs: { href: 'https://example.com/more' } }] }, tx(' today')] }),
+                    B({ type: 'paragraph', content: [tx('Hi!'), { type: 'mention', attrs: { kind: 'page', pageId: bangTarget.id } }] }),
+                    B({ type: 'heading', attrs: { level: 2, toggle: false, collapsed: false }, content: [...words('Two'), { type: 'hardBreak' }, ...words('lines')] }),
                     B({ type: 'paragraph', content: words('End') }),
                   ],
                 },
@@ -1617,6 +1634,11 @@ export default async function run({ shots }) {
           return walk(d.content[0]);
         };
         const r3Want = lookOf((await invoke(s, 'page_get', { id: r3Page.id })).doc);
+        // A line break with nothing around it cannot be written in Markdown: that item comes back with no text of its own.
+        for (const b of r3Want) if (b.text === '⏎') delete b.text;
+        // A page outside the export is written as a link to emp://page/<id>; the Markdown import keeps only web and mail
+        // links, so the mention comes back as the page's name (after the `!`, not as an image).
+        for (const b of r3Want) if (b.text === 'Hi![mention]') b.text = 'Hi!Bang target';
         await openDoc(r3Page.id);
         await sleep(800);
         await mouse('button[aria-label="Export"]');
@@ -1646,6 +1668,13 @@ export default async function run({ shots }) {
           '<u>under</u>\\\nnext line\n',
           'Read the [guide](https://example.com/)\\\nfor more\n',
           '- \n  ```js\n  x()\n  ```\n\n  After the code\n',
+          '- \n  3. Three under\n  4. Four under\n\nThen\n',
+          '7. \n   7. Seven under\n\nAnd\n',
+          '- \n  2. Two under\n\n  Tail under\n',
+          '- Foo\n\n  - \n',
+          'Great\\![Read more](https://example.com/more) today\n',
+          `Hi\\![Bang target](emp://page/${bangTarget.id})\n`,
+          '## Two<br>lines\n',
         ];
         const r3Missing = r3Bits.filter((b) => !r3Md.includes(b));
         check(!r3Missing.length && !r3Md.includes('[!note]') && !r3Md.includes('](assets/)'), `the exported Markdown of round three misses ${JSON.stringify(r3Missing)}: ${JSON.stringify(r3Md.slice(0, 1400))}`);
@@ -1660,6 +1689,11 @@ export default async function run({ shots }) {
           const nums = await s.exec(`return [...document.querySelectorAll('.emp-page .ProseMirror .emp-block[data-type="numberedItem"] > .emp-numbered')].slice(0,3).map(e=>getComputedStyle(e).counterSet)`);
           check(JSON.stringify(nums) === JSON.stringify(['emp-num 3', 'emp-num 7', 'none']), `the imported numbered items set the counter to ${JSON.stringify(nums)}, want the runs to start at 3 and 7 and the next item to count on`);
           await u.shot('10-markdown-round-three');
+          // The blocks of fix round 3 r3, at the end of the page: the lists stay under their items, no image card.
+          const r3Images = await s.exec(`const pm=document.querySelector('.emp-page .ProseMirror');[...pm.querySelectorAll('.emp-block')].pop()?.scrollIntoView({block:'end'});return pm.querySelectorAll('.emp-block[data-type="image"]').length`);
+          check(r3Images === 1, `the imported round three page shows ${r3Images} image blocks (want only the remote image, no image made from a link after “!”)`);
+          await sleep(400);
+          await u.shot('10b-markdown-round-three-end');
         }
         // r3-ds#2: a table cell keeps an ideographic or no-break space at its edges (only spaces and tabs are trimmed),
         // in Rust and in the browser preview alike (markdownParity.json).

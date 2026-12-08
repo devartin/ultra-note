@@ -77,6 +77,17 @@ function textOf(editor: TEditor, blockId: string): string {
   return b ? b.content.textContent.trim().slice(0, 200) : '';
 }
 
+/**
+ * Ticks the to-do `blockId` in the editor's own document, as the app just did in the saved one (Getting Started): not
+ * an undo step and not an edit to save. Does nothing when the block is gone, is not a to-do or is ticked already.
+ */
+function tickTodo(editor: TEditor, blockId: string): void {
+  const b = findBlockById(editor.state.doc, blockId);
+  if (!b || b.content.type.name !== 'todoItem' || b.content.attrs.checked === true) return;
+  const tr = editor.state.tr.setNodeMarkup(b.contentPos, undefined, { ...b.content.attrs, checked: true });
+  editor.view.dispatch(tr.setMeta(REMOTE_META, true).setMeta('addToHistory', false));
+}
+
 /** At most one block, no text and nothing but paragraphs: what a new page holds before anything is written. */
 function isBlankDoc(doc: TipTapDoc | null | undefined): boolean {
   if (!doc) return true;
@@ -213,6 +224,16 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
       if (e.id !== pageId || e.docRev === undefined) return;
       const saver = saverRef.current;
       if (!editor || !saver) return;
+      // The app ticked a Getting Started to-do (r4-sh-gsconflict): tick it here too, at once and outside undo history,
+      // so typing on the page never meets a conflict. At the tick's base this copy is now the tick's rev plus any
+      // unsaved typing; otherwise the backend saves the next version on top of the tick.
+      if (e.byApp && !editor.isDestroyed) {
+        tickTodo(editor, e.byApp.tickedBlockId);
+        if (!saver.saving && saver.rev === e.byApp.baseRev) {
+          saver.setRev(e.docRev);
+          return;
+        }
+      }
       if (saver.saving || e.docRev <= saver.rev) return;
       if (saver.isDirty) return; // the next save will surface a conflict
       void api.page.get({ id: pageId }).then((res) => {
@@ -246,7 +267,7 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
               );
               insertBlocksSlice(editor.view, new Slice(Fragment.from(nodes), 0, 0));
             } catch (e) {
-              notify.fromError(e, "Couldn't add those files");
+              notify.fromError(e, "Couldn’t add those files");
             }
           })()
       : null,
@@ -306,7 +327,7 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
         saverRef.current?.setRev(res.newSourceRev);
         notify.success(`Moved to “${res.meta.title || 'Untitled'}”`, { action: { label: 'Open', onClick: () => navigate({ t: 'page', id: res.meta.id }) } });
       } catch (e) {
-        notify.fromError(e, "Couldn't turn that into a page");
+        notify.fromError(e, "Couldn’t turn that into a page");
       }
     },
     [editor, pageId],
@@ -481,7 +502,7 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
                   useTree.getState().upsert(restored);
                   await reload();
                 } catch (e) {
-                  notify.fromError(e, "Couldn't restore the page");
+                  notify.fromError(e, "Couldn’t restore the page");
                 }
               }}
             >

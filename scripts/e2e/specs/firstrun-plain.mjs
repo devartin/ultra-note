@@ -3,12 +3,13 @@
 //   - both screens, then Home in a few seconds; the picked apps build on Home with real progress and WORK
 //     (Tasks and Habits open with their databases, not "database not found");
 //   - Start here actions work; plain text in the capture field becomes a task in Tasks; the checklist ticks itself;
+//   - typing "/" on Getting Started, picking Heading 1 and typing on never shows a conflict (r4-sh-gsconflict);
 //   - after a restart Home opens directly with the same workspace.
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { desktopSession, sleep } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
-import { waitBoot, onboardPlain, waitForApps, endSession } from '../lib/flows.mjs';
+import { waitBoot, onboardPlain, waitForApps, endSession, gettingStartedSlashWalk } from '../lib/flows.mjs';
 
 export const name = 'firstrun-plain';
 
@@ -99,6 +100,10 @@ export default async function run({ shots }) {
     for (const t of ['New document', 'New spreadsheet', 'New project', 'Add an app', 'Import', 'Getting started']) check(text.includes(t), `Home lacks "${t}"`);
     check(!/Life apps|Life OS|Money HQ/.test(text), 'Home uses plain app names');
     check(await s.exec(`return !!document.querySelector('.emp-sb, aside') && /Sam.s workspace|Sam’s/.test(document.body.innerText)`), 'the workspace is named after the person');
+
+    // ── r4-sh-gsconflict: doing what Getting Started says on the page itself ("/" on an empty line, Heading 1, keep
+    // typing) never shows a conflict; the to-do ticks on screen and in the store, and the typing is saved.
+    failures.push(...(await gettingStartedSlashWalk(s, u, { label: 'plain', shot: '03b-gs-slash' })));
 
     // ── the apps work (audit: built with answers {} they had no databases)
     for (const app of ['Tasks', 'Habits', 'Money']) {
