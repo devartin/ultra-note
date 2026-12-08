@@ -23,6 +23,7 @@ import type { DbApi } from './db';
 import { inferType, parseBool, parseCsv, parseDateInput, parseNumber } from '@/features/databases/engine/csv';
 import { unzip } from '@/features/sheets/engine/xlsx';
 import { mdEvents, type AlertKind, type MdEvent, type MdTag } from '@/features/editor/lib/commonmark';
+import { CALLOUT_COLORS, calloutIcon } from './export';
 
 const MAX_ENTRIES = 10_000;
 const MAX_TOTAL = 512 * 1024 * 1024;
@@ -233,7 +234,7 @@ type FrameKind =
   | { k: 'root' }
   | { k: 'list'; ordered: number | null }
   | { k: 'item'; ordered: number | null; checked: boolean | null }
-  | { k: 'quote'; callout: [string, BlockColor] | null }
+  | { k: 'quote'; callout: [unknown, BlockColor] | null }
   | { k: 'flat' };
 
 interface Frame {
@@ -242,7 +243,8 @@ interface Frame {
   children: TipTapNode[];
 }
 
-type LinkState = { k: 'href' } | { k: 'page'; id: Id | undefined; target: string; start: number } | { k: 'image'; src: string };
+/** `emptyWiki`: `[[ ]]`, a wikilink with nothing in it, is no link and stays as written (Rust `EmptyWiki`). */
+type LinkState = { k: 'href' } | { k: 'page'; id: Id | undefined; target: string; start: number } | { k: 'image'; src: string } | { k: 'emptyWiki'; start: number };
 
 const isCode = (n: TipTapNode) => !!n.marks?.some((m) => m.type === 'code');
 
@@ -284,7 +286,36 @@ function stripChars(nodes: TipTapNode[], count: number): void {
 const textNode = (text: string, marks: Mark[]): TipTapNode => (marks.length ? { type: 'text', text, marks: marks.map((m) => ({ ...m })) } : { type: 'text', text });
 const itemNode = (checked: boolean | null, ordered: number | null, withStart: boolean): TipTapNode =>
   checked !== null ? { type: 'todoItem', attrs: { checked } } : ordered !== null ? { type: 'numberedItem', attrs: { start: withStart ? ordered : null } } : { type: 'bulletItem' };
-const calloutNode = (icon: string, color: BlockColor): TipTapNode => ({ type: 'callout', attrs: { icon: lucide(icon), color } });
+const calloutNode = (icon: unknown, color: BlockColor): TipTapNode => ({ type: 'callout', attrs: { icon, color } as TipTapNode['attrs'] });
+/** A GitHub alert's look (Rust `alert_icon`): its Lucide icon and colour. */
+const alertLook = (k: AlertKind): [unknown, BlockColor] => [lucide(ALERT[k][0]), ALERT[k][1]];
+
+/** Rust `callout_comment`: the icon and colour of an `<!-- emp-callout {…} -->` comment, or null. */
+function calloutComment(html: string): [unknown, BlockColor] | [null, BlockColor] | null {
+  const m = /^<!--([\s\S]*)-->$/.exec(html.trim());
+  if (!m) return null;
+  const body = m[1].trim();
+  if (!body.startsWith('emp-callout')) return null;
+  let v: unknown;
+  try {
+    v = JSON.parse(body.slice('emp-callout'.length).trim());
+  } catch {
+    return null;
+  }
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+  const color = (v as { color?: unknown }).color;
+  if (typeof color !== 'string' || !CALLOUT_COLORS.includes(color)) return null;
+  const icon = calloutIcon((v as { icon?: unknown }).icon);
+  return [icon ? { t: icon[0], v: icon[1] } : null, color as BlockColor];
+}
+
+/** Rust `is_br`: inline `<br>`, `<br/>`, `<BR />`. */
+function isBr(html: string): boolean {
+  const l = html.trim().toLowerCase();
+  if (!l.startsWith('<br') || !l.endsWith('>') || l.length < 4) return false;
+  const r = l.slice(3, -1);
+  return /^[ \t\n/]*$/.test(r) && (r.match(/\//g) ?? []).length <= 1;
+}
 
 /** Markdown → blocks, event for event as Rust's `convert` builds them. */
 class MdBuilder {
@@ -346,8 +377,7 @@ class MdBuilder {
         const head = plain(content);
         const close = head.indexOf(']');
         if (!callout && head.startsWith('[!') && close >= 2 && new TextEncoder().encode(head.slice(2, close)).length <= 20) {
-          const [icon, color] = ALERT[obsidianAlert(head.slice(2, close))];
-          callout = [icon, color];
+          callout = alertLook(obsidianAlert(head.slice(2, close)));
           const afterTrim = trimStartWs(head.slice(close + 1).replace(/^[-+]+/, ''));
           stripChars(content, codePoints(head) - codePoints(afterTrim));
           if (content[0]?.type === 'hardBreak') content.shift();
@@ -359,7 +389,30 @@ class MdBuilder {
     this.pushContainer(this.wrap(block));
   }
 
+  /** Rust `pop_mark`: the innermost mark of a kind. */
+  popMark(kind: string) {
+    for (let i = this.marks.length - 1; i >= 0; i--)
+      if (this.marks[i].type === kind) {
+        this.marks.splice(i, 1);
+        return;
+      }
+  }
+
+  /** Rust `end_underline`: an `<u>` left open ends with its block. */
+  endUnderline() {
+    this.marks = this.marks.filter((m) => m.type !== 'underline');
+  }
+
+  /** Rust `callout_look`: an `emp-callout` comment right under a callout's alert line sets its icon and colour. */
+  calloutLook(html: string) {
+    const look = calloutComment(html);
+    const top = this.frames[this.frames.length - 1];
+    if (!look || top?.kind.k !== 'quote' || !top.kind.callout || top.content || top.children.length) return;
+    top.kind.callout = [look[0] ?? top.kind.callout[0], look[1]];
+  }
+
   flushInline() {
+    this.endUnderline();
     const keepLead = this.refLead;
     this.refLead = false;
     if (this.inline.every((n) => n.type === 'text' && edgeBlank(n.text ?? ''))) {
@@ -469,6 +522,7 @@ class MdBuilder {
         const first = !this.htmlLines;
         this.htmlLines = true;
         if ((first && ev.text.trimStart().startsWith('<!--')) || this.htmlComment) {
+          if (first) this.calloutLook(ev.text);
           this.htmlComment = true;
           return;
         }
@@ -477,7 +531,12 @@ class MdBuilder {
         return;
       }
       case 'inlineHtml':
-        if (!ev.text.trimStart().startsWith('<!--')) this.text(ev.text);
+        // `<br>` is a line break and `<u>…</u>` underlines, as the export writes them; other HTML stays as written.
+        if (ev.text.trimStart().startsWith('<!--')) return;
+        if (isBr(ev.text)) this.inline.push({ type: 'hardBreak' });
+        else if (ev.text.toLowerCase() === '<u>') this.marks.push({ type: 'underline' });
+        else if (ev.text.toLowerCase() === '</u>') this.popMark('underline');
+        else this.text(ev.text);
         return;
       case 'footnoteRef':
         return this.text(`[^${ev.label}]`);
@@ -508,7 +567,7 @@ class MdBuilder {
         return;
       case 'blockquote':
         this.flushInline();
-        this.pushFrame({ k: 'quote', callout: tag.alert ? ALERT[tag.alert] : null });
+        this.pushFrame({ k: 'quote', callout: tag.alert ? alertLook(tag.alert) : null });
         return;
       case 'codeBlock':
         this.flushInline();
@@ -555,7 +614,8 @@ class MdBuilder {
         const dest = tag.dest;
         const decoded = percentDecode(dest);
         const local = !tag.wiki && !allowedHref(dest) && !dest.includes('://') && !dest.startsWith('#');
-        if (tag.wiki || local) {
+        if (tag.wiki && !trimWs(decoded)) this.links.push({ k: 'emptyWiki', start: this.inline.length });
+        else if (tag.wiki || local) {
           const target = decoded.split('#')[0];
           this.links.push({ k: 'page', id: target ? this.cx.resolvePage?.(target) : undefined, target, start: this.inline.length });
         } else if (allowedHref(dest)) {
@@ -595,6 +655,7 @@ class MdBuilder {
         const level = this.heading ?? 1;
         this.heading = null;
         this.refLead = false;
+        this.endUnderline();
         const nodes = this.inline;
         this.inline = [];
         const text = trimWs(plain(nodes));
@@ -648,6 +709,7 @@ class MdBuilder {
         return this.flushInline();
       case 'tableCell': {
         this.refLead = false;
+        this.endUnderline();
         const cell = this.inline;
         this.inline = [];
         const rows = this.table;
@@ -673,10 +735,11 @@ class MdBuilder {
         return;
       }
       case 'emphasis':
+        return this.popMark('italic');
       case 'strong':
+        return this.popMark('bold');
       case 'strike':
-        this.marks.pop();
-        return;
+        return this.popMark('strike');
       case 'link': {
         const l = this.links.pop();
         if (l?.k === 'href') {
@@ -685,6 +748,8 @@ class MdBuilder {
               this.marks.splice(i, 1);
               break;
             }
+        } else if (l?.k === 'emptyWiki') {
+          this.text(`[[${plain(this.inline.splice(Math.min(l.start, this.inline.length)))}]]`);
         } else if (l?.k === 'page') {
           const label = plain(this.inline.splice(Math.min(l.start, this.inline.length)));
           if (l.id) this.inline.push({ type: 'mention', attrs: { kind: 'page', pageId: l.id } });
@@ -756,7 +821,7 @@ export function parseMarkdown(md: string, cx: MdContext = {}, opts: { takeTitle?
   const shown = pairs.filter(([k]) => !['title', 'id', 'emp_id', 'created', 'updated', 'aliases'].includes(k.toLowerCase()));
   if (shown.length) {
     const inl = shown.flatMap(([k, v], n): TipTapNode[] => [...(n ? [{ type: 'hardBreak' }] : []), { type: 'text', text: `${k}: ${v}` }]);
-    blocks.unshift(bld.wrap({ ...calloutNode('clipboard-list', 'gray'), content: inl }));
+    blocks.unshift(bld.wrap({ ...calloutNode(lucide('clipboard-list'), 'gray'), content: inl }));
   }
   if (cx.tags) {
     for (const t of bld.tags) cx.tags.add(t);
@@ -1150,9 +1215,11 @@ async function importMarkdownFiles(ctx: MockCallCtx, files: Files, workspaceId: 
       tags,
       unresolved,
       resolvePage: (target) => {
-        const clean = target.split('#')[0].replace(/\.(md|markdown)$/i, '');
+        const clean = target.split('#')[0].trim().replace(/\.(md|markdown)$/i, '');
+        // An empty target is no link; a relative path finds a folder's own page too (`.`, `../Notes`), as on desktop.
+        if (!clean) return undefined;
         const key = clean.split('/').pop()?.toLowerCase() ?? '';
-        return pageByTitle.get(key) ?? pageByPath.get(joinPath(dirOf(path), `${clean}.md`)) ?? existingByTitle(ctx, workspaceId, key);
+        return folderPage.get(joinPath(dirOf(path), clean)) ?? pageByTitle.get(key) ?? pageByPath.get(joinPath(dirOf(path), `${clean}.md`)) ?? existingByTitle(ctx, workspaceId, key);
       },
       resolveAsset: (p) => {
         const full = files.has(p) ? p : joinPath(dirOf(path), p);

@@ -92,8 +92,9 @@ export function statusOf(ctx: MockCtx, rec: VaultRecord = vaultRecord(ctx)): Vau
     pendingMigrations: 0,
     keychainAvailable: true,
     integrity: rec.integrity,
-    // The demo stands in for a desktop whose sleep and screen-lock signals are heard (Rust reports what it hears).
-    lockTriggers: { sleep: 'available', screenLock: 'available' },
+    // What Rust reports it hears from the computer. The demo stands in for a desktop whose sleep and screen-lock
+    // signals are heard; `?locktriggers=unavailable|sleep|screen|checking` shows the other states (r3-sh-mocklock).
+    lockTriggers: { ...(ctx.options?.lockTriggers ?? { sleep: 'available', screenLock: 'available' }) },
   };
   if (rec.vaultId) status.vaultId = rec.vaultId;
   if (rec.encrypted) {

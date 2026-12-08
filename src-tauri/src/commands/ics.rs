@@ -824,6 +824,9 @@ pub async fn ics_export(app: AppHandle, req: IcsExportReq) -> ApiResult<IcsExpor
     blocking(move || {
         let state = app.state::<AppState>();
         let store = state.session()?;
+        // SPEC §9.10: the .ics file is not encrypted, so an encrypted workspace asks for the password first, as page,
+        // database and spreadsheet exports do (fix3 r3-x-icsreauth). Checked before the save grant is used.
+        super::export::require_export_reauth(&store)?;
         let cal = export_calendar(&store, &req.source)?;
         let text = generate_ics(&cal)?;
         let target = super::import::take_export_target(&state, &req.grant_id)?;

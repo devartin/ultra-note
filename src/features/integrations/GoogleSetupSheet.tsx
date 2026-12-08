@@ -25,6 +25,7 @@ import { keyStorageNote, useKeyStorage } from "./keyStorage";
 import { grantedLabel, hasScope, signInLinkOf } from "./links";
 import { confirmPassword, PasswordStep, SignInLinkBox } from "./steps";
 import { openExternal, primaryAccount, useGoogleStatus, useOfflineMode } from "./useGoogle";
+import { useRunGuard } from "./runGuard";
 import "./integrations.css";
 
 /** Google's own guide to creating a Desktop app OAuth client, and the Cloud Console page where it is done. */
@@ -94,7 +95,8 @@ export function GoogleSetupSheet({ open, onOpenChange, feature = "calendar", cha
   const [editClient, setEditClient] = useState(changeClient);
   const [phase, setPhase] = useState<Phase>({ t: "form" });
   const [password, setPassword] = useState("");
-  const job = useRef<JobHandle<GoogleAccount> | null>(null);
+  // The sign-in's job arrives only once Google is opening; Cancel works before that too (r3-x-gcancel).
+  const run = useRunGuard();
   const titleRef = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
@@ -115,20 +117,25 @@ export function GoogleSetupSheet({ open, onOpenChange, feature = "calendar", cha
   const showClientForm = !!status && (!configured || editClient);
 
   const connect = async () => {
+    const t = run.start();
     setPhase({ t: "connecting", label: "Opening Google in your browser" });
     try {
       const a = await connectGoogle(
         feature,
         account?.id,
-        (label) => setPhase({ t: "connecting", label }),
-        (j) => (job.current = j),
+        (label) => run.alive(t) && setPhase({ t: "connecting", label }),
+        (j) => run.hold(t, j as JobHandle<unknown>),
       );
-      job.current = null;
+      if (!run.alive(t)) {
+        // Cancelled as the sign-in finished: it went through, so the account shows as connected.
+        await refresh();
+        return;
+      }
       await refresh();
       setPhase({ t: "done", account: a });
       onConnected?.(a);
     } catch (e) {
-      job.current = null;
+      if (!run.alive(t)) return;
       if (hasCode(e, "CANCELLED")) return setPhase({ t: "form" });
       // Connecting a service is a confirm-it's-you action on an encrypted workspace.
       if (hasCode(e, "REAUTH_REQUIRED")) return setPhase({ t: "password", then: "connect" });
@@ -175,8 +182,13 @@ export function GoogleSetupSheet({ open, onOpenChange, feature = "calendar", cha
 
   const busy = phase.t === "connecting" || saving;
   const close = () => {
-    if (job.current) void job.current.cancel().catch(() => undefined);
+    run.cancel();
     onOpenChange(false);
+  };
+  /** Cancel while Google is opening or waiting: back to the form at once; the sign-in stops as soon as it can. */
+  const cancelSignIn = () => {
+    run.cancel();
+    setPhase({ t: "form" });
   };
 
   let footer;
@@ -199,7 +211,7 @@ export function GoogleSetupSheet({ open, onOpenChange, feature = "calendar", cha
     );
   } else if (phase.t === "connecting") {
     footer = (
-      <Button variant="ghost" onClick={() => void job.current?.cancel().catch(() => undefined)}>
+      <Button variant="ghost" onClick={cancelSignIn}>
         Cancel
       </Button>
     );

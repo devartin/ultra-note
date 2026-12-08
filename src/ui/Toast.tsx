@@ -253,7 +253,9 @@ export function Toaster() {
   }, [any, stackHeight, list]);
 
   return (
-    <section aria-label="Notifications" aria-live="polite">
+    // A top layer (ui/layer.ts TOP_LAYER_ATTR): pressing a toast's buttons never closes the sheet, dialog or popover
+    // behind it.
+    <section aria-label="Notifications" aria-live="polite" data-emp-top-layer="">
       <ol
         ref={root}
         className="emp-toaster"

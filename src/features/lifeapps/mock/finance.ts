@@ -9,8 +9,10 @@ import type { DbApi } from '@/backend/mock/commands/db';
 import { FINANCE_DISCLAIMER, MONEY_METHODS } from '../engine/manifests';
 import { nextOccurrence } from '../engine/recurrence';
 import { localDay, taxPack } from '../engine/reminderPlan';
+import { TAX_DEDUCTION_CATEGORIES } from '@/backend/taxDeductions';
+import { finSets } from '@/backend/mock/seed/finance';
 import { md } from './content';
-import { ritualReminders, templateReminders } from './rituals';
+import { ritualReminders, ritualsFor, templateReminders } from './rituals';
 import { c, DAY, F, isoDay, lucide, P, prng, sel, type DbHandle, type Env } from './env';
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -23,6 +25,9 @@ interface ProvisionOpts {
   parentId: Id | null;
   sample: boolean;
   workspaceId?: Id;
+  /** Taxes: the jurisdiction's country and tax year (outside the US the Generic organizer). */
+  country?: string;
+  year?: number;
 }
 type Provision = (o: ProvisionOpts) => { dbs: Record<string, Id> };
 
@@ -30,10 +35,10 @@ type Provision = (o: ProvisionOpts) => { dbs: Record<string, Id> };
  * The finance feature owns the ledger databases (Accounts, Categories, Transactions … read by role by its engines).
  * When its mock is present we let it provision them under our hub and add only the pages and extras around them.
  */
-function provisioned(env: Env, service: string, keys: Record<string, string>): boolean {
+function provisioned(env: Env, service: string, keys: Record<string, string>, extra: Partial<ProvisionOpts> = {}): boolean {
   const fn = env.ctx.services.get<Provision>(service);
   if (!fn) return false;
-  const set = fn({ instanceId: env.inst.id, parentId: env.inst.rootPageId, sample: env.sample, workspaceId: env.inst.workspaceId });
+  const set = fn({ instanceId: env.inst.id, parentId: env.inst.rootPageId, sample: env.sample, workspaceId: env.inst.workspaceId, ...extra });
   for (const [theirs, mine] of Object.entries(keys)) {
     const id = set.dbs[theirs];
     if (id) env.keep(mine, id);
@@ -156,12 +161,13 @@ ${disclaimer}`),
   if (env.on('weekly')) env.page('weekly', { title: 'Weekly check-in', icon: lucide('calendar'), blocks: md('- [ ] Categorise new transactions\n- [ ] Check categories close to their limit\n- [ ] Look at bills due in the next 7 days\n- [ ] Move money if something ran over') });
   if (env.on('monthly')) env.page('monthly', { title: 'Monthly review', icon: lucide('calendar'), blocks: md('## Last month\n- [ ] Reconcile every account\n- [ ] Compare budget vs actual by group\n- [ ] Snapshot net worth\n## Next month\n- [ ] Assign income to categories\n- [ ] Adjust sinking-fund targets') });
   // The two rituals (money-hq.json `weekly_ritual`, `monthly_ritual`), each on its own page as on desktop.
-  ritualReminders(env, [
-    { key: 'weekly_ritual', ritual: 'weekly', text: 'Time for your 10-minute money check-in', targetId: env.inst.keyMap.weekly, fallback: { rrule: 'FREQ=WEEKLY;BYDAY=SU', time: '10:00' } },
-    { key: 'monthly_ritual', ritual: 'monthly', text: 'Close the month: reconcile and plan the next budget', targetId: env.inst.keyMap.monthly, fallback: { rrule: 'FREQ=MONTHLY;BYDAY=1SA', time: '10:00' } },
-  ]);
+  ritualReminders(env, ritualsFor('money-hq', env.inst.keyMap, env.inst.rootPageId, env.now));
 
   if (provisioned(env, 'finance.provision', { accounts: 'accounts', categories: 'categories', txns: 'transactions', recurring: 'recurring', goals: 'goals' })) {
+    // The budget method chosen here drives the preview's budget figures, as the answers do on desktop (r3-apps#2).
+    const fs = finSets(ctx).find((f) => f.instanceId === env.inst.id);
+    const method = typeof answers.method === 'string' ? answers.method : null;
+    if (fs && method && fs.method !== method) finSets(ctx).update(fs.id, (f) => void (f.method = method as typeof f.method));
     await env.step('Setting up accounts, categories and transactions');
     await env.step('Adding recurring bills and goals');
     // The finance mock lays down the ledger; the rest of money-hq.json's databases go next to it, as on desktop.
@@ -651,9 +657,7 @@ Signed ____________________  Date ____________`),
  * (`at: @today+1y`).
  */
 function reviewRitual(env: Env): void {
-  const d = new Date(env.now);
-  const firstDay = localDay(new Date(d.getFullYear() + 1, d.getMonth(), d.getDate()).getTime());
-  ritualReminders(env, [{ key: 'review_ritual', ritual: 'review', text: 'Time for your annual investing review', targetId: env.inst.keyMap.review, fallback: { rrule: 'FREQ=YEARLY', time: '10:00' }, firstDay }]);
+  ritualReminders(env, ritualsFor('portfolio', env.inst.keyMap, env.inst.rootPageId, env.now));
 }
 
 /** Lots and Holdings: positions Ultranote works out from the investment transactions (read-only on desktop). */
@@ -737,12 +741,21 @@ export async function installTax(env: Env): Promise<void> {
   if (env.on('year_end')) env.page('year_end', { title: 'Year-end planning checklist', icon: lucide('circle-check'), blocks: md(`- [ ] Max out retirement contributions you planned\n- [ ] Use HSA / FSA balances\n- [ ] Bunch charitable gifts if close to itemizing\n- [ ] Review unrealized losses (December)\n- [ ] Confirm Q4 estimated payment\n${disclaimer}`) });
   if (env.on('retention')) env.page('retention', { title: 'Record retention guide', icon: lucide('archive'), blocks: md('| Record | Keep for |\n|---|---|\n| Returns and supporting documents | 3 years after filing |\n| Records for unreported income > 25% | 6 years |\n| Property and investment basis records | Until 3 years after you sell |\n| Employment tax records | 4 years |') });
 
-  const delegated = provisioned(env, 'tax.provision', { documents: 'documents', deductions: 'deductions', payments: 'estimates' });
+  // The country decides US or Generic tables (r3-x-taxseed: outside the US no Estimated payments, US forms or titles).
+  const country = String((isObj(j) ? j.country : undefined) ?? 'US').toUpperCase();
+  const delegated = provisioned(env, 'tax.provision', { documents: 'documents', deductions: 'deductions', payments: 'estimates' }, { country });
   if (delegated) {
     await env.step('Building your document checklist');
-    if (!env.sample) packDocuments(env);
-    await env.step('Setting up deductions and estimated payments');
+    // The US sample set has its own prior-year return; the Generic organizer's sample rows come with last year's
+    // return, as Rust makes the template rows and the sample rows together.
+    if (!env.sample || country !== 'US') packDocuments(env);
+    await env.step(country === 'US' ? 'Setting up deductions and estimated payments' : 'Setting up deductions and deadlines');
     const deadlines = taxDeadlines(env);
+    // The Generic organizer's sample deadlines, as crates/emp-store's sample generator makes them.
+    if (env.sample && country !== 'US') {
+      env.row(deadlines, { Deadline: c.text('Property tax installment'), Date: c.date(isoDay(env.now + 10 * DAY)), Kind: sel('Local') });
+      env.row(deadlines, { Deadline: c.text('Send receipts to your accountant'), Date: c.date(isoDay(env.now + 2 * DAY)), Kind: sel('Personal') });
+    }
     const mileage = env.on('mileage') ? mileageDb(env) : null;
     taxReminders(env);
     for (const h of [deadlines, ...(mileage ? [mileage] : [])]) if (!ctx.seeding) env.db.emitChanged(ctx, h.id);
@@ -767,7 +780,8 @@ export async function installTax(env: Env): Promise<void> {
   const deductions = env.database('deductions', {
     title: 'Deductions & credits',
     icon: lucide('receipt'),
-    props: [P.title('Description'), P.date('Date'), P.select('Category', ['Charitable', 'Medical', 'State & local tax', 'Mortgage interest', 'Education', 'Home office', 'Business expense', 'Retirement contribution']), P.money('Amount', 'ded.amount'), P.num('Deductible %', undefined, 'percent'), P.files('Receipt'), P.text('Payee'), P.num('Tax year')],
+    // tax-organizer.json's categories; the US-only ones (its options with `when`) only in the US.
+    props: [P.title('Description'), P.date('Date'), P.select('Category', TAX_DEDUCTION_CATEGORIES.filter((k) => taxPack(answers).id !== 'generic' || !['salt', 'hsa', 'ira'].includes(k.key)).map((k) => k.name)), P.money('Amount', 'ded.amount'), P.num('Deductible %', undefined, 'percent'), P.files('Receipt'), P.text('Payee'), P.num('Tax year')],
     firstView: { name: 'All deductions', layout: 'table' },
   });
   const estimates = env.database('estimates', {
@@ -787,7 +801,7 @@ export async function installTax(env: Env): Promise<void> {
   const mileage = env.on('mileage') ? mileageDb(env) : null;
   if (env.sample) {
     await env.step('Adding sample deductions');
-    const list: [string, string, number, number][] = [['Food bank donation', 'Charitable', 250, 40], ['Dental crown', 'Medical', 1180, 95], ['Home office chair', 'Home office', 329, 120], ['Design software', 'Business expense', 54.99, 30], ['Animal shelter', 'Charitable', 120, 60]];
+    const list: [string, string, number, number][] = [['Food bank donation', 'Charitable gifts', 250, 40], ['Dental crown', 'Medical & dental', 1180, 95], ['Home office chair', 'Home office', 329, 120], ['Design software', 'Business expense', 54.99, 30], ['Animal shelter', 'Charitable gifts', 120, 60]];
     for (const [d, cat, amt, ago] of list) env.row(deductions, { Description: c.text(d), Date: c.date(isoDay(env.now - ago * DAY)), Category: sel(cat), Amount: c.money(amt), 'Deductible %': c.num(1), 'Tax year': c.num(year) });
   }
   taxReminders(env);

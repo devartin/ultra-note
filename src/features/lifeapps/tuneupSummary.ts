@@ -41,8 +41,20 @@ const PAGE_KINDS = new Set(["page", "dashboard", "database", "sheet", "workbook"
 const kindOf = (k: string) => (k === "workbook" ? "sheet" : k);
 const same = (a: Item, b: Item) => kindOf(a.kind) === kindOf(b.kind) && a.title.trim().toLowerCase() === b.title.trim().toLowerCase();
 
-/** Rows or reminders, one line per database or reminder template: "W-2 from Document checklist", "5 rows from
- * Deadlines", "Deadline reminders (5)". */
+/**
+ * A reminder template's line: its title when that already says reminder ("Deadline reminders (5)"), else the title
+ * with "reminder" after it, so a repeating reminder never reads like the page it opens (r3-apps#1: Habits' "Weekly
+ * habit review" page and its "Weekly habit review reminder").
+ */
+function reminderLine(title: string, n: number): string {
+  const t = title.trim() || "A reminder";
+  if (/\breminders?\b/i.test(t)) return n > 1 ? `${t} (${n})` : t;
+  return n > 1 ? `${t} reminders (${n})` : `${t} reminder`;
+}
+
+/** Rows, choices or reminders, one line per database or reminder template: "W-2 from Document checklist", "5 rows
+ * from Deadlines", "Deadline reminders (5)", "State & local taxes and HSA contribution (choices in Deductions &
+ * credits)". */
 function grouped(items: Item[], titleOf: (key: string | undefined) => string | undefined): { key: string; title: string; reminders: boolean }[] {
   const groups = new Map<string, { titles: string[]; kind: string; parent?: string }>();
   for (const r of items) {
@@ -56,10 +68,16 @@ function grouped(items: Item[], titleOf: (key: string | undefined) => string | u
   for (const [key, g] of groups) {
     const n = g.titles.length;
     if (g.kind === "reminder") {
-      out.push({ key, title: n > 1 ? `${g.titles[0]} (${n})` : g.titles[0] || "A reminder", reminders: true });
+      out.push({ key, title: reminderLine(g.titles[0] ?? "", n), reminders: true });
       continue;
     }
     const where = titleOf(g.parent);
+    if (g.kind === "option") {
+      // The choices of a select property the new answers turn on or off (r3-x-taxdeduct).
+      const names = namesOf([...new Set(g.titles.filter(Boolean))]);
+      out.push({ key, title: `${names} (${n === 1 ? "a choice" : "choices"}${where ? ` in ${where}` : ""})`, reminders: false });
+      continue;
+    }
     const what = n === 1 && g.titles[0] ? g.titles[0] : `${n} ${n === 1 ? "row" : "rows"}`;
     out.push({ key, title: where ? `${what} from ${where}` : what, reminders: false });
   }
@@ -75,7 +93,10 @@ function grouped(items: Item[], titleOf: (key: string | undefined) => string | u
 export function tuneupLines(diff: PlanDiff | null, plan: GenerationPlan | null): TuneupLine[] {
   if (!diff) return [];
   const titleOf = (key: string | undefined) => (key ? plan?.items.find((i) => i.key === key)?.title : undefined);
-  const adds = diff.add.filter((a) => a.kind !== "reminder");
+  const isGroup = (k: string) => k === "row" || k === "reminder" || k === "option";
+  // `add` holds rows and choices too (`PlanDiffItem` kinds), as `remove` and `stay` do.
+  const added = diff.add as Item[];
+  const adds = added.filter((a) => a.kind !== "reminder" && a.kind !== "option");
   const remove = [...(diff.remove ?? [])];
   const stay = [...(diff.stay ?? [])];
   const replaced: Item[] = [];
@@ -94,12 +115,15 @@ export function tuneupLines(diff: PlanDiff | null, plan: GenerationPlan | null):
       versions.add(kept);
     }
   }
+  // Every line is keyed by what it does and what it names (r3-apps#1: a page and a reminder of the same template
+  // shared a key, and React warned about two children with the same key).
   const out: TuneupLine[] = [];
   for (const a of adds) {
     if (replaced.includes(a)) continue;
-    out.push({ key: a.key, tag: "add", title: versions.has(a) ? `${a.title} (new version)` : a.title || "A page" });
+    out.push({ key: `add:${a.kind}:${a.key}`, tag: "add", title: versions.has(a) ? `${a.title} (new version)` : a.title || "A page" });
   }
-  for (const g of grouped(diff.add.filter((a) => a.kind === "reminder"), titleOf)) out.push({ key: `add:${g.key}`, tag: "add", title: g.title, reminders: true });
+  for (const g of grouped(added.filter((a) => a.kind === "option"), titleOf)) out.push({ key: `add:${g.key}`, tag: "add", title: g.title });
+  for (const g of grouped(added.filter((a) => a.kind === "reminder"), titleOf)) out.push({ key: `add:${g.key}`, tag: "add", title: g.title, reminders: true });
   // Rows an update changes (Money's categories when the budget method changes) read once per database, "16 rows in
   // Categories", not one "A page set up earlier" line each: the diff names a row by key only.
   const rowUpdates = new Map<string, { db: string; conflict: boolean; n: number }>();
@@ -121,14 +145,16 @@ export function tuneupLines(diff: PlanDiff | null, plan: GenerationPlan | null):
   }
   for (const a of replaced) out.push({ key: `replace:${a.key}`, tag: "replace", title: a.title });
   for (const r of remove) {
-    if (r.kind === "row" || r.kind === "reminder") continue;
-    out.push({ key: r.key, tag: "trash", title: r.title || "A page set up earlier" });
+    if (isGroup(r.kind)) continue;
+    out.push({ key: `trash:${r.kind}:${r.key}`, tag: "trash", title: r.title || "A page set up earlier" });
   }
-  for (const g of grouped(remove.filter((r) => r.kind === "row" || r.kind === "reminder"), titleOf)) out.push({ key: g.key, tag: "delete", title: g.title, ...(g.reminders ? { reminders: true } : {}) });
+  for (const g of grouped(remove.filter((r) => isGroup(r.kind)), titleOf)) out.push({ key: `delete:${g.key}`, tag: "delete", title: g.title, ...(g.reminders ? { reminders: true } : {}) });
+  for (const g of grouped(stay.filter((s) => s.kind === "option"), titleOf)) out.push({ key: `stay:${g.key}`, tag: "stay", title: g.title });
   for (const s of stay) {
+    if (s.kind === "option") continue;
     const where = s.kind === "row" ? titleOf(s.parentKey) : undefined;
     const title = s.title || (s.kind === "row" ? "A row" : "A page set up earlier");
-    out.push({ key: `stay:${s.key}`, tag: "stay", title: versions.has(s) ? `${title} (current version)` : where ? `${title} in ${where}` : title });
+    out.push({ key: `stay:${s.kind}:${s.key}`, tag: "stay", title: versions.has(s) ? `${title} (current version)` : where ? `${title} in ${where}` : title });
   }
   return out;
 }
@@ -169,5 +195,6 @@ export function tuneupRows(diff: PlanDiff | null, plan: GenerationPlan | null): 
   const left = titles((l) => l.tag === "stay");
   push("Left", left, ` as ${left.length === 1 ? "it was" : "they were"}`);
   if (!rows.length) rows.push("Nothing needed changing");
-  return rows;
+  // One row per wording: the done screen keys its rows by them.
+  return [...new Set(rows)];
 }

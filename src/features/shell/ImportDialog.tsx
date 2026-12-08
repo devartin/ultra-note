@@ -122,7 +122,7 @@ function answeringPick(grants: FileGrant[], fn: () => void): boolean {
     answered = true;
     const exts = (req.filters ?? []).flatMap((f) => f.extensions.map((e) => e.toLowerCase()));
     const fits = grants.filter((g) => !exts.length || exts.some((e) => g.displayName.toLowerCase().endsWith(`.${e}`)));
-    if (!fits.length) notify.error("That file can't be used here", { description: exts.length ? `Choose a ${exts.map((e) => `.${e}`).join(", ")} file.` : undefined });
+    if (!fits.length) notify.error("That file can’t be used here", { description: exts.length ? `Choose a ${exts.map((e) => `.${e}`).join(", ")} file.` : undefined });
     return Promise.resolve(req.multiple ? fits : fits.slice(0, 1));
   };
   try {
@@ -176,7 +176,7 @@ export function ImportDialog() {
       const r = await api.import.detect({ grantId: grant.grantId });
       setPhase({ t: "ready", grant, kind: r.kind, details: r.details });
     } catch (e) {
-      setPhase({ t: "error", message: errorMessage(e) || "Couldn't read that file", grant });
+      setPhase({ t: "error", message: errorMessage(e) || "Couldn’t read that file", grant });
     }
   };
 
@@ -185,7 +185,7 @@ export function ImportDialog() {
       const grants = await api.file.pick({ purpose: "import", filters: [{ name: "Importable files", extensions: ACCEPT }], multiple: false });
       if (grants[0]) await detect(grants[0]);
     } catch (e) {
-      notify.fromError(e, "Couldn't open the file");
+      notify.fromError(e, "Couldn’t open the file");
     }
   };
 
@@ -196,7 +196,7 @@ export function ImportDialog() {
       const grants = await api.file.pick({ purpose: "import", filters: [], multiple: false, folder: true });
       if (grants[0]) await detect(grants[0]);
     } catch (e) {
-      notify.fromError(e, "Couldn't open the folder");
+      notify.fromError(e, "Couldn’t open the folder");
     }
   };
 
@@ -238,7 +238,7 @@ export function ImportDialog() {
       }
     } catch (e) {
       if (hasCode(e, "CANCELLED")) return setPhase({ t: "ready", grant, kind });
-      setPhase({ t: "error", message: errorMessage(e) || "The import didn't finish", grant });
+      setPhase({ t: "error", message: errorMessage(e) || "The import didn’t finish", grant });
     }
   };
 
@@ -253,7 +253,7 @@ export function ImportDialog() {
       notify.success("Import undone", { description: `Removed ${removed} ${removed === 1 ? "item" : "items"}.` });
       setOpen(false);
     } catch (e) {
-      notify.fromError(e, "Couldn't undo the import");
+      notify.fromError(e, "Couldn’t undo the import");
     }
   };
 
@@ -292,7 +292,7 @@ export function ImportDialog() {
               <Spinner /> Reading {phase.grant.displayName}…
             </div>
           ) : null}
-          {phase.t === "ready" ? <Ready grant={phase.grant} kind={phase.kind} details={phase.details} onRun={() => void run(phase.grant, phase.kind)} onPickAgain={() => setPhase({ t: "pick" })} onPickFolder={() => void pickFolder()} onClose={() => setOpen(false)} /> : null}
+          {phase.t === "ready" ? <Ready grant={phase.grant} kind={phase.kind} details={phase.details} onRun={() => void run(phase.grant, phase.kind)} onPickAgain={() => setPhase({ t: "pick" })} onPickFile={() => void pick()} onPickFolder={() => void pickFolder()} onClose={() => setOpen(false)} /> : null}
           {phase.t === "running" ? (
             <div className="flex flex-col gap-3 py-2">
               <div className="flex items-center gap-3">
@@ -360,7 +360,7 @@ export function ImportDialog() {
   );
 }
 
-function Ready({ grant, kind, details, onRun, onPickAgain, onPickFolder, onClose }: { grant: FileGrant; kind: ImportKind; details?: Record<string, unknown>; onRun: () => void; onPickAgain: () => void; onPickFolder: () => void; onClose: () => void }) {
+function Ready({ grant, kind, details, onRun, onPickAgain, onPickFile, onPickFolder, onClose }: { grant: FileGrant; kind: ImportKind; details?: Record<string, unknown>; onRun: () => void; onPickAgain: () => void; onPickFile: () => void; onPickFolder: () => void; onClose: () => void }) {
   const info = KIND[kind];
   const hasMoney = useWorkspace((s) => s.lifeapps.some((a) => a.appId === "money-hq" && !a.detached));
   // The app's display name comes from the one identity map (1.0 brief §1), not a literal.
@@ -384,24 +384,33 @@ function Ready({ grant, kind, details, onRun, onPickAgain, onPickFolder, onClose
     return <Redirect icon={FileArchive} title="Ultranote backup" body="Backups are restored from Settings, Backups and data. A restore always opens as a new workspace, so nothing here is overwritten." action="Open Backups" onAction={() => (onClose(), navigate({ t: "settings", section: "backups" }))} onPickAgain={onPickAgain} />;
   }
   const zipped = details?.zip === true;
-  // A folder or zip without a single Markdown file (Rust counts them in `markdownFiles`): say so, and offer a folder.
+  // A folder or zip without a single Markdown file (Rust counts them in `markdownFiles`): say so, and offer both ways
+  // forward, another of the same kind first (r3-sh-zipretry).
   if (!info && typeof details?.markdownFiles === "number") {
-    return (
+    return zipped ? (
       <Redirect
         icon={FolderOpen}
-        title={zipped ? "No Markdown files in this zip" : "No Markdown files in this folder"}
-        body={
-          zipped
-            ? `Ultranote imports the Markdown (.md) files in a zip or a folder, and ${grant.displayName} has none. Choose an Obsidian vault or another folder of Markdown files.`
-            : `Ultranote imports the Markdown (.md) files in a folder, and ${grant.displayName} has none. Choose an Obsidian vault or another folder of Markdown files.`
-        }
+        title="No Markdown files in this zip"
+        body={`Ultranote imports the Markdown (.md) files in a zip or a folder, and ${grant.displayName} has none. Choose another file, or a folder such as an Obsidian vault.`}
+        action="Choose another file…"
+        onAction={onPickFile}
         again="Choose a folder…"
         onPickAgain={onPickFolder}
+      />
+    ) : (
+      <Redirect
+        icon={FolderOpen}
+        title="No Markdown files in this folder"
+        body={`Ultranote imports the Markdown (.md) files in a folder, and ${grant.displayName} has none. Choose another folder, such as an Obsidian vault, or a single file.`}
+        action="Choose another folder…"
+        onAction={onPickFolder}
+        again="Choose a file…"
+        onPickAgain={onPickFile}
       />
     );
   }
   if (!info) {
-    return <Redirect icon={FileText} title="Unsupported file" body={`Ultranote can't import ${grant.displayName}. Try Markdown, a Notion export zip, CSV, an Excel or OpenDocument spreadsheet, or an .ics calendar.`} onPickAgain={onPickAgain} />;
+    return <Redirect icon={FileText} title="Unsupported file" body={`Ultranote can’t import ${grant.displayName}. Try Markdown, a Notion export zip, CSV, an Excel or OpenDocument spreadsheet, or an .ics calendar.`} onPickAgain={onPickAgain} />;
   }
   const Icon = info.icon;
   return (

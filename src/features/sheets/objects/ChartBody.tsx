@@ -98,7 +98,7 @@ export function ChartBody({ spec, data, width, height, fit = 'full' }: ChartBody
       const slices = data ? pieSlices(data) : [];
       // The legend where it was asked for when it fits the box, else on the other side, else left out: the ring never
       // shrinks to a dot and the list never runs past the box. A small box draws the ring alone.
-      if (fit !== 'full') return <MiniPie data={data} height={h} summary={summary} label={label} />;
+      if (fit !== 'full') return <MiniPie data={data} height={h} summary={summary} label={label} fmt={fmt} tooltip={fit === 'compact'} />;
       const lay = pieLayout(width, h, slices.length, spec.legend ?? 'right');
       return <Donut data={slices} size={lay.size} format={fmt} centerLabel="Total" legend={lay.legend} summaryLabel={label} />;
     }
@@ -137,8 +137,9 @@ function MiniBody({ spec, rows, series, domain, height, summary, label, loading 
 }
 
 /** A pie with no room for its legend or its total (`fit` compact or tiny): the ring alone, centred and as big as the
- *  box allows, in the colours the full chart gives its slices. Drawn at rest; its summary describes it. */
-function MiniPie({ data, height, summary, label }: { data: SheetChartData | null; height: number; summary: string; label: string }) {
+ *  box allows, in the colours the full chart gives its slices. Drawn at rest; its summary describes it. With `tooltip`
+ *  (compact) a slice says what it is on hover, as the full chart's centre does (r3-ds#1). */
+function MiniPie({ data, height, summary, label, fmt, tooltip }: { data: SheetChartData | null; height: number; summary: string; label: string; fmt: (n: number) => string; tooltip: boolean }) {
   const t = useChartTheme();
   const slices = useMemo(() => topSlices(data ? pieSlices(data) : []), [data]);
   const colors = useMemo(() => assignCategorical(slices.filter((s) => s.id !== '__other').map((s) => s.id)), [slices]);
@@ -153,6 +154,20 @@ function MiniPie({ data, height, summary, label }: { data: SheetChartData | null
                 <Cell key={s.id} fill={s.id === '__other' ? t.other : seriesColor(t, colors.get(s.id) ?? 0)} />
               ))}
             </Pie>
+            {tooltip ? (
+              <Tooltip
+                cursor={false}
+                isAnimationActive={false}
+                offset={14}
+                content={(p) => {
+                  const pp = p as unknown as { active?: boolean; payload?: { payload?: { id: string; label: string; value: number } }[] };
+                  const sl = pp.payload?.[0]?.payload;
+                  if (!pp.active || !sl) return null;
+                  const color = sl.id === '__other' ? t.other : seriesColor(t, colors.get(sl.id) ?? 0);
+                  return <ChartTooltip privacy={t.privacy} rows={[{ key: sl.id, label: sl.label, value: fmt(sl.value), color }]} />;
+                }}
+              />
+            ) : null}
           </PieChart>
         );
       }}

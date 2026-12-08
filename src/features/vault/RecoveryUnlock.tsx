@@ -83,12 +83,12 @@ export function RecoveryUnlock({ lockoutUntil, onLockout }: { lockoutUntil: numb
       if (hasCode(e, "CRYPTO", "BAD_PASSWORD") || (hasCode(e, "INVALID") && field !== "newPassword")) {
         // Wrong words, or the words of a key that was replaced since ("stale" words): the same plain answer.
         setWordsError(true);
-        setError("Those words don't match this workspace's current recovery key. Check the order and spelling. If you made a new key, use the newest one.");
+        setError("Those words don’t match this workspace’s current recovery key. Check the order and spelling. If you made a new key, use the newest one.");
       } else if (hasCode(e, "RATE_LIMITED")) setError("Too many tries. Wait a moment, then try again.");
       else if (hasCode(e, "INVALID")) setError(errorMessage(e) || "Choose a stronger new password");
       else {
         const msg = errorMessage(e);
-        setError(msg ? msg.charAt(0).toUpperCase() + msg.slice(1) : "Couldn't unlock with the recovery key");
+        setError(msg ? msg.charAt(0).toUpperCase() + msg.slice(1) : "Couldn’t unlock with the recovery key");
       }
     }
   };
@@ -149,7 +149,7 @@ export function RecoveryUnlock({ lockoutUntil, onLockout }: { lockoutUntil: numb
           label="Confirm new password"
           value={confirm}
           onChange={setConfirm}
-          error={confirm && pw !== confirm ? "Passwords don't match" : undefined}
+          error={confirm && pw !== confirm ? "Passwords don’t match" : undefined}
           onEnter={() => void submit()}
         />
       </div>

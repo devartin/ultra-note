@@ -62,7 +62,7 @@ export default function Onboarding() {
         update({ vaultCreated: true, recoveryWords: res.recoveryWords ?? null, password: "", confirm: "" });
         return true;
       } catch (e) {
-        setError(errorMessage(e) || "Couldn't create your workspace");
+        setError(errorMessage(e) || "Couldn’t create your workspace");
         return false;
       } finally {
         setCreating(false);
@@ -85,7 +85,7 @@ export default function Onboarding() {
       await enterShell({ route: { t: "home" } });
     } catch (e) {
       setOpening(false);
-      setError(errorMessage(e) || "Couldn't open your workspace");
+      setError(errorMessage(e) || "Couldn’t open your workspace");
     }
   }, [createVault, draft.vaultCreated, opening]);
 

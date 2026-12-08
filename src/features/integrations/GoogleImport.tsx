@@ -26,6 +26,7 @@ import { Progress } from "@/ui/Progress";
 import { Spinner } from "@/ui/Spinner";
 import { Switch } from "@/ui/Switch";
 import { connectGoogle, GoogleSetupSheet } from "./GoogleSetupSheet";
+import { useRunGuard } from "./runGuard";
 import { checkGoogleLink, hasScope, signInLinkOf, type LinkKind } from "./links";
 import { confirmPassword, needsPassword, PasswordStep, SignInLinkBox } from "./steps";
 import { primaryAccount, useGoogleStatus, useOfflineMode } from "./useGoogle";
@@ -85,7 +86,8 @@ export function GoogleImportDialog({ open, onOpenChange, kind, parentId = null, 
   const [phase, setPhase] = useState<Phase>({ t: "form" });
   const [connectOpen, setConnectOpen] = useState(false);
   const [password, setPassword] = useState("");
-  const job = useRef<JobHandle<unknown> | null>(null);
+  // The job handle arrives only after Google opens or the request returns; Cancel works before that too (r3-x-gcancel).
+  const guard = useRunGuard();
   const titleRef = useRef<HTMLHeadingElement>(null);
 
   // Each opening starts empty: the last link would otherwise import the same file again with one click.
@@ -114,6 +116,7 @@ export function GoogleImportDialog({ open, onOpenChange, kind, parentId = null, 
     setTouched(true);
     const why = checkGoogleLink(url, kind);
     if (why || !wsId || !account) return;
+    const t = guard.start();
     try {
       // A permission this account hasn't given yet is asked for first (Google opens in the browser); on an encrypted
       // workspace that needs the password, asked for right here.
@@ -129,19 +132,21 @@ export function GoogleImportDialog({ open, onOpenChange, kind, parentId = null, 
           await connectGoogle(
             c.feature,
             account.id,
-            (label) => setPhase({ t: "running", done: 0, total: 0, label }),
-            (j) => (job.current = j as JobHandle<unknown>),
+            (label) => guard.alive(t) && setPhase({ t: "running", done: 0, total: 0, label }),
+            (j) => guard.hold(t, j as JobHandle<unknown>),
           );
         } catch (e) {
+          if (!guard.alive(t)) return;
           // The 5-minute password window ran out between the check and the request.
           if (hasCode(e, "REAUTH_REQUIRED")) return setPhase({ t: "password" });
           throw e;
         }
         await refresh();
+        if (!guard.alive(t)) return;
       }
       setPhase({ t: "running", done: 0, total: 0, label: "Starting" });
       const onEvent = (e: { kind: string; done?: number; total?: number; label?: string }) => {
-        if (e.kind === "progress")
+        if (e.kind === "progress" && guard.alive(t))
           setPhase({
             t: "running",
             done: e.done ?? 0,
@@ -166,14 +171,14 @@ export function GoogleImportDialog({ open, onOpenChange, kind, parentId = null, 
               asDatabase,
               onEvent,
             });
-      job.current = h as JobHandle<unknown>;
+      if (!guard.hold(t, h as JobHandle<unknown>)) return;
       const result = await h.result;
-      job.current = null;
+      if (!guard.alive(t)) return;
       useTree.getState().upsert([result.page]);
       setPhase({ t: "done", result });
       onImported?.(result);
     } catch (e) {
-      job.current = null;
+      if (!guard.alive(t)) return;
       if (hasCode(e, "CANCELLED")) return setPhase({ t: "form" });
       setPhase({
         t: "error",
@@ -336,7 +341,14 @@ export function GoogleImportDialog({ open, onOpenChange, kind, parentId = null, 
       </div>
     );
     footer = running ? (
-      <Button variant="ghost" onClick={() => void job.current?.cancel().catch(() => undefined)}>
+      <Button
+        variant="ghost"
+        onClick={() => {
+          // Back at once, even while Google is still opening; the job stops as soon as it can.
+          guard.cancel();
+          setPhase({ t: "form" });
+        }}
+      >
         Cancel
       </Button>
     ) : (

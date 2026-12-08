@@ -548,6 +548,7 @@ fn plan_props(
     spec: &DatabaseSpec,
     ids: &IdGen,
     scope: &Scope<'_>,
+    actx: &AnswerContext,
     cx: &BuildCtx,
 ) -> Vec<PropPlan> {
     spec.properties
@@ -557,9 +558,16 @@ fn plan_props(
             let (options, opt_keys) = match (&p.options, p.kind) {
                 (Some(opts), _) if !opts.is_empty() => {
                     let mut keys = BTreeMap::new();
+                    // An option whose `when` fails is left out; the others keep the colour of their place in the
+                    // manifest, so a tune-up that turns one on or off never recolours the rest.
                     let list = opts
                         .iter()
                         .enumerate()
+                        .filter(|(_, o)| {
+                            o.when
+                                .as_deref()
+                                .is_none_or(|w| answers::test(Some(&subst_str(w, scope)), actx))
+                        })
                         .map(|(i, o)| {
                             let id = option_key_id(&o.key);
                             keys.insert(o.key.clone(), id.clone());
@@ -1162,7 +1170,7 @@ pub fn build_with(
     for (i, spec) in &typed {
         if let TemplateSpec::Database(d) = spec {
             let key = &m.templates[*i].key;
-            props.insert(key.clone(), plan_props(key, d, &ids, &scope, cx));
+            props.insert(key.clone(), plan_props(key, d, &ids, &scope, &actx, cx));
         }
     }
     // Duals: a relation with `dual` adds a relation property to its target.

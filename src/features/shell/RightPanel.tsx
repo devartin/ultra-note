@@ -99,7 +99,7 @@ function OutlineTab({ meta }: { meta: PageMeta }) {
   }, [meta.id, bump]);
   if (!items) return <PanelSkeleton />;
   if (!items.length) {
-    return <EmptyState icon={ListTree} title="No headings yet" body="Add headings to this page and they'll appear here as an outline." className="!py-8" />;
+    return <EmptyState icon={ListTree} title="No headings yet" body="Add headings to this page and they’ll appear here as an outline." className="!py-8" />;
   }
   return (
     <nav aria-label="Outline" className="flex flex-col gap-px">
@@ -229,7 +229,7 @@ function Checklist({ inst }: { inst: LifeAppInstance }) {
     try {
       await api.lifeapp.checklistTick({ instanceId: inst.id, itemId });
     } catch (e) {
-      notify.fromError(e, "Couldn't update the checklist");
+      notify.fromError(e, "Couldn’t update the checklist");
       void useWorkspace.getState().refreshLifeapps();
     }
   };

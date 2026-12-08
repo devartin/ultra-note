@@ -119,3 +119,27 @@ describe('compact window', () => {
     expect(useUi.getState().sidebarCollapsed).toBe(false);
   });
 });
+
+describe('side peek', () => {
+  beforeEach(() => {
+    vi.resetModules();
+    vi.stubGlobal('localStorage', new MemoryStorage());
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  test('opens another document beside the page, but not the page already open in the main view', async () => {
+    const { useUi } = await import('./ui');
+    const { useNav } = await import('./nav');
+    useNav.setState({ route: { t: 'page', id: 'p1' } });
+    useUi.getState().openPeek({ t: 'page', id: 'p1' });
+    expect(useUi.getState().peek).toBeNull();
+    useUi.getState().openPeek({ t: 'db', id: 'p1' });
+    expect(useUi.getState().peek).toBeNull();
+    useUi.getState().openPeek({ t: 'page', id: 'p2' });
+    expect(useUi.getState().peek).toEqual({ t: 'page', id: 'p2' });
+    useUi.getState().closePeek();
+    useNav.setState({ route: { t: 'home' } });
+    useUi.getState().openPeek({ t: 'row', id: 'r1' });
+    expect(useUi.getState().peek).toEqual({ t: 'row', id: 'r1' });
+  });
+});

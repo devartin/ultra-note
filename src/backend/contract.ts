@@ -307,7 +307,10 @@ export interface Commands {
   sheet_reorder: C<{ id: Id; beforeId?: Id; afterId?: Id }, T.SheetMeta>;
   sheet_named_range_set: C<{ workbookId: Id; name: string; ref: string | null }, void>;
   sheet_cond_format_set: C<{ sheetId: Id; rules: T.CondFormatRule[] }, void>;
-  sheet_chart_set: C<{ sheetId: Id; chart: T.SheetChartInput }, void>;
+  /** Adds or replaces (`{ id?, spec, anchor }`), changes (`{ id, spec, anchor, update: true }`: only a chart that is
+   *  there; one that is gone is refused with NOT_FOUND, not brought back, docs-sheets r3) or deletes (`{ id, delete:
+   *  true }`) a chart. One undo step. */
+  sheet_chart_set: C<{ sheetId: Id; chart: T.SheetChartInput | T.SheetChartUpdate }, void>;
   sheet_undo: C<{ workbookId: Id }, { changedSheets: Id[] }>;
   sheet_redo: C<{ workbookId: Id }, { changedSheets: Id[] }>;
   sheet_eval: C<{ workbookId?: Id; sheetId?: Id; formula: string }, { display: string; value: unknown; error?: string }>;
@@ -623,8 +626,8 @@ export interface Commands {
   /** The values a filter column lists (rows hidden by other columns left out), with how many rows show each. */
   sheet_filter_values: C<{ sheetId: Id; col: number }, T.SheetFilterValues>;
   // ── Sheet charts moved together (fix2b)
-  /** New cells for several charts of a sheet at once, one undo step: a chart moved over rows the filter hides and the
-   *  ones it pushes along. Each id is a chart of the sheet, once (≤ 64). */
+  /** New cells for one or more charts of a sheet, one undo step (a chart moved or resized). A chart that is gone is
+   *  refused with NOT_FOUND, not brought back. Each id is a chart of the sheet, once (≤ 64). */
   sheet_chart_move: C<{ sheetId: Id; moves: { id: Id; anchor: T.Rect }[] }, void>;
 }
 

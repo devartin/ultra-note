@@ -158,3 +158,55 @@ describe("a page made again under the same title is one Replace line (fix2c-apps
     ]);
   });
 });
+
+describe("a page and a reminder that share a title (r3-apps#1)", () => {
+  const item = (key: string, kind: string, title: string, parentKey?: string) => ({ key, kind, title, parentKey, optional: false, enabled: true });
+  const p = plan([["dashboard", "Habits"], ["weekly", "Weekly habit review"], ["deductions", "Deductions & credits"]]);
+  const page = item("weekly", "page", "Weekly habit review");
+  const reminder = item("reminder:weekly_ritual", "reminder", "Weekly habit review", "weekly_ritual");
+
+  it("reads as two different lines with unique keys, in the review and on the done screen", () => {
+    const off = diff({ update: [{ key: "dashboard", fields: ["content"], conflict: false }], remove: [page, reminder] as PlanDiff["add"] });
+    const lines = tuneupLines(off, p);
+    expect(lines.map((l) => [l.tag, l.title])).toEqual([
+      ["update", "Habits"],
+      ["trash", "Weekly habit review"],
+      ["delete", "Weekly habit review reminder"],
+    ]);
+    expect(new Set(lines.map((l) => l.key)).size).toBe(lines.length);
+    const rows = tuneupRows(off, p);
+    expect(rows).toEqual(["Updated Habits", "Removed Weekly habit review", "Removed Weekly habit review reminder"]);
+    expect(new Set(rows).size).toBe(rows.length);
+
+    const on = diff({ add: [page, reminder] as PlanDiff["add"], update: [{ key: "dashboard", fields: ["content"], conflict: false }] });
+    const back = tuneupLines(on, p);
+    expect(back.map((l) => [l.tag, l.title])).toEqual([
+      ["add", "Weekly habit review"],
+      ["add", "Weekly habit review reminder"],
+      ["update", "Habits"],
+    ]);
+    expect(new Set(back.map((l) => l.key)).size).toBe(back.length);
+    expect(tuneupRows(on, p)).toEqual(["Added Weekly habit review", "Added Weekly habit review reminder", "Updated Habits"]);
+  });
+
+  it("repeating reminders count, and a title that says reminder is not doubled", () => {
+    const two = diff({ add: [reminder, { ...reminder, key: "reminder:weekly_ritual:1" }] as PlanDiff["add"] });
+    expect(tuneupLines(two, p).map((l) => l.title)).toEqual(["Weekly habit review reminders (2)"]);
+    const habit = diff({ add: [item("reminder:habit_reminders:0", "reminder", "Habit reminders", "habit_reminders")] as PlanDiff["add"] });
+    expect(tuneupLines(habit, p).map((l) => l.title)).toEqual(["Habit reminders"]);
+  });
+
+  it("choices a country tune-up adds, takes away and leaves read per database (r3-x-taxdeduct)", () => {
+    const opt = (o: string, name: string) => item(`deductions.prop:category.opt:${o}`, "option", name, "deductions");
+    const d = diff({
+      remove: [opt("salt", "State & local taxes"), opt("ira", "Traditional IRA contribution")] as PlanDiff["add"],
+      stay: [opt("hsa", "HSA contribution")] as PlanDiff["add"],
+    });
+    expect(tuneupLines(d, p).map((l) => [l.tag, l.title])).toEqual([
+      ["delete", "State & local taxes and Traditional IRA contribution (choices in Deductions & credits)"],
+      ["stay", "HSA contribution (a choice in Deductions & credits)"],
+    ]);
+    const back = diff({ add: [opt("salt", "State & local taxes")] as PlanDiff["add"] });
+    expect(tuneupRows(back, p)).toEqual(["Added State & local taxes (a choice in Deductions & credits)"]);
+  });
+});

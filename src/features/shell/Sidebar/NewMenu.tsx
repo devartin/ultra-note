@@ -9,7 +9,7 @@ import { navigate } from "@/app/router";
 import { notify } from "@/stores/toasts";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/ui/Menu";
 
-const run = (p: Promise<void>, what: string) => void p.catch((e) => notify.fromError(e, `Couldn't create the ${what}`));
+const run = (p: Promise<void>, what: string) => void p.catch((e) => notify.fromError(e, `Couldn’t create the ${what}`));
 
 export function NewMenu() {
   return (

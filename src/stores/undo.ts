@@ -56,7 +56,7 @@ export const useUndo = create<UndoState>()((set, get) => ({
       set((s) => ({ past: s.past.filter((c) => c !== cmd), future: [...s.future, cmd].slice(-UNDO_CAP) }));
       return true;
     } catch (e) {
-      notify.fromError(e, `Couldn't undo ${cmd.label.toLowerCase()}`);
+      notify.fromError(e, `Couldn’t undo ${cmd.label.toLowerCase()}`);
       set((s) => ({ past: s.past.filter((c) => c !== cmd) }));
       return false;
     } finally {
@@ -73,7 +73,7 @@ export const useUndo = create<UndoState>()((set, get) => ({
       set((s) => ({ future: s.future.filter((c) => c !== cmd), past: [...s.past, cmd].slice(-UNDO_CAP) }));
       return true;
     } catch (e) {
-      notify.fromError(e, `Couldn't redo ${cmd.label.toLowerCase()}`);
+      notify.fromError(e, `Couldn’t redo ${cmd.label.toLowerCase()}`);
       set((s) => ({ future: s.future.filter((c) => c !== cmd) }));
       return false;
     } finally {
@@ -87,7 +87,7 @@ export const useUndo = create<UndoState>()((set, get) => ({
       set((s) => ({ past: s.past.filter((c) => c !== cmd), future: [...s.future, cmd].slice(-UNDO_CAP) }));
       return true;
     } catch (e) {
-      notify.fromError(e, `Couldn't undo ${cmd.label.toLowerCase()}`);
+      notify.fromError(e, `Couldn’t undo ${cmd.label.toLowerCase()}`);
       return false;
     }
   },

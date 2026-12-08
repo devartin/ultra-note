@@ -191,6 +191,9 @@
 .la-mini-heat span { aspect-ratio: 1; border-radius: var(--radius-xs); background: var(--app); }
 
 .la-diff { padding: 12px; border-radius: var(--radius-xl); margin-bottom: 16px; }
+.la-diff-line { display: flex; align-items: flex-start; gap: 8px; }
+/* The tag sits on the first line of a title that wraps. */
+.la-diff-line > .la-diff-tag { margin-top: 2px; }
 .la-diff-tag { flex: none; font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 999px; }
 .la-diff-tag.is-add { background: var(--gain-soft); color: var(--gain-text); }
 .la-diff-tag.is-update { background: var(--info-soft); color: var(--info-text); }

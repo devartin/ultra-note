@@ -10,6 +10,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { atExit, killDataHome } from './cleanup.mjs';
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -158,9 +159,13 @@ export const KEY = { enter: '', escape: '', tab: '', backspace: '', 
  * Requires DISPLAY (Xvfb + a window manager), tauri-driver and WebKitWebDriver on PATH.
  */
 // Data directories this process created. Each is ~40 MB, and specs that restart the app reuse them across sessions,
-// so they are removed when the process exits rather than when a session ends. Set E2E_KEEP=1 to keep them.
+// so they are removed when the process ends rather than when a session ends: on a normal exit and on Ctrl+C or `kill`
+// alike (lib/cleanup.mjs). Set E2E_KEEP=1 to keep them. Before that, whatever is still running for any session's data
+// folder (tauri-driver, WebKitWebDriver, the app) is stopped, so an interrupted run leaves no driver holding its ports
+// and no app holding the single-instance lock.
 const createdHomes = new Set();
-process.on('exit', () => {
+const sessionHomes = new Set();
+atExit(() => {
   if (process.env.E2E_KEEP === '1') return;
   for (const dir of createdHomes) {
     try {
@@ -169,6 +174,9 @@ process.on('exit', () => {
       // Best effort: a driver that is still shutting down may hold files open.
     }
   }
+});
+atExit(() => {
+  for (const dir of sessionHomes) killDataHome(dir);
 });
 
 export async function desktopSession({ app = process.env.ULTRANOTE_BIN || '/usr/bin/ultranote', dataHome, port = 4444, nativePort = 4445, compositing = process.env.E2E_COMPOSITING === '1' } = {}) {
@@ -183,6 +191,7 @@ export async function desktopSession({ app = process.env.ULTRANOTE_BIN || '/usr/
     home = mkdtempSync(join(tmpdir(), 'ultranote-e2e-'));
     createdHomes.add(home);
   }
+  sessionHomes.add(home);
   const driver = spawn('tauri-driver', ['--port', String(port), '--native-port', String(nativePort)], {
     // Compositing off is the robust default under Xvfb; pass compositing: true (or E2E_COMPOSITING=1) to run the way
     // most users do and catch launch-time races that only show with it on.

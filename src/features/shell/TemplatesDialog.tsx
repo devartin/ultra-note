@@ -41,7 +41,7 @@ export function TemplatesDialog() {
       .then((r) => live && setList(r))
       .catch((e) => {
         if (live) setList([]);
-        notify.fromError(e, "Couldn't load templates");
+        notify.fromError(e, "Couldn’t load templates");
       });
     return () => {
       live = false;
@@ -79,14 +79,14 @@ export function TemplatesDialog() {
       setOpen(false);
       navigate({ t: "page", id: meta.id });
     } catch (e) {
-      notify.fromError(e, "Couldn't use that template");
+      notify.fromError(e, "Couldn’t use that template");
     } finally {
       setBusy(null);
     }
   };
 
   return (
-    <Dialog open={open} onOpenChange={setOpen} size="lg" title="Templates" description="Start a page from a template. To add your own, choose Use as template in a document's menu.">
+    <Dialog open={open} onOpenChange={setOpen} size="lg" title="Templates" description="Start a page from a template. To add your own, choose Use as template in a document’s menu.">
       <div className="flex flex-wrap items-center gap-3">
         {cats.length > 1 ? (
           <Segmented size="sm" aria-label="Category" value={cat} onValueChange={setCat} options={[{ value: "all", label: "All" }, ...cats.map((c) => ({ value: c, label: c }))]} />

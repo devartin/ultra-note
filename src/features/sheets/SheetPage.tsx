@@ -10,7 +10,7 @@ import { registerCommands } from '@/app/commands';
 import { navigate } from '@/app/router';
 import { api, hasCode } from '@/backend';
 import type { Id } from '@/backend/types';
-import { ensureReauth } from '@/features/settings/reauthStore';
+import { ensureReauth, withReauth } from '@/features/settings/reauthStore';
 import { RouteSkeleton } from '@/features/shell/RouteSkeleton';
 import { notify } from '@/stores/toasts';
 import { useTree } from '@/stores/tree';
@@ -166,9 +166,14 @@ const SheetHeader = memo(function SheetHeader({ ctrl, pageId, onFind }: { ctrl: 
       if (!grant) return;
       const id = notify.info(format === 'xlsx' ? 'Exporting spreadsheet…' : `Exporting “${sheetName}”…`, { duration: Infinity });
       try {
-        const job = await api.sheet.export({ workbookId: ctrl.workbookId, format, sheetId: format === 'csv' ? ctrl.sheetId : undefined, grantId: grant.grantId });
-        await job.result;
+        // Should the 5 minutes run out while the save dialog is up, the password is asked again and the same file is
+        // written (as page exports do, r3-x-exportreauth).
+        const done = await withReauth('save an unencrypted copy of this spreadsheet', async () => {
+          const job = await api.sheet.export({ workbookId: ctrl.workbookId, format, sheetId: format === 'csv' ? ctrl.sheetId : undefined, grantId: grant.grantId });
+          return job.result;
+        });
         notify.dismiss(id);
+        if (done === null) return;
         notify.success('Export complete', { description: `Saved to ${grant.displayName}.` });
         // Ticks Spreadsheet Studio's "Export to Excel" step; nothing depends on the answer.
         if (format === 'xlsx') void api.lifeapp.event({ event: 'sheet.exported', data: { format } }).catch(() => undefined);

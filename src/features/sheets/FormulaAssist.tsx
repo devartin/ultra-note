@@ -25,6 +25,12 @@ export interface AssistState {
   index: number;
   ctx: { start: number; end: number; prefix: string } | null;
   call: { info: SheetFunctionInfo; argIndex: number } | null;
+  /** The text and caret this state was worked out for (the last render's). */
+  text?: string | null;
+  caret?: number;
+  /** The state for the editor's text as it is now: keys can come faster than renders (a fast typist, a key burst),
+   *  and a key must act on what was typed, not on the list shown for an earlier prefix (r3-x-studioflake). */
+  at?: (text: string, caret: number) => AssistState;
 }
 
 /** Computes completions / call help for text + caret. `dismissed` hides the list for one prefix (Esc). */
@@ -43,13 +49,24 @@ export function useAssist(text: string | null, caret: number, names: { name: str
     };
   }, [fns, text]);
   const state = useMemo<AssistState>(() => {
-    if (text === null || !text.startsWith('=') || !fns) return { items: [], index: 0, ctx: null, call: null };
-    const ctx = completionAt(text, caret);
-    const key = ctx ? `${ctx.start}:${ctx.prefix}` : null;
-    const items = ctx && key !== dismissedAt ? rankFunctions(fns, ctx.prefix, names) : [];
-    const call = callAt(text, caret);
-    const info = call ? fns.find((f) => f.name === call.name) : undefined;
-    return { items, index: Math.min(index, Math.max(0, items.length - 1)), ctx, call: info && call ? { info, argIndex: call.argIndex } : null };
+    const work = (t: string | null, at: number, pick: number): AssistState => {
+      if (t === null || !t.startsWith('=') || !fns) return { items: [], index: 0, ctx: null, call: null, text: t, caret: at };
+      const ctx = completionAt(t, at);
+      const key = ctx ? `${ctx.start}:${ctx.prefix}` : null;
+      const items = ctx && key !== dismissedAt ? rankFunctions(fns, ctx.prefix, names) : [];
+      const call = callAt(t, at);
+      const info = call ? fns.find((f) => f.name === call.name) : undefined;
+      return { items, index: Math.min(pick, Math.max(0, items.length - 1)), ctx, call: info && call ? { info, argIndex: call.argIndex } : null, text: t, caret: at };
+    };
+    const shown = work(text, caret, index);
+    // Another text: the picked row only carries over when the prefix is the same one.
+    shown.at = (t, at) => {
+      if (t === text && at === caret) return shown;
+      const next = work(t, at, 0);
+      if (next.ctx && shown.ctx && next.ctx.start === shown.ctx.start && next.ctx.prefix === shown.ctx.prefix) next.index = Math.min(shown.index, Math.max(0, next.items.length - 1));
+      return next;
+    };
+    return shown;
   }, [text, caret, fns, names, index, dismissedAt]);
   useEffect(() => setIndex(0), [state.ctx?.prefix]);
   const dismiss = (on: boolean) => setDismissedAt(on && state.ctx ? `${state.ctx.start}:${state.ctx.prefix}` : null);

@@ -207,9 +207,9 @@ describe('What gets created', () => {
     const job = await api.lifeapp.install({ appId: 'tax-organizer', answers, mode: 'guided', disabledKeys: [], workspaceId: ws.id, sampleData: false });
     await job.result;
     const made = (await api.workspace.open({ id: ws.id })).pages.filter((p) => !before.has(p.id) && !p.deletedAt);
-    // No US federal pages. (The browser preview's finance seed still adds its "Estimated payments" table and a
-    // "Tax <year> ·" prefix to the tables it provisions: src/backend/mock/seed/finance.ts, finance-owned.)
+    // No US federal pages, no Estimated payments table and plain titles, as Rust builds them (r3-x-taxseed).
     expect(made.filter((p) => p.kind === 'doc')).toEqual([]);
+    expect(made.filter((p) => p.kind === 'database').map((p) => p.title).sort()).toEqual(['Deadlines', 'Deductions & credits', 'Document checklist']);
     for (const t of ['Deadlines', 'Deductions & credits', 'Document checklist']) expect(made.some((p) => p.kind === 'database' && p.title.endsWith(t))).toBe(true);
     expect(await api.reminder.list({ from: 0, to: NOW + 800 * DAY })).toEqual([]);
     // The documents to collect: no US forms (W-2, 1099s), just last year's return, as crates/emp-store builds it.

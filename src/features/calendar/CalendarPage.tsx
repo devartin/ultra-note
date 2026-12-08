@@ -10,7 +10,8 @@ import { CalendarPlus, Check, ChevronLeft, ChevronRight, Download, Ellipsis, Lin
 import { AnimatePresence, m, useMotionValue, type HTMLMotionProps, type MotionValue } from "motion/react";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { api, errorMessage, listen } from "@/backend";
+import { api, errorMessage, hasCode, listen } from "@/backend";
+import { ensureReauth, withReauth } from "@/features/settings/reauthStore";
 import type { CalendarEvent, GoogleCalendarInfo, Id, LocalCalendar, Reminder, Route } from "@/backend/types";
 import { cn } from "@/lib/cn";
 import { formatTime, getWeekStart, monthGrid } from "@/lib/dates";
@@ -734,11 +735,20 @@ export default function CalendarPage() {
       const schema = await api.db.getSchema({ id });
       const date = schema.properties.find((p) => p.type === "date");
       if (!date) return;
+      // Encrypted workspace: the password first, then the save dialog (the .ics file isn't encrypted), as every other
+      // export does; asked again if the 5 minutes run out while the save dialog is up (r3-x-icsreauth).
+      const reason = "save an unencrypted copy of your events";
+      if (!(await ensureReauth(reason))) return;
       const grant = await api.file.saveGrant({ purpose: "export", suggestedName: "Ultranote events.ics", filters: [{ name: "Calendar", extensions: ["ics"] }] });
       if (!grant) return;
-      const res = await api.ics.export({ source: { databaseId: id, dateProp: date.id }, grantId: grant.grantId });
-      notify.success(`Exported ${res.events} ${res.events === 1 ? "event" : "events"}`);
+      const res = await withReauth(reason, () => api.ics.export({ source: { databaseId: id, dateProp: date.id }, grantId: grant.grantId }));
+      if (!res) return;
+      notify.success(`Exported ${res.events} ${res.events === 1 ? "event" : "events"}`, { description: grant.displayName });
     } catch (e) {
+      if (hasCode(e, "REAUTH_REQUIRED")) {
+        notify.warning("Confirm your password to export", { description: "Exported files aren’t encrypted, so Ultranote asks for your password first. Try the export again." });
+        return;
+      }
       notify.fromError(e, "Couldn’t export");
     }
   };

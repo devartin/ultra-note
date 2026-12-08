@@ -3204,6 +3204,28 @@ the rows and reminders again. The wizard's review shows `remove` as "To Trash" /
 "Stays".
 <!-- /fix2c-apps r2 -->
 
+<!-- apps round 3 (append-only) -->
+**Choices a tune-up turns on or off (1.0, fix round 3, apps; additive).** A select, multi-select or status option in a
+life-app manifest may carry `when` (an answers expression, as templates do): it is made only when that holds (Taxes
+outside the United States gets no "State & local taxes", "HSA contribution" or "Traditional IRA contribution"
+category in Deductions & credits). Options keep the colour of their place in the manifest. `PlanDiffItem.kind` may also
+be `'option'`, keyed `<db>.prop:<prop>.opt:<option>`, titled by the choice, with its database's template key in
+`parentKey`: `add` lists a choice the new answers turn on that the property lacks, `remove` one they turn off that no
+row uses (taken away by `lifeapp_tuneup_apply`), `stay` one they turn off that a row uses or the user renamed (left as it
+is). Added choices go after the nearest app choice that precedes them in the manifest. Sample data for Taxes outside the
+United States has no US forms. `ics_export` needs re-auth in an encrypted workspace, as the other plaintext exports do.
+<!-- /apps round 3 -->
+
+<!-- docs-sheets round 3 (append-only) -->
+**A chart changed in place (1.0, fix round 3, docs-sheets; additive).** `sheet_chart_set` also takes
+`chart:{ id:Id; spec:SheetChartSpec; anchor:Rect; update:true }`: it changes a chart that is there, as the upsert does,
+and refuses one that is gone with `NOT_FOUND` "chart not found" (checked right after the id, before the cells and the
+settings), so changing a chart's settings after it was deleted in another window never brings it back; nothing is
+written. A change needs the chart's id (`INVALID` otherwise). The chart settings popover sends every change this way
+(inserts, and Undo of a delete, still upsert); a refusal shows the stored charts again, which closes the popover, and a
+toast says the chart was deleted. The browser preview answers the same codes and words.
+<!-- /docs-sheets round 3 -->
+
 **Normative list.** The commands named above are the complete `ALL_COMMANDS` list. `build.rs` and the isolation hook read it from `src-tauri/src/commands/mod.rs::ALL_COMMANDS`. A unit test checks that this list, the capability file and `contract.ts` all match.
 
 ### 11.4 Events (Rust → webview)

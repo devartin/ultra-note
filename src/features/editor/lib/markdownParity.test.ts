@@ -226,3 +226,54 @@ describe('named references (fix round 2B r2)', () => {
     expect(text('&bogus; &constructor; &toString; &amp &#xZZ;')).toBe('&bogus; &constructor; &toString; &amp &#xZZ;');
   });
 });
+
+describe('marks round trip (fix round 3)', () => {
+  type Mk = string;
+  const marked = (text: string, marks: readonly Mk[]): TipTapNode =>
+    marks.length
+      ? { type: 'text', text, marks: marks.map((m) => (m.startsWith('link:') ? { type: 'link', attrs: { href: m.slice(5) } } : { type: m })) }
+      : { type: 'text', text };
+  /** Each character with its marks (white space without them: the export writes it outside the delimiters). */
+  const charMarks = (nodes: readonly TipTapNode[]) =>
+    nodes.flatMap((n) => {
+      if (n.type !== 'text') return [[n.type === 'hardBreak' ? '\n' : '￼', '']];
+      const m = markNames(n).join(',');
+      return Array.from(n.text ?? '').map((c) => [c, /\p{White_Space}/u.test(c) ? '' : m]);
+    });
+  const roundTrip = (nodes: TipTapNode[]) => {
+    const md = docToMarkdown({ type: 'doc', attrs: { schemaVersion: 1 }, content: [{ type: 'blockGroup', content: [{ type: 'blockContainer', attrs: { id: 'b1' }, content: [{ type: 'paragraph', content: nodes }] }] }] });
+    const back = parseMarkdown(md).blocks;
+    return { md, back: back.length === 1 && back[0].content?.[0]?.type === 'paragraph' ? (back[0].content[0].content ?? []) : null };
+  };
+  const marks: Mk[][] = [[], ['bold'], ['italic'], ['strike'], ['bold', 'italic'], ['code'], ['link:https://x.io/a'], ['underline'], ['bold', 'link:https://x.io/a'], ['italic', 'strike']];
+
+  test('every pair of pieces with every mark comes back with the same text and marks, as on desktop', () => {
+    const pieces = ['Hello', 'world ', ' lead', '"quoted"', '(paren)', 'end.', 'x', '日本', '🎉', 'a*b', "it's", '--', '9', '~tilde~'];
+    const failures: string[] = [];
+    for (const a of pieces)
+      for (const ma of marks)
+        for (const b of pieces)
+          for (const mb of marks) {
+            const nodes = [marked('A ', []), marked(a, ma), marked(b, mb), marked(' Z', [])];
+            const { md, back } = roundTrip(nodes);
+            if (!back || JSON.stringify(charMarks(back)) !== JSON.stringify(charMarks(nodes))) failures.push(`${a}${JSON.stringify(ma)} + ${b}${JSON.stringify(mb)} → ${JSON.stringify(md)}`);
+          }
+    expect(failures.slice(0, 10)).toEqual([]);
+  });
+
+  test('three pieces in a row: marks that go on, end and start again', () => {
+    const pieces = ['x', '"q"', ' s ', '日本'];
+    const failures: string[] = [];
+    for (const a of pieces)
+      for (const ma of marks)
+        for (const b of pieces)
+          for (const mb of marks)
+            for (const c of pieces)
+              for (const mc of marks) {
+                const nodes = [marked(a, ma), marked(b, mb), marked(c, mc), marked(' Z', [])];
+                const { md, back } = roundTrip(nodes);
+                if (!back || JSON.stringify(charMarks(back)) !== JSON.stringify(charMarks(nodes))) failures.push(`${a}${JSON.stringify(ma)} + ${b}${JSON.stringify(mb)} + ${c}${JSON.stringify(mc)} → ${JSON.stringify(md)}`);
+              }
+    expect(failures.slice(0, 10)).toEqual([]);
+  }, 60_000);
+});

@@ -4,7 +4,7 @@ import { animate, AnimatePresence, m, usePresence } from "motion/react";
 import { useEffect, useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactElement, type ReactNode, type Ref, type RefObject } from "react";
 import { cn } from "@/lib/cn";
 import { IconButton } from "./IconButton";
-import { OverlayLayer } from "./layer";
+import { inTopLayer, OverlayLayer } from "./layer";
 import { presets } from "./motion/presets";
 import { motionMs, REGISTER } from "./motion/register";
 import { steadyFade } from "./motion/steadyFade";
@@ -156,9 +156,11 @@ export function Dialog({
                     target.focus();
                   }
                 }}
-                onEscapeKeyDown={(e) => !dismissible && e.preventDefault()}
-                onPointerDownOutside={(e) => !dismissible && e.preventDefault()}
-                onInteractOutside={(e) => !dismissible && e.preventDefault()}
+                // A toast or an editor menu floats over the dialog without belonging to it (ui/layer.ts): pressing,
+                // focusing or Escape there never dismisses the dialog.
+                onEscapeKeyDown={(e) => (!dismissible || inTopLayer(e.target)) && e.preventDefault()}
+                onPointerDownOutside={(e) => (!dismissible || inTopLayer(e.target)) && e.preventDefault()}
+                onInteractOutside={(e) => (!dismissible || inTopLayer(e.target)) && e.preventDefault()}
               >
                 <OriginPanel kind="dialog" originEl={originRef?.current} className={cn("emp-dialog", className)} data-size={size}>
                   <OverlayLayer.Provider value>

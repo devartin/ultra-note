@@ -60,7 +60,7 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => {
       set((s) => ({ workspace: saved, workspaces: s.workspaces.map((w) => (w.id === saved.id ? saved : w)) }));
     } catch (e) {
       set({ workspace: ws });
-      notify.fromError(e, "Couldn't update the workspace");
+      notify.fromError(e, "Couldn’t update the workspace");
     }
   };
 

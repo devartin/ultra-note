@@ -243,7 +243,7 @@ export const handlers: MockHandlers = {
   page_move: (req, ctx) => {
     if (req.parentId) {
       const parent = ctx.pages.require(req.parentId);
-      if (parent.kind === 'database') throw new BackendError('INVALID', 'Pages cannot be moved into a database', { field: 'parentId' });
+      if (parent.kind === 'database') throw new BackendError('INVALID', 'Pages can’t be moved into a database', { field: 'parentId' });
     }
     return ctx.pages.toMeta(ctx.pages.move(req.id, req.parentId, { beforeId: req.beforeId, afterId: req.afterId }));
   },

@@ -104,7 +104,7 @@ function printPage(meta: PageMeta) {
   window.setTimeout(restore, 120_000);
   void api.page.print().catch((e) => {
     restore();
-    notify.fromError(e, "Couldn't open the print dialog");
+    notify.fromError(e, "Couldn’t open the print dialog");
   });
 }
 

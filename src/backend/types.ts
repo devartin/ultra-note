@@ -2107,8 +2107,10 @@ export interface TaxInput {
 
 // ---- fix2c-apps r2 (append-only): a tune-up's review also lists what it takes away ----
 /** A record a tune-up takes away or leaves: a plan item, or a generated row (`kind: 'row'`, its database's key in
- * `parentKey`); a reminder carries its template's key in `parentKey` and the template's title. */
-export type PlanDiffItem = Omit<GenerationPlanItem, 'kind'> & { kind: GenerationItemKind | 'row' };
+ * `parentKey`); a reminder carries its template's key in `parentKey` and the template's title. A choice of a select
+ * property the new answers turn on or off is `kind: 'option'`, keyed `<db>.prop:<prop>.opt:<option>`, titled by the
+ * choice, with its database's key in `parentKey` (apps round 3: Taxes outside the US). */
+export type PlanDiffItem = Omit<GenerationPlanItem, 'kind'> & { kind: GenerationItemKind | 'row' | 'option' };
 export interface PlanDiff {
   /** Records the new answers no longer make, unchanged since the app made them: pages, databases and sheets go to
    * the Trash, generated rows and pending reminders are deleted. Absent from older backends. */
@@ -2116,3 +2118,8 @@ export interface PlanDiff {
   /** Records the new answers no longer make that the user changed: the tune-up leaves them as they are. */
   stay?: PlanDiffItem[];
 }
+
+// ---- docs-sheets r3 (append-only): a chart's settings changed in place ----
+/** `sheet_chart_set` with `update: true` (the chart settings popover) changes a chart that is there; one deleted
+ * meanwhile (in another window) is refused with NOT_FOUND "chart not found", never brought back as an upsert would. */
+export type SheetChartUpdate = { id: Id; spec: SheetChartSpec; anchor: Rect; update: true };

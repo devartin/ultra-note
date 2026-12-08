@@ -387,7 +387,7 @@ function Inputs() {
         <div className="grid grid-cols-3 gap-x-6 gap-y-5">
           <Input label="Page title" value={text} onChange={(e) => setText(e.currentTarget.value)} clearable helper="Shown in the sidebar and breadcrumbs" />
           <Input label="Email" placeholder="you@example.com" required icon={Inbox} />
-          <Input label="Invalid" defaultValue="not-an-iban" error="That doesn't look like a valid IBAN" />
+          <Input label="Invalid" defaultValue="not-an-iban" error="That doesn’t look like a valid IBAN" />
           <SearchField aria-label="Search" />
           <Input label="Disabled" disabled defaultValue="Locked value" />
           <Input label="Read-only" readOnly defaultValue="acct_9f2c1e" className="slashed font-mono" />
@@ -768,7 +768,7 @@ function Feedback() {
           <Button variant="secondary" onClick={() => toast.warning("Market data is delayed", { description: "Showing prices cached 14 minutes ago." })}>
             Warning toast
           </Button>
-          <Button variant="secondary" onClick={() => toast.error("Couldn't reach stooq.com", { description: "You're offline. We'll retry when you reconnect." })}>
+          <Button variant="secondary" onClick={() => toast.error("Couldn’t reach stooq.com", { description: "You’re offline. We’ll retry when you reconnect." })}>
             Error toast
           </Button>
           <Button variant="secondary" onClick={() => toast({ title: "Page moved to trash", action: { label: "Undo", onClick: () => toast.success("Restored") } })}>

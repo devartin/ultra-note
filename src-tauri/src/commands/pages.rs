@@ -182,10 +182,7 @@ pub async fn page_move(app: AppHandle, req: MoveReq) -> ApiResult<PageMeta> {
     validate::opt_id("beforeId", req.before_id.as_deref())?;
     validate::opt_id("afterId", req.after_id.as_deref())?;
     if req.parent_id.as_deref() == Some(req.id.as_str()) {
-        return Err(ApiError::invalid(
-            "parentId",
-            "a page cannot contain itself",
-        ));
+        return Err(ApiError::invalid("parentId", "a page can’t contain itself"));
     }
     blocking(move || {
         Ok(app.state::<AppState>().session()?.page_move(

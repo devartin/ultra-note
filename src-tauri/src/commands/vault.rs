@@ -376,9 +376,9 @@ fn check_recovery_words(words: &[String]) -> ApiResult<emp_crypto::recovery::Rec
         validate::bounded("words", w, 32)?;
     }
     let key = emp_crypto::RecoveryKey::from_words(words)
-        .map_err(|_| ApiError::invalid("words", "this isn't a recovery key"))?;
+        .map_err(|_| ApiError::invalid("words", "this isn’t a recovery key"))?;
     key.words()
-        .map_err(|_| ApiError::invalid("words", "this isn't a recovery key"))
+        .map_err(|_| ApiError::invalid("words", "this isn’t a recovery key"))
 }
 
 /// `vault_recovery_save_file({ words }) → { saved, fileName? }`: asks where to save the recovery key with the
@@ -439,10 +439,10 @@ fn write_private(path: &std::path::Path, bytes: &[u8]) -> ApiResult<()> {
     }
     let mut f = opts
         .open(path)
-        .map_err(|_| ApiError::new(ErrorCode::Io, "Couldn't save the file there"))?;
+        .map_err(|_| ApiError::new(ErrorCode::Io, "Couldn’t save the file there"))?;
     f.write_all(bytes)
         .and_then(|()| f.sync_all())
-        .map_err(|_| ApiError::new(ErrorCode::Io, "Couldn't save the file there"))?;
+        .map_err(|_| ApiError::new(ErrorCode::Io, "Couldn’t save the file there"))?;
     Ok(())
 }
 

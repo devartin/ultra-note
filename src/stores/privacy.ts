@@ -61,7 +61,7 @@ export const usePrivacy = create<PrivacyState>()((set, get) => ({
 
   async copySensitive(text) {
     if (typeof navigator === 'undefined' || !navigator.clipboard) {
-      notify.error("Couldn't copy", { description: 'Clipboard access is not available here.' });
+      notify.error("Couldn’t copy", { description: 'Clipboard access isn’t available here.' });
       return;
     }
     await navigator.clipboard.writeText(text);

@@ -1119,6 +1119,209 @@ fn outdated(
     Ok(out)
 }
 
+/// What a tune-up does with a choice of a select-like property (fix3 r3-x-taxdeduct).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OptMove {
+    /// The new answers make it and the database lacks it: added.
+    Add,
+    /// The old answers made it, the new ones do not, and nothing uses it: taken away.
+    Remove,
+    /// The old answers made it and the new ones do not, but a row uses it (or you renamed it): it stays.
+    Stay,
+}
+
+/// A choice a tune-up adds, takes away or leaves.
+struct OptChange {
+    db_id: String,
+    prop_id: String,
+    option: crate::query::SelectOption,
+    what: OptMove,
+    /// As the review lists it: kind `option`, keyed `<db>.prop:<p>.opt:<option>`, titled by the choice, under its
+    /// database's key.
+    item: PlanItem,
+}
+
+/// Whether a cell holds `option`.
+fn cell_uses(v: Option<&crate::query::CellValue>, option: &str) -> bool {
+    use crate::query::CellValue as C;
+    match v {
+        Some(C::Select { v: Some(x) } | C::Status { v: Some(x) }) => x == option,
+        Some(C::Multi { v }) => v.iter().any(|x| x == option),
+        _ => false,
+    }
+}
+
+/// The choices of the select, multi-select and status properties of databases the app keeps that the tune-up's
+/// answers turn on or off (fix3 r3-x-taxdeduct: Taxes moved out of the United States drops "State & local taxes",
+/// "HSA contribution" and "Traditional IRA contribution" from Deductions & credits, and moved back adds them). A
+/// choice the new answers make that the old ones did not is added unless the property already has it; one the old
+/// answers made that the new ones do not goes, unless a row uses it or you renamed it, and then it stays.
+fn option_changes(
+    tx: &Connection,
+    codec: &Codec,
+    old: &Build,
+    new: &Build,
+) -> Result<Vec<OptChange>> {
+    use crate::query::PropType;
+    use crate::query::config::options;
+    let mut out = Vec::new();
+    for d in &new.dbs {
+        let Some(od) = old.dbs.iter().find(|x| x.id == d.id) else {
+            continue;
+        };
+        let moved: Vec<_> = d
+            .props
+            .iter()
+            .filter(|p| {
+                matches!(
+                    p.payload.kind,
+                    PropType::Select | PropType::MultiSelect | PropType::Status
+                )
+            })
+            .filter_map(|p| {
+                let op = od.props.iter().find(|x| x.id == p.id)?;
+                let now = options(&p.payload.config);
+                let was = options(&op.payload.config);
+                let added: Vec<_> = now
+                    .iter()
+                    .filter(|o| !was.iter().any(|w| w.id == o.id))
+                    .cloned()
+                    .collect();
+                let dropped: Vec<_> = was
+                    .iter()
+                    .filter(|w| !now.iter().any(|o| o.id == w.id))
+                    .cloned()
+                    .collect();
+                (!added.is_empty() || !dropped.is_empty()).then_some((p, added, dropped))
+            })
+            .collect();
+        if moved.is_empty() || load_page(tx, &d.id)?.is_none_or(|r| r.deleted_at.is_some()) {
+            continue;
+        }
+        let disk = load_props(tx, codec, &d.id, false)?;
+        let rows = load_rows(tx, codec, &d.id)?;
+        for (p, added, dropped) in moved {
+            let Some(dp) = disk.iter().find(|x| x.id == p.id) else {
+                continue;
+            };
+            let have = options(&dp.payload.config);
+            let prop_key = p
+                .key
+                .rsplit(".prop:")
+                .next()
+                .unwrap_or(p.key.as_str())
+                .to_owned();
+            let mut push = |o: crate::query::SelectOption, what: OptMove| {
+                out.push(OptChange {
+                    db_id: d.id.clone(),
+                    prop_id: p.id.clone(),
+                    item: PlanItem {
+                        key: format!("{}.prop:{prop_key}.opt:{}", d.key, o.id),
+                        kind: "option".into(),
+                        title: o.name.clone(),
+                        parent_key: Some(d.key.clone()),
+                        optional: false,
+                        enabled: true,
+                        count: None,
+                    },
+                    option: o,
+                    what,
+                });
+            };
+            for o in added {
+                if !have.iter().any(|h| h.id == o.id) {
+                    push(o, OptMove::Add);
+                }
+            }
+            for o in dropped {
+                let Some(h) = have.iter().find(|h| h.id == o.id) else {
+                    continue;
+                };
+                let used = rows
+                    .iter()
+                    .any(|r| cell_uses(r.payload.values.get(&p.id), &o.id));
+                let renamed = h.name != o.name;
+                push(
+                    h.clone(),
+                    if used || renamed {
+                        OptMove::Stay
+                    } else {
+                        OptMove::Remove
+                    },
+                );
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Writes the choices a tune-up adds and takes away (see [`option_changes`]): added ones go where the new answers
+/// place them among the app's choices, a choice you added keeps its place, and ones that stay are left as they are.
+/// Returns the databases whose schema changed.
+fn apply_option_changes(
+    tx: &Connection,
+    codec: &Codec,
+    new: &Build,
+    changes: &[OptChange],
+) -> Result<BTreeSet<String>> {
+    use crate::query::config::options;
+    let mut touched = BTreeSet::new();
+    let mut props: BTreeMap<(&str, &str), Vec<&OptChange>> = BTreeMap::new();
+    for c in changes.iter().filter(|c| c.what != OptMove::Stay) {
+        props
+            .entry((c.db_id.as_str(), c.prop_id.as_str()))
+            .or_default()
+            .push(c);
+    }
+    for ((db_id, prop_id), cs) in props {
+        let Some(row) = load_props(tx, codec, db_id, false)?
+            .into_iter()
+            .find(|x| x.id == prop_id)
+        else {
+            continue;
+        };
+        let order: Vec<String> = new
+            .dbs
+            .iter()
+            .find(|d| d.id == db_id)
+            .and_then(|d| d.props.iter().find(|p| p.id == prop_id))
+            .map(|p| {
+                options(&p.payload.config)
+                    .into_iter()
+                    .map(|o| o.id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut list = options(&row.payload.config);
+        list.retain(|o| {
+            !cs.iter()
+                .any(|c| c.what == OptMove::Remove && c.option.id == o.id)
+        });
+        for c in cs.iter().filter(|c| c.what == OptMove::Add) {
+            // After the nearest choice that comes before it in the new answers' order, else first.
+            let rank = order
+                .iter()
+                .position(|id| *id == c.option.id)
+                .unwrap_or(order.len());
+            let at = list
+                .iter()
+                .rposition(|o| {
+                    order
+                        .iter()
+                        .position(|id| *id == o.id)
+                        .is_some_and(|r| r < rank)
+                })
+                .map_or(0, |i| i + 1);
+            list.insert(at, c.option.clone());
+        }
+        let mut payload = row.payload.clone();
+        crate::query::config::set(&mut payload.config, "options", &list);
+        crate::repo::databases::save_prop(tx, codec, &row, &payload)?;
+        touched.insert(db_id.to_owned());
+    }
+    Ok(touched)
+}
+
 fn diff(
     tx: &Connection,
     codec: &Codec,
@@ -1364,7 +1567,12 @@ impl Store {
             cx.pack.as_ref(),
         )?;
         let extra = if req.sample_data {
-            sample::generate(&m.sample.generator, m.sample.seed, cx.today())
+            sample::generate(
+                &m.sample.generator,
+                m.sample.seed,
+                cx.today(),
+                &sel.resolved.answers,
+            )
         } else {
             Vec::new()
         };
@@ -1609,13 +1817,16 @@ impl Store {
         let (sel, b, m, _) = self.rebuild(&inst, answers)?;
         // What the app made for the answers it has, to find what the new answers no longer make.
         let before = self.rebuild(&inst, &inst.payload.answers).ok().map(|x| x.1);
-        let (d, gone) = self.read(|c| {
+        let (d, gone, opts) = self.read(|c| {
             let d = diff(c, &s.codec, m, &inst.payload, &b)?;
-            let gone = match &before {
-                Some(old) => outdated(c, &s.codec, m, &inst.payload, old, &b)?,
-                None => Vec::new(),
+            let (gone, opts) = match &before {
+                Some(old) => (
+                    outdated(c, &s.codec, m, &inst.payload, old, &b)?,
+                    option_changes(c, &s.codec, old, &b)?,
+                ),
+                None => (Vec::new(), Vec::new()),
             };
-            Ok((d, gone))
+            Ok((d, gone, opts))
         })?;
         let add: Vec<PlanItem> = sel
             .items
@@ -1661,12 +1872,31 @@ impl Store {
                     count: None,
                 })
             }))
+            // Choices the new answers add to a property (fix3 r3-x-taxdeduct).
+            .chain(
+                opts.iter()
+                    .filter(|o| o.what == OptMove::Add)
+                    .map(|o| o.item.clone()),
+            )
             .collect();
         let (remove, stay): (Vec<&Outdated>, Vec<&Outdated>) =
             gone.iter().partition(|o| o.gone.is_some());
+        let opt_items = |w: OptMove| {
+            opts.iter()
+                .filter(move |o| o.what == w)
+                .map(|o| o.item.clone())
+        };
         Ok(PlanDiff {
-            remove: remove.into_iter().map(|o| o.item.clone()).collect(),
-            stay: stay.into_iter().map(|o| o.item.clone()).collect(),
+            remove: remove
+                .into_iter()
+                .map(|o| o.item.clone())
+                .chain(opt_items(OptMove::Remove))
+                .collect(),
+            stay: stay
+                .into_iter()
+                .map(|o| o.item.clone())
+                .chain(opt_items(OptMove::Stay))
+                .collect(),
             add,
             update: d
                 .changes
@@ -1744,6 +1974,11 @@ impl Store {
                     .collect(),
                 None => Vec::new(),
             };
+            // Choices the new answers turn on or off, decided before anything is written (fix3 r3-x-taxdeduct).
+            let opts = match &before {
+                Some(old) => option_changes(tx, codec, old, &b2)?,
+                None => Vec::new(),
+            };
             let mut changed = restored;
             let mut wb_changed = false;
             let mut fps = inst.payload.fingerprints.clone();
@@ -1813,6 +2048,10 @@ impl Store {
                         changed.push(db.id.clone());
                     }
                 }
+            }
+            for db in apply_option_changes(tx, codec, &b2, &opts)? {
+                crate::repo::databases::bump(tx, &db, true, false)?;
+                changed.push(db);
             }
             for w in b2.workbooks.iter().filter(|w| add.contains(w.key.as_str())) {
                 let parent = w.parent_id.clone().or_else(|| Some(inst.payload.root_page_id.clone()));
@@ -2636,7 +2875,12 @@ impl Store {
             cx.today(),
             cx.pack.as_ref(),
         )?;
-        let extra: Vec<ExtraRow> = sample::generate(&m.sample.generator, m.sample.seed, cx.today());
+        let extra: Vec<ExtraRow> = sample::generate(
+            &m.sample.generator,
+            m.sample.seed,
+            cx.today(),
+            &sel.resolved.answers,
+        );
         let b = build::build_with(m, &sel, &cx, &extra)?;
         let n = self.write(move |tx| {
             let codec = &sess.codec;

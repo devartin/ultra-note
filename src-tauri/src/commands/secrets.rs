@@ -110,7 +110,7 @@ pub async fn secret_set(app: AppHandle, req: SecretSetReq) -> ApiResult<SecretIn
     if !is_user_settable_provider(&req.provider) {
         return Err(ApiError::invalid(
             "provider",
-            "this provider's credentials are set from its own settings",
+            "this provider’s credentials are set from its own settings",
         ));
     }
     validate::title("label", &req.label)?;

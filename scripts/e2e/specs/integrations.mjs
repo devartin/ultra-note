@@ -267,6 +267,36 @@ export default async function run({ shots }) {
     await sleep(400);
     await u.click('More options').catch(() => undefined);
 
+    // r3-x-gcancel: Cancel pressed the moment Connect is clicked, while "Opening Google in your browser" and before the
+    // sign-in job exists, goes back to the form at once, stays there (later progress is ignored) and leaves no sign-in
+    // running in the backend.
+    {
+      await u.route('#/settings/connections');
+      await sleep(800);
+      await s.exec(`[...document.querySelectorAll('[data-setting="google"] button')].find(b=>b.textContent.trim()==='Connect')?.click()`);
+      // Connect is enabled once the Google status has loaded.
+      const atForm = await waitFor(`!!document.querySelector('.ig-connect[data-phase="form"]') && [...document.querySelectorAll('[role=dialog] .ig-connect ~ * button, [role=dialog] button')].some(b=>b.textContent.trim()==='Connect'&&!b.disabled)`, 10000, 'early cancel: the connect step');
+      if (atForm) {
+        const pressed = await s.execAsync(
+          `const done=arguments[arguments.length-1];const bs=()=>[...document.querySelectorAll('[role=dialog] button')];` +
+            `const c=bs().filter(b=>b.textContent.trim()==='Connect'&&!b.disabled).pop();if(!c)return done({err:'no Connect'});c.click();` +
+            `const t0=performance.now();const tick=()=>{const x=bs().filter(b=>b.textContent.trim()==='Cancel').pop();` +
+            `if(x){const label=document.querySelector('.ig-connect')?.innerText??'';x.click();return done({ms:Math.round(performance.now()-t0),label})}` +
+            `if(performance.now()-t0>3000)return done({err:'no Cancel'});setTimeout(tick,0)};tick()`,
+        );
+        check(!pressed.err && /Opening Google in your browser/.test(pressed.label ?? ''), `early cancel: Cancel was not pressed while Google was opening: ${JSON.stringify(pressed)}`);
+        const back = await waitFor(`!!document.querySelector('.ig-connect[data-phase="form"]')`, 1500, 'early cancel: Cancel did not go back to the form at once');
+        await sleep(2500);
+        const still = await s.exec(`return document.querySelector('.ig-connect')?.getAttribute('data-phase') ?? null`);
+        check(back && still === 'form', `early cancel: the connect step went back to ${still} after Cancel`);
+        const jobs = (await ipc('job_list')).ok ?? [];
+        check(!jobs.some((j) => j.kind === 'google_connect'), `early cancel: a sign-in is still running: ${JSON.stringify(jobs)}`);
+        await u.shot('5c-connect-cancel-early');
+      }
+      await s.exec(`[...document.querySelectorAll('[role=dialog] button')].filter(b=>/^(Not now|Back)$/.test(b.textContent.trim())).forEach(b=>b.click())`);
+      await sleep(400);
+    }
+
     // Docs and Sheets row: stacked, so the label keeps its width at the 800 px minimum window.
     await s.exec(`document.querySelector('.st-pane').scrollTop=0`);
     const row = await s.exec(
@@ -486,8 +516,8 @@ async function encrypted({ app, port, shots, check, problems }) {
     check(kept.includes('Saved Google Calendar events') && kept.includes('old@example.com') && kept.includes('no longer update') && kept.includes('Delete'), `kept row: ${kept}`);
     await fakeStatus(null);
 
-    // ── Investments setup, market data step: plain choices with a description (EE-N06; Rust's manifest said
-    // "Keyless (default)" / "Use my provider keys" with nothing else).
+    // ── Investments setup, market data step: plain choices with a description (EE-N06): "Free prices, no key needed"
+    // (nothing to set up) and "Add my own keys" (Finnhub or Tiingo). The old jargon must not come back.
     const ws = await s.execAsync(`const done=arguments[arguments.length-1];window.__TAURI_INTERNALS__.invoke('workspace_list',{req:{}}).then(v=>done(v[0].id)).catch(()=>done(null))`);
     const insts = await s.execAsync(`const done=arguments[arguments.length-1];window.__TAURI_INTERNALS__.invoke('lifeapp_instances',{req:{workspaceId:arguments[0]}}).then(done).catch(()=>done([]))`, [ws]);
     const pf = (insts ?? []).find((i) => i.appId === 'portfolio');

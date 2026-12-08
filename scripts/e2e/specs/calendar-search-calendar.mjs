@@ -8,6 +8,8 @@
 //   - Export (.ics, native save dialog) keeps LOCATION and DESCRIPTION (EE-09); importing a calendar file (native open
 //     dialog) shows its real name (EE-10), its all-day event covers one day (EE-11), rename and remove work.
 //   - Delete with Undo.
+//   - r3-x-icsreauth: a plain workspace exports without a password; an encrypted one asks "Confirm it's you" before
+//     the save dialog (Rust refuses ics_export without it), then writes the file.
 //   - r2: month cells ≥ 112px with readable titles; a reminder set relative to an event follows it when it is dragged
 //     in Month (time and text); a task due at a time shows one time in Agenda; an imported event offers Remind me and
 //     removing its calendar removes that reminder; deleting an event silences its reminders until Undo.
@@ -20,7 +22,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
-import { waitBoot, onboardPlain, endSession } from '../lib/flows.mjs';
+import { waitBoot, onboardPlain, onboardEncrypted, endSession } from '../lib/flows.mjs';
 import { nativeClick } from '../lib/shell.mjs';
 
 export const name = 'calendar-search-calendar';
@@ -438,6 +440,9 @@ export default async function run({ shots } = {}) {
     const out = join(work, 'my-events.ics');
     await nativeClick(s, 'button[aria-label="Calendar menu"]');
     await u.click('Export events (.ics)', { selector: '[role=menuitem]' });
+    await sleep(600);
+    // A plain workspace has nothing to protect: no password before the save dialog (r3-x-icsreauth).
+    check(!(await s.exec(`return [...document.querySelectorAll('[role=dialog]')].some(d=>/Confirm it/.test(d.innerText))`)), 'plain workspace: the calendar export asked for a password');
     await answerFileDialog(dataHome, out, { save: true });
     await u.waitText('Exported', 10000).catch(() => check(false, 'no "Exported" toast'));
     const ics = existsSync(out) ? readFileSync(out, 'utf8') : '';
@@ -550,8 +555,77 @@ export default async function run({ shots } = {}) {
     if (errs.length) problems.push(`console errors: ${JSON.stringify(errs).slice(0, 1500)}`);
   } finally {
     await endSession(s);
+  }
+  // A second app at the same time would hand over to the first (single-instance), so the encrypted run comes after.
+  try {
+    await encryptedExport({ work, check, shots });
+  } finally {
     // Its data and files folders (~40 MB) go with the run; E2E_KEEP=1 keeps them for a look afterwards.
     if (process.env.E2E_KEEP !== '1') for (const d of [dataHome, work]) rmSync(d, { recursive: true, force: true });
   }
   return problems;
+}
+
+/**
+ * r3-x-icsreauth: in an encrypted workspace the calendar export asks for the password before the save dialog (the
+ * .ics file is not encrypted), like page, database and spreadsheet exports; the backend refuses it without that.
+ * Its own short session (E2E_PORT + 20, + 21) and data folder.
+ */
+async function encryptedExport({ work, check, shots }) {
+  const PASSWORD = 'plinth-ocelot-marzipan-quaver-87';
+  const home = mkdtempSync(join(tmpdir(), 'ultranote-e2e-calenc-'));
+  const s = await desktopSession({ app: APP, port: PORT + 20, nativePort: PORT + 21, dataHome: home });
+  const u = ui(s, { shotsDir: shots || 'e2e-shots', prefix: 'calendar-enc' });
+  try {
+    await waitBoot(s, u);
+    await onboardEncrypted(s, u, { apps: [], password: PASSWORD });
+    await u.clearErrors();
+    const status = await call(s, 'vault_status', {});
+    check(!!status.encrypted && !(status.reauthValidUntil && status.reauthValidUntil > Date.now()), `encrypted export: precondition (encrypted, not confirmed yet): ${JSON.stringify({ encrypted: status.encrypted, until: status.reauthValidUntil })}`);
+    // The backend refuses a plaintext export without the password (checked before the save grant is used).
+    const wsRoot = (await call(s, 'workspace_list', {}))[0];
+    const anyPage = (await call(s, 'page_create', { workspaceId: wsRoot.id, parentId: null, kind: 'doc', title: 'Agenda notes' })).meta?.id;
+    const r = await ipc(s, 'ics_export', { source: { pageIds: [anyPage] }, grantId: '0123456789abcdef0123456789abcdef' });
+    check(r.err?.code === 'REAUTH_REQUIRED', `ics_export without the password: ${JSON.stringify(r)}`);
+
+    await u.route('#/calendar');
+    await u.waitText('New event');
+    await sleep(600);
+    await u.click('New event');
+    await u.waitText('Add event');
+    await setField(s, 'Title', 'Locked away');
+    await setField(s, 'Date', isoDay(new Date()));
+    await sleep(200);
+    check(await clickButton(s, 'Add event', '[role=dialog]'), 'encrypted: Add event button not clickable');
+    await u.waitText('Event added');
+    await sleep(600);
+    await nativeClick(s, 'button[aria-label="Calendar menu"]');
+    await u.click('Export events (.ics)', { selector: '[role=menuitem]' });
+    let asked = false;
+    for (let i = 0; i < 25 && !asked; i++) {
+      asked = await s.exec(`return [...document.querySelectorAll('[role=dialog]')].some(d=>/Confirm it/.test(d.innerText))`);
+      if (!asked) await sleep(200);
+    }
+    const early = appWindow(home, /save|export|calendar|\.ics/i);
+    await u.shot('export-asks-first');
+    check(asked, 'encrypted: the calendar export did not ask "Confirm it’s you" before saving');
+    check(!early, 'encrypted: the save dialog opened before the password was asked for');
+    if (asked) {
+      await u.fill('Password', PASSWORD);
+      await u.click('Confirm', { within: '[role=dialog]', selector: 'button' });
+      const out = join(work, 'locked-events.ics');
+      await answerFileDialog(home, out, { save: true });
+      await u.waitText('Exported', 10000).catch(() => check(false, 'encrypted: no "Exported" toast after confirming'));
+      const ics = existsSync(out) ? readFileSync(out, 'utf8') : '';
+      check(/SUMMARY:Locked away/.test(ics), 'encrypted: the confirmed export lacks the event');
+    }
+    const errs = await u.errors();
+    check(!errs.length, `encrypted: console errors: ${JSON.stringify(errs).slice(0, 600)}`);
+  } catch (e) {
+    check(false, `encrypted export threw: ${e.stack || e.message}`);
+    await u.shot('enc-failure').catch(() => undefined);
+  } finally {
+    await endSession(s);
+    if (process.env.E2E_KEEP !== '1') rmSync(home, { recursive: true, force: true });
+  }
 }

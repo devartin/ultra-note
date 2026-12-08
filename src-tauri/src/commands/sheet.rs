@@ -1076,7 +1076,9 @@ pub struct ChartSetReq {
     chart: Value,
 }
 
-/// `sheet_chart_set({ sheetId, chart: { id?, spec, anchor } | { id, delete: true } }) → void`.
+/// `sheet_chart_set({ sheetId, chart: { id?, spec, anchor } | { id, spec, anchor, update: true } | { id, delete: true } })
+/// → void`. With `update`, only a chart that is there changes: one deleted in another window is refused with
+/// `NOT_FOUND` (docs-sheets r3).
 #[tauri::command]
 pub async fn sheet_chart_set(app: AppHandle, req: ChartSetReq) -> ApiResult<()> {
     validate::id("sheetId", &req.sheet_id)?;

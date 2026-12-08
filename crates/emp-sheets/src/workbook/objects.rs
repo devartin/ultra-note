@@ -359,14 +359,41 @@ impl Workbook {
         &mut self,
         sheet: SheetId,
         id: &str,
+        spec: SheetChartSpec,
+        anchor: Rect,
+    ) -> Result<EditOutcome, SheetError> {
+        self.put_chart(sheet, id, spec, anchor, false)
+    }
+
+    /// Changes a chart of the sheet (its settings and cells), as [`Workbook::upsert_chart`] does, but only one that
+    /// is there: a chart that is gone (deleted in another window) is refused with `NotFound`, never brought back
+    /// (docs-sheets r3).
+    pub fn update_chart(
+        &mut self,
+        sheet: SheetId,
+        id: &str,
+        spec: SheetChartSpec,
+        anchor: Rect,
+    ) -> Result<EditOutcome, SheetError> {
+        self.put_chart(sheet, id, spec, anchor, true)
+    }
+
+    fn put_chart(
+        &mut self,
+        sheet: SheetId,
+        id: &str,
         mut spec: SheetChartSpec,
         anchor: Rect,
+        existing: bool,
     ) -> Result<EditOutcome, SheetError> {
         let s = self
             .sheet(sheet)
             .ok_or_else(|| SheetError::NotFound(format!("sheet {sheet}")))?;
         if id.is_empty() || id.len() > 64 {
             return Err(invalid("invalid chart id"));
+        }
+        if existing && !s.charts.iter().any(|c| c.id == id) {
+            return Err(SheetError::NotFound("chart".into()));
         }
         if !rect_in_grid(&anchor) || anchor.rows() > 2_000 || anchor.cols() > 500 {
             return Err(invalid("the chart doesn’t fit on the sheet"));

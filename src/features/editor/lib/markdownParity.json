@@ -469,7 +469,21 @@
                 ],
                 "text": "gone"
               },
-              " <u>under</u> ``code `x``` ",
+              " ",
+              {
+                "marks": [
+                  "underline"
+                ],
+                "text": "under"
+              },
+              " ",
+              {
+                "marks": [
+                  "code"
+                ],
+                "text": "code `x`"
+              },
+              " ",
               {
                 "marks": [
                   "link:https://example.com/a%20b%28c%29"
@@ -775,7 +789,7 @@
         ],
         "type": "doc"
       },
-      "md": "**bold** *it* ~~gone~~ <u>under</u> ``code `x``` [link](https://example.com/a%20b%28c%29) ***both*** [Linked page](emp://page/p1) @2027-03-08 $x^2$ 🎉\n\n$$\na^2 + b^2\n$$\n\n# One\n\n## Two\n\n### Three \\#3\n",
+      "md": "**bold** *it* ~~gone~~ <u>under</u> `` code `x` `` [link](https://example.com/a%20b%28c%29) ***both*** [Linked page](emp://page/p1) @2027-03-08 $x^2$ 🎉\n\n$$\na^2 + b^2\n$$\n\n# One\n\n## Two\n\n### Three \\#3\n",
       "name": "marks, mentions and math"
     },
     {
@@ -916,8 +930,16 @@
             "type": "numberedItem"
           },
           {
-            "color": "blue",
-            "icon": "info",
+            "children": [
+              {
+                "text": [
+                  "inside callout"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "color": "gray",
+            "icon": "lightbulb",
             "text": [
               "Call",
               {
@@ -926,12 +948,6 @@
               "out"
             ],
             "type": "callout"
-          },
-          {
-            "text": [
-              "inside callout"
-            ],
-            "type": "paragraph"
           },
           {
             "text": [
@@ -1509,7 +1525,7 @@
         ],
         "type": "doc"
       },
-      "md": "- a\n  - a1\n\n  para under a1\n\n- [x] done\n- [ ] todo\n- Toggle\n\n  Hidden\n\n1. n1\n\n   under 1\n\n2. n2\n3. n3\n4. n4\n5. n5\n6. n6\n7. n7\n8. n8\n9. n9\n10. n10\n\n    under 10\n\n> [!note]\n> Call\\\n  > out\n\n  inside callout\n\n> Quote\\\n  > more\n\nAfter\n",
+      "md": "- a\n  - a1\n\n  para under a1\n\n- [x] done\n- [ ] todo\n- Toggle\n\n  Hidden\n\n1. n1\n\n   under 1\n\n2. n2\n3. n3\n4. n4\n5. n5\n6. n6\n7. n7\n8. n8\n9. n9\n10. n10\n\n    under 10\n\n> [!NOTE]\n> <!-- emp-callout {\"color\":\"gray\",\"icon\":{\"t\":\"lucide\",\"v\":\"lightbulb\"}} -->\n> Call\\\n> out\n>\n> inside callout\n\n> Quote\\\n> more\n\nAfter\n",
       "name": "lists, toggles, callouts and quotes"
     },
     {
@@ -1543,7 +1559,11 @@
               ],
               [
                 [
-                  "line<br>two"
+                  "line",
+                  {
+                    "br": true
+                  },
+                  "two"
                 ],
                 [
                   {
@@ -2885,6 +2905,1913 @@
       },
       "md": "　日本語の段落です。\n\n nbsp lead\n\n em space lead\n\ntrailing ideographic space　\n\n　\n\na\\\n　second line\n\n　　two ideographic spaces then text \n\nEnd\n",
       "name": "unicode white space at paragraph edges"
+    },
+    {
+      "back": {
+        "blocks": [
+          {
+            "color": "blue",
+            "icon": "info",
+            "text": [
+              "Note kind"
+            ],
+            "type": "callout"
+          },
+          {
+            "color": "green",
+            "icon": "lightbulb",
+            "text": [
+              "Tip kind"
+            ],
+            "type": "callout"
+          },
+          {
+            "color": "purple",
+            "icon": "circle-alert",
+            "text": [
+              "Important kind"
+            ],
+            "type": "callout"
+          },
+          {
+            "color": "yellow",
+            "icon": "triangle-alert",
+            "text": [
+              "Warning kind"
+            ],
+            "type": "callout"
+          },
+          {
+            "color": "red",
+            "icon": "octagon-x",
+            "text": [
+              "Caution kind"
+            ],
+            "type": "callout"
+          },
+          {
+            "color": "gray",
+            "icon": "lightbulb",
+            "text": [
+              "Default look"
+            ],
+            "type": "callout"
+          },
+          {
+            "color": "gray",
+            "icon": "clipboard-list",
+            "text": [
+              "tags: a, b"
+            ],
+            "type": "callout"
+          },
+          {
+            "color": "orange",
+            "icon": "🔥",
+            "text": [
+              "Emoji"
+            ],
+            "type": "callout"
+          },
+          {
+            "color": "pink",
+            "icon": "circle-alert",
+            "text": [
+              "Asset icon"
+            ],
+            "type": "callout"
+          },
+          {
+            "color": "gray",
+            "icon": "info",
+            "text": [
+              "Unknown colour"
+            ],
+            "type": "callout"
+          },
+          {
+            "color": "gray",
+            "icon": "lightbulb",
+            "text": [
+              "Only children"
+            ],
+            "type": "callout"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "doc": {
+        "attrs": {
+          "schemaVersion": 1
+        },
+        "content": [
+          {
+            "content": [
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003001"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "color": "blue",
+                      "icon": {
+                        "t": "lucide",
+                        "v": "info"
+                      }
+                    },
+                    "content": [
+                      {
+                        "text": "Note kind",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "callout"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003002"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "color": "green",
+                      "icon": {
+                        "t": "lucide",
+                        "v": "lightbulb"
+                      }
+                    },
+                    "content": [
+                      {
+                        "text": "Tip kind",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "callout"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003003"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "color": "purple",
+                      "icon": {
+                        "t": "lucide",
+                        "v": "circle-alert"
+                      }
+                    },
+                    "content": [
+                      {
+                        "text": "Important kind",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "callout"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003004"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "color": "yellow",
+                      "icon": {
+                        "t": "lucide",
+                        "v": "triangle-alert"
+                      }
+                    },
+                    "content": [
+                      {
+                        "text": "Warning kind",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "callout"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003005"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "color": "red",
+                      "icon": {
+                        "t": "lucide",
+                        "v": "octagon-x"
+                      }
+                    },
+                    "content": [
+                      {
+                        "text": "Caution kind",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "callout"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003006"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "color": "gray",
+                      "icon": {
+                        "t": "lucide",
+                        "v": "lightbulb"
+                      }
+                    },
+                    "content": [
+                      {
+                        "text": "Default look",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "callout"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003007"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "color": "gray",
+                      "icon": {
+                        "t": "lucide",
+                        "v": "clipboard-list"
+                      }
+                    },
+                    "content": [
+                      {
+                        "text": "tags: a, b",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "callout"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003008"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "color": "orange",
+                      "icon": {
+                        "t": "emoji",
+                        "v": "🔥"
+                      }
+                    },
+                    "content": [
+                      {
+                        "text": "Emoji",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "callout"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003009"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "color": "pink",
+                      "icon": {
+                        "assetId": "a1",
+                        "t": "asset"
+                      }
+                    },
+                    "content": [
+                      {
+                        "text": "Asset icon",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "callout"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003010"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "color": "nope",
+                      "icon": {
+                        "t": "lucide",
+                        "v": "info"
+                      }
+                    },
+                    "content": [
+                      {
+                        "text": "Unknown colour",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "callout"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003012"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "color": "gray",
+                      "icon": {
+                        "t": "lucide",
+                        "v": "lightbulb"
+                      }
+                    },
+                    "content": [],
+                    "type": "callout"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000003011"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "Only children",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              }
+            ],
+            "type": "blockGroup"
+          }
+        ],
+        "type": "doc"
+      },
+      "md": "> [!NOTE]\n> Note kind\n\n> [!TIP]\n> Tip kind\n\n> [!IMPORTANT]\n> Important kind\n\n> [!WARNING]\n> Warning kind\n\n> [!CAUTION]\n> Caution kind\n\n> [!NOTE]\n> <!-- emp-callout {\"color\":\"gray\",\"icon\":{\"t\":\"lucide\",\"v\":\"lightbulb\"}} -->\n> Default look\n\n> [!NOTE]\n> <!-- emp-callout {\"color\":\"gray\",\"icon\":{\"t\":\"lucide\",\"v\":\"clipboard-list\"}} -->\n> tags: a, b\n\n> [!WARNING]\n> <!-- emp-callout {\"color\":\"orange\",\"icon\":{\"t\":\"emoji\",\"v\":\"🔥\"}} -->\n> Emoji\n\n> [!IMPORTANT]\n> <!-- emp-callout {\"color\":\"pink\"} -->\n> Asset icon\n\n> [!NOTE]\n> <!-- emp-callout {\"color\":\"gray\",\"icon\":{\"t\":\"lucide\",\"v\":\"info\"}} -->\n> Unknown colour\n\n> [!NOTE]\n> <!-- emp-callout {\"color\":\"gray\",\"icon\":{\"t\":\"lucide\",\"v\":\"lightbulb\"}} -->\n>\n> Only children\n",
+      "name": "callouts keep their kind and look (fix round 3)"
+    },
+    {
+      "back": {
+        "blocks": [
+          {
+            "children": [
+              {
+                "text": [
+                  "Child paragraph"
+                ],
+                "type": "paragraph"
+              },
+              {
+                "children": [
+                  {
+                    "text": [
+                      "Grandchild"
+                    ],
+                    "type": "bulletItem"
+                  }
+                ],
+                "text": [
+                  "Child item"
+                ],
+                "type": "bulletItem"
+              },
+              {
+                "children": [
+                  {
+                    "text": [
+                      "Deep"
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "text": [
+                  "Inner quote"
+                ],
+                "type": "quote"
+              },
+              {
+                "code": "let x = 1;\n\nx++;",
+                "language": "js",
+                "type": "codeBlock"
+              }
+            ],
+            "color": "blue",
+            "icon": "info",
+            "text": [
+              "Parent"
+            ],
+            "type": "callout"
+          },
+          {
+            "children": [
+              {
+                "start": 1,
+                "text": [
+                  "first"
+                ],
+                "type": "numberedItem"
+              },
+              {
+                "start": 1,
+                "text": [
+                  "second"
+                ],
+                "type": "numberedItem"
+              }
+            ],
+            "text": [
+              "Quote line",
+              {
+                "br": true
+              },
+              "second"
+            ],
+            "type": "quote"
+          },
+          {
+            "type": "quote"
+          },
+          {
+            "text": [
+              "After"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "doc": {
+        "attrs": {
+          "schemaVersion": 1
+        },
+        "content": [
+          {
+            "content": [
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003019"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "color": "blue",
+                      "icon": {
+                        "t": "lucide",
+                        "v": "info"
+                      }
+                    },
+                    "content": [
+                      {
+                        "text": "Parent",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "callout"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000003013"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "Child paragraph",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      },
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000003015"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "Child item",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "bulletItem"
+                          },
+                          {
+                            "content": [
+                              {
+                                "attrs": {
+                                  "bg": null,
+                                  "color": null,
+                                  "dir": "auto",
+                                  "id": "b00000003014"
+                                },
+                                "content": [
+                                  {
+                                    "content": [
+                                      {
+                                        "text": "Grandchild",
+                                        "type": "text"
+                                      }
+                                    ],
+                                    "type": "bulletItem"
+                                  }
+                                ],
+                                "type": "blockContainer"
+                              }
+                            ],
+                            "type": "blockGroup"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      },
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000003017"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "Inner quote",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "quote"
+                          },
+                          {
+                            "content": [
+                              {
+                                "attrs": {
+                                  "bg": null,
+                                  "color": null,
+                                  "dir": "auto",
+                                  "id": "b00000003016"
+                                },
+                                "content": [
+                                  {
+                                    "content": [
+                                      {
+                                        "text": "Deep",
+                                        "type": "text"
+                                      }
+                                    ],
+                                    "type": "paragraph"
+                                  }
+                                ],
+                                "type": "blockContainer"
+                              }
+                            ],
+                            "type": "blockGroup"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      },
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000003018"
+                        },
+                        "content": [
+                          {
+                            "attrs": {
+                              "language": "js"
+                            },
+                            "content": [
+                              {
+                                "text": "let x = 1;\n\nx++;",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "codeBlock"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003022"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Quote line",
+                        "type": "text"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "text": "second",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "quote"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000003020"
+                        },
+                        "content": [
+                          {
+                            "attrs": {
+                              "start": null
+                            },
+                            "content": [
+                              {
+                                "text": "first",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "numberedItem"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      },
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000003021"
+                        },
+                        "content": [
+                          {
+                            "attrs": {
+                              "start": null
+                            },
+                            "content": [
+                              {
+                                "text": "second",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "numberedItem"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003023"
+                },
+                "content": [
+                  {
+                    "content": [],
+                    "type": "quote"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003024"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "After",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              }
+            ],
+            "type": "blockGroup"
+          }
+        ],
+        "type": "doc"
+      },
+      "md": "> [!NOTE]\n> Parent\n>\n> Child paragraph\n>\n> - Child item\n>   - Grandchild\n>\n> > Inner quote\n> >\n> > Deep\n>\n> ```js\n> let x = 1;\n> \n> x++;\n> ```\n\n> Quote line\\\n> second\n>\n> 1. first\n> 2. second\n\n>\n\nAfter\n",
+      "name": "quotes and callouts keep nested blocks (fix round 3)"
+    },
+    {
+      "back": {
+        "blocks": [
+          {
+            "text": [
+              {
+                "marks": [
+                  "bold"
+                ],
+                "text": "Hello world"
+              },
+              " text and ",
+              {
+                "marks": [
+                  "italic"
+                ],
+                "text": "lead"
+              },
+              " and  ",
+              {
+                "marks": [
+                  "strike"
+                ],
+                "text": "both"
+              },
+              " end"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              {
+                "marks": [
+                  "bold"
+                ],
+                "text": "\"quoted\""
+              },
+              "text and a",
+              {
+                "marks": [
+                  "italic"
+                ],
+                "text": "\"q\""
+              },
+              " and ",
+              {
+                "marks": [
+                  "bold"
+                ],
+                "text": "x"
+              },
+              {
+                "marks": [
+                  "italic"
+                ],
+                "text": "y"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              {
+                "marks": [
+                  "bold",
+                  "italic"
+                ],
+                "text": "x"
+              },
+              {
+                "marks": [
+                  "bold"
+                ],
+                "text": "x"
+              },
+              {
+                "marks": [
+                  "bold",
+                  "italic"
+                ],
+                "text": "\"q\""
+              },
+              " Z"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "see ",
+              {
+                "marks": [
+                  "link:https://example.com"
+                ],
+                "text": "the docs"
+              },
+              " now and ",
+              {
+                "marks": [
+                  "bold",
+                  "link:https://example.com"
+                ],
+                "text": "bold link"
+              },
+              "!"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              {
+                "marks": [
+                  "code"
+                ],
+                "text": "code `x`"
+              },
+              " and ",
+              {
+                "marks": [
+                  "code"
+                ],
+                "text": " a "
+              },
+              " and ",
+              {
+                "marks": [
+                  "code"
+                ],
+                "text": "a``b"
+              },
+              " and ",
+              {
+                "marks": [
+                  "code"
+                ],
+                "text": "`"
+              },
+              " and ",
+              {
+                "marks": [
+                  "bold",
+                  "code"
+                ],
+                "text": "bold code"
+              },
+              "x"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              {
+                "marks": [
+                  "underline"
+                ],
+                "text": "under"
+              },
+              " line and ",
+              {
+                "marks": [
+                  "bold"
+                ],
+                "text": "日本"
+              },
+              "語 and ",
+              {
+                "marks": [
+                  "italic"
+                ],
+                "text": "🎉"
+              },
+              "x"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "doc": {
+        "attrs": {
+          "schemaVersion": 1
+        },
+        "content": [
+          {
+            "content": [
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003025"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "marks": [
+                          {
+                            "type": "bold"
+                          }
+                        ],
+                        "text": "Hello world ",
+                        "type": "text"
+                      },
+                      {
+                        "text": "text and",
+                        "type": "text"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "type": "italic"
+                          }
+                        ],
+                        "text": " lead",
+                        "type": "text"
+                      },
+                      {
+                        "text": " and ",
+                        "type": "text"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "type": "strike"
+                          }
+                        ],
+                        "text": " both ",
+                        "type": "text"
+                      },
+                      {
+                        "text": "end",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003026"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "marks": [
+                          {
+                            "type": "bold"
+                          }
+                        ],
+                        "text": "\"quoted\"",
+                        "type": "text"
+                      },
+                      {
+                        "text": "text and a",
+                        "type": "text"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "type": "italic"
+                          }
+                        ],
+                        "text": "\"q\"",
+                        "type": "text"
+                      },
+                      {
+                        "text": " and ",
+                        "type": "text"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "type": "bold"
+                          }
+                        ],
+                        "text": "x",
+                        "type": "text"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "type": "italic"
+                          }
+                        ],
+                        "text": "y",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003027"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "marks": [
+                          {
+                            "type": "bold"
+                          },
+                          {
+                            "type": "italic"
+                          }
+                        ],
+                        "text": "x",
+                        "type": "text"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "type": "bold"
+                          }
+                        ],
+                        "text": "x",
+                        "type": "text"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "type": "bold"
+                          },
+                          {
+                            "type": "italic"
+                          }
+                        ],
+                        "text": "\"q\"",
+                        "type": "text"
+                      },
+                      {
+                        "text": " Z",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003028"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "see ",
+                        "type": "text"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "attrs": {
+                              "href": "https://example.com"
+                            },
+                            "type": "link"
+                          }
+                        ],
+                        "text": "the docs ",
+                        "type": "text"
+                      },
+                      {
+                        "text": "now and ",
+                        "type": "text"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "type": "bold"
+                          },
+                          {
+                            "attrs": {
+                              "href": "https://example.com"
+                            },
+                            "type": "link"
+                          }
+                        ],
+                        "text": "bold link",
+                        "type": "text"
+                      },
+                      {
+                        "text": "!",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003029"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "marks": [
+                          {
+                            "type": "code"
+                          }
+                        ],
+                        "text": "code `x`",
+                        "type": "text"
+                      },
+                      {
+                        "text": " and ",
+                        "type": "text"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "type": "code"
+                          }
+                        ],
+                        "text": " a ",
+                        "type": "text"
+                      },
+                      {
+                        "text": " and ",
+                        "type": "text"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "type": "code"
+                          }
+                        ],
+                        "text": "a``b",
+                        "type": "text"
+                      },
+                      {
+                        "text": " and ",
+                        "type": "text"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "type": "code"
+                          }
+                        ],
+                        "text": "`",
+                        "type": "text"
+                      },
+                      {
+                        "text": " and ",
+                        "type": "text"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "type": "bold"
+                          },
+                          {
+                            "type": "code"
+                          }
+                        ],
+                        "text": "bold code",
+                        "type": "text"
+                      },
+                      {
+                        "text": "x",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003030"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "marks": [
+                          {
+                            "type": "underline"
+                          }
+                        ],
+                        "text": "under ",
+                        "type": "text"
+                      },
+                      {
+                        "text": "line",
+                        "type": "text"
+                      },
+                      {
+                        "text": " and ",
+                        "type": "text"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "type": "bold"
+                          }
+                        ],
+                        "text": "日本",
+                        "type": "text"
+                      },
+                      {
+                        "text": "語 and ",
+                        "type": "text"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "type": "italic"
+                          }
+                        ],
+                        "text": "🎉",
+                        "type": "text"
+                      },
+                      {
+                        "text": "x",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              }
+            ],
+            "type": "blockGroup"
+          }
+        ],
+        "type": "doc"
+      },
+      "md": "**Hello world** text and *lead* and  ~~both~~ end\n\n**\"quoted\"**&#x74;ext and &#x61;*\"q\"* and **x**_y_\n\n***x*&#x78;_\"q\"_** Z\n\nsee [the docs](https://example.com) now and [**bold link**](https://example.com)!\n\n`` code `x` `` and `  a  ` and ```a``b``` and `` ` `` and **`bold code`**&#x78;\n\n<u>under</u> line and **日本**語 and *🎉*&#x78;\n",
+      "name": "marks: white space, punctuation and nesting (fix round 3)"
+    },
+    {
+      "back": {
+        "blocks": [
+          {
+            "children": [
+              {
+                "start": 7,
+                "text": [
+                  "seven"
+                ],
+                "type": "numberedItem"
+              },
+              {
+                "start": 7,
+                "text": [
+                  "eight"
+                ],
+                "type": "numberedItem"
+              }
+            ],
+            "start": 3,
+            "text": [
+              "three"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 3,
+            "text": [
+              "four"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "text": [
+              "bullet"
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "start": 12,
+            "text": [
+              "twelve"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "text": [
+              "Between"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "start": 0,
+            "text": [
+              "zero"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 0,
+            "text": [
+              "one"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "assetId": null,
+            "pendingUrl": "https://example.com/a b.png",
+            "type": "image"
+          },
+          {
+            "headerRow": true,
+            "rows": [
+              [
+                [
+                  "h"
+                ],
+                [
+                  "i"
+                ]
+              ],
+              [
+                [
+                  "line",
+                  {
+                    "br": true
+                  },
+                  "two"
+                ],
+                [
+                  {
+                    "marks": [
+                      "bold"
+                    ],
+                    "text": "a"
+                  },
+                  {
+                    "br": true
+                  },
+                  {
+                    "marks": [
+                      "bold"
+                    ],
+                    "text": "b"
+                  }
+                ]
+              ]
+            ],
+            "type": "table"
+          },
+          {
+            "text": [
+              "End"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "doc": {
+        "attrs": {
+          "schemaVersion": 1
+        },
+        "content": [
+          {
+            "content": [
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003033"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "start": 3
+                    },
+                    "content": [
+                      {
+                        "text": "three",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "numberedItem"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000003031"
+                        },
+                        "content": [
+                          {
+                            "attrs": {
+                              "start": 7
+                            },
+                            "content": [
+                              {
+                                "text": "seven",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "numberedItem"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      },
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000003032"
+                        },
+                        "content": [
+                          {
+                            "attrs": {
+                              "start": 7
+                            },
+                            "content": [
+                              {
+                                "text": "eight",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "numberedItem"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003034"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "start": 3
+                    },
+                    "content": [
+                      {
+                        "text": "four",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "numberedItem"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003035"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "bullet",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "bulletItem"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003036"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "start": 12
+                    },
+                    "content": [
+                      {
+                        "text": "twelve",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "numberedItem"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003037"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Between",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003038"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "start": 0
+                    },
+                    "content": [
+                      {
+                        "text": "zero",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "numberedItem"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003039"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "start": 0
+                    },
+                    "content": [
+                      {
+                        "text": "one",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "numberedItem"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003040"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "align": "center",
+                      "assetId": null,
+                      "caption": "Remote",
+                      "pendingUrl": "https://example.com/a b.png",
+                      "width": null
+                    },
+                    "type": "image"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003041"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "align": "center",
+                      "assetId": null,
+                      "caption": "Nothing",
+                      "pendingUrl": null,
+                      "width": null
+                    },
+                    "type": "image"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003042"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "assetId": null,
+                      "caption": "",
+                      "pendingUrl": "javascript:alert(1)"
+                    },
+                    "type": "image"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003043"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "assetId": null
+                    },
+                    "type": "file"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003044"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "headerRow": true
+                    },
+                    "content": [
+                      {
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "h",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "tableCell"
+                          },
+                          {
+                            "content": [
+                              {
+                                "text": "i",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "tableCell"
+                          }
+                        ],
+                        "type": "tableRow"
+                      },
+                      {
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "line",
+                                "type": "text"
+                              },
+                              {
+                                "type": "hardBreak"
+                              },
+                              {
+                                "text": "two",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "tableCell"
+                          },
+                          {
+                            "content": [
+                              {
+                                "marks": [
+                                  {
+                                    "type": "bold"
+                                  }
+                                ],
+                                "text": "a",
+                                "type": "text"
+                              },
+                              {
+                                "type": "hardBreak"
+                              },
+                              {
+                                "marks": [
+                                  {
+                                    "type": "bold"
+                                  }
+                                ],
+                                "text": "b",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "tableCell"
+                          }
+                        ],
+                        "type": "tableRow"
+                      }
+                    ],
+                    "type": "table"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000003045"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "End",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              }
+            ],
+            "type": "blockGroup"
+          }
+        ],
+        "type": "doc"
+      },
+      "md": "3. three\n\n   7. seven\n   8. eight\n4. four\n- bullet\n\n12. twelve\n\nBetween\n\n0. zero\n1. one\n\n![Remote](https://example.com/a%20b.png)\n\n| h | i |\n| --- | --- |\n| line<br>two | **a**<br>**b** |\n\nEnd\n",
+      "name": "numbered starts, images, files and table breaks (fix round 3)"
     }
   ],
   "import": [
@@ -6792,6 +8719,477 @@
       },
       "md": "　indent\n\n nbsp lead\n\n  ascii lead and trail  \n\n em　\n\n&nbsp;\n\n　\n",
       "name": "unicode white space at paragraph edges"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "headerRow": true,
+            "rows": [
+              [
+                [
+                  "a"
+                ],
+                [
+                  "b"
+                ]
+              ],
+              [
+                [
+                  "　x"
+                ],
+                [
+                  "y"
+                ]
+              ],
+              [
+                [
+                  " nb "
+                ],
+                [
+                  "t"
+                ]
+              ],
+              [
+                [
+                  " em"
+                ],
+                [
+                  "z　"
+                ]
+              ]
+            ],
+            "type": "table"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "md": "| a | b |\n|---|---|\n| 　x | y  |\n|  nb  | \tt\t |\n|  em | z　 |\n",
+      "name": "table cells keep white space other than spaces and tabs (r3-ds#2)"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "text": [
+              "Line",
+              {
+                "br": true
+              },
+              "two",
+              {
+                "br": true
+              },
+              "three",
+              {
+                "br": true
+              },
+              "four"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "headerRow": true,
+            "rows": [
+              [
+                [
+                  "a"
+                ]
+              ],
+              [
+                [
+                  "x",
+                  {
+                    "br": true
+                  },
+                  "y"
+                ]
+              ]
+            ],
+            "type": "table"
+          },
+          {
+            "text": [
+              "Some ",
+              {
+                "marks": [
+                  "underline"
+                ],
+                "text": "under"
+              },
+              " and ",
+              {
+                "marks": [
+                  "underline"
+                ],
+                "text": "caps"
+              },
+              " and ",
+              {
+                "marks": [
+                  "bold"
+                ],
+                "text": "bold "
+              },
+              {
+                "marks": [
+                  "bold",
+                  "underline"
+                ],
+                "text": "both"
+              },
+              {
+                "marks": [
+                  "underline"
+                ],
+                "text": " after"
+              },
+              " end"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Open ",
+              {
+                "marks": [
+                  "underline"
+                ],
+                "text": "never closed"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Next paragraph"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "<br>"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "An <br x> stays"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "md": "Line<br>two<BR/>three<br />four\n\n| a |\n|---|\n| x<br>y |\n\nSome <u>under</u> and <U>caps</U> and **bold <u>both** after</u> end\n\nOpen <u>never closed\n\nNext paragraph\n\n<br>\n\nAn <br x> stays\n",
+      "name": "br and u inline HTML (fix round 3)"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "color": "gray",
+            "icon": "clipboard-list",
+            "text": [
+              "Front matter"
+            ],
+            "type": "callout"
+          },
+          {
+            "color": "orange",
+            "icon": "🔥",
+            "text": [
+              "Hot"
+            ],
+            "type": "callout"
+          },
+          {
+            "color": "green",
+            "icon": "lightbulb",
+            "text": [
+              "Only a colour"
+            ],
+            "type": "callout"
+          },
+          {
+            "color": "blue",
+            "icon": "info",
+            "text": [
+              "Unknown colour"
+            ],
+            "type": "callout"
+          },
+          {
+            "color": "red",
+            "icon": "info",
+            "text": [
+              "Bad icon"
+            ],
+            "type": "callout"
+          },
+          {
+            "color": "blue",
+            "icon": "info",
+            "text": [
+              "Text first"
+            ],
+            "type": "callout"
+          },
+          {
+            "text": [
+              "Plain quote"
+            ],
+            "type": "quote"
+          },
+          {
+            "text": [
+              "Plain with comment"
+            ],
+            "type": "quote"
+          },
+          {
+            "color": "red",
+            "icon": "octagon-x",
+            "text": [
+              "lower case"
+            ],
+            "type": "callout"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "nested item"
+                ],
+                "type": "bulletItem"
+              },
+              {
+                "text": [
+                  "nested quote"
+                ],
+                "type": "quote"
+              }
+            ],
+            "color": "purple",
+            "icon": "circle-alert",
+            "text": [
+              "Body"
+            ],
+            "type": "callout"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "md": "> [!NOTE]\n> <!-- emp-callout {\"color\":\"gray\",\"icon\":{\"t\":\"lucide\",\"v\":\"clipboard-list\"}} -->\n> Front matter\n\n> [!WARNING]\n> <!-- emp-callout {\"color\":\"orange\",\"icon\":{\"t\":\"emoji\",\"v\":\"🔥\"}} -->\n> Hot\n\n> [!TIP]\n> <!-- emp-callout {\"color\":\"green\"} -->\n> Only a colour\n\n> [!NOTE]\n> <!-- emp-callout {\"color\":\"teal\",\"icon\":{\"t\":\"lucide\",\"v\":\"x\"}} -->\n> Unknown colour\n\n> [!NOTE]\n> <!-- emp-callout {\"color\":\"red\",\"icon\":{\"t\":\"lucide\",\"v\":\"Bad Name\"}} -->\n> Bad icon\n\n> [!NOTE]\n> Text first\n> <!-- emp-callout {\"color\":\"red\"} -->\n\n> Plain quote\n\n> <!-- emp-callout {\"color\":\"red\"} -->\n> Plain with comment\n\n> [!caution]\n> lower case\n\n> [!IMPORTANT]\n> Body\n>\n> - nested item\n>\n> > nested quote\n",
+      "name": "callout look comments (fix round 3)"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "start": 3,
+            "text": [
+              "three"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "children": [
+              {
+                "start": 7,
+                "text": [
+                  "seven"
+                ],
+                "type": "numberedItem"
+              },
+              {
+                "start": 7,
+                "text": [
+                  "eight"
+                ],
+                "type": "numberedItem"
+              }
+            ],
+            "start": 3,
+            "text": [
+              "four"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "text": [
+              "Para"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "start": 0,
+            "text": [
+              "zero"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 0,
+            "text": [
+              "one"
+            ],
+            "type": "numberedItem"
+          },
+          {
+            "start": 12,
+            "text": [
+              "paren"
+            ],
+            "type": "numberedItem"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "md": "3. three\n4. four\n\n   7. seven\n   8. eight\n\nPara\n\n0. zero\n1. one\n\n12) paren\n",
+      "name": "numbered list starts (fix round 3)"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "text": [
+              {
+                "marks": [
+                  "code"
+                ],
+                "text": "`x`"
+              },
+              " and ",
+              {
+                "marks": [
+                  "code"
+                ],
+                "text": "a``b"
+              },
+              " and ",
+              {
+                "marks": [
+                  "code"
+                ],
+                "text": " a "
+              },
+              " and ",
+              {
+                "marks": [
+                  "code"
+                ],
+                "text": " "
+              },
+              " and ",
+              {
+                "marks": [
+                  "code"
+                ],
+                "text": "code `x`"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "md": "`` `x` `` and ``` a``b ``` and `  a  ` and ` ` and `` code `x` ``\n",
+      "name": "code spans with backticks and spaces (fix round 3)"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "text": [
+              {
+                "marks": [
+                  "bold"
+                ],
+                "text": "\"quoted\""
+              },
+              "text and ab",
+              {
+                "marks": [
+                  "italic"
+                ],
+                "text": "\"q\""
+              },
+              " and ",
+              {
+                "marks": [
+                  "bold"
+                ],
+                "text": "x"
+              },
+              {
+                "marks": [
+                  "italic"
+                ],
+                "text": "y"
+              },
+              " and ",
+              {
+                "marks": [
+                  "bold",
+                  "italic"
+                ],
+                "text": "x"
+              },
+              {
+                "marks": [
+                  "bold"
+                ],
+                "text": "x"
+              },
+              {
+                "marks": [
+                  "bold",
+                  "italic"
+                ],
+                "text": "\"q\""
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "md": "**\"quoted\"**&#x74;ext and a&#x62;*\"q\"* and **x**_y_ and ***x*&#x78;_\"q\"_**\n",
+      "name": "delimiters next to references (fix round 3)"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "text": [
+              "a [[ ]] b and ",
+              {
+                "mention": "pgknown"
+              },
+              " and [[ x]] and [[  ]]"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "md": "a [[ ]] b and [[Known]] and [[ | x]] and [[  ]]\n",
+      "name": "an empty wikilink is no link (r3-x-selflink)"
     }
   ],
   "note": "Markdown parity between the desktop importer/exporter (Rust) and the browser preview (fix round 2B). Inputs are hand-written; every `expect` is written by the Rust test `markdown_parity_fixture` (UPDATE_MD_PARITY=1 cargo test -p emp-store markdown_parity) and checked by markdownParity.test.ts."

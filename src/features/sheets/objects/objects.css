@@ -48,14 +48,19 @@
   touch-action: none;
 }
 /* A chart a filter shrank with its rows (SheetObjects `chartFit`): tighter padding, and what it draws stays inside the
-   box (its title, legend and axes are left out as it gets smaller). */
+   box (its title, legend and axes are left out as it gets smaller). The drawing is clipped, not the plot: the hover
+   tooltip may float past the box, as on any chart (r3-ds#1). With nothing drawn (loading, or a note saying why) the
+   plot itself is clipped. */
 .emp-chart-box[data-fit] {
   padding: 6px 8px;
 }
 .emp-chart-box[data-fit='tiny'] {
   padding: 4px 6px;
 }
-.emp-chart-box[data-fit] .emp-chart-main {
+.emp-chart-box[data-fit] .emp-chart-plot svg {
+  overflow: hidden;
+}
+.emp-chart-box[data-fit] .emp-chart-main:not([data-drawn]) {
   overflow: hidden;
 }
 .emp-chart-box[data-selected] {

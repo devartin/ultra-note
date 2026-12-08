@@ -240,7 +240,7 @@ export const useTree = create<TreeState>()((set, get) => {
         get().upsert([saved]);
       } catch (e) {
         get().upsert([prev]);
-        notify.fromError(e, "Couldn't update the page");
+        notify.fromError(e, "Couldn’t update the page");
       }
     },
 
@@ -253,7 +253,7 @@ export const useTree = create<TreeState>()((set, get) => {
       // Cycle check (Rust checks too).
       for (let cur: Id | null = parentId; cur; cur = byId.get(cur)?.parentId ?? null) {
         if (cur === id) {
-          notify.warning("A page can't be moved inside itself");
+          notify.warning("A page can’t be moved inside itself");
           return;
         }
       }
@@ -308,7 +308,7 @@ export const useTree = create<TreeState>()((set, get) => {
           { toast: opts.toast },
         );
       } catch (e) {
-        notify.fromError(e, "Couldn't move the page");
+        notify.fromError(e, "Couldn’t move the page");
       }
     },
 
@@ -349,7 +349,7 @@ export const useTree = create<TreeState>()((set, get) => {
         );
       } catch (e) {
         get().upsert(snapshot);
-        notify.fromError(e, "Couldn't delete the page");
+        notify.fromError(e, "Couldn’t delete the page");
       }
     },
 
@@ -360,7 +360,7 @@ export const useTree = create<TreeState>()((set, get) => {
         get().upsert([meta]);
         return meta;
       } catch (e) {
-        notify.fromError(e, "Couldn't duplicate the page");
+        notify.fromError(e, "Couldn’t duplicate the page");
         return null;
       }
     },

@@ -4,12 +4,17 @@
 //   - e2e-a#3 / fv-ee#6: a new database row named and dismissed with Escape at once keeps its name (three in a row:
 //     the side peek no longer ignores Escape for its first 400 ms); a peek opened from a sidebar row's menu ("Open in
 //     side peek") stays open, and Escape closes it;
+//   - r3-sh-peekesc: in that peek the slash and mention menus show above it, and Escape closes the menu first (the
+//     peek stays); Escape with nothing open inside closes the peek;
 //   - r1-shell-x-mention: "@" on a page lists six recent pages other than this one (it is left out before the six are
 //     taken), each with its kind's glyph: database, spreadsheet, project, document;
 //   - fv-ee#10: a zipped Obsidian vault is read as "2 Markdown files in a zip" and imports as pages; a zip with no
-//     Markdown says so and offers a folder (not "Unsupported file");
+//     Markdown says so and offers a folder (not "Unsupported file"); r3-sh-zipretry: it also offers "Choose another
+//     file…", which opens the file picker, and a Markdown file picked there is ready to import;
 //   - fv-ee#11: one unresolved link in a Notion export reads "1 link couldn’t be matched", a one-row CSV "with 1 row";
 //   - sh-mo#3: the toast Save rule raises covers none of the Rules sheet's footer buttons, at 1280 and at 900 px;
+//   - r3-sh-toastclick: pressing that toast's Dismiss, and the Undo of "Rule deleted", leaves the Rules sheet open
+//     (a toast is not outside the sheet), and Undo brings the rule back;
 //   Encrypted workspace
 //   - fv-ee#1 / FV-18: Settings › Security shows the sleep and screen-lock switches as Rust reports the watchers
 //     (vault_status.lockTriggers): one the computer cannot report is off, disabled and says so; with "Lock when idle"
@@ -193,6 +198,7 @@ export default async function run({ shots }) {
     );
     check(row, 'side peek: no "Seed order" row in the sidebar');
     if (row) {
+      const before = await u.hash();
       const rc = await centreOf(s, '[data-e2e-row="1"]');
       await pointer(s, port, [{ type: 'pointerMove', duration: 0, x: rc.x, y: rc.y }, { type: 'pause', duration: 400 }]);
       const bc = await centreOf(s, '[data-e2e-row="1"] button[aria-label="Actions for Seed order"]');
@@ -203,6 +209,32 @@ export default async function run({ shots }) {
       const open = await s.exec(`const p=document.querySelector('.emp-peek');return p?{state:p.getAttribute('data-state')||p.closest('[data-state]')?.getAttribute('data-state'),text:p.innerText.slice(0,80)}:null`);
       await u.shot('03-menu-peek');
       check(!!open && open.state !== 'closed' && /Seed order/.test(open.text), `side peek opened from a menu: ${JSON.stringify(open)}`);
+      // r3-sh-peekesc (found with it): choosing a menu item must not also press the row behind the portaled menu, which
+      // opened the same page in the main view too (one pooled editor in two places: the main view went blank).
+      const after = await u.hash();
+      check(after === before, `"Open in side peek" also opened the page in the main view (${before} → ${after})`);
+      // ── r3-sh-peekesc: a menu inside the peek shows above it, and Escape closes the menu, not the peek.
+      if (open) {
+        const peekOpen = () => s.exec(`const p=document.querySelector('.emp-peek');return !!p&&p.getAttribute('data-state')!=='closed'`);
+        // Whether the menu is on top: the point at its centre hit-tests inside the menu, not the peek behind it.
+        const menuOnTop = (css) =>
+          s.exec(`const all=document.querySelectorAll(arguments[0]);const m=all[0];if(!m)return null;const r=m.getBoundingClientRect();const el=document.elementFromPoint(r.left+r.width/2,r.top+Math.min(r.height/2,40));return {menus:all.length,w:Math.round(r.width),onTop:!!el&&m.contains(el),hit:el?el.className&&String(el.className).slice(0,40):null}`, [css]);
+        await nativeClick(s, '.emp-peek .ProseMirror');
+        await sleep(300);
+        for (const [key, css, label] of [['/', '.emp-slash:not(.emp-mention-menu)', 'slash'], ['@', '.emp-mention-menu', 'mention']]) {
+          await s.keys(key);
+          const shown = await until(() => menuOnTop(css), 4000);
+          await u.shot(`03-peek-${label}`);
+          check(!!shown?.onTop && shown.menus === 1, `side peek: the ${label} menu is not shown above the peek, once (${JSON.stringify(shown)})`);
+          await s.keys(KEY.escape);
+          await sleep(500);
+          const after = { menu: await s.exec(`return !!document.querySelector(arguments[0])`, [css]), peek: await peekOpen() };
+          check(!after.menu && after.peek, `side peek: Escape with the ${label} menu open should close the menu only (menu ${after.menu ? 'still open' : 'closed'}, peek ${after.peek ? 'open' : 'closed'})`);
+          if (!after.peek) break;
+          await s.keys(KEY.backspace);
+          await sleep(200);
+        }
+      }
       await s.keys(KEY.escape);
       const gone = await until(() => s.exec(`return !document.querySelector('.emp-peek')`), 3000);
       check(!!gone, 'side peek opened from a menu: Escape did not close it');
@@ -272,8 +304,23 @@ export default async function run({ shots }) {
     );
     const noneText = await dialogText(s);
     check(none && !/Unsupported file/.test(noneText), `zip without Markdown: "${noneText.slice(0, 200)}"`);
-    check(await s.exec(`return [...document.querySelectorAll('[role=dialog] button')].some(b=>b.textContent.trim()==='Choose a folder…')`), 'zip without Markdown: no "Choose a folder…"');
+    const ways = await s.exec(`return [...document.querySelectorAll('[role=dialog] button')].map(b=>b.textContent.trim()).filter(t=>/^Choose /.test(t))`);
+    check(ways.includes('Choose a folder…'), `zip without Markdown: no "Choose a folder…" (${JSON.stringify(ways)})`);
+    // r3-sh-zipretry: another file is a way forward too, and it opens the file picker straight away.
+    check(ways.includes('Choose another file…'), `zip without Markdown: no "Choose another file…" (${JSON.stringify(ways)})`);
     await u.shot('05-zip-no-markdown');
+    if (ways.includes('Choose another file…')) {
+      const note = join(scratch, 'Sowing notes.md');
+      writeFileSync(note, '# Sowing notes\n\nEarly peas in February.\n');
+      await u.click('Choose another file…', { within: '[role=dialog]', selector: 'button' });
+      await gtkOpen(s, note).catch((e) => problems.push(`zip without Markdown, another file: ${e.message}`));
+      const picked = await u.waitText('Sowing notes.md', 15000).then(
+        () => true,
+        () => false,
+      );
+      const pickedText = await dialogText(s);
+      check(picked && /Markdown file/.test(pickedText) && !/No Markdown files/.test(pickedText), `zip without Markdown, "Choose another file…" then a Markdown file: "${pickedText.slice(0, 200)}"`);
+    }
     await closeDialogs();
 
     // One unresolved link in a Notion export: "1 link couldn’t be matched".
@@ -331,6 +378,32 @@ export default async function run({ shots }) {
       if (layout) {
         check(!layout.over && layout.hits.every((h) => h.own), `${w} px: the toast covers a footer button: ${JSON.stringify(layout)}`);
         check(layout.hits.length > 0, `${w} px: the Rules sheet shows no footer buttons`);
+      }
+      if (w === 1280 && layout) {
+        // ── r3-sh-toastclick: a real press on the toast's buttons is not a press outside the sheet.
+        const pressToast = async (css) => {
+          const c = await centreOf(s, css);
+          if (!c) return false;
+          await pointer(s, port, [{ type: 'pointerMove', duration: 0, x: c.x, y: c.y }, { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }]);
+          await releaseActions(s, port);
+          return true;
+        };
+        const sheetOpen = () => s.exec(`return !!document.querySelector('.emp-sheet') && /New rule/.test(document.querySelector('.emp-sheet').innerText)`);
+        check(await pressToast('.emp-toast:not([data-behind]) button[aria-label="Dismiss"]'), 'Rules: no Dismiss on the "Rule saved" toast');
+        await sleep(600);
+        check(await sheetOpen(), 'Rules: pressing Dismiss on a toast closed the Rules sheet behind it (r3-sh-toastclick)');
+        if (await sheetOpen()) {
+          await press(s, 'Delete', { within: '[role=dialog]' });
+          const undo = await until(() => s.exec(`const b=[...document.querySelectorAll('.emp-toast:not([data-behind]) button')].find(b=>b.textContent.trim()==='Undo');if(!b)return false;b.setAttribute('data-e2e-undo','1');return true`), 4000);
+          check(!!undo, 'Rules: no Undo toast after Delete');
+          if (undo) {
+            await pressToast('[data-e2e-undo="1"]');
+            const back = await until(() => s.exec(`const d=document.querySelector('.emp-sheet');return !!d&&d.innerText.includes(arguments[0])`, [`Blue Bottle ${w}`]), 4000);
+            await u.shot('07-rule-undo');
+            check(await sheetOpen(), 'Rules: pressing Undo on a toast closed the Rules sheet behind it (r3-sh-toastclick)');
+            check(!!back, 'Rules: Undo on "Rule deleted" did not bring the rule back');
+          }
+        }
       }
       await s.keys(KEY.escape);
       await sleep(800);

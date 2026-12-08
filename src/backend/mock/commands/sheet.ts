@@ -135,8 +135,8 @@ function requireWorkbook(ctx: MockCtx, id: Id): WorkbookData {
     if (page && page.kind === 'sheet' && !page.deletedAt) return createWorkbookData(ctx, id, 'blank').wb;
     throw new BackendError('NOT_FOUND', 'workbook not found');
   }
-  const page = ctx.pages.get(id);
-  if (page?.deletedAt) throw new BackendError('NOT_FOUND', 'This workbook is in Trash');
+  // A spreadsheet in Trash still reads and changes, as on desktop (Rust refuses only versions of it, with INVALID "the
+  // workbook is in the trash"); restoring it keeps what was done meanwhile, in another window say (r3-x-trashcode).
   return wb;
 }
 
@@ -1072,8 +1072,13 @@ export const handlers: MockHandlers = {
       return;
     }
     if (!('spec' in input)) throw new BackendError('INVALID', 'invalid chart');
+    // `update`: only a chart that is there changes; one deleted in another window is not brought back (Rust `update_chart`).
+    const update = 'update' in input && input.update === true;
+    if (update && !input.id) throw new BackendError('INVALID', 'a chart to change needs its id');
     const id = input.id ?? ctx.id();
     if (!id || id.length > 64) throw new BackendError('INVALID', 'invalid chart id');
+    // As Rust checks it: right after the id, before the chart's cells and settings.
+    if (update && !charts.some((c) => c.id === id)) throw new BackendError('NOT_FOUND', 'chart not found');
     const anchor = input.anchor;
     if (!rectInGrid(anchor) || anchor.r1 - anchor.r0 + 1 > 2_000 || anchor.c1 - anchor.c0 + 1 > 500) throw new BackendError('INVALID', 'the chart doesn’t fit on the sheet');
     const spec: SheetChartSpec = { ...input.spec };
@@ -1085,12 +1090,12 @@ export const handlers: MockHandlers = {
     }
     if (!spec.stacked) delete spec.stacked;
     const cells = sheetCells(calc, sheet.id);
+    const at = charts.findIndex((c) => c.id === id);
     const resolved = objects(() => {
       const rect = parseChartRange(spec.range, sheet.name);
       return resolveFlags(cells, sheet.name, { ...spec, range: formatRect(rect) });
     });
     const chart: SheetChart = { id, spec: resolved, anchor: { r0: anchor.r0, c0: anchor.c0, r1: anchor.r1, c1: anchor.c1 } };
-    const at = charts.findIndex((c) => c.id === id);
     if (at < 0 && charts.length >= MAX_CHARTS) throw new BackendError('TOO_LARGE', 'A sheet holds up to 64 charts');
     metaChange(ctx, sheet, 'Chart', ['charts'], () => {
       const next = [...charts];
@@ -1297,6 +1302,8 @@ export const handlers: MockHandlers = {
   },
 
   sheet_export: async (req, ctx: MockCallCtx) => {
+    // A plaintext copy out of an encrypted workspace needs the 5-minute re-auth, as on desktop (require_export_reauth).
+    ctx.vault.requireReauth();
     const calc = engineFor(ctx, req.workbookId);
     const sheets = calc.sheetList();
     ctx.progress(0, sheets.length + 1, 'Preparing');

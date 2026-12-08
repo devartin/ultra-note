@@ -119,7 +119,9 @@ export function chartSlot(ctrl: Pick<GridController, 'rows' | 'cols' | 'charts' 
   return slot();
 }
 
-/** Changes a chart (what it shows and / or where it sits). */
+/** Changes a chart (what it shows and / or where it sits). Only a chart that is there changes: one deleted meanwhile
+ *  (in another window) is refused, not brought back; the stored charts show again (its popover closes) and a toast
+ *  says it was deleted, as for moves (docs-sheets r3). */
 export async function updateChart(ctrl: GridController, id: string, patch: { spec?: SheetChartSpec; anchor?: Rect }): Promise<void> {
   const cur = ctrl.charts.find((c) => c.id === id);
   if (!cur) return;
@@ -129,7 +131,7 @@ export async function updateChart(ctrl: GridController, id: string, patch: { spe
   }
   const next = { id, spec: patch.spec, anchor: patch.anchor ?? cur.anchor };
   if (JSON.stringify(next) === JSON.stringify(cur)) return;
-  await writeChart(ctrl, next, 'change the chart', true);
+  await writeChart(ctrl, { ...next, update: true }, 'change the chart', true);
 }
 
 /** Moves or resizes a chart (drag, handles, arrows, or new cells from a command): its new cells, one undo step, and
@@ -191,7 +193,7 @@ export async function sortFilterColumn(ctrl: GridController, col: number, dir: '
  *  refusal as done. */
 async function writeChart(
   ctrl: GridController,
-  chart: { id: string; spec: SheetChartSpec; anchor: Rect } | { id: string; delete: true },
+  chart: { id: string; spec: SheetChartSpec; anchor: Rect; update?: true } | { id: string; delete: true },
   label: string,
   data: boolean,
   fine?: (e: unknown) => boolean,
@@ -203,7 +205,7 @@ async function writeChart(
     const rest = before.filter((c) => c.id !== chart.id);
     if (!('delete' in chart)) {
       const i = before.findIndex((c) => c.id === chart.id);
-      rest.splice(i < 0 ? rest.length : i, 0, chart);
+      rest.splice(i < 0 ? rest.length : i, 0, { id: chart.id, spec: chart.spec, anchor: chart.anchor });
     }
     ctrl.putMeta({ ...meta, charts: rest.length ? rest : undefined });
   }
@@ -238,8 +240,8 @@ export function inOrder<T>(ctrl: Pick<GridController, 'chartQueue' | 'chartEpoch
   return done;
 }
 
-/** A refused chart write in a toast. A chart, sheet or spreadsheet that is gone (deleted in another window) or in
- *  Trash is said in a sentence, not as the backend's "chart not found"; the stored charts are shown again either way
+/** A refused chart write in a toast. A chart, sheet or spreadsheet that is gone (deleted in another window) is said in
+ *  a sentence, not as the backend's "chart not found"; the stored charts are shown again either way
  *  (`refreshMetaQuiet`). */
 function writeFailed(e: unknown, title: string): void {
   const description = notFoundNote(e);
@@ -248,14 +250,14 @@ function writeFailed(e: unknown, title: string): void {
   else notify.fromError(e, title);
 }
 
-/** What a chart write refused with `NOT_FOUND` says: the thing that is gone, named as the backend names it ("chart not
- *  found", "sheet not found", "This workbook is in Trash"); null for any other error. */
+/** What a chart write refused with `NOT_FOUND` says: the thing that is gone, named as both backends name it ("chart not
+ *  found", "sheet not found", "workbook not found"); null for any other error. A spreadsheet in Trash is no refusal:
+ *  its charts still change, on desktop and in the preview alike (r3-x-trashcode). */
 export function notFoundNote(e: unknown): string | null {
   if (!hasCode(e, 'NOT_FOUND')) return null;
-  const msg = errorMessage(e);
-  const what = /\b(chart|sheet|workbook)\b/i.exec(msg)?.[1]?.toLowerCase() ?? 'chart';
+  const what = /^(chart|sheet|workbook) not found$/i.exec(errorMessage(e).trim())?.[1]?.toLowerCase() ?? 'chart';
   const name = what === 'workbook' ? 'spreadsheet' : what;
-  return /\bin (the )?trash\b/i.test(msg) ? `This ${name} is in Trash.` : `This ${name} was deleted, maybe in another window.`;
+  return `This ${name} was deleted, maybe in another window.`;
 }
 
 /** A chart id (unique within its sheet; the store keeps ids ≤ 64 characters). */
