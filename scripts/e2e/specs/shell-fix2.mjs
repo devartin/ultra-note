@@ -29,6 +29,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { appPidsForDataHome } from '../lib/cleanup.mjs';
 import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
 import { endSession, holdDevReloads, onboardEncrypted, onboardPlain, waitBoot } from '../lib/flows.mjs';
@@ -72,11 +73,7 @@ const xdo = (...a) => {
 };
 /** The pid of the app launched for `dataHome` (its XDG_DATA_HOME). */
 function appPid(dataHome) {
-  try {
-    return execFileSync('bash', ['-c', `for p in $(pgrep -f emp-app); do if tr '\\0' '\\n' < /proc/$p/environ 2>/dev/null | grep -qx "XDG_DATA_HOME=${dataHome}"; then echo $p; fi; done`], { encoding: 'utf8' }).trim().split('\n')[0];
-  } catch {
-    return '';
-  }
+  return String(appPidsForDataHome(dataHome)[0] ?? '');
 }
 /** This app's visible GTK save dialog, if one is open. */
 function saveWindow(s) {

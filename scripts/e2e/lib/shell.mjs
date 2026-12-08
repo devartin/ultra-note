@@ -1,21 +1,20 @@
 // Helpers for the shell and projects specs (sidebar, project view). First run goes through flows.mjs when it knows
 // the current first-run screens, and through the 1.0 two-screen first run otherwise.
-import { execSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { appPidForDataHome, removeDirOnExit } from './cleanup.mjs';
+import { appPidsForDataHome, removeDirOnExit } from './cleanup.mjs';
 import { KEY, sleep } from './wd.mjs';
 import { onboardPlain } from './flows.mjs';
 
 /** The app can outlive its WebDriver session; a second launch on the same data must not meet the first. */
 export function killApp(dataHome) {
   if (!dataHome) return;
-  for (let pid = appPidForDataHome(dataHome), n = 0; pid && n < 4; pid = appPidForDataHome(dataHome), n++) {
+  for (const pid of appPidsForDataHome(dataHome)) {
     try {
-      process.kill(Number(pid), 'SIGTERM');
+      process.kill(pid, 'SIGTERM');
     } catch {
-      return; // already gone
+      // Already gone.
     }
   }
 }
