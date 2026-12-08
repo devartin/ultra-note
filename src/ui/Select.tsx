@@ -6,7 +6,7 @@ import { cn } from "@/lib/cn";
 import { renderIcon, type IconComponent } from "./Button";
 import { Field } from "./Field";
 import { GlideHighlight } from "./GlideHighlight";
-import { floatingZ, useInOverlay } from "./layer";
+import { floatingZ, keepOpenForTopLayer, useInOverlay } from "./layer";
 
 export interface SelectOption<V extends string = string> {
   value: V;
@@ -142,6 +142,9 @@ export function Select<V extends string = string>({
           sideOffset={6}
           collisionPadding={8}
           style={{ ...z, ...(listWidth ? { width: listWidth } : null) }}
+          // A press, focus or Escape in a toast is not outside the list (ui/layer.ts, r4-sh-focus d).
+          onInteractOutside={keepOpenForTopLayer}
+          onEscapeKeyDown={keepOpenForTopLayer}
           onOpenAutoFocus={(e) => {
             e.preventDefault();
             const root = e.currentTarget as HTMLElement;

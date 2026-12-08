@@ -115,7 +115,7 @@ export const REGISTER = {
   numberRoll: { cls: "C2", in: 200, out: 0, where: "RollingNumber, only after markUserEdit() from an edit handler (NumberField / MoneyField, Checkbox, database cell commits, GridController.commitEdit, Budget, Goals, Tasks, Habits); sheets/GridCanvas.ts cell roll (every changed digit together, ease-out, no stagger)" },
   confirmation: { cls: "C2", in: 180, out: 180, where: "motion/Celebrate.tsx celebrate(); settings/JobProgress.tsx done check" },
   shake: { cls: "C2", in: 240, out: 0, where: "presets.shake (wrong password: x only, no rotation), components.css .emp-shake" },
-  blockFlash: { cls: "C2", in: 0, out: 240, where: "editor.css .emp-block.emp-flash, components.css .emp-flash (the highlight after a jump fades out)" },
+  blockFlash: { cls: "C2", in: 0, out: 240, where: "editor.css .emp-block.emp-flash, components.css .emp-flash (the highlight after a jump fades out); shell.css .emp-main.emp-here (the main view's ring when the peek asked for is already open)" },
   // ── C3 signature
   vaultUnlock: { cls: "C3", in: 600, out: 440, where: "features/vault LockScreen (signature; exit card 240 + stage 200, no blur)" },
   lifeAppBuild: { cls: "C3", in: 600, out: 200, where: "features/lifeapps BuildStage and handoff.ts (per step; length = real work)" },

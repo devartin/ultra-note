@@ -134,7 +134,7 @@ export function PageHeader({ meta, readOnly, status, onTitle, onTitleExit, onIco
       const a = await uploadBlob(meta.workspaceId, f, f.name);
       onCover({ t: 'asset', assetId: a.id, posY: 0.5 });
     } catch (e) {
-      notify.fromError(e, "Couldn't upload that image");
+      notify.fromError(e, "Couldn’t upload that image");
     }
   };
   return (

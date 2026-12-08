@@ -10,21 +10,21 @@
  * Seed refs: 'lifeapp.instance.<appId>', 'lifeapp.root.<appId>'.
  */
 import { BackendError } from '../../errors';
-import type { GenerationPlan, Id, LifeAppInstance, LifeAppSummary, PlanDiff, PlanDiffItem, Insight } from '../../types';
+import type { CellValue, GenerationPlan, Id, LifeAppInstance, LifeAppSummary, PlanDiff, PlanDiffItem, Insight } from '../../types';
 import type { MockCtx, MockHandlers } from '../ctx';
 import type { DbApi, RowRecord } from './db';
-import { createReminder, reminders } from './reminder';
+import { createReminder, reminders, type ReminderRecord } from './reminder';
 import { FINANCE_DISCLAIMER, MANIFESTS, manifestById } from '@/features/lifeapps/engine/manifests';
 import { interpolate } from '@/features/lifeapps/engine/expr';
 import { md } from '@/features/lifeapps/mock/content';
 import { makeDoc } from '../lib/doc';
 import { buildPlan, recommend, resolveAnswers } from '@/features/lifeapps/engine/plan';
 import { plannedReminders, type PlannedReminder } from '@/features/lifeapps/engine/reminderPlan';
-import { createRituals, repeatMs, ritualsFor } from '@/features/lifeapps/mock/rituals';
+import { createRituals, repeatMs, ritualFiring, ritualsFor } from '@/features/lifeapps/mock/rituals';
 import { createEnv, instancesTable, isoDay, lucide, type InstanceRecord, type Env } from '@/features/lifeapps/mock/env';
 import { addAreaRows, areaRows, installLifeOs, sampleLifeOs } from '@/features/lifeapps/mock/lifeos';
-import { addHabitRows, habitItems, installHabits, refreshHabitStats, sampleLog } from '@/features/lifeapps/mock/habits';
-import { addMoneyRows, addTaxRows, installMoneyHq, installPortfolio, installTax, moneyAnswerRows, moneyGroupChanges, moneyMethodOf, setMoneyGroups, taxRowTitles, type AnswerRow } from '@/features/lifeapps/mock/finance';
+import { addHabitRows, habitItems, habitRowValues, installHabits, refreshHabitStats, sampleHabits } from '@/features/lifeapps/mock/habits';
+import { accountByTitle, addMoneyRows, addTaxRows, installMoneyHq, installPortfolio, installTax, MONEY_ANSWER_PAGES, moneyAnswerRows, moneyGroupChanges, moneyMethodOf, moneyRowValues, setMoneyGroups, taxRowTitles, taxRowValues, type AccountLookup, type AnswerRow, type RowValues } from '@/features/lifeapps/mock/finance';
 import { installSheets, addStudioSpreadsheet } from '@/features/lifeapps/mock/sheets';
 import { insightsFor, metricsFor, rawMetrics } from '@/features/lifeapps/mock/metrics';
 import { habitsView, lifeosLists, lifeosToday } from '@/features/lifeapps/mock/views';
@@ -251,7 +251,7 @@ export async function installApp(
     x.made = stamps(ctx, inst);
     // Which row each answer made (Rust keys its rows by template: `<db>.row:<key>`), so a tune-up finds a row you
     // renamed (r3-apps#2) and never mixes up two rows with one title (r3-apps#1).
-    x.rowKeys = inferRowKeys(ctx, inst, resolved, {});
+    x.rowKeys = inferRowKeys(ctx, inst, resolved, inst.rowKeys ?? {});
   });
   if (!ctx.seeding) {
     ctx.pages.emitTree(input.workspaceId, [root.id, ...inst.created.filter((id) => ctx.pages.get(id))]);
@@ -303,6 +303,8 @@ interface Outdated {
   db?: Id;
   /** `null`: it stays (changed by you, or other items use it). */
   how: 'trash' | 'row' | 'reminder' | null;
+  /** A reminder of a template the answers keep (a bill taken away): the template itself was not taken away. */
+  partial?: boolean;
 }
 
 const PAGE_KINDS: ReadonlySet<string> = new Set(['page', 'dashboard', 'database', 'workbook']);
@@ -316,6 +318,128 @@ const TAX_CATEGORY_LIST = TAX_DEDUCTION_CATEGORIES.map((c) => ({ key: c.key as s
 /** A reminder template's title ("Deadline reminders"), as Rust titles the reminders a review lists. */
 const reminderTitle = (m: ReturnType<typeof requireManifest>, key: string) => (m.templates.find((t) => t.key === key)?.spec as { title?: string } | undefined)?.title ?? 'Reminder';
 
+/** A reminder the answers make, keyed as Rust keys it: `<template>:<index>` for an item of a list, else `<template>`. */
+interface AnswerReminder {
+  key: string;
+  template: string;
+  text: string;
+  fireAt: number;
+  rrule?: string;
+}
+
+/**
+ * Every reminder `answers` make now, as Rust's build makes them from the templates they turn on: one per bill, habit,
+ * deadline or payment period (`reminder` templates, keyed by the item's place in its list) and one per ritual
+ * (`recurring` templates). What a tune-up compares with the reminders the app made (r4 review: a bill's reminder days,
+ * its schedule or a habit's reminder time change the reminder's time and text).
+ */
+function answerReminders(inst: InstanceRecord, answers: Record<string, unknown>, now: number): AnswerReminder[] {
+  const m = requireManifest(inst.appId);
+  const on = new Set(buildPlan(m, answers, 'guided', [], isoDay(now), now).items.filter((i) => i.enabled).map((i) => i.key));
+  const out: AnswerReminder[] = [];
+  for (const t of m.templates.filter((x) => x.kind === 'reminder' && on.has(x.key))) {
+    for (const p of plannedReminders(m.id, t.key, answers, now) ?? []) out.push({ key: `${t.key}:${p.index}`, template: t.key, text: p.text, fireAt: p.fireAt, ...(p.rrule ? { rrule: p.rrule } : {}) });
+  }
+  for (const r of ritualsFor(inst.appId, inst.keyMap, inst.rootPageId, now)) {
+    const at = on.has(r.key) && r.targetId ? ritualFiring(answers, r, now) : null;
+    if (at) out.push({ key: r.key, template: r.key, text: r.text, fireAt: at.fireAt, rrule: at.rrule });
+  }
+  return out;
+}
+
+/** A reminder's key as Rust keys it, from its template and item; none for a list's reminder made before items were kept. */
+function reminderKeyOf(m: ReturnType<typeof requireManifest>, r: ReminderRecord): string | undefined {
+  if (!r.templateKey) return undefined;
+  if (r.itemIndex !== undefined) return `${r.templateKey}:${r.itemIndex}`;
+  return m.templates.find((t) => t.key === r.templateKey)?.kind === 'recurring' ? r.templateKey : undefined;
+}
+
+/**
+ * The instance's reminders by key. One made before reminders kept their item is matched to the reminder of its
+ * template and text that `old` (the answers it was made from) makes.
+ */
+function liveRemindersByKey(ctx: MockCtx, inst: InstanceRecord, old: AnswerReminder[]): Map<string, ReminderRecord> {
+  const m = requireManifest(inst.appId);
+  const out = new Map<string, ReminderRecord>();
+  const legacy: ReminderRecord[] = [];
+  for (const r of reminders(ctx).filter((x) => x.instanceId === inst.id && !!x.templateKey)) {
+    const k = reminderKeyOf(m, r);
+    if (!k) legacy.push(r);
+    else if (!out.has(k)) out.set(k, r);
+  }
+  for (const r of legacy) {
+    const o = old.find((x) => x.template === r.templateKey && x.text === r.text && !out.has(x.key));
+    if (o) out.set(o.key, r);
+  }
+  return out;
+}
+
+/** What a reminder's fingerprint covers in Rust (`text`, `fireAt`), as comparable strings. */
+const reminderPrint = (text: string, fireAt: number): Record<string, string> => ({ fireAt: String(fireAt), text });
+
+/** A reminder a tune-up brings up to date: its record, its new time and text, the fields that change. */
+interface ReminderChange {
+  key: string;
+  rec: ReminderRecord;
+  planned: AnswerReminder;
+  fields: string[];
+  conflict: boolean;
+  generated: Record<string, string>;
+}
+
+/** A record the new answers change but that already holds what they write: the app's last values are kept for it. */
+interface Held {
+  id: Id;
+  generated: Record<string, string>;
+}
+
+/**
+ * As Rust's `diff` for reminders (r4 review): a reminder the app made whose time or text the new answers change (a
+ * bill's reminder days or schedule, a habit's reminder time or two-minute version, a ritual's time) is brought up to
+ * date, one update keyed `reminder:<key>` with the fields that change. A field you changed since the app last wrote it
+ * (a snoozed reminder) makes it a conflict. The app's last values are the old answers' reminder, or what it kept for
+ * one whose update was not written (`InstanceRecord.basis`).
+ */
+function reminderChanges(ctx: MockCtx, inst: InstanceRecord, next: Record<string, unknown>): { changes: ReminderChange[]; held: Held[] } {
+  const now = ctx.clock.now();
+  const old = answerReminders(inst, inst.answers, now);
+  const oldBy = new Map(old.map((r) => [r.key, r]));
+  const live = liveRemindersByKey(ctx, inst, old);
+  const changes: ReminderChange[] = [];
+  const held: Held[] = [];
+  for (const f of answerReminders(inst, next, now)) {
+    const rec = live.get(f.key);
+    const o = oldBy.get(f.key);
+    const generated = rec ? (inst.basis?.[rec.id] ?? (o ? reminderPrint(o.text, o.fireAt) : null)) : null;
+    if (!rec || !generated) continue;
+    const fresh = reminderPrint(f.text, f.fireAt);
+    const disk = reminderPrint(rec.text, rec.fireAt);
+    const fields = Object.keys(fresh).filter((k) => disk[k] !== fresh[k] && generated[k] !== fresh[k]);
+    if (!fields.length) {
+      if (Object.keys(fresh).some((k) => generated[k] !== fresh[k])) held.push({ id: rec.id, generated });
+      continue;
+    }
+    const conflict = fields.some((k) => disk[k] !== generated[k]);
+    changes.push({ key: `reminder:${f.key}`, rec, planned: f, fields, conflict, generated });
+  }
+  return { changes, held };
+}
+
+/**
+ * `inst.basis` after a tune-up (Rust keeps a record's generated fingerprint until it writes the record): a record it
+ * wrote, or took away, drops what was kept for it; one it compared but did not write (a conflict you declined, or one
+ * that already held the new values) keeps the values the app last wrote, so a later tune-up offers the change again.
+ */
+function nextBasis(prev: InstanceRecord['basis'], compared: { id: Id; generated: Record<string, string>; written: boolean }[], gone: Id[]): InstanceRecord['basis'] {
+  const out = { ...(prev ?? {}) };
+  for (const c of compared) {
+    if (c.written) delete out[c.id];
+    else out[c.id] = c.generated;
+  }
+  for (const id of gone) delete out[id];
+  return Object.keys(out).length ? out : undefined;
+}
+
 /** What the app has now, stamped as `InstanceRecord.made` (edited time and title; a database by title). */
 function stamps(ctx: MockCtx, inst: InstanceRecord): Record<Id, string> {
   const out: Record<Id, string> = {};
@@ -328,10 +452,27 @@ function stamps(ctx: MockCtx, inst: InstanceRecord): Record<Id, string> {
       dbs.add(id);
     } else out[id] = `${p.updatedAt}:${p.title}`;
   }
-  // A row by what it holds (its values and icon), as Rust fingerprints it: an edit counts even within the same
-  // millisecond, and writing back the same value does not.
-  for (const r of ctx.db.table<RowRecord>('db_rows').filter((r) => dbs.has(r.databaseId) && !r.deletedAt)) out[r.id] = `row:${hash(JSON.stringify([r.values, r.icon ?? null]))}`;
+  // A row by the values it holds, as Rust fingerprints it (`row_values_hash`): an edit counts even within the same
+  // millisecond, and writing back the same value does not. Computed cells and the columns the app keeps up to date
+  // itself (Habits' streaks and 30-day rate) are left out, as Rust leaves out computed values: a check-in is not your
+  // edit of the habit.
+  const skip = new Map<Id, Set<Id>>();
+  for (const id of dbs) skip.set(id, new Set(dbApi(ctx).schema(ctx, id).properties.filter((p) => DERIVED_ROLES.has(p.role ?? '') || COMPUTED_TYPES.has(p.type)).map((p) => p.id)));
+  for (const r of ctx.db.table<RowRecord>('db_rows').filter((r) => dbs.has(r.databaseId) && !r.deletedAt)) out[r.id] = `row:${hash(JSON.stringify(rowValuesOf(r, skip.get(r.databaseId))))}`;
   return out;
+}
+
+/** Columns an app writes itself (Habits' streak columns), never your edits. */
+const DERIVED_ROLES: ReadonlySet<string> = new Set(['habit.streak', 'habit.best', 'habit.rate30']);
+/** Property types whose cells are computed, not stored edits. */
+const COMPUTED_TYPES: ReadonlySet<string> = new Set(['formula', 'rollup', 'created_time', 'updated_time']);
+
+/** A row's stored values in key order, without empty, computed and skipped cells (what its fingerprint covers). */
+function rowValuesOf(r: RowRecord, skip?: ReadonlySet<Id>): [Id, unknown][] {
+  return Object.keys(r.values)
+    .filter((k) => !skip?.has(k) && r.values[k] && r.values[k]?.t !== 'computed')
+    .sort()
+    .map((k) => [k, r.values[k]]);
 }
 
 /** A short FNV-1a hash of `s` (stamps compare equal content, never store it). */
@@ -406,7 +547,20 @@ function outdated(ctx: MockCtx, inst: InstanceRecord, next: Record<string, unkno
     }
   }
   for (const r of reminders(ctx).filter((r) => r.instanceId === inst.id && !!r.templateKey && !on.has(r.templateKey) && (!r.fired || !!r.everyMs))) {
-    out.push({ item: item(`reminder:${r.id}`, 'reminder', reminderTitle(m, r.templateKey!), r.templateKey), id: r.id, how: 'reminder' });
+    out.push({ item: item(`reminder:${reminderKeyOf(m, r) ?? r.id}`, 'reminder', reminderTitle(m, r.templateKey!), r.templateKey), id: r.id, how: 'reminder' });
+  }
+  {
+    // The reminders of a template the answers keep that they no longer make (a bill taken away, a habit's reminder
+    // time cleared), as Rust takes away every reminder of the old answers the new ones do not make.
+    const nowMs = ctx.clock.now();
+    const old = answerReminders(inst, inst.answers, nowMs);
+    const keep = new Set(answerReminders(inst, next, nowMs).map((r) => r.key));
+    const live = liveRemindersByKey(ctx, inst, old);
+    for (const o of old) {
+      const r = live.get(o.key);
+      if (!on.has(o.template) || keep.has(o.key) || !r || (r.fired && !r.everyMs)) continue;
+      out.push({ item: item(`reminder:${o.key}`, 'reminder', reminderTitle(m, o.template), o.template), id: r.id, how: 'reminder', partial: true });
+    }
   }
   return out;
 }
@@ -468,6 +622,133 @@ function liveRowsByKey(ctx: MockCtx, inst: InstanceRecord): Map<string, RowRecor
   for (const [id, k] of Object.entries(rowKeysOf(ctx, inst))) {
     const r = rowsTable.get(id);
     if (r && !r.deletedAt && !out.has(k)) out.set(k, r);
+  }
+  return out;
+}
+
+/**
+ * The values `answers` write to answer row `r` (r4-apps#2), as each app's setup writes them: Money's accounts, bills,
+ * paychecks and goals, Habits' habits, Taxes' forms, deadlines and payment periods. `null` when the row holds nothing
+ * the answers set beyond its key (Tasks' areas: name, standard and icon follow the area itself).
+ */
+function answerRowValues(ctx: MockCtx, inst: InstanceRecord, answers: Record<string, unknown>, r: AnswerRow, today: string, account: AccountLookup): RowValues | null {
+  const db = dbApi(ctx);
+  if (inst.appId === 'money-hq') return moneyRowValues(ctx, db, inst.keyMap, answers, r, { today, account });
+  if (inst.appId === 'tax-organizer') return taxRowValues(ctx, db, inst.keyMap, answers, r);
+  if (inst.appId === 'habits') {
+    const id = inst.keyMap.habits;
+    const page = id ? ctx.pages.get(id) : undefined;
+    const it = habitItems(answers).find((h) => (h.name ?? 'Habit') === r.key);
+    return id && page && !page.deletedAt && it ? habitRowValues(ctx, db, id, it, today) : null;
+  }
+  return null;
+}
+
+/** A cell as a comparable string ('' when empty): equal strings, equal values (`45` and `45.00` are one amount). */
+function cellKey(v: CellValue | null | undefined): string {
+  if (!v) return '';
+  switch (v.t) {
+    case 'text': {
+      const t = v.v.map((x) => x.text).join('');
+      return t ? `text:${t}` : '';
+    }
+    case 'money':
+      return `money:${Number(v.v)}:${v.cur ?? ''}`;
+    case 'relation':
+      return v.v.length ? `rel:${[...v.v].sort().join(',')}` : '';
+    case 'date':
+      return v.v ? `date:${v.v.start}|${v.v.end ?? ''}|${v.v.time ? 1 : 0}` : '';
+    case 'recurrence':
+      return v.v ? `rec:${v.v.rrule}|${v.v.dtstart}|${v.v.mode ?? 'schedule'}` : '';
+    default:
+      return `${v.t}:${JSON.stringify(v.v)}`;
+  }
+}
+
+/** Whether every cell `want` names holds the same value in `have`. */
+const holds = (have: Record<Id, CellValue | null | undefined>, want: Record<Id, CellValue>) => Object.keys(want).every((k) => cellKey(have[k]) === cellKey(want[k]));
+
+/** An answer row a tune-up brings up to date: the row, its new values and whether you changed it since it was made. */
+interface ValueChange {
+  key: string;
+  rowId: Id;
+  dbId: Id;
+  values: Record<Id, CellValue>;
+  conflict: boolean;
+  /** What the app last wrote to the row (property → value), kept when this update is not written. */
+  generated: Record<string, string>;
+}
+
+/** Each cell as {@link cellKey} reads it, by property. */
+const cellKeys = (values: Record<Id, CellValue>): Record<string, string> => Object.fromEntries(Object.entries(values).map(([k, v]) => [k, cellKey(v)]));
+
+/**
+ * As Rust's `diff` for the rows the answers make (r4-apps#2): a row the new answers make, whose values they change from
+ * what the app last wrote (a bill's amount, the emergency fund's target, an account's balance, a habit's target) and
+ * that does not already hold them, is brought up to date: one update keyed `<db>.row:<key>` with field `values`. It is
+ * a conflict when you changed the row since the app made it (your edit stays unless you accept the change). What the
+ * app last wrote is what the old answers write, or what it kept for a row whose update was not written
+ * (`InstanceRecord.basis`, as Rust keeps a declined conflict's fingerprint): a conflict you left unticked is offered
+ * again by the next tune-up. Rows in a database the tune-up takes away, or that is in the Trash, are left alone.
+ */
+function valueChanges(ctx: MockCtx, inst: InstanceRecord, next: Record<string, unknown>, today: string, leaving: ReadonlySet<string>): { changes: ValueChange[]; held: Held[] } {
+  const keyed = liveRowsByKey(ctx, inst);
+  const byTitle = accountByTitle(ctx, dbApi(ctx), inst.keyMap);
+  const account: AccountLookup = (name) => keyed.get(`accounts.row:${name}`)?.id ?? byTitle(name);
+  const before = new Map(answerRows(ctx, inst.appId, inst.answers).map((r) => [rowKey(r), r]));
+  const changes: ValueChange[] = [];
+  const held: Held[] = [];
+  let stamped: { now: Record<Id, string>; made: Record<Id, string> } | null = null;
+  for (const r of answerRows(ctx, inst.appId, next)) {
+    const k = rowKey(r);
+    const was = before.get(k);
+    const row = keyed.get(k);
+    const dbId = inst.keyMap[r.db];
+    if (!row || !dbId || row.databaseId !== dbId || leaving.has(r.db)) continue;
+    const fresh = answerRowValues(ctx, inst, next, r, today, account);
+    if (!fresh) continue;
+    const old = inst.basis?.[row.id] ? null : was ? answerRowValues(ctx, inst, inst.answers, was, today, account) : null;
+    const generated = inst.basis?.[row.id] ?? (old ? cellKeys(old.values) : null);
+    if (!generated) continue;
+    // Only what the answers change: values the app wrote and the new answers write alike are left as you have them.
+    const now = cellKeys(fresh.values);
+    const keys = new Set([...Object.keys(generated), ...Object.keys(now)]);
+    if ([...keys].every((p) => (generated[p] ?? '') === (now[p] ?? ''))) continue;
+    if (holds(row.values, fresh.values)) {
+      held.push({ id: row.id, generated });
+      continue;
+    }
+    if (!stamped) {
+      const st = stamps(ctx, inst);
+      stamped = { now: st, made: inst.made ?? st };
+    }
+    const asMade = stamped.made[row.id] !== undefined && stamped.made[row.id] === stamped.now[row.id];
+    changes.push({ key: k, rowId: row.id, dbId, values: fresh.values, conflict: !asMade, generated });
+  }
+  return { changes, held };
+}
+
+/**
+ * Money's pages whose text the answers fill in (money-hq.json `order` and `ef_guide`: the starter fund and the months
+ * the full fund covers) that the new answers change, as Rust lists their `content` (r4-apps#2: emergency months 6 to
+ * 3 updates both pages and the emergency fund). A page you edited since the app made it is a conflict.
+ */
+function answerPageChanges(ctx: MockCtx, inst: InstanceRecord, next: Record<string, unknown>, leaving: ReadonlySet<string>): { key: string; id: Id; conflict: boolean; generated: Record<string, string> }[] {
+  if (inst.appId !== 'money-hq') return [];
+  const out: { key: string; id: Id; conflict: boolean; generated: Record<string, string> }[] = [];
+  let stamped: { now: Record<Id, string>; made: Record<Id, string> } | null = null;
+  for (const [key, text] of Object.entries(MONEY_ANSWER_PAGES)) {
+    const id = inst.keyMap[key];
+    const page = id ? ctx.pages.get(id) : undefined;
+    if (!id || !page || page.deletedAt || leaving.has(key)) continue;
+    // What the app last wrote: the old answers' text, or the text kept for a page whose rewrite was not written.
+    const generated = inst.basis?.[id] ?? { content: text(inst.answers) };
+    if (generated.content === text(next)) continue;
+    if (!stamped) {
+      const now = stamps(ctx, inst);
+      stamped = { now, made: inst.made ?? now };
+    }
+    out.push({ key, id, conflict: !(stamped.made[id] !== undefined && stamped.made[id] === stamped.now[id]), generated });
   }
   return out;
 }
@@ -711,8 +992,15 @@ function tuneupDiff(ctx: MockCtx, inst: InstanceRecord, answers: Record<string, 
   const map = affects[inst.appId] ?? [];
   const gone = outdated(ctx, inst, next, plan);
   const leaving = new Set(gone.filter((g) => g.how === 'trash').map((g) => g.item.key));
+  // Money's pages that name your emergency-fund answers are rewritten when those answers change (r4-apps#2).
+  const pages = new Map(answerPageChanges(ctx, inst, next, leaving).map((p) => [p.key, p]));
   for (const key of Object.keys(inst.keyMap)) {
     if (leaving.has(key)) continue;
+    const page = pages.get(key);
+    if (page) {
+      update.push({ key, fields: ['content'], conflict: page.conflict });
+      continue;
+    }
     const fields = map.filter((s) => s.startsWith(`${key}:`)).map((s) => s.split(':')[1]).filter((f) => changed.includes(f));
     if (fields.length) update.push({ key, fields, conflict: fields.some((f) => (inst.touched[key] ?? []).includes(f)) });
     else keep.push(key);
@@ -722,6 +1010,12 @@ function tuneupDiff(ctx: MockCtx, inst: InstanceRecord, answers: Record<string, 
   if (inst.appId === 'money-hq') {
     for (const g of moneyGroupChanges(ctx, inst.keyMap.categories, moneyMethodOf(inst.answers), moneyMethodOf(next))) update.push({ key: g.key, fields: ['group'], conflict: g.conflict });
   }
+  // The rows the answers make whose values they change (a bill's amount, an account's balance, the emergency fund's
+  // target, a habit's target), one update each as Rust lists them (r4-apps#2: "A row in Recurring" in the review).
+  for (const v of valueChanges(ctx, inst, next, today, leaving).changes) update.push({ key: v.key, fields: ['values'], conflict: v.conflict });
+  // The reminders the answers fill whose time or text they change (a bill's reminder days, a habit's reminder time),
+  // one update each, as Rust lists them (r4 review).
+  for (const r of reminderChanges(ctx, inst, next).changes) update.push({ key: r.key, fields: r.fields, conflict: r.conflict });
   // What an earlier tune-up took away comes back when the answers make it again (Rust restores it from the Trash).
   const back = comingBack(ctx, inst, next, plan);
   const nextRows = answerRows(ctx, inst.appId, next);
@@ -777,10 +1071,29 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
     ctx.pages.restore(restore);
     changed.push(...restore);
   }
-  // Rows an update regroups (Money's categories) are one step, as they are one line in the review.
-  const pageUpdates = diff.update.filter((u) => !u.key.includes('.row:'));
-  const rowUpdates = diff.update.length - pageUpdates.length;
-  const total = Math.max(1, diff.add.length + pageUpdates.length + (rowUpdates ? 1 : 0)) + 1;
+  // Rows an update regroups (Money's categories) are one step, rows whose values it changes another, and reminders it
+  // moves a third, as each is one line in the review.
+  const pageUpdates = diff.update.filter((u) => !u.key.includes('.row:') && !u.key.startsWith('reminder:'));
+  const leavingNow = new Set(outdated(ctx, inst, next, plan).filter((g) => g.how === 'trash').map((g) => g.item.key));
+  // What the review listed for pages and row values, decided before anything changes; a row or page you changed is
+  // overwritten only when you accepted it, as Rust overwrites a conflict.
+  const accepted = (c: { key: string; conflict: boolean }) => !c.conflict || acceptConflicts.includes(c.key);
+  const pagesListed = answerPageChanges(ctx, inst, next, leavingNow);
+  const rowsListed = valueChanges(ctx, inst, next, today, leavingNow);
+  const remindersListed = reminderChanges(ctx, inst, next);
+  const rewrite = pagesListed.filter(accepted);
+  const values = rowsListed.changes.filter(accepted);
+  const retimed = remindersListed.changes.filter(accepted);
+  // What the app last wrote to each record it compared, kept for those it does not write now (Rust keeps their
+  // fingerprints): a conflict left unticked is offered again by the next tune-up, and can be accepted then.
+  const compared = [
+    ...pagesListed.map((p) => ({ id: p.id, generated: p.generated, written: accepted(p) })),
+    ...rowsListed.changes.map((v) => ({ id: v.rowId, generated: v.generated, written: accepted(v) })),
+    ...remindersListed.changes.map((r) => ({ id: r.rec.id, generated: r.generated, written: accepted(r) })),
+    ...[...rowsListed.held, ...remindersListed.held].map((h) => ({ ...h, written: false })),
+  ];
+  const regroupRows = diff.update.some((u) => u.key.startsWith('categories.row:'));
+  const total = Math.max(1, diff.add.length + pageUpdates.length + (regroupRows ? 1 : 0) + (values.length ? 1 : 0) + (retimed.length ? 1 : 0)) + 1;
   let done = 0;
   const tick = async (label: string) => {
     done += 1;
@@ -793,10 +1106,43 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
   // A row whose group you changed is regrouped only when you accepted it, as Rust overwrites a conflict.
   const regroup = inst.appId === 'money-hq' ? moneyGroupChanges(ctx, inst.keyMap.categories, moneyMethodOf(inst.answers), moneyMethodOf(next)).filter((g) => !g.conflict || acceptConflicts.includes(g.key)) : [];
   for (const u of pageUpdates) if (!changed.includes(inst.keyMap[u.key])) await tick(`Updating ${u.key.replace(/_/g, ' ')}`);
+  // Money's pages that name your emergency-fund answers get their new text (r4-apps#2), the old one kept as a version.
+  for (const p of rewrite) {
+    const text = MONEY_ANSWER_PAGES[p.key];
+    const cur = ctx.docs.get(p.id);
+    if (cur) ctx.versions.create({ targetId: p.id, targetKind: 'page_doc', reason: 'pre_lifeapp', label: 'Before tune-up', snapshot: cur.doc });
+    const saved = ctx.docs.save(p.id, 'page', makeDoc(md(text(next))));
+    ctx.pages.touch(p.id);
+    ctx.emit('page:changed', { id: p.id, docRev: saved.rev });
+    changed.push(p.id);
+  }
   if (regroup.length && inst.keyMap.categories) {
     await tick('Updating categories');
     setMoneyGroups(ctx, inst.keyMap.categories, regroup);
     changed.push(inst.keyMap.categories);
+  }
+  // The answer rows whose values the new answers change (r4-apps#2): their new values written over what they hold, as
+  // Rust inserts every generated value; what you added to a row stays.
+  if (values.length) {
+    await tick(values.length === 1 ? 'Updating a row' : 'Updating rows');
+    db.updateRows(ctx, values.map((v) => ({ id: v.rowId, values: v.values })));
+    for (const d of new Set(values.map((v) => v.dbId))) db.emitChanged(ctx, d);
+    if (inst.appId === 'habits') refreshHabitStats(ctx, db, inst);
+    changed.push(...values.map((v) => v.rowId));
+  }
+  // The reminders whose time or text the new answers change: their new time, text and rule, as Rust rewrites them
+  // (a reminder that already fired fires again at its new time).
+  if (retimed.length) {
+    await tick(retimed.length === 1 ? 'Updating a reminder' : 'Updating reminders');
+    for (const r of retimed) {
+      reminders(ctx).update(r.rec.id, (x) => {
+        x.fireAt = r.planned.fireAt;
+        x.text = r.planned.text;
+        x.fired = false;
+        if (r.planned.rrule) x.everyMs = repeatMs(r.planned.rrule);
+        else delete x.everyMs;
+      });
+    }
   }
   // fix2c-apps r2 #3: take away what the new answers no longer make, and bring back what an earlier tune-up took away.
   const back = comingBack(ctx, inst, next, plan);
@@ -839,7 +1185,7 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
   // The reminders the review listed: a template these answers turn on or bring back, and new items of one kept.
   for (const { key, planned: r } of reminderAdds(ctx, inst, next, plan, back)) {
     const target = inst.keyMap[REMINDER_TARGET[key] ?? ''] ?? inst.rootPageId;
-    createReminder(ctx, { fireAt: r.fireAt, targetKind: 'page', targetId: target, text: r.text, instanceId: inst.id, templateKey: key, ...(r.rrule ? { everyMs: repeatMs(r.rrule) } : {}) });
+    createReminder(ctx, { fireAt: r.fireAt, targetKind: 'page', targetId: target, text: r.text, instanceId: inst.id, templateKey: key, itemIndex: r.index, ...(r.rrule ? { everyMs: repeatMs(r.rrule) } : {}) });
   }
   // The rituals the review listed, on their pages as setup makes them (a page restored or made above included).
   if (rituals.length) {
@@ -851,7 +1197,8 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
     const fs = finSets(ctx).find((f) => f.instanceId === inst.id);
     if (fs && fs.method !== next.method) finSets(ctx).update(fs.id, (f) => void (f.method = next.method as typeof f.method));
   }
-  const takenAway = gone.map((g) => (g.how === 'reminder' ? g.item.parentKey! : g.item.key));
+  // A reminder taken away from a template the answers keep (a bill gone) does not take the template away.
+  const takenAway = gone.filter((g) => !g.partial).map((g) => (g.how === 'reminder' ? g.item.parentKey! : g.item.key));
   instancesTable(ctx).update(inst.id, (x) => {
     x.answers = next;
     for (const [key, id] of madePages) {
@@ -869,9 +1216,12 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
     for (const g of gone) delete made[g.id];
     const fresh = stamps(ctx, x);
     for (const [id, st] of Object.entries(fresh)) if (!(id in made)) made[id] = st;
-    // Rows the tune-up itself regrouped are still as the app made them.
-    for (const g of regroup) if (fresh[g.rowId]) made[g.rowId] = fresh[g.rowId];
+    // Rows the tune-up itself regrouped or brought up to date, and pages it rewrote, are as the app made them.
+    for (const id of [...regroup.map((g) => g.rowId), ...values.map((v) => v.rowId), ...rewrite.map((p) => p.id)]) if (fresh[id]) made[id] = fresh[id];
     x.made = made;
+    const basis = nextBasis(x.basis, compared, gone.map((g) => g.id));
+    if (basis) x.basis = basis;
+    else delete x.basis;
   });
   progress(total, total, 'Done');
   return changed;
@@ -1096,7 +1446,14 @@ export const handlers: MockHandlers = {
   lifeapp_install: async (req, ctx) =>
     installApp(ctx, { appId: req.appId, answers: req.answers ?? {}, mode: req.mode === 'guided' ? 'guided' : 'quick', disabledKeys: req.disabledKeys ?? [], workspaceId: req.workspaceId, sampleData: !!req.sampleData, parentId: req.parentId ?? null }, ctx.progress, ctx.checkCancelled),
   lifeapp_instances: (req, ctx) => listInstances(ctx, req.workspaceId),
-  lifeapp_tuneup_preview: (req, ctx) => tuneupDiff(ctx, requireInstance(ctx, req.instanceId), checkAnswers(req.answers ?? {})),
+  lifeapp_tuneup_preview: (req, ctx) => {
+    const inst = requireInstance(ctx, req.instanceId);
+    const answers = checkAnswers(req.answers ?? {});
+    const diff = tuneupDiff(ctx, inst, answers);
+    // Portfolio's Lots follow a new cost-basis method, so the review names them, as desktop's (r3-fin-basis review#2).
+    ctx.services.get<(c: MockCtx, id: Id, a: Record<string, unknown>, d: PlanDiff) => void>('portfolio.tuneupLots')?.(ctx, inst.id, { ...inst.answers, ...answers }, diff);
+    return diff;
+  },
   lifeapp_tuneup_apply: async (req, ctx) => {
     const inst = requireInstance(ctx, req.instanceId);
     if (inst.detached) throw new BackendError('CONFLICT', 'This app was detached; tune-ups no longer change its content');
@@ -1193,10 +1550,11 @@ export const handlers: MockHandlers = {
       const log = env.handle('log');
       const habits = env.handle('habits');
       if (log && habits) {
-        const items = habitItems(inst.answers);
+        // As Rust's generator adds them later: the sample habits next to yours, their check-ins on a picked habit going
+        // to yours of that name.
         const title = Object.values(habits.props).find((p) => p.type === 'title');
-        const rows = db.rows(ctx, habits.id).map((r) => ({ id: r.id, item: items.find((i) => i.name === cellText(r, title)) ?? { name: cellText(r, title), icon: 'lucide:repeat', type: 'yes_no', schedule: 'daily' } }));
-        sampleLog(env, log, rows);
+        const mine = ctx.db.table<RowRecord>('db_rows').filter((r) => r.databaseId === habits.id && !r.deletedAt && !r.sample).map((r) => ({ id: r.id, item: { name: cellText(r as unknown as Parameters<typeof cellText>[0], title).trim(), icon: '' } }));
+        sampleHabits(env, habits, log, mine);
         refreshHabitStats(ctx, db, inst);
       }
     }

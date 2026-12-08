@@ -574,7 +574,7 @@ export const fileView: NodeViewRenderer = ({ node, editor, getPos }) => {
         } catch (err) {
           empty.removeAttribute('data-busy');
           const { notify } = await import('@/stores/toasts');
-          notify.fromError(err, "Couldn't upload that file");
+          notify.fromError(err, "Couldn’t upload that file");
         }
       });
       dom.appendChild(empty);
@@ -599,7 +599,7 @@ export const fileView: NodeViewRenderer = ({ node, editor, getPos }) => {
     e.preventDefault();
     void api.asset.openExternal({ id }).catch(async (err) => {
       const { notify } = await import('@/stores/toasts');
-      notify.fromError(err, "Couldn't open that file");
+      notify.fromError(err, "Couldn’t open that file");
     });
   });
   return {

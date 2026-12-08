@@ -14,10 +14,25 @@
 //     the link popover open, Ctrl+K's palette takes the first Escape and the popover the second; pressing a toast's
 //     Dismiss with the slash menu open keeps the menu and the caret, and one Escape then closes the menu (with the toast
 //     focused from the keyboard, Escape dismisses the toast first, then the menu);
+//   - r4-sh-focus (light and dark, keyboard and pointer): (a) a toast focused with Ctrl+Shift+. and dismissed (Escape,
+//     or Tab to Dismiss and Enter) hands the focus back to the page; (b) Escape closing Settings hands it back to the
+//     sidebar button that opened it, or to the page when Ctrl+, was typed there; (e) "Open in side peek" on the page the
+//     main view shows (row menu, Shift+Enter on the row) opens nothing and says "This page is already open" while the
+//     main view lights up; (c) Ctrl+K in the side peek opens the palette over the peek, which stays open, and Escape
+//     closes the palette only, the focus back in the peek; (d) pressing a toast's Dismiss leaves the icon picker and the
+//     link popover open, and Escape on a focused toast dismisses only the toast, the focus back in the picker;
 //   - fv-ee#10: a zipped Obsidian vault is read as "2 Markdown files in a zip" and imports as pages; a zip with no
 //     Markdown says so and offers a folder (not "Unsupported file"); r3-sh-zipretry: it also offers "Choose another
 //     file…", which opens the file picker, and a Markdown file picked there is ready to import;
 //   - fv-ee#11: one unresolved link in a Notion export reads "1 link couldn’t be matched", a one-row CSV "with 1 row";
+//   - r4-sh-csvwarn: a CSV with "abc" in two rows of a Number column, imported into a database's existing Number
+//     property (the database's Import CSV or Excel…) or as a new database whose column is read as Number from the first
+//     1,000 rows (Settings › Import…), shows "2 values couldn’t be converted and were left empty." in the result;
+//     the shared fixture crates/emp-store/tests/fixtures/import_mixed.csv (every column type) into a database with
+//     those properties reads "13 values couldn’t be converted…", the browser preview's count too
+//     (src/backend/mock/csvImportWarnings.test.ts), and the select options stay as they were;
+//   - r4-sh-copy: the column map's choices read "Don’t import" (curly apostrophe), and Escape closes that list
+//     without closing the import dialog;
 //   - sh-mo#3: the toast Save rule raises covers none of the Rules sheet's footer buttons, at 1280 and at 900 px;
 //   - r3-sh-toastclick: pressing that toast's Dismiss, and the Undo of "Rule deleted", leaves the Rules sheet open
 //     (a toast is not outside the sheet), and Undo brings the rule back;
@@ -396,6 +411,195 @@ export default async function run({ shots }) {
       check(!!gone, 'side peek opened from a menu: Escape did not close it');
     }
 
+    // ── r4-sh-focus: the focus goes back where it was, and no overlay closes another by accident. Keyboard and
+    // pointer, light then dark, on the page "Garden plan" (open in the main view).
+    {
+      const focusAt = () =>
+        s.exec(
+          `const a=document.activeElement;if(!a||a===document.body||a===document.documentElement)return 'body';if(a.closest('.emp-peek .ProseMirror'))return 'peek editor';if(a.closest('main .ProseMirror'))return 'editor';if(a.closest('[data-e2e-settings]'))return 'Settings button';if(a.closest('.emp-toast'))return 'toast';if(a.closest('[data-radix-popper-content-wrapper]'))return 'picker '+(a.getAttribute('aria-label')||a.tagName);if(a.closest('[role=treeitem]'))return 'sidebar row';return a.tagName+'.'+String(a.className).slice(0,30)`,
+        );
+      const press = async (css) => {
+        const c = await centreOf(s, css);
+        if (!c) return false;
+        await pointer(s, port, [{ type: 'pointerMove', duration: 0, x: c.x, y: c.y }, { type: 'pause', duration: 80 }, { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }]);
+        await releaseActions(s, port);
+        return true;
+      };
+      const settle = async () => {
+        for (let i = 0; i < 4 && (await s.exec(`return !!document.querySelector('.st-dialog,.cmdk-panel,.emp-peek,[data-radix-popper-content-wrapper],.emp-link-pop')`)); i++) {
+          await s.keys(KEY.escape);
+          await sleep(350);
+        }
+        await s.exec(`for(const b of document.querySelectorAll('.emp-toast button[aria-label="Dismiss"]'))b.click()`);
+        await sleep(300);
+      };
+      const editorFocus = async () => {
+        await nativeClick(s, 'main .ProseMirror');
+        await sleep(200);
+        await s.chord([KEY.ctrl], '\uE010'); // Ctrl+End: the end of the page
+      };
+      const dismiss = '.emp-toast:not([data-behind]) button[aria-label="Dismiss"]';
+      const treeRow = (title) =>
+        s.exec(`const r=[...document.querySelectorAll('aside.emp-sidebar [role=treeitem]')].find(e=>e.textContent.includes(arguments[0]));if(!r)return false;r.scrollIntoView({block:'center'});r.focus();return document.activeElement===r`, [title]);
+      // A reminder due now raises a 30 s toast (calendar/reminders.tsx) without touching the focus.
+      let reminders = 0;
+      const reminderToast = async (text) => {
+        await call(s, 'reminder_upsert', { fireAt: Date.now() + 1200, targetKind: 'page', targetId: current, text });
+        reminders++;
+        return until(() => s.exec(`return [...document.querySelectorAll('.emp-toast')].some(t=>t.innerText.includes(arguments[0]))`, [text]), 15000, 200);
+      };
+      await u.route(`#/page/${current}`);
+      await until(() => s.exec(`return !!document.querySelector('main .ProseMirror')`), 10000);
+      await sleep(600);
+      for (const theme of ['light', 'dark']) {
+        const t = `[${theme}]`;
+        await s.exec(`document.documentElement.setAttribute('data-theme',arguments[0])`, [theme]);
+        await settle();
+
+        // (a) A toast focused with Ctrl+Shift+. and dismissed (Escape, or Tab to Dismiss and Enter) hands the focus back
+        // to the page, not to <body>.
+        for (const how of ['Escape', 'Dismiss + Enter']) {
+          await editorFocus();
+          await s.chord([KEY.ctrl], 'l');
+          const shown = await until(() => s.exec(`return !!document.querySelector(arguments[0])`, [dismiss]), 3000);
+          check(!!shown, `${t} r4-sh-focus a: Ctrl+L raised no toast`);
+          if (!shown) continue;
+          await s.chord([KEY.ctrl, KEY.shift], '.');
+          const inToast = await until(async () => (await focusAt()) === 'toast', 2000);
+          check(!!inToast, `${t} r4-sh-focus a: Ctrl+Shift+. did not focus the toast (${await focusAt()})`);
+          if (how === 'Escape') await s.keys(KEY.escape);
+          else {
+            await s.keys(KEY.tab);
+            await s.keys(KEY.enter);
+          }
+          await until(() => s.exec(`return !document.querySelector('.emp-toast')`), 3000);
+          const back = await focusAt();
+          check(back === 'editor', `${t} r4-sh-focus a: after the focused toast was dismissed (${how}) the focus is on ${back}, not back in the page`);
+        }
+
+        // (b) Escape closing Settings hands the focus back to what opened it: the sidebar button (pointer), the page
+        // (Ctrl+, typed in it).
+        await s.exec(`const b=[...document.querySelectorAll('aside.emp-sidebar .emp-sb-foot-link')].find(e=>e.textContent.trim()==='Settings');if(b)b.setAttribute('data-e2e-settings','1')`);
+        for (const via of ['pointer', 'keyboard']) {
+          if (via === 'pointer') await press('[data-e2e-settings="1"]');
+          else {
+            await editorFocus();
+            await s.chord([KEY.ctrl], ',');
+          }
+          const open = await until(() => s.exec(`return !!document.querySelector('.st-dialog')`), 6000);
+          check(!!open, `${t} r4-sh-focus b: Settings did not open (${via})`);
+          if (!open) continue;
+          await sleep(400);
+          await s.keys(KEY.escape);
+          await until(() => s.exec(`return !document.querySelector('.st-dialog')`), 3000);
+          const want = via === 'pointer' ? 'Settings button' : 'editor';
+          const back = await until(async () => {
+            const f = await focusAt();
+            return f === want ? f : null;
+          }, 1500);
+          check(!!back, `${t} r4-sh-focus b: Escape closed Settings (opened with the ${via}) and the focus is on ${await focusAt()}, not ${want === 'editor' ? 'back in the page' : 'the Settings button'}`);
+        }
+
+        // (e) "Open in side peek" on the page the main view shows: a toast says so and the main view lights up
+        // (no peek, no navigation). From the row's menu (pointer) and Shift+Enter on the row (keyboard).
+        for (const via of ['pointer', 'keyboard']) {
+          await settle();
+          const before = await u.hash();
+          if (via === 'pointer') {
+            await s.exec(`document.querySelectorAll('[data-e2e-row]').forEach(e=>e.removeAttribute('data-e2e-row'));const r=[...document.querySelectorAll('aside.emp-sidebar .emp-sb-row')].find(e=>e.textContent.includes('Garden plan')&&e.querySelector('button[aria-label="Actions for Garden plan"]'));if(r){r.scrollIntoView({block:'center'});r.setAttribute('data-e2e-row','1')}`);
+            const rc = await centreOf(s, '[data-e2e-row="1"]');
+            if (!rc) {
+              problems.push(`${t} r4-sh-focus e: no "Garden plan" row in the sidebar`);
+              continue;
+            }
+            await pointer(s, port, [{ type: 'pointerMove', duration: 0, x: rc.x, y: rc.y }, { type: 'pause', duration: 400 }]);
+            await press('[data-e2e-row="1"] button[aria-label="Actions for Garden plan"]');
+            await u.click('Open in side peek', { within: '[role=menu]' });
+          } else {
+            check(await treeRow('Garden plan'), `${t} r4-sh-focus e: the "Garden plan" row could not take the focus`);
+            await s.chord([KEY.shift], KEY.enter);
+          }
+          const fb = await until(() => s.exec(`const t=[...document.querySelectorAll('.emp-toast')].map(e=>e.innerText.replace(/\\s+/g,' ').trim());const ring=!!document.querySelector('.emp-main.emp-here');return t.some(x=>/This page is already open/.test(x))&&ring?{toasts:t,ring}:null`), 2500, 80);
+          if (via === 'pointer') await u.shot(`05-${theme}-peek-already-open`);
+          const after = { peek: await s.exec(`return !!document.querySelector('.emp-peek')`), hash: await u.hash() };
+          check(!!fb, `${t} r4-sh-focus e: "Open in side peek" on the open page (${via}) showed no feedback (${JSON.stringify(await s.exec(`return {toasts:[...document.querySelectorAll('.emp-toast')].map(e=>e.innerText.trim()),ring:!!document.querySelector('.emp-main.emp-here')}`))})`);
+          check(!after.peek && after.hash === before, `${t} r4-sh-focus e: it should open nothing (${JSON.stringify(after)}, was ${before})`);
+          const gone = await until(() => s.exec(`return !document.querySelector('.emp-main.emp-here')`), 3000);
+          check(!!gone, `${t} r4-sh-focus e: the main view's ring did not go away`);
+        }
+
+        // (c) The Command palette opened from the side peek (Ctrl+K in its editor) opens over the peek, which stays
+        // open; Escape closes the palette only and the focus is back in the peek's editor.
+        await settle();
+        check(await treeRow('Seed order'), `${t} r4-sh-focus c: the "Seed order" row could not take the focus`);
+        await s.chord([KEY.shift], KEY.enter);
+        const peek = await until(() => s.exec(`return !!document.querySelector('.emp-peek .ProseMirror')`), 6000);
+        check(!!peek, `${t} r4-sh-focus c: Shift+Enter on "Seed order" opened no side peek`);
+        if (peek) {
+          await sleep(600); // past the peek's first 400 ms (a hand-back of the focus is ignored then)
+          await nativeClick(s, '.emp-peek .ProseMirror');
+          await sleep(200);
+          await s.chord([KEY.ctrl], 'k');
+          const both = await until(
+            () =>
+              s.exec(`const p=document.querySelector('.cmdk-panel');if(!p)return null;const r=p.getBoundingClientRect();const el=document.elementFromPoint(r.left+r.width/2,r.top+24);return {palette:true,onTop:!!el&&p.contains(el),peek:!!document.querySelector('.emp-peek')}`),
+            4000,
+          );
+          await u.shot(`05-${theme}-palette-over-peek`);
+          check(!!both && both.onTop && both.peek, `${t} r4-sh-focus c: Ctrl+K in the peek should open the palette over the peek and keep the peek (${JSON.stringify(both)})`);
+          await s.keys(KEY.escape);
+          await until(() => s.exec(`return !document.querySelector('.cmdk-panel')`), 2500);
+          await sleep(300);
+          const after = { peek: await s.exec(`return !!document.querySelector('.emp-peek')`), focus: await focusAt() };
+          check(after.peek && after.focus === 'peek editor', `${t} r4-sh-focus c: Escape should close the palette only and return the focus to the peek's editor (${JSON.stringify(after)})`);
+          await s.keys(KEY.escape);
+          const closed = await until(() => s.exec(`return !document.querySelector('.emp-peek')`), 3000);
+          check(!!closed, `${t} r4-sh-focus c: a second Escape did not close the peek`);
+        }
+
+        // (d) A press on a toast never closes a popover (the page's icon picker) or an editor popover (the link
+        // popover); Escape on a focused toast dismisses the toast only and hands the focus back to the picker.
+        await settle();
+        await s.exec(`const b=[...document.querySelectorAll('main button')].find(b=>/^(Add icon|Change icon)/.test(b.getAttribute('aria-label')||b.textContent.trim()));if(b)b.setAttribute('data-e2e-icon','1')`);
+        const picker = () => s.exec(`return !!document.querySelector('[data-radix-popper-content-wrapper] .emp-popover')`);
+        if (await press('[data-e2e-icon="1"]')) {
+          const open = await until(picker, 3000);
+          check(!!open, `${t} r4-sh-focus d: "Add icon" opened no icon picker`);
+          if (open && (await reminderToast(`Water the beans ${theme}`))) {
+            await press(dismiss);
+            await sleep(500);
+            check(await picker(), `${t} r4-sh-focus d: pressing a toast's Dismiss closed the icon picker`);
+            if (theme === 'light' && (await reminderToast('Turn the compost'))) {
+              const was = await focusAt();
+              await s.chord([KEY.ctrl, KEY.shift], '.');
+              await until(async () => (await focusAt()) === 'toast', 2000);
+              await s.keys(KEY.escape);
+              await sleep(500);
+              const after = { picker: await picker(), toasts: await s.exec(`return document.querySelectorAll('.emp-toast').length`), focus: await focusAt() };
+              check(after.picker && after.toasts === 0 && after.focus === was, `${t} r4-sh-focus d: Escape on a focused toast should dismiss the toast only, the focus going back to ${was} (${JSON.stringify(after)})`);
+            }
+          } else if (open) problems.push(`${t} r4-sh-focus d: no reminder toast showed up`);
+        } else problems.push(`${t} r4-sh-focus d: no "Add icon" button on the page`);
+        await settle();
+        await editorFocus();
+        await s.keys(KEY.enter);
+        await s.keys(`Link me ${theme}`);
+        await s.chord([KEY.shift], ''); // Shift+Home selects the words
+        await s.chord([KEY.ctrl], 'k');
+        const pop = await until(() => s.exec(`return !!document.querySelector('.emp-link-pop')`), 4000);
+        check(!!pop, `${t} r4-sh-focus d: Ctrl+K on selected text opened no link popover`);
+        if (pop && (await reminderToast(`Net the peas ${theme}`))) {
+          await press(dismiss);
+          await sleep(500);
+          await u.shot(`05-${theme}-link-popover-after-toast`);
+          check(await s.exec(`return !!document.querySelector('.emp-link-pop')`), `${t} r4-sh-focus d: pressing a toast's Dismiss closed the link popover`);
+        }
+        await settle();
+      }
+      await s.exec(`document.documentElement.setAttribute('data-theme','light')`);
+      console.log(`      r4-sh-focus: ${reminders} reminder toasts raised`);
+    }
+
     // ── fv-ee#10 / fv-ee#11: imports through the Import dialog (Settings › Backups & data › Import…).
     const importFile = async (path, label) => {
       await u.route('#/settings/data');
@@ -503,6 +707,95 @@ export default async function run({ shots }) {
       const summary = await runImport('CSV');
       check(/with 1 row\./.test(summary) && !/\b1 rows\b/.test(summary), `CSV summary: "${summary.slice(0, 160)}" (want "with 1 row.")`);
     } else problems.push('CSV: the file was not picked');
+    await closeDialogs();
+
+    // ── r4-sh-csvwarn: Rust's import warnings reach the result, worded as Rust words them. Into the Reading log's
+    // existing Number property ("Pages") through the database's own Import CSV or Excel…: two "abc" are left empty.
+    const UNCONVERTED = '2 values couldn’t be converted and were left empty.';
+    const pagesProp = await call(s, 'db_property_create', { databaseId: db.id, name: 'Pages', type: 'number' });
+    const books = join(scratch, 'Books.csv');
+    writeFileSync(books, 'Name,Pages\nEmma,abc\nHamlet,abc\nPersuasion,249\n');
+    await u.route(`#/db/${db.id}`);
+    await until(() => s.exec(`return !!document.querySelector('main button[aria-label="More"]')`), 15000);
+    await nativeClick(s, 'main button[aria-label="More"]');
+    await u.click('Import CSV or Excel…', { within: '[role=menu]' });
+    await u.waitText('Drop a CSV or spreadsheet here, or click to choose', 8000);
+    await u.click('Drop a CSV or spreadsheet here, or click to choose');
+    await gtkOpen(s, books).catch((e) => problems.push(`CSV warnings: ${e.message}`));
+    const mapped = await until(() => s.exec(`return [...document.querySelectorAll('[role=dialog] button')].some(b=>/^Import 3 rows$/.test(b.textContent.trim()))`), 15000);
+    check(!!mapped, `CSV warnings: the column map never showed (${(await dialogText(s)).slice(0, 160)})`);
+    if (mapped) {
+      const into = await s.exec(`return [...document.querySelectorAll('.edb-import-row')].map(r=>r.innerText.replace(/\\s+/g,' ').trim())`);
+      check(into.some((t) => /^Pages\b.*\bPages\b/.test(t)), `CSV warnings: "Pages" is not mapped to the Pages property (${JSON.stringify(into)})`);
+      // r4-sh-copy: the choices under a column read "Don’t import"; Escape closes the list, not the dialog.
+      await nativeClick(s, '.edb-import-row:last-of-type button.emp-select-trigger');
+      const choices = (await until(() => s.exec(`const o=[...document.querySelectorAll('[role=listbox] [role=option]')].map(e=>e.textContent.trim()); return o.length ? o : null`), 6000)) ?? [];
+      check(choices.includes('Don’t import') && !choices.some((t) => t.includes("'")), `CSV copy: the column choices read ${JSON.stringify(choices)} (want "Don’t import", no straight apostrophes)`);
+      await s.keys(KEY.escape);
+      const stillOpen = await until(() => s.exec(`return !document.querySelector('[role=listbox]') && [...document.querySelectorAll('[role=dialog] button')].some(b=>/^Import 3 rows$/.test(b.textContent.trim()))`), 4000);
+      check(!!stillOpen, 'CSV copy: Escape on the column choices closed the import dialog too (or left the list open)');
+      await u.click('Import 3 rows', { within: '[role=dialog]', selector: 'button' });
+      const done = (await until(async () => {
+        const t = await dialogText(s);
+        return /Added /.test(t) ? t : null;
+      }, 30000)) ?? '';
+      await u.shot('05b-csv-warning');
+      check(/Added 3 rows\./.test(done), `CSV warnings: "${done.slice(0, 200)}" (want "Added 3 rows.")`);
+      check(done.includes(UNCONVERTED), `CSV warnings: the result reads "${done.slice(0, 240)}" (want "${UNCONVERTED}")`);
+      const kept = (await call(s, 'db_query', { databaseId: db.id, window: { offset: 0, limit: 50 }, reqId: 790 })).rows.filter((r) => r.values[pagesProp.id]?.v != null).length;
+      check(kept === 1, `CSV warnings: ${kept} rows have Pages (want 1: the two "abc" are left empty)`);
+    }
+    await closeDialogs();
+    // Every column type, from the fixture the Rust and mock tests share: the same 13 values are left empty here as in
+    // the browser preview (junk checkbox text, a link without a scheme, an option the column doesn't have, a repeat
+    // rule…), and no option is made on an existing select.
+    const opts = (...names) => ({ options: names.map((name) => ({ name })) });
+    const mixedDb = (await call(s, 'db_create', {
+      workspaceId: ws.id, parentId: null, title: 'Mixed import', inline: false,
+      properties: [
+        { name: 'Name', type: 'title' }, { name: 'Pages', type: 'number' }, { name: 'Done', type: 'checkbox' },
+        { name: 'Kind', type: 'select', config: opts('Novel') }, { name: 'Tags', type: 'multi_select', config: opts('Fiction', 'Classic') },
+        { name: 'Site', type: 'url' }, { name: 'When', type: 'date' }, { name: 'Price', type: 'money', config: { currency: 'USD' } },
+        { name: 'Stars', type: 'rating' }, { name: 'Read', type: 'progress' }, { name: 'Symbol', type: 'ticker' },
+        { name: 'Repeat', type: 'recurrence' }, { name: 'Mail', type: 'email' },
+      ],
+    })).page;
+    const mixed = join(scratch, 'Mixed.csv');
+    writeFileSync(mixed, readFileSync(new URL('../../../crates/emp-store/tests/fixtures/import_mixed.csv', import.meta.url)));
+    await u.route(`#/db/${mixedDb.id}`);
+    await until(() => s.exec(`return !!document.querySelector('main button[aria-label="More"]')`), 15000);
+    await nativeClick(s, 'main button[aria-label="More"]');
+    await u.click('Import CSV or Excel…', { within: '[role=menu]' });
+    await u.waitText('Drop a CSV or spreadsheet here, or click to choose', 8000);
+    await u.click('Drop a CSV or spreadsheet here, or click to choose');
+    await gtkOpen(s, mixed).catch((e) => problems.push(`CSV warnings (every type): ${e.message}`));
+    const mixedMapped = await until(() => s.exec(`return [...document.querySelectorAll('[role=dialog] button')].some(b=>/^Import 4 rows$/.test(b.textContent.trim()))`), 15000);
+    check(!!mixedMapped, `CSV warnings (every type): the column map never showed (${(await dialogText(s)).slice(0, 160)})`);
+    if (mixedMapped) {
+      const into = await s.exec(`return [...document.querySelectorAll('.edb-import-row')].map(r=>r.innerText.replace(/\\s+/g,' ').trim())`);
+      check(into.length === 13 && into.every((t) => !/New .* property|Don’t import|Don't import/.test(t)), `CSV warnings (every type): not every column maps to its property (${JSON.stringify(into)})`);
+      await u.click('Import 4 rows', { within: '[role=dialog]', selector: 'button' });
+      const done = (await until(async () => {
+        const t = await dialogText(s);
+        return /Added /.test(t) ? t : null;
+      }, 30000)) ?? '';
+      await u.shot('05c-csv-every-type');
+      const want = '13 values couldn’t be converted and were left empty.';
+      check(/Added 4 rows\./.test(done) && done.includes(want), `CSV warnings (every type): the result reads "${done.slice(0, 240)}" (want "Added 4 rows." and "${want}")`);
+      const after = await call(s, 'db_get_schema', { id: mixedDb.id });
+      const names = (n) => (after.properties.find((p) => p.name === n)?.config?.options ?? []).map((o) => o.name).join(', ');
+      check(names('Kind') === 'Novel' && names('Tags') === 'Fiction, Classic', `CSV warnings (every type): options changed to Kind [${names('Kind')}], Tags [${names('Tags')}]`);
+    }
+    await closeDialogs();
+    // A new database from a file (Settings › Import…): its columns are read from the first 1,000 rows, so two "abc"
+    // after them are left empty in a Number column, and the summary says so too.
+    const longCsv = join(scratch, 'Page counts.csv');
+    writeFileSync(longCsv, `Title,Pages\n${Array.from({ length: 1000 }, (_, i) => `Book ${i + 1},${100 + i}`).join('\n')}\nLate one,abc\nLate two,abc\n`);
+    await importFile(longCsv, 'CSV warnings (new database)');
+    if (await u.waitText('Page counts.csv', 15000).then(() => true, () => false)) {
+      const summary = await runImport('CSV warnings (new database)');
+      check(/with 1,?002 rows\./.test(summary) && summary.includes(UNCONVERTED), `CSV warnings (new database): "${summary.slice(0, 240)}" (want "with 1,002 rows." and "${UNCONVERTED}")`);
+    } else problems.push('CSV warnings (new database): the file was not picked');
     await closeDialogs();
 
     // ── sh-mo#3: Save rule's toast covers none of the Rules sheet's footer buttons.

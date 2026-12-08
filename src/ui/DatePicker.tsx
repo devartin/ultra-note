@@ -9,7 +9,7 @@ import { regionDayFirst } from "@/features/search/dayOrder";
 import { Button } from "./Button";
 import { Field } from "./Field";
 import { IconButton } from "./IconButton";
-import { floatingZ, useInOverlay } from "./layer";
+import { floatingZ, keepOpenForTopLayer, useInOverlay } from "./layer";
 
 export interface CalendarProps {
   value: Date | null;
@@ -177,7 +177,17 @@ export function DatePicker({ value, onChange, placeholder = "Pick a date", label
         )}
       </RP.Trigger>
       <RP.Portal>
-        <RP.Content className="emp-popover emp-pop" data-opaque={z ? "" : undefined} align="start" sideOffset={6} collisionPadding={8} style={{ ...z, padding: 10 }}>
+        <RP.Content
+          className="emp-popover emp-pop"
+          data-opaque={z ? "" : undefined}
+          align="start"
+          sideOffset={6}
+          collisionPadding={8}
+          style={{ ...z, padding: 10 }}
+          // A press, focus or Escape in a toast is not outside the picker (ui/layer.ts, r4-sh-focus d).
+          onInteractOutside={keepOpenForTopLayer}
+          onEscapeKeyDown={keepOpenForTopLayer}
+        >
           <div className="emp-input" data-size="sm" style={{ marginBottom: 10 }}>
             <input
               autoFocus

@@ -1228,6 +1228,9 @@ export function seed(ctx: MockCtx): void {
   ctx.seedRefs.set('finance.instance.moneyHq', money.instanceId);
   ctx.seedRefs.set('finance.instance.portfolio', pf.instanceId);
   ctx.seedRefs.set('finance.instance.tax', tax.instanceId);
+  // Portfolio's Lots database holds the sample's open lots from the start, as desktop's upkeep fills it right after
+  // setup (the last seed step, so no seeded id moves).
+  ctx.services.get<(c: MockCtx) => void>('portfolio.syncAllLots')?.(ctx);
   ctx.pages.emitTree(ws, [money.rootPageId, pf.rootPageId, tax.rootPageId]);
 }
 

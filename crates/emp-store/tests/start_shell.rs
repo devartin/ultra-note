@@ -544,10 +544,9 @@ fn a_getting_started_tick_keeps_the_page_edited_time() {
     assert_eq!(tree_meta.updated_at, before.meta.updated_at);
     let seen = std::mem::take(&mut *events.0.lock());
     assert!(
-        seen.iter().any(
-            |e| matches!(e, StoreEvent::PageChanged { id, doc_rev: Some(_), .. } if *id == gs)
-        ),
-        "an open Getting Started page reloads its document: {seen:?}"
+        seen.iter()
+            .any(|e| matches!(e, StoreEvent::PageTicked { id, .. } if *id == gs)),
+        "an open Getting Started page hears of the tick: {seen:?}"
     );
     assert!(
         !seen
@@ -567,4 +566,151 @@ fn a_getting_started_tick_keeps_the_page_edited_time() {
         store.page_get(&gs).unwrap().meta.updated_at,
         common::T0 + 180_000
     );
+}
+
+/// r4-sh-gsconflict: a newcomer does what Getting Started says on the page itself (type `/` on an empty line, pick
+/// Heading 1, keep typing). The slash pick ticks "Add a heading, list or table" while the editor still holds unsaved
+/// typing based on the rev before the tick. That save must not fail with a conflict: it is saved on top of the tick,
+/// with the to-do ticked in it, and the tick's event names the to-do and the rev it was made on. A save based on a rev
+/// that something other than a tick changed is still a conflict.
+#[test]
+fn a_getting_started_tick_never_conflicts_with_typing_on_the_page() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicI64;
+
+    use emp_store::model::{AutoLock, DocOwnerKind, TipTapDoc, TipTapNode};
+    use emp_store::{CreateOptions, Store, StoreError, StoreEvent};
+
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(common::ManualClock(AtomicI64::new(common::T0)));
+    let events = Arc::new(Recorder::default());
+    let mut opts = common::options(dir.path(), &clock);
+    opts.events = events.clone();
+    opts.starter_tour = true;
+    let store = Store::create(
+        dir.path(),
+        CreateOptions {
+            password: None,
+            kdf: emp_crypto::KdfParams::INSECURE_TEST,
+            auto_lock: AutoLock::default(),
+            workspace_name: Some("Personal".into()),
+        },
+        opts,
+    )
+    .unwrap()
+    .store;
+    let tour = store.getting_started_state().unwrap().unwrap();
+    let gs = tour.page_id.clone();
+    let slash_todo = tour.items["try_slash"].clone();
+    let palette_todo = tour.items["open_palette"].clone();
+    let is_checked = |doc: &TipTapDoc, block: &str| {
+        let mut out = None;
+        emp_store::doc::walk::for_each_block(doc, &mut |b| {
+            if b.id == block {
+                out = Some(b.content.attr("checked") == Some(&json!(true)));
+            }
+        });
+        out
+    };
+    let text_of = |doc: &TipTapDoc| serde_json::to_string(doc).unwrap();
+    // The editor's copy: the page as opened, plus a heading the person is typing (not saved yet).
+    let typed = |base: &TipTapDoc, text: &str| {
+        let mut doc = base.clone();
+        let heading = TipTapNode::new("heading")
+            .with_attr("level", json!(1))
+            .with_content(vec![TipTapNode::text(text)]);
+        let block = emp_store::doc::schema::container(heading, None).unwrap();
+        doc.content[0]
+            .content
+            .get_or_insert_with(Vec::new)
+            .push(block);
+        doc
+    };
+
+    let opened = store.page_get(&gs).unwrap();
+    let base = opened.doc_rev;
+    let draft = typed(opened.doc.as_ref().unwrap(), "My plan");
+    events.0.lock().clear();
+
+    // The slash pick ticks the to-do while the draft is unsaved.
+    store
+        .kv_set("ui.editor", "slashRecent", json!(["heading"]))
+        .unwrap();
+    let ticked = store.page_get(&gs).unwrap();
+    assert_eq!(ticked.doc_rev, base + 1, "the tick saved the page");
+    let seen = std::mem::take(&mut *events.0.lock());
+    assert!(
+        seen.iter().any(
+            |e| matches!(e, StoreEvent::PageTicked { id, base_rev, doc_rev, ticked }
+            if *id == gs && *base_rev == base && *doc_rev == base + 1 && *ticked == slash_todo)
+        ),
+        "the tick's event names the to-do and the rev it was made on: {seen:?}"
+    );
+    assert!(
+        !seen
+            .iter()
+            .any(|e| matches!(e, StoreEvent::PageChanged { id, .. } if *id == gs)),
+        "one event for the tick: {seen:?}"
+    );
+
+    // The editor saves its draft on the rev it had: saved on top of the tick, typing kept, to-do ticked.
+    let rev = store
+        .page_save_doc(&gs, DocOwnerKind::Page, draft.clone(), base)
+        .expect("a save behind only a tick is not a conflict");
+    assert_eq!(rev, base + 2);
+    let saved = store.page_get(&gs).unwrap();
+    assert_eq!(saved.doc_rev, base + 2);
+    let saved_doc = saved.doc.unwrap();
+    assert!(
+        text_of(&saved_doc).contains("My plan"),
+        "the typing is saved"
+    );
+    assert_eq!(
+        is_checked(&saved_doc, &slash_todo),
+        Some(true),
+        "the to-do stays ticked"
+    );
+    let seen = std::mem::take(&mut *events.0.lock());
+    assert!(
+        seen.iter().any(
+            |e| matches!(e, StoreEvent::PageChanged { id, doc_rev: Some(r), .. } if *id == gs && *r == base + 2)
+        ),
+        "the person's save is a normal change: {seen:?}"
+    );
+
+    // Two more: Ctrl+K ticks "Find anything" while the next draft (based on the saved rev) is unsaved.
+    let draft2 = typed(&saved_doc, "and keep typing");
+    store
+        .kv_set("ui.gettingStarted", "open_palette", json!(true))
+        .unwrap();
+    let rev2 = store
+        .page_save_doc(&gs, DocOwnerKind::Page, draft2, base + 2)
+        .expect("behind only a tick again");
+    assert_eq!(rev2, base + 4);
+    let doc2 = store.page_get(&gs).unwrap().doc.unwrap();
+    assert!(text_of(&doc2).contains("and keep typing"));
+    assert_eq!(is_checked(&doc2, &slash_todo), Some(true));
+    assert_eq!(is_checked(&doc2, &palette_todo), Some(true));
+
+    // Another window saved the page: a save based on the rev before that is a real conflict, tick or not.
+    store
+        .page_save_doc(
+            &gs,
+            DocOwnerKind::Page,
+            common::doc_of(&["Elsewhere"]),
+            rev2,
+        )
+        .unwrap();
+    let err = store
+        .page_save_doc(&gs, DocOwnerKind::Page, typed(&doc2, "late"), rev2)
+        .unwrap_err();
+    assert!(
+        matches!(err, StoreError::Conflict { current_rev } if current_rev == rev2 + 1),
+        "{err:?}"
+    );
+    // A save from before both the tick and the person's own save is a conflict too.
+    let err = store
+        .page_save_doc(&gs, DocOwnerKind::Page, draft, base)
+        .unwrap_err();
+    assert!(matches!(err, StoreError::Conflict { .. }), "{err:?}");
 }

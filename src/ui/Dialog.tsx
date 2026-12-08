@@ -4,6 +4,7 @@ import { animate, AnimatePresence, m, usePresence } from "motion/react";
 import { useEffect, useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactElement, type ReactNode, type Ref, type RefObject } from "react";
 import { cn } from "@/lib/cn";
 import { IconButton } from "./IconButton";
+import { focusedElement, openerNow, returnFocus } from "./focusReturn";
 import { inTopLayer, OverlayLayer } from "./layer";
 import { presets } from "./motion/presets";
 import { motionMs, REGISTER } from "./motion/register";
@@ -131,6 +132,13 @@ export function Dialog({
     if (openProp === undefined) setInner(v);
     onOpenChange?.(v);
   };
+  // What opened the dialog, for the focus to go back to when it closes (r4-sh-focus b). Read on the closed → open
+  // render, before the dialog takes the focus; Radix's own return goes to its trigger, and most dialogs here have none
+  // (a shortcut, a route such as Settings, a menu item), so without this the focus dropped to <body>.
+  const openers = useRef<{ atOpen: HTMLElement | null; atFocus: HTMLElement | null }>({ atOpen: null, atFocus: null });
+  const wasOpen = useRef(false);
+  if (open && !wasOpen.current) openers.current = { atOpen: openerNow(), atFocus: null };
+  wasOpen.current = open;
   return (
     <RD.Root open={open} onOpenChange={setOpen}>
       {trigger ? <RD.Trigger asChild>{trigger}</RD.Trigger> : null}
@@ -147,6 +155,9 @@ export function Dialog({
                 role={alert ? "alertdialog" : "dialog"}
                 {...(description ? {} : { "aria-describedby": undefined })}
                 onOpenAutoFocus={(e) => {
+                  // Still outside the dialog here: what Radix itself would return to (a menu has handed the focus
+                  // back to its button by now).
+                  openers.current.atFocus = focusedElement();
                   const root = e.currentTarget as HTMLElement | null;
                   const target =
                     root?.querySelector<HTMLElement>("[data-autofocus]") ??
@@ -155,6 +166,13 @@ export function Dialog({
                     e.preventDefault();
                     target.focus();
                   }
+                }}
+                onCloseAutoFocus={(e) => {
+                  if (trigger) return; // Radix hands the focus back to the trigger
+                  e.preventDefault();
+                  // Never take the focus from something that has it already (a dialog or editor opened next).
+                  if (focusedElement()) return;
+                  returnFocus(openers.current.atOpen, openers.current.atFocus);
                 }}
                 // A toast or an editor menu floats over the dialog without belonging to it (ui/layer.ts): pressing,
                 // focusing or Escape there never dismisses the dialog.

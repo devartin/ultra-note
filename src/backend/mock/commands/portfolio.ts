@@ -8,7 +8,7 @@
  * Units: holding `weight`, `gainPct`, `dayPct` and `dayChangePct` are fractions; allocation `current`, `target`,
  * `drift` and `maxDrift` are percentage points (§15.7 "drift … in percentage points").
  */
-import type { CellValue, CostBasisMethod, Id, MarketSearchResult, SymbolKey } from '../../types';
+import type { CellValue, CostBasisMethod, Id, MarketSearchResult, PlanDiff, SymbolKey } from '../../types';
 import type { MockCallCtx, MockCtx, MockHandlers } from '../ctx';
 import { liveRows, type DbApi, type DbRecord, type PropRecord, type RowRecord } from './db';
 import { quoteNow } from './market';
@@ -27,6 +27,8 @@ export interface PfAccount {
   tax: 'taxable' | 'deferred' | 'free';
   /** The account's cost-basis method: its own "Basis method", else the setup's. */
   basis: CostBasisMethod;
+  /** Whether its "Basis method" names a method of its own (Rust `PortfolioData::methods`). */
+  own: boolean;
 }
 export interface PfSecurity {
   id: Id;
@@ -129,12 +131,14 @@ export function readPortfolio(ctx: MockCtx, set: PfSet): PfLedger {
   const basisProp = A.roles['iacct.basis'];
   const accounts: PfAccount[] = liveRows(ctx, A.id).map((r) => {
     const b = sel(r.values[basisProp]);
+    const own = basisOf(b) ?? basisOf(optName(ctx, basisProp, b));
     return {
       id: r.id,
       name: text(r.values[A.primaryPropId]) || 'Account',
       type: sel(r.values[A.roles['iacct.type']]) ?? 'taxable',
       tax: (sel(r.values[A.roles['iacct.tax']]) ?? 'taxable') as PfAccount['tax'],
-      basis: basisOf(b) ?? basisOf(optName(ctx, basisProp, b)) ?? basisDefault,
+      basis: own ?? basisDefault,
+      own: own !== null,
     };
   });
   const securities: PfSecurity[] = liveRows(ctx, S.id).map((r) => {
@@ -377,11 +381,81 @@ export function syncLots(ctx: MockCtx, set: PfSet): boolean {
   return true;
 }
 
-/** Rust `follow_lots`: a write to a Portfolio's accounts, securities or transactions brings its Lots database up to date. */
-function followLots(ctx: MockCtx, databaseId: Id): void {
-  for (const set of pfSets(ctx).filter((x) => x.dbs.accounts === databaseId || x.dbs.securities === databaseId || x.dbs.txns === databaseId)) {
-    if (dbs(ctx).has(set.dbs.txns)) syncLots(ctx, set);
+/**
+ * What a Portfolio's Lots database is made from, as one string: the setup's method, the Lots database, and every live
+ * row (id and revision) and the columns of its accounts, securities and transactions (Rust `LOT_INPUTS`; as there, the
+ * Lots database's own rows are not an input). `null` when there is no Lots database to keep (none made, or in the
+ * Trash).
+ */
+function lotInputs(ctx: MockCtx, set: PfSet): string | null {
+  const lotsId = lotsDbOf(ctx, set);
+  if (!lotsId || !dbs(ctx).has(set.dbs.txns)) return null;
+  let k = `${lotsId}|${setupBasis(ctx, set)}`;
+  for (const id of [set.dbs.accounts, set.dbs.securities, set.dbs.txns]) {
+    k += `|${id}:${dbs(ctx).get(id)?.schemaRev ?? 0}`;
+    for (const r of liveRows(ctx, id)) k += `,${r.id}.${r.rev}.${r.updatedAt}`;
   }
+  return k;
+}
+
+/** Brings every Portfolio's Lots database up to date (the demo seed's last step, so its Lots are there from the start). */
+export function syncAllLots(ctx: MockCtx): void {
+  for (const set of pfSets(ctx).all()) if (lotsDbOf(ctx, set)) syncLots(ctx, set);
+}
+
+/**
+ * Rust `tuneup_lots` (r3-fin-basis review#2): a tune-up to a new cost-basis method works the Lots out again for every
+ * account without a "Basis method" of its own, so its review lists the Lots database as updated ("Update Lots") —
+ * when that database is there and such an account has transactions.
+ */
+export function tuneupLots(ctx: MockCtx, instanceId: Id, answers: Record<string, unknown>, diff: PlanDiff): void {
+  if (diff.update.some((u) => u.key === 'lots')) return;
+  const set = pfSets(ctx).find((s) => s.instanceId === instanceId);
+  if (!set || !lotsDbOf(ctx, set) || !dbs(ctx).has(set.dbs.txns)) return;
+  if ((basisOf(answers.basis) ?? 'fifo') === setupBasis(ctx, set)) return;
+  const l = readPortfolio(ctx, set);
+  if (!l.txns.some((t) => !(t.accountId && l.acctById.get(t.accountId)?.own))) return;
+  diff.keep = diff.keep.filter((k) => k !== 'lots');
+  diff.update.push({ key: 'lots', fields: ['basis'], conflict: false });
+}
+
+/** Writes settle this long before the Lots databases follow them (one pass for a burst of writes). */
+const FOLLOW_MS = 40;
+
+/**
+ * Rust app upkeep (`follow_lots`) after writes: each Portfolio's Lots database follows its inputs whatever wrote them —
+ * a setup or sample data (written without events), a tune-up that changes the setup's method, an account's "Basis
+ * method" or a transaction edited in its table, a restore from the Trash. Trades bring it up to date themselves.
+ * Writes are coalesced into one pass; a Portfolio whose inputs are as the last pass left them is not rebuilt.
+ */
+function followWrites(ctx: MockCtx): void {
+  const seen = new Map<Id, string>();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const schedule = () => {
+    if (!timer) timer = setTimeout(pass, FOLLOW_MS);
+  };
+  function pass(): void {
+    timer = null;
+    // The demo seed stamps its ids in order and brings its Lots up to date at its end; the pass waits for it.
+    if (ctx.seeding) return schedule();
+    // As desktop: no upkeep while Ultranote is locked; unlocking is a write, which brings the pass back.
+    if (ctx.db.meta<{ state?: string }>('vault')?.state !== 'unlocked') return;
+    for (const set of pfSets(ctx).all()) {
+      try {
+        const k = lotInputs(ctx, set);
+        if (k === null) {
+          seen.delete(set.id);
+          continue;
+        }
+        if (seen.get(set.id) === k) continue;
+        syncLots(ctx, set);
+        seen.set(set.id, k);
+      } catch (err) {
+        console.error('[emp mock] Lots database not refreshed', err);
+      }
+    }
+  }
+  ctx.db.onChange(schedule);
 }
 
 // ───────────────────────────────────────────────────────────────────────────── valuation
@@ -813,9 +887,6 @@ export const handlers: MockHandlers = {
   /** Rust `portfolio_book`: accounts, securities, open lots (each account's cost-basis method), income and the latest transactions. */
   portfolio_book: (req, ctx) => {
     const set = resolvePf(ctx, req.instanceId);
-    // A tune-up that changes the setup's method writes no database here (desktop reports every one as changed and its
-    // upkeep follows): the Investments views read this, so the Lots database catches up on their next read.
-    syncLots(ctx, set);
     const l = readPortfolio(ctx, set);
     const book = rebuild(l);
     const tax = (id: Id | null) => (id ? (l.acctById.get(id)?.tax ?? 'taxable') : 'taxable');
@@ -1047,21 +1118,11 @@ export const handlers: MockHandlers = {
   },
 };
 
-const following = new WeakSet<object>();
-
 export function setup(ctx: MockCtx): void {
-  // Rust app upkeep (`follow_lots`): an account's "Basis method" edited in its table, a security or transaction edited
-  // by hand, brings the Lots database up to date (its own rewrite is not an input).
-  if (!following.has(ctx.events)) {
-    following.add(ctx.events);
-    ctx.events.listen('db:changed', (e) => {
-      try {
-        followLots(ctx, e.databaseId);
-      } catch (err) {
-        console.error('[emp mock] Lots database not refreshed', err);
-      }
-    });
-  }
+  // Rust app upkeep (`follow_lots`): the Lots databases follow every write to their inputs.
+  followWrites(ctx);
+  ctx.services.provide('portfolio.syncAllLots', syncAllLots);
+  ctx.services.provide('portfolio.tuneupLots', tuneupLots);
   // Money HQ values the investment account through this (§16.8 cross-app link).
   ctx.services.provide('portfolio.valueAt', (c: MockCtx, day: string): number | null => {
     const set = pfSets(c).all()[0];

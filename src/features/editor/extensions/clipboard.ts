@@ -200,7 +200,7 @@ function insertImageFiles(editor: Editor, files: File[], at?: number): void {
       })
       .catch((e) => {
         if (toastId) notify.dismiss(toastId);
-        notify.fromError(e, `Couldn't upload ${f.name}`);
+        notify.fromError(e, `Couldn’t upload ${f.name}`);
       });
   }
 }

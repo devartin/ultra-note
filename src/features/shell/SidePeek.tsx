@@ -6,11 +6,15 @@ import { ChartLine, Maximize2 } from "lucide-react";
 import { useEffect, useRef, type ComponentType } from "react";
 import { navigate, type AppRoute } from "@/app/router";
 import { RouteView } from "@/app/routes";
+import { useNav } from "@/stores/nav";
 import { isProject, useTree } from "@/stores/tree";
-import { useUi } from "@/stores/ui";
+import { docOf, useUi } from "@/stores/ui";
 import { useWorkspace } from "@/stores/workspace";
 import { Button } from "@/ui/Button";
+import { inNewerLayer } from "@/ui/layer";
+import { motionOutMs } from "@/ui/motion/register";
 import { Sheet } from "@/ui/Sheet";
+import { toast } from "@/ui/Toast";
 import { PageIcon } from "./PageIcon";
 import { lifeAppIdentity } from "./Sidebar/lifeAppIdentity";
 
@@ -46,6 +50,35 @@ function PeekTitle({ route }: { route: AppRoute }) {
  */
 const SETTLE_MS = 400;
 
+/** How long the ring holds before it fades (shell.css .emp-here: --dur-cinematic). */
+const HOLD_MS = 600;
+/** What a refused peek names: the kind of document the main view already shows. */
+const NOUN: Partial<Record<AppRoute["t"], string>> = { page: "page", db: "database", sheet: "spreadsheet", row: "row" };
+
+/**
+ * "Open in side peek" on the document the main view already shows opens nothing (stores/ui.ts openPeek): say so, and
+ * light up the main view, which is where it is (r4-sh-focus e). The ring is the blockFlash highlight: shown at once,
+ * then faded out (shell.css .emp-main.emp-here); under reduced motion it shows and goes without fading.
+ */
+function usePeekHereFeedback() {
+  const here = useUi((s) => s.peekHere);
+  useEffect(() => {
+    if (!here) return;
+    toast.info(`This ${NOUN[here.route.t] ?? "page"} is already open`, { id: "peek-here" });
+    const el = document.querySelector<HTMLElement>(".emp-main");
+    if (!el) return;
+    el.classList.remove("emp-here");
+    void el.offsetWidth; // restart the fade when asked again
+    el.classList.add("emp-here");
+    // motion: blockFlash (the ring holds for --dur-cinematic, then fades out over the register's out duration)
+    const t = window.setTimeout(() => el.classList.remove("emp-here"), HOLD_MS + motionOutMs("blockFlash") + 60);
+    return () => {
+      window.clearTimeout(t);
+      el.classList.remove("emp-here");
+    };
+  }, [here]);
+}
+
 export function SidePeek() {
   const peek = useUi((s) => s.peek);
   const close = useUi((s) => s.closePeek);
@@ -53,6 +86,13 @@ export function SidePeek() {
   useEffect(() => {
     if (peek) openedAt.current = performance.now();
   }, [peek]);
+  // The main view now shows the document in the peek (a palette result, a link): the peek steps aside, so the two
+  // never share the document's one editor.
+  const mainDoc = useNav((s) => docOf(s.route));
+  useEffect(() => {
+    if (peek && mainDoc && mainDoc === docOf(peek)) close();
+  }, [peek, mainDoc, close]);
+  usePeekHereFeedback();
   return (
     <Sheet
       open={!!peek}
@@ -61,6 +101,9 @@ export function SidePeek() {
       }}
       onInteractOutside={(e) => {
         if (performance.now() - openedAt.current <= SETTLE_MS) e.preventDefault();
+        // A layer opened over the peek (the Command palette from ⌘K in the peek, Settings) takes the focus without
+        // the peek being left: it stays open behind that layer (r4-sh-focus c).
+        else if (inNewerLayer(document.querySelector(".emp-peek"), e.target)) e.preventDefault();
       }}
       size="wizard"
       scrim={false}

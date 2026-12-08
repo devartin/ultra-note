@@ -70,7 +70,7 @@ export function openHref(href: string): void {
   }
   void api.open.external({ url: href }).catch(async (e) => {
     const { notify } = await import('@/stores/toasts');
-    notify.fromError(e, "Couldn't open that link");
+    notify.fromError(e, "Couldn’t open that link");
   });
 }
 

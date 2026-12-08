@@ -229,7 +229,8 @@ export function ImportDialog() {
         const title = grant.displayName.replace(/\.[^.]+$/, "") || "Imported data";
         const job = await api.db.importCsv({ grantId: grant.grantId, target: { workspaceId: wsId, parentId: null, title }, onEvent });
         const r = await job.result;
-        setPhase({ t: "done", summary: `Created “${title}” with ${count(r.inserted, "row", "rows")}.`, warnings: [], openId: r.databaseId });
+        // Rust's warnings as worded ("2 values couldn’t be converted and were left empty."), r4-sh-csvwarn.
+        setPhase({ t: "done", summary: `Created “${title}” with ${count(r.inserted, "row", "rows")}.`, warnings: r.warnings ?? [], openId: r.databaseId });
       } else if (kind === "xlsx") {
         const job = await api.sheet.importFile({ grantId: grant.grantId, workspaceId: wsId, parentId: null, asDatabase: false, onEvent });
         const r = await job.result;

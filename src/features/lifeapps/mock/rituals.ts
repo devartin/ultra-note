@@ -88,21 +88,29 @@ export function ritualsFor(appId: string, keyMap: Record<string, Id>, rootId: Id
  * Returns how many it made.
  */
 export function createRituals(ctx: MockCtx, instanceId: Id, answers: Record<string, unknown>, rituals: Ritual[], now: number): number {
-  const steps = isObj(answers.rituals) ? answers.rituals : {};
   let made = 0;
   for (const r of rituals) {
-    if (!r.targetId) continue;
-    const v = steps[r.ritual];
-    const a: Record<string, unknown> = isObj(v) ? v : {};
-    const rrule = typeof a.rrule === 'string' && a.rrule.trim() ? a.rrule : r.fallback.rrule;
-    const time = typeof a.time === 'string' && /^\d{2}:\d{2}$/.test(a.time) ? a.time : r.fallback.time;
-    // Local wall-clock time, as Rust reads the ritual's time in the Settings time zone (never UTC).
-    const fireAt = r.firstDay ? localAt(r.firstDay, time) : nextRuleFiring(rrule, time, now);
-    if (fireAt === null || !Number.isFinite(fireAt) || fireAt <= now) continue;
-    createReminder(ctx, { fireAt, targetKind: 'page', targetId: r.targetId, text: r.text, instanceId, templateKey: r.key, everyMs: repeatMs(rrule) });
+    const at = ritualFiring(answers, r, now);
+    if (!r.targetId || !at) continue;
+    createReminder(ctx, { fireAt: at.fireAt, targetKind: 'page', targetId: r.targetId, text: r.text, instanceId, templateKey: r.key, everyMs: repeatMs(at.rrule) });
     made += 1;
   }
   return made;
+}
+
+/**
+ * When ritual `r` first fires for `answers` (the rituals step's rule and time, else its default) and the rule it
+ * repeats on; null when it has no firing ahead. Setup makes its reminder from this and a tune-up compares with it.
+ */
+export function ritualFiring(answers: Record<string, unknown>, r: Ritual, now: number): { fireAt: number; rrule: string } | null {
+  const steps = isObj(answers.rituals) ? answers.rituals : {};
+  const v = steps[r.ritual];
+  const a: Record<string, unknown> = isObj(v) ? v : {};
+  const rrule = typeof a.rrule === 'string' && a.rrule.trim() ? a.rrule : r.fallback.rrule;
+  const time = typeof a.time === 'string' && /^\d{2}:\d{2}$/.test(a.time) ? a.time : r.fallback.time;
+  // Local wall-clock time, as Rust reads the ritual's time in the Settings time zone (never UTC).
+  const fireAt = r.firstDay ? localAt(r.firstDay, time) : nextRuleFiring(rrule, time, now);
+  return fireAt === null || !Number.isFinite(fireAt) || fireAt <= now ? null : { fireAt, rrule };
 }
 
 export function ritualReminders(env: Env, rituals: Ritual[]): void {
@@ -117,6 +125,6 @@ export function ritualReminders(env: Env, rituals: Ritual[]): void {
 export function templateReminders(env: Env, key: string, targetId: Id | undefined): number {
   if (!env.on(key) || !targetId) return 0;
   const planned = plannedReminders(env.manifest.id, key, env.answers, env.now) ?? [];
-  for (const r of planned) createReminder(env.ctx, { fireAt: r.fireAt, targetKind: 'page', targetId, text: r.text, instanceId: env.inst.id, templateKey: key, ...(r.rrule ? { everyMs: repeatMs(r.rrule) } : {}) });
+  for (const r of planned) createReminder(env.ctx, { fireAt: r.fireAt, targetKind: 'page', targetId, text: r.text, instanceId: env.inst.id, templateKey: key, itemIndex: r.index, ...(r.rrule ? { everyMs: repeatMs(r.rrule) } : {}) });
   return planned.length;
 }

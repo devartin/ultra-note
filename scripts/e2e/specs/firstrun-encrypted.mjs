@@ -5,14 +5,15 @@
 //     returns to the same page; a wrong password and wrong recovery words get plain messages;
 //   - after a restart the lock screen shows (without claiming an automatic lock) and unlocks into Home;
 //   - locking ticks "Lock Ultranote" on Getting Started, but the page keeps its edited time and stays below the
-//     document the person wrote in Home's Recent (review fix1-shell r4 #2).
+//     document the person wrote in Home's Recent (review fix1-shell r4 #2);
+//   - typing "/" on Getting Started, picking Heading 1 and typing on never shows a conflict (r4-sh-gsconflict).
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { desktopSession, sleep } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
 import { removeOnExit, withExactFill } from '../lib/shell.mjs';
-import { endSession, onboardEncrypted, waitBoot, waitHome } from '../lib/flows.mjs';
+import { endSession, gettingStartedSlashWalk, onboardEncrypted, waitBoot, waitHome } from '../lib/flows.mjs';
 
 export const name = 'firstrun-encrypted';
 
@@ -107,6 +108,9 @@ export default async function run({ shots }) {
     }
     await u.shot('02-home');
     check(!(await u.has('Save your recovery key')), 'no recovery reminder after the key was saved');
+
+    // ── r4-sh-gsconflict: "/" on Getting Started, Heading 1, keep typing: no conflict, the to-do ticks, the text saves.
+    failures.push(...(await gettingStartedSlashWalk(s, u, { label: 'encrypted', shot: '02b-gs-slash' })));
 
     // ── edits typed right before Ctrl+Shift+L survive; the lock screen says why; unlock returns to the page
     await u.click('New document', { within: '.hm-start' });

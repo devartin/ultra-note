@@ -95,7 +95,7 @@ export async function createSubPage(editor: Editor, opts: { title?: string; open
     if (opts.open !== false) navigate({ t: 'page', id: meta.id });
     return meta.id;
   } catch (e) {
-    notify.fromError(e, "Couldn't create the page");
+    notify.fromError(e, "Couldn’t create the page");
     return null;
   }
 }
@@ -150,7 +150,7 @@ export async function insertDatabase(editor: Editor, layout: Layout, opts: { ful
     }
     insertAtom(editor, 'databaseView', { databaseId: res.schema.database.id, viewId, linked: false, height: null }, 'after');
   } catch (e) {
-    notify.fromError(e, "Couldn't create the database");
+    notify.fromError(e, "Couldn’t create the database");
   }
 }
 
@@ -166,7 +166,7 @@ export async function insertSpreadsheet(editor: Editor): Promise<void> {
     rememberPage(res.page);
     insertAtom(editor, 'sheetEmbed', { workbookId: res.page.id, sheetId: res.sheets[0]?.id ?? null, range: '' }, 'after');
   } catch (e) {
-    notify.fromError(e, "Couldn't create the spreadsheet");
+    notify.fromError(e, "Couldn’t create the spreadsheet");
   }
 }
 
@@ -215,7 +215,7 @@ export async function moveBlocksToPage(editor: Editor, blocks: BlockInfo[], targ
     const title = target.meta.title || 'Untitled';
     notify.success(`Moved to ${title}`, { action: { label: 'Open', onClick: () => navigate({ t: 'page', id: targetId }) } });
   } catch (e) {
-    notify.fromError(e, "Couldn't move those blocks");
+    notify.fromError(e, "Couldn’t move those blocks");
   }
 }
 

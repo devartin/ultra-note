@@ -530,3 +530,375 @@ describe("set up with sample data (apps round 3 review #2)", () => {
     expect(await titles(api, recurring)).toEqual(["Rent"]);
   });
 });
+
+/**
+ * Apps round 4 (r4-apps#1/#2/#3): the browser preview does with your answers exactly what desktop does. With sample
+ * data, the rows your answers make hold your values (a sample row of the same name never stands in for them) and are
+ * all that is left after "Remove sample data"; a tune-up that changes only a value of such a row (a bill's amount,
+ * the emergency fund's months, an account's balance, a habit's target) lists that row and brings it up to date, a row
+ * you edited being a conflict kept unless accepted; and the demo stores the answers it was set up with. The expected
+ * keys and values are desktop's (crates/emp-store/src/repo/lifeapps.rs `diff`/`apply`, probed on the desktop build).
+ */
+describe("your answers, as desktop writes them (apps round 4)", () => {
+  type Api = Awaited<ReturnType<typeof fresh>>["api"];
+  type Cell = { t: string; v?: unknown; cur?: string };
+  const dbOf = async (api: Api, wsId: string, instanceId: string, title: string) => (await api.workspace.open({ id: wsId })).pages.find((p) => p.appInstanceId === instanceId && p.kind === "database" && !p.deletedAt && p.title.replace(/^Tax \d{4} · /, "") === title)!;
+  /** Each row as { title: { role or name: plain value } }, in order. */
+  const table = async (api: Api, dbId: string) => {
+    const schema = await api.db.getSchema({ id: dbId });
+    const r = await api.db.query({ databaseId: dbId, window: { offset: 0, limit: 500 }, reqId: 1 });
+    const plain = (v: Cell | null | undefined): unknown => {
+      if (!v) return null;
+      if (v.t === "text") return (v.v as { text: string }[]).map((x) => x.text).join("");
+      if (v.t === "money") return Number(v.v);
+      if (v.t === "date") return (v.v as { start: string } | null)?.start ?? null;
+      return v.v ?? null;
+    };
+    return ("rows" in r ? r.rows : []).map((row) => {
+      const out: Record<string, unknown> = { id: row.id, sample: !!(row as { sample?: boolean }).sample };
+      for (const p of schema.properties) {
+        const v = plain(row.values[p.id] as Cell | undefined);
+        if (v !== null && v !== "") out[p.role || p.name] = v;
+      }
+      out.title = plain(row.values[schema.database.primaryPropId] as Cell | undefined);
+      return out;
+    });
+  };
+  const keys = (d: { update: { key: string; conflict: boolean }[] }) => d.update.map((u) => `${u.key}${u.conflict ? " (conflict)" : ""}`);
+
+  test("r4-apps#1 Money with sample data: your account and emergency fund hold your values, and are what removing the sample data leaves", { timeout: 60_000 }, async () => {
+    const { api, ws } = await fresh();
+    const answers = { accounts: [{ name: "Everyday Checking", type: "checking", balance: 777, onBudget: true }], emergency: { current: 5000, months: 3, starter: 2000 } };
+    const money = (await (await api.lifeapp.install({ appId: "money-hq", answers, mode: "quick", disabledKeys: [], workspaceId: ws.id, sampleData: true })).result).instanceId;
+    const accounts = (await dbOf(api, ws.id, money, "Accounts")).id;
+    const goals = (await dbOf(api, ws.id, money, "Goals")).id;
+    // Desktop: Everyday Checking 777 (yours) next to the sample accounts, one of them also "Everyday Checking"; the
+    // emergency fund 6000 target (3 months of 2000) with 5000 saved, next to the sample goals.
+    const mine = (await table(api, accounts)).filter((r) => !r.sample);
+    expect(mine.map((r) => [r.title, r["acct.opening"]])).toEqual([["Everyday Checking", 777]]);
+    expect((await table(api, accounts)).filter((r) => r.sample).length).toBeGreaterThan(0);
+    const ef = (await table(api, goals)).filter((r) => r.title === "Emergency fund");
+    expect(ef.map((r) => [r.sample, r["goal.target"], r["goal.saved"]])).toEqual([[false, 6000, 5000]]);
+    expect((await api.lifeapp.tuneupPreview({ instanceId: money, answers })).update).toEqual([]);
+
+    await api.lifeapp.sampleData({ instanceId: money, on: false });
+    // Desktop after "Remove sample data": only Everyday Checking 777 and the emergency fund 6000/5000.
+    expect((await table(api, accounts)).map((r) => [r.title, r["acct.opening"]])).toEqual([["Everyday Checking", 777]]);
+    expect((await table(api, goals)).map((r) => [r.title, r["goal.target"], r["goal.saved"]])).toEqual([["Emergency fund", 6000, 5000]]);
+    const after = await api.lifeapp.tuneupPreview({ instanceId: money, answers });
+    expect({ add: after.add, update: after.update, remove: after.remove ?? [], stay: after.stay ?? [] }).toEqual({ add: [], update: [], remove: [], stay: [] });
+  });
+
+  test("r4-apps#1 Taxes with sample data: the payment periods and forms your answers make, without the sample's payments, are what removing the sample data leaves", { timeout: 60_000 }, async () => {
+    const { api, ws } = await fresh();
+    const answers = { jurisdiction: { country: "US", year: 2026 }, income: ["employment", "self_employment"] };
+    const tax = (await (await api.lifeapp.install({ appId: "tax-organizer", answers, mode: "quick", disabledKeys: [], workspaceId: ws.id, sampleData: true })).result).instanceId;
+    const est = (await dbOf(api, ws.id, tax, "Estimated payments")).id;
+    const docs = (await dbOf(api, ws.id, tax, "Document checklist")).id;
+    // Desktop: Q1-Q4 are the answers' rows only, due 2026-04-15, 06-15, 09-15 and 2027-01-15, nothing paid.
+    const periods = async () => (await table(api, est)).map((r) => [r.title, r["taxpay.due"], r["taxpay.amount"] ?? null, r["taxpay.date"] ?? null, r.sample]);
+    const desktop = [["Q1", "2026-04-15", null, null, false], ["Q2", "2026-06-15", null, null, false], ["Q3", "2026-09-15", null, null, false], ["Q4", "2027-01-15", null, null, false]];
+    expect(await periods()).toEqual(desktop);
+    // The forms the answers make, each once as yours, next to sample forms.
+    const yours = async () => (await table(api, docs)).filter((r) => !r.sample).map((r) => r.title);
+    expect(await yours()).toEqual(["W-2", "1099-NEC", "1099-K", "Last year's tax return"]);
+    expect((await table(api, docs)).some((r) => r.sample)).toBe(true);
+
+    await api.lifeapp.sampleData({ instanceId: tax, on: false });
+    expect(await periods()).toEqual(desktop);
+    expect((await table(api, docs)).map((r) => r.title)).toEqual(["W-2", "1099-NEC", "1099-K", "Last year's tax return"]);
+    const after = await api.lifeapp.tuneupPreview({ instanceId: tax, answers });
+    expect({ add: after.add, update: after.update, remove: after.remove ?? [], stay: after.stay ?? [] }).toEqual({ add: [], update: [], remove: [], stay: [] });
+  });
+
+  // parity-body.js / parity2-body.js on desktop: the update keys Rust lists and what its apply writes.
+  const base = {
+    bills: [{ name: "Phone", amount: 40, schedule: "FREQ=MONTHLY;BYMONTHDAY=1", autopay: false, account: "" }],
+    goals: [{ name: "Car", target: 5000, priority: "medium" }],
+    emergency: { current: 0, months: 6, starter: 1000 },
+    accounts: [{ name: "Checking", type: "checking", balance: 100, onBudget: true }],
+  };
+  const moneyCases: { name: string; next: Record<string, unknown>; keys: string[]; lines: string[]; db: string; row: string; role: string; value: number }[] = [
+    { name: "a bill's amount 40 to 45", next: { bills: [{ ...base.bills[0], amount: 45 }] }, keys: ["recurring.row:bill:Phone"], lines: ["update:A row in Recurring"], db: "Recurring", row: "Phone", role: "rec.amount", value: 45 },
+    { name: "the emergency fund's months 6 to 3", next: { emergency: { ...base.emergency, months: 3 } }, keys: ["order", "ef_guide", "goals.row:emergency"], lines: ["update:Financial order of operations", "update:Your emergency fund", "update:A row in Goals"], db: "Goals", row: "Emergency fund", role: "goal.target", value: 3000 },
+    { name: "an account's balance 100 to 250", next: { accounts: [{ ...base.accounts[0], balance: 250 }] }, keys: ["accounts.row:Checking"], lines: ["update:A row in Accounts"], db: "Accounts", row: "Checking", role: "acct.opening", value: 250 },
+  ];
+  for (const c of moneyCases) {
+    test(`r4-apps#2 Money: ${c.name} lists that row, as desktop, and Apply writes it`, { timeout: 60_000 }, async () => {
+      const { api, ws } = await fresh();
+      const money = (await (await api.lifeapp.install({ appId: "money-hq", answers: base, mode: "quick", disabledKeys: [], workspaceId: ws.id, sampleData: false })).result).instanceId;
+      const next = { ...base, ...c.next };
+      const diff = await api.lifeapp.tuneupPreview({ instanceId: money, answers: next });
+      expect(keys(diff)).toEqual(c.keys);
+      expect(diff.add).toEqual([]);
+      const plan = await api.lifeapp.preview({ appId: "money-hq", answers: next, mode: "guided", disabledKeys: [] });
+      expect(tuneupLines(diff, plan).map((l) => `${l.tag}:${l.title}`)).toEqual(c.lines);
+      expect(tuneupRows(diff, plan)[0]).toMatch(/^Updated /);
+      await (await api.lifeapp.tuneupApply({ instanceId: money, answers: next, acceptConflicts: [] })).result;
+      const db = (await dbOf(api, ws.id, money, c.db)).id;
+      expect((await table(api, db)).find((r) => r.title === c.row)?.[c.role]).toBe(c.value);
+      // Brought up to date, the row is as the app made it: nothing more to list, and a later change is no conflict.
+      expect((await api.lifeapp.tuneupPreview({ instanceId: money, answers: next })).update).toEqual([]);
+      expect(keys(await api.lifeapp.tuneupPreview({ instanceId: money, answers: base }))).toEqual(c.keys);
+    });
+  }
+
+  test("r4-apps#2 Money: the emergency fund's pages read the new months after Apply, the old text kept as a version", { timeout: 60_000 }, async () => {
+    const { api, ws } = await fresh();
+    const money = (await (await api.lifeapp.install({ appId: "money-hq", answers: base, mode: "quick", disabledKeys: [], workspaceId: ws.id, sampleData: false })).result).instanceId;
+    const guide = (await api.workspace.open({ id: ws.id })).pages.find((p) => p.appInstanceId === money && p.title === "Your emergency fund" && !p.deletedAt)!;
+    const text = async () => JSON.stringify((await api.page.get({ id: guide.id })).doc);
+    expect(await text()).toContain("6 months");
+    await (await api.lifeapp.tuneupApply({ instanceId: money, answers: { ...base, emergency: { ...base.emergency, months: 3 } }, acceptConflicts: [] })).result;
+    expect(await text()).toContain("3 months");
+    expect(await text()).not.toContain("**6 months**");
+  });
+
+  test("r4-apps#2 Habits: a habit's target 8000 to 10000 lists that row, as desktop, and Apply writes it", { timeout: 60_000 }, async () => {
+    const { api, ws } = await fresh();
+    const pick = [{ name: "Walk 8k steps", type: "count", schedule: "daily", target: 8000, unit: "steps" }];
+    const habits = (await (await api.lifeapp.install({ appId: "habits", answers: { pick }, mode: "quick", disabledKeys: [], workspaceId: ws.id, sampleData: false })).result).instanceId;
+    const next = { pick: [{ ...pick[0], target: 10000 }] };
+    const diff = await api.lifeapp.tuneupPreview({ instanceId: habits, answers: next });
+    expect(keys(diff)).toEqual(["habits.row:Walk 8k steps"]);
+    const plan = await api.lifeapp.preview({ appId: "habits", answers: next, mode: "guided", disabledKeys: [] });
+    expect(tuneupLines(diff, plan).map((l) => `${l.tag}:${l.title}`)).toEqual(["update:A row in Habits"]);
+    expect(tuneupRows(diff, plan)).toEqual(["Updated a row in Habits"]);
+    await (await api.lifeapp.tuneupApply({ instanceId: habits, answers: next, acceptConflicts: [] })).result;
+    const db = (await dbOf(api, ws.id, habits, "Habits")).id;
+    const walk = (await table(api, db)).find((r) => r.title === "Walk 8k steps")!;
+    expect(Object.entries(walk).find(([k]) => /target/i.test(k))?.[1]).toBe(10000);
+  });
+
+  test("r4-apps#2 a row you edited is a conflict: kept on Apply, overwritten only when accepted", { timeout: 60_000 }, async () => {
+    const { api, ws } = await fresh();
+    const money = (await (await api.lifeapp.install({ appId: "money-hq", answers: base, mode: "quick", disabledKeys: [], workspaceId: ws.id, sampleData: false })).result).instanceId;
+    const recurring = (await dbOf(api, ws.id, money, "Recurring")).id;
+    const schema = await api.db.getSchema({ id: recurring });
+    const amount = schema.properties.find((p) => p.role === "rec.amount")!;
+    const phone = (await table(api, recurring)).find((r) => r.title === "Phone")!;
+    await api.db.rowsUpdate({ updates: [{ id: phone.id as string, values: { [amount.id]: { t: "money", v: "42.00", cur: "USD" } } }] });
+    const next = { ...base, bills: [{ ...base.bills[0], amount: 45 }] };
+    const diff = await api.lifeapp.tuneupPreview({ instanceId: money, answers: next });
+    expect(keys(diff)).toEqual(["recurring.row:bill:Phone (conflict)"]);
+    const plan = await api.lifeapp.preview({ appId: "money-hq", answers: next, mode: "guided", disabledKeys: [] });
+    expect(tuneupLines(diff, plan).map((l) => `${l.tag}:${l.title}`)).toEqual(["conflict:A row in Recurring"]);
+    expect(tuneupRows(diff, plan)).toEqual(["Kept your edits to a row in Recurring"]);
+    await (await api.lifeapp.tuneupApply({ instanceId: money, answers: next, acceptConflicts: [] })).result;
+    expect((await table(api, recurring)).find((r) => r.title === "Phone")?.["rec.amount"]).toBe(42);
+    // Accepted, the answers' value replaces yours, as Rust overwrites an accepted conflict.
+    const again = { ...base, bills: [{ ...base.bills[0], amount: 48 }] };
+    expect(keys(await api.lifeapp.tuneupPreview({ instanceId: money, answers: again }))).toEqual(["recurring.row:bill:Phone (conflict)"]);
+    await (await api.lifeapp.tuneupApply({ instanceId: money, answers: again, acceptConflicts: ["recurring.row:bill:Phone"] })).result;
+    expect((await table(api, recurring)).find((r) => r.title === "Phone")?.["rec.amount"]).toBe(48);
+  });
+
+  test("r4-apps#3 demo: every app's answers are stored as setup stores them, the Tune up from them lists nothing, and Taxes reads the same profile", { timeout: 60_000 }, async () => {
+    const { api } = await mockApi({ seed: "demo" });
+    const [ws] = await api.workspace.list();
+    const { taxProfileFromAnswers } = await import("./taxProfile");
+    for (const inst of await api.lifeapp.instances({ workspaceId: ws.id })) {
+      const stored = (await api.kv.get({ ns: "ui.lifeapps", key: `answers:${inst.id}` })) as Record<string, unknown> | null;
+      expect(stored, inst.appId).not.toBeNull();
+      // What the wizard sends on Tune up (the stored answers): nothing to change.
+      const d = await api.lifeapp.tuneupPreview({ instanceId: inst.id, answers: stored! });
+      expect({ app: inst.appId, add: d.add, update: d.update, remove: d.remove ?? [], stay: d.stay ?? [] }).toEqual({ app: inst.appId, add: [], update: [], remove: [], stay: [] });
+      if (inst.appId === "money-hq") expect((stored!.accounts as { name: string }[]).map((a) => a.name)).toContain("Everyday Checking");
+      if (inst.appId === "tax-organizer") {
+        // The Taxes hub lays these over the demo's profile: they say what it says, so no figure moves.
+        const shared = (await api.kv.get({ ns: "ui.tax", key: "profile" })) as Record<string, unknown>;
+        const fromSetup = taxProfileFromAnswers(stored!);
+        for (const [k, v] of Object.entries(fromSetup)) if (k !== "country") expect([k, shared[k]]).toEqual([k, v]);
+        expect(fromSetup).toMatchObject({ filingStatus: "single", deductions: "auto", withheld: "15890", priorYearTax: "16420", priorYearAgi: "118300" });
+      }
+    }
+  });
+});
+
+// review-fix4-apps rv2/rv3/rv4 and fix4-apps rv5 on desktop: the keys Rust lists, the reminders it moves, what it keeps
+// for a conflict you declined, and the sample habits it makes next to yours.
+describe("reminders, declined conflicts and sample habits, as desktop (apps round 4 review)", () => {
+  type Api = Awaited<ReturnType<typeof fresh>>["api"];
+  const keys = (d: { update: { key: string; conflict: boolean }[] }) => d.update.map((u) => `${u.key}${u.conflict ? " (conflict)" : ""}`).sort();
+  const p2 = (n: number) => String(n).padStart(2, "0");
+  // The reminders read in local time: the app sets them at a local hour (9 AM for a bill, the habit's own time).
+  const day = (ms: number) => { const d = new Date(ms); return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`; };
+  const time = (ms: number) => { const d = new Date(ms); return `${p2(d.getHours())}:${p2(d.getMinutes())}`; };
+  const rems = async (api: Api, word: string, at: (ms: number) => string = day) =>
+    (await api.reminder.list({ from: 0, to: Number.MAX_SAFE_INTEGER })).filter((r) => r.text.includes(word) && !r.fired).map((r) => `${at(r.fireAt)} ${r.text}`).sort();
+  /** Each row of the app's database `title` by name: the cells named in `names`, plainly, and whether it is sample data. */
+  const cells = async (api: Api, wsId: string, instanceId: string, title: string, names: string[]) => {
+    const db = (await api.workspace.open({ id: wsId })).pages.find((p) => p.appInstanceId === instanceId && p.kind === "database" && !p.deletedAt && p.title === title)!;
+    const schema = await api.db.getSchema({ id: db.id });
+    const r = await api.db.query({ databaseId: db.id, window: { offset: 0, limit: 500 }, reqId: 1 });
+    const rows = "rows" in r ? r.rows : [];
+    return rows
+      .map((row) => {
+        const out: (string | number | boolean | null)[] = [!!(row as { sample?: boolean }).sample];
+        for (const n of names) {
+          const p = schema.properties.find((x) => x.name === n);
+          const v = (p ? row.values[p.id] : undefined) as { t: string; v?: unknown } | undefined;
+          out.push(!v ? null : v.t === "text" ? (v.v as { text: string }[]).map((x) => x.text).join("") : v.t === "money" ? Number(v.v) : v.t === "date" ? ((v.v as { start: string } | null)?.start ?? null) : (v.v as string | number | boolean));
+        }
+        return out;
+      })
+      .sort((a, b) => String(a[1]).localeCompare(String(b[1])));
+  };
+  /** Check-ins per habit, "Floss (sample habit)" for a sample habit's, every one of them sample data here. */
+  const checkIns = async (api: Api, wsId: string, instanceId: string) => {
+    const pages = (await api.workspace.open({ id: wsId })).pages.filter((p) => p.appInstanceId === instanceId && p.kind === "database" && !p.deletedAt);
+    const habits = new Map<string, string>();
+    const hdb = pages.find((p) => p.title === "Habits")!;
+    const hs = await api.db.getSchema({ id: hdb.id });
+    const hq = await api.db.query({ databaseId: hdb.id, window: { offset: 0, limit: 500 }, reqId: 2 });
+    for (const row of "rows" in hq ? hq.rows : []) {
+      const v = row.values[hs.database.primaryPropId] as { v: { text: string }[] } | undefined;
+      habits.set(row.id, `${(v?.v ?? []).map((x) => x.text).join("")}${(row as { sample?: boolean }).sample ? " (sample habit)" : ""}`);
+    }
+    const log = pages.find((p) => p.title === "Habit log")!;
+    const ls = await api.db.getSchema({ id: log.id });
+    const rel = ls.properties.find((p) => p.name === "Habit")!;
+    const lq = await api.db.query({ databaseId: log.id, window: { offset: 0, limit: 500 }, reqId: 3 });
+    const out: Record<string, number> = {};
+    for (const row of "rows" in lq ? lq.rows : []) {
+      const id = ((row.values[rel.id] as { v: string[] } | undefined)?.v ?? [])[0] ?? "";
+      const k = `${habits.get(id) ?? "?"}${(row as { sample?: boolean }).sample ? "" : " (yours)"}`;
+      out[k] = (out[k] ?? 0) + 1;
+    }
+    return out;
+  };
+
+  test("a bill's reminder days or schedule move its reminder, listed as desktop lists it (D1)", { timeout: 60_000 }, async () => {
+    const { api, ws } = await fresh();
+    const base = { bills: [{ name: "Phone", amount: 40, schedule: "FREQ=MONTHLY;BYMONTHDAY=20", autopay: false, account: "" }], emergency: { current: 0, months: 6, starter: 1000 }, rituals: { billDays: 3 } };
+    const money = (await (await api.lifeapp.install({ appId: "money-hq", answers: base, mode: "quick", disabledKeys: [], workspaceId: ws.id, sampleData: false })).result).instanceId;
+    expect(await rems(api, "Phone")).toEqual(["2026-12-17 09:00 Phone is due in 3 days"]);
+    const b5 = { ...base, rituals: { billDays: 5 } };
+    const diff = await api.lifeapp.tuneupPreview({ instanceId: money, answers: b5 });
+    // Desktop: ['recurring.row:bill:Phone', 'reminder:bill_reminders:0'] (the row's reminder days, and its reminder).
+    expect(keys(diff)).toEqual(["recurring.row:bill:Phone", "reminder:bill_reminders:0"]);
+    const plan = await api.lifeapp.preview({ appId: "money-hq", answers: b5, mode: "guided", disabledKeys: [] });
+    expect(tuneupLines(diff, plan).map((l) => `${l.tag}:${l.title}`)).toEqual(["update:A row in Recurring", "update:Bill reminder"]);
+    expect(tuneupRows(diff, plan)).toEqual(["Updated a row in Recurring", "Updated Bill reminder"]);
+    await (await api.lifeapp.tuneupApply({ instanceId: money, answers: b5, acceptConflicts: [] })).result;
+    expect(await rems(api, "Phone")).toEqual(["2026-12-15 09:00 Phone is due in 5 days"]);
+    expect(keys(await api.lifeapp.tuneupPreview({ instanceId: money, answers: b5 }))).toEqual([]);
+    const b6 = { ...b5, bills: [{ ...base.bills[0], schedule: "FREQ=MONTHLY;BYMONTHDAY=25" }] };
+    expect(keys(await api.lifeapp.tuneupPreview({ instanceId: money, answers: b6 }))).toEqual(["recurring.row:bill:Phone", "reminder:bill_reminders:0"]);
+    await (await api.lifeapp.tuneupApply({ instanceId: money, answers: b6, acceptConflicts: [] })).result;
+    expect(await rems(api, "Phone")).toEqual(["2026-12-20 09:00 Phone is due in 5 days"]);
+    expect((await cells(api, ws.id, money, "Recurring", ["Name", "Reminder days"])).map((r) => r.slice(1))).toEqual([["Phone", 5]]);
+  });
+
+  test("a bill taken away takes its reminder away, and the bills after it move up a place (D1, rv5 ws9)", { timeout: 60_000 }, async () => {
+    const { api, ws } = await fresh();
+    const answers = { bills: [{ name: "Phone", amount: 40, schedule: "FREQ=MONTHLY;BYMONTHDAY=20", autopay: false, account: "" }, { name: "Water", amount: 30, schedule: "FREQ=MONTHLY;BYMONTHDAY=10", autopay: false, account: "" }], rituals: { billDays: 3 } };
+    const money = (await (await api.lifeapp.install({ appId: "money-hq", answers, mode: "quick", disabledKeys: [], workspaceId: ws.id, sampleData: false })).result).instanceId;
+    const both = async () => [...(await rems(api, "Phone")), ...(await rems(api, "Water"))];
+    expect(await both()).toEqual(["2026-12-17 09:00 Phone is due in 3 days", "2026-12-07 09:00 Water is due in 3 days"]);
+    const onlyPhone = { ...answers, bills: [answers.bills[0]] };
+    const gone = await api.lifeapp.tuneupPreview({ instanceId: money, answers: onlyPhone });
+    expect(keys(gone)).toEqual([]);
+    expect((gone.remove ?? []).map((i) => `${i.kind}:${i.key}:${i.parentKey ?? ""}`).sort()).toEqual(["reminder:reminder:bill_reminders:1:bill_reminders", "row:recurring.row:bill:Water:recurring"]);
+    await (await api.lifeapp.tuneupApply({ instanceId: money, answers: onlyPhone, acceptConflicts: [] })).result;
+    expect(await both()).toEqual(["2026-12-17 09:00 Phone is due in 3 days"]);
+    expect(keys(await api.lifeapp.tuneupPreview({ instanceId: money, answers: onlyPhone }))).toEqual([]);
+    // Back again, then the first bill taken away: Water's reminder is now the first, and is brought up to date.
+    await (await api.lifeapp.tuneupApply({ instanceId: money, answers, acceptConflicts: [] })).result;
+    expect(await both()).toEqual(["2026-12-17 09:00 Phone is due in 3 days", "2026-12-07 09:00 Water is due in 3 days"]);
+    const onlyWater = { ...answers, bills: [answers.bills[1]] };
+    const first = await api.lifeapp.tuneupPreview({ instanceId: money, answers: onlyWater });
+    expect(keys(first)).toEqual(["reminder:bill_reminders:0"]);
+    expect((first.remove ?? []).map((i) => `${i.kind}:${i.title}`).sort()).toEqual(["reminder:Bill reminders", "row:Phone"]);
+    await (await api.lifeapp.tuneupApply({ instanceId: money, answers: onlyWater, acceptConflicts: [] })).result;
+    expect(await both()).toEqual(["2026-12-07 09:00 Water is due in 3 days"]);
+    expect(keys(await api.lifeapp.tuneupPreview({ instanceId: money, answers: onlyWater }))).toEqual([]);
+  });
+
+  test("a habit's reminder time or two-minute version moves or rewrites its reminder (D1, rv4 ws8)", { timeout: 60_000 }, async () => {
+    const { api, ws } = await fresh();
+    const pick = [{ name: "Stretch", type: "yes_no", schedule: "daily", reminder: "07:00", twoMinute: "Touch your toes" }];
+    const h = (await (await api.lifeapp.install({ appId: "habits", answers: { pick }, mode: "quick", disabledKeys: [], workspaceId: ws.id, sampleData: false })).result).instanceId;
+    expect(await rems(api, "Stretch", time)).toEqual(["07:00 Stretch: Touch your toes"]);
+    expect(keys(await api.lifeapp.tuneupPreview({ instanceId: h, answers: { pick } }))).toEqual([]);
+    const later = { pick: [{ ...pick[0], reminder: "08:30" }] };
+    expect(keys(await api.lifeapp.tuneupPreview({ instanceId: h, answers: later }))).toEqual(["reminder:habit_reminders:0"]);
+    const smaller = { pick: [{ ...pick[0], twoMinute: "One stretch" }] };
+    expect(keys(await api.lifeapp.tuneupPreview({ instanceId: h, answers: smaller }))).toEqual(["habits.row:Stretch", "reminder:habit_reminders:0"]);
+    await (await api.lifeapp.tuneupApply({ instanceId: h, answers: later, acceptConflicts: [] })).result;
+    expect(await rems(api, "Stretch", time)).toEqual(["08:30 Stretch: Touch your toes"]);
+    expect(keys(await api.lifeapp.tuneupPreview({ instanceId: h, answers: later }))).toEqual([]);
+    await (await api.lifeapp.tuneupApply({ instanceId: h, answers: { pick: [{ ...later.pick[0], twoMinute: "One stretch" }] }, acceptConflicts: [] })).result;
+    expect(await rems(api, "Stretch", time)).toEqual(["08:30 Stretch: One stretch"]);
+  });
+
+  test("a conflict you declined is offered again, and accepting it later writes the answers' values (D2, rv3 ws7)", { timeout: 60_000 }, async () => {
+    const { api, ws } = await fresh();
+    const answers = {
+      accounts: [{ name: "Checking", type: "checking", balance: 100, onBudget: true }],
+      bills: [
+        { name: "Phone", amount: 40, schedule: "FREQ=MONTHLY;BYMONTHDAY=20", autopay: false, account: "Checking" },
+        { name: "Water", amount: 30, schedule: "FREQ=MONTHLY;BYMONTHDAY=10", autopay: false, account: "Checking" },
+      ],
+    };
+    const money = (await (await api.lifeapp.install({ appId: "money-hq", answers, mode: "quick", disabledKeys: [], workspaceId: ws.id, sampleData: false })).result).instanceId;
+    const bills = async () => (await cells(api, ws.id, money, "Recurring", ["Name", "Amount", "Autopay"])).map((r) => r.slice(1));
+    expect(await bills()).toEqual([["Phone", 40, false], ["Water", 30, false]]);
+    const recurring = (await api.workspace.open({ id: ws.id })).pages.find((p) => p.appInstanceId === money && p.title === "Recurring" && p.kind === "database")!;
+    const schema = await api.db.getSchema({ id: recurring.id });
+    const autopay = schema.properties.find((p) => p.name === "Autopay")!;
+    const q = await api.db.query({ databaseId: recurring.id, window: { offset: 0, limit: 50 }, reqId: 4 });
+    const phone = ("rows" in q ? q.rows : []).find((r) => JSON.stringify(r.values[schema.database.primaryPropId]).includes("Phone"))!;
+    await api.db.rowsUpdate({ updates: [{ id: phone.id, values: { [autopay.id]: { t: "check", v: true } } }] });
+    const a45 = { ...answers, bills: [{ ...answers.bills[0], amount: 45 }, answers.bills[1]] };
+    expect(keys(await api.lifeapp.tuneupPreview({ instanceId: money, answers: { ...answers, bills: [answers.bills[0], { ...answers.bills[1], amount: 35 }] } }))).toEqual(["recurring.row:bill:Water"]);
+    expect(keys(await api.lifeapp.tuneupPreview({ instanceId: money, answers: a45 }))).toEqual(["recurring.row:bill:Phone (conflict)"]);
+    await (await api.lifeapp.tuneupApply({ instanceId: money, answers: a45, acceptConflicts: [] })).result;
+    expect(await bills()).toEqual([["Phone", 40, true], ["Water", 30, false]]);
+    // Desktop keeps what it last wrote to Phone (40, no autopay), so the same answers offer the change again.
+    expect(keys(await api.lifeapp.tuneupPreview({ instanceId: money, answers: a45 }))).toEqual(["recurring.row:bill:Phone (conflict)"]);
+    await (await api.lifeapp.tuneupApply({ instanceId: money, answers: a45, acceptConflicts: ["recurring.row:bill:Phone"] })).result;
+    expect(await bills()).toEqual([["Phone", 45, false], ["Water", 30, false]]);
+    expect(keys(await api.lifeapp.tuneupPreview({ instanceId: money, answers: a45 }))).toEqual([]);
+  });
+
+  test("Habits with sample data: separate sample habits next to yours, which start today and are what removal leaves (D3, rv3 ws6)", { timeout: 60_000 }, async () => {
+    const { api, ws } = await fresh();
+    const pick = [
+      { name: "Walk 8k steps", type: "count", schedule: "daily", target: 9000, unit: "steps" },
+      { name: "Meditate", type: "duration", schedule: "daily", target: 10, unit: "min" },
+    ];
+    const h = (await (await api.lifeapp.install({ appId: "habits", answers: { pick }, mode: "quick", disabledKeys: [], workspaceId: ws.id, sampleData: true })).result).instanceId;
+    const today = "2026-11-26";
+    // Desktop: your habits started today with your targets; Floss and "Read 20 min" are sample habits started 40 days ago.
+    expect(await cells(api, ws.id, h, "Habits", ["Name", "Target", "Started"])).toEqual([
+      [true, "Floss", null, "2026-10-17"],
+      [false, "Meditate", 10, today],
+      [true, "Read 20 min", 20, "2026-10-17"],
+      [false, "Walk 8k steps", 9000, today],
+    ]);
+    // Desktop's sample check-ins, number for number (Rust's sample generator): Floss 40, Read 8, your Walk 25.
+    expect(await checkIns(api, ws.id, h)).toEqual({ "Floss (sample habit)": 40, "Read 20 min (sample habit)": 8, "Walk 8k steps": 25 });
+    expect(keys(await api.lifeapp.tuneupPreview({ instanceId: h, answers: { pick } }))).toEqual([]);
+    await api.lifeapp.sampleData({ instanceId: h, on: false });
+    expect(await cells(api, ws.id, h, "Habits", ["Name", "Target", "Started"])).toEqual([
+      [false, "Meditate", 10, today],
+      [false, "Walk 8k steps", 9000, today],
+    ]);
+    expect(await checkIns(api, ws.id, h)).toEqual({});
+    expect(keys(await api.lifeapp.tuneupPreview({ instanceId: h, answers: { pick } }))).toEqual([]);
+  });
+
+  test("Habits with sample data picking the sample habits' names: no habit twice, their check-ins on yours (D3, rv5 ws10)", { timeout: 60_000 }, async () => {
+    const { api, ws } = await fresh();
+    const pick = [
+      { name: "Read 20 min", type: "duration", schedule: "daily", target: 20, unit: "min" },
+      { name: "Floss", type: "yes_no", schedule: "daily" },
+    ];
+    const h = (await (await api.lifeapp.install({ appId: "habits", answers: { pick }, mode: "quick", disabledKeys: [], workspaceId: ws.id, sampleData: true })).result).instanceId;
+    expect((await cells(api, ws.id, h, "Habits", ["Name", "Started"])).map((r) => [r[0], r[1]])).toEqual([[false, "Floss"], [false, "Read 20 min"], [true, "Walk 8k steps"]]);
+    expect(await checkIns(api, ws.id, h)).toEqual({ Floss: 40, "Read 20 min": 8, "Walk 8k steps (sample habit)": 25 });
+    await api.lifeapp.sampleData({ instanceId: h, on: false });
+    expect((await cells(api, ws.id, h, "Habits", ["Name"])).map((r) => r[1])).toEqual(["Floss", "Read 20 min"]);
+  });
+});

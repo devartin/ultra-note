@@ -12,6 +12,8 @@
 //   lots db   the Lots database follows the method (r3-fin-basis review): $750 / $1,500 after the trades, $500 /
 //             $2,000 once the account says FIFO (no trade needed), back to average when its Basis method is cleared,
 //             and FIFO again after a tune-up that changes the setup's method; its page shows the new costs.
+//   tuneup    the tune-up (through its wizard: Cost-basis method FIFO) reviews "Update Lots" and ends with "Updated
+//             Lots", never "No changes yet" / "Nothing needed changing" (review#2); unchanged answers list no Lots.
 //
 // Port from E2E_PORT (default 5200).
 import { dirname, resolve } from 'node:path';
@@ -262,11 +264,58 @@ export default async function run({ shots }) {
       const prop = schema.properties.find((p) => p.role === 'iacct.basis');
       await inv('db_rows_update', { updates: [{ id: acct, values: { [prop.id]: null } }] });
       await lotsAre('cleared', [`Brokerage ${day(2)} 750`, `Brokerage ${day(1)} 1500`]);
-      // ...and a tune-up to FIFO moves the setup's method, which the Lots database follows too.
+      // ...and a tune-up to FIFO moves the setup's method, which the Lots database follows too. Its review names the
+      // Lots (review#2: it read "No changes yet" and "Nothing needed changing" for a change of the method only).
       const stored = (await inv('kv_get', { ns: 'ui.lifeapps', key: `answers:${pf}` })) ?? {};
       expect(stored.basis === 'average', `the stored set-up answers say basis ${stored.basis}`);
-      const job = await inv('lifeapp_tuneup_apply', { instanceId: pf, answers: { ...stored, basis: 'fifo' }, acceptConflicts: [], onEvent: '__CHANNEL__:4302' });
-      expect(!!job?.jobId, 'the tune-up did not start');
+      const lotsLines = (d) => (d?.update ?? []).filter((x) => x.key === 'lots');
+      const same = await inv('lifeapp_tuneup_preview', { instanceId: pf, answers: stored });
+      expect(!lotsLines(same).length, `the review of unchanged answers lists the Lots: ${JSON.stringify(same.update)}`);
+      const prev = await inv('lifeapp_tuneup_preview', { instanceId: pf, answers: { ...stored, basis: 'fifo' } });
+      expect(lotsLines(prev).length === 1 && !(prev.keep ?? []).includes('lots'), `the review of a new method does not list the Lots as updated: ${JSON.stringify(prev.update)}`);
+      // Through the wizard, as a person does it: Tune up Investments, Cost-basis method FIFO, Apply.
+      await u.route('#/lifeapps');
+      await sleep(2000);
+      await press(s, 'Tune up Investments', { within: 'main' });
+      await u.waitText('Tune up Investments', 15000);
+      await sleep(800);
+      let picked = false;
+      for (let i = 0; i < 20 && !picked; i++) {
+        const t = norm(await u.text('.la-wiz').catch(() => ''));
+        if (t.includes('Cost-basis method')) {
+          picked = await wizButton('FIFO', true);
+          break;
+        }
+        await wizButton('Continue');
+        await sleep(500);
+      }
+      expect(picked, 'the tune-up never offered "Cost-basis method" with FIFO');
+      const diffLines = () => s.exec(`return [...document.querySelectorAll('.la-diff [data-diff-line]')].map(l=>l.getAttribute('data-diff-line')+':'+(l.lastElementChild?.textContent??'').trim())`);
+      const lines = await waitFor(async () => {
+        const l = await diffLines();
+        return l.includes('update:Lots') ? l : null;
+      }, 10000, 'the tune-up review to name the Lots').catch(async () => diffLines());
+      expect(lines.includes('update:Lots'), `the tune-up review lists ${JSON.stringify(lines)}, not "Update Lots"`);
+      const side = norm(await u.text('.la-diff').catch(() => ''));
+      expect(!side.includes('No changes yet'), `the tune-up review still reads "No changes yet": ${side}`);
+      await u.shot('tuneup-review');
+      let applied = false;
+      for (let i = 0; i < 20 && !applied; i++) {
+        if (await wizButton('Apply tune-up')) applied = true;
+        else {
+          await wizButton('Continue');
+          await sleep(500);
+        }
+      }
+      expect(applied, 'the tune-up never offered "Apply tune-up"');
+      await waitFor(async () => (await u.has('is tuned up')) || null, 60000, 'the tune-up to finish');
+      await sleep(600);
+      const done = norm(await u.text('.la-wiz').catch(() => ''));
+      expect(done.includes('Updated Lots'), `the tune-up's done screen does not say "Updated Lots": ${done.slice(0, 300)}`);
+      expect(!done.includes('Nothing needed changing'), `the tune-up's done screen says "Nothing needed changing": ${done.slice(0, 300)}`);
+      await u.shot('tuneup-done');
+      await s.keys(KEY.escape);
+      await sleep(600);
       await waitFor(async () => (await inv('portfolio_book', { instanceId: pf })).basisDefault === 'fifo', 30000, 'the tune-up to apply');
       await lotsAre('tuneup', [`Brokerage ${day(2)} 500`, `Brokerage ${day(1)} 2000`]);
       await lotsPage('tuneup', ['$500', '$2,000']);

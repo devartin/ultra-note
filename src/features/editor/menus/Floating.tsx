@@ -15,7 +15,7 @@ import { AnimatePresence, m } from 'motion/react';
 import { createPortal } from 'react-dom';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { cn } from '@/lib/cn';
-import { inNewerLayer, useInOverlay } from '@/ui/layer';
+import { inNewerLayer, inToaster, inTopLayer, useInOverlay } from '@/ui/layer';
 import { motionSeconds, REGISTER } from '@/ui/motion/register';
 import { ease } from '@/ui/motion/tokens';
 
@@ -124,12 +124,14 @@ export function Floating({ open, anchor, context, placement = 'bottom-start', of
     const down = (e: PointerEvent) => {
       const f = refs.floating.current;
       if (f && e.target instanceof Node && f.contains(e.target)) return;
-      if ((e.target as HTMLElement | null)?.closest?.('[data-floating-keep]')) return;
+      // Another editor menu, or a toast (r4-sh-focus d): not a press outside this one (ui/layer.ts).
+      if (inTopLayer(e.target)) return;
       onClose();
     };
     const key = (e: KeyboardEvent) => {
       // Escape from a layer opened over the panel (the Command palette, Settings) is that layer's (ui/layer.ts).
-      if (e.key === 'Escape' && !inNewerLayer(refs.floating.current, e.target)) {
+      // A focused toast keeps its own Escape (it dismisses that toast).
+      if (e.key === 'Escape' && !inNewerLayer(refs.floating.current, e.target) && !inToaster(e.target)) {
         e.stopPropagation();
         onClose();
       }

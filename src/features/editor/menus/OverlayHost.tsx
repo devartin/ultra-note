@@ -591,7 +591,7 @@ function PastePrompt({ editor, req, onDone }: { editor: Editor; req: OverlayRequ
       replaceTableWith(editor.schema.nodes.databaseView.create({ databaseId: res.schema.database.id, viewId: res.schema.views[0]?.id ?? null, linked: false, height: null }));
       onDone();
     } catch (e) {
-      notify.fromError(e, "Couldn't create a database from that data");
+      notify.fromError(e, "Couldn’t create a database from that data");
       setBusy(false);
     }
   };
@@ -610,7 +610,7 @@ function PastePrompt({ editor, req, onDone }: { editor: Editor; req: OverlayRequ
       replaceTableWith(editor.schema.nodes.sheetEmbed.create({ workbookId: res.page.id, sheetId: sheet?.id ?? null, range }));
       onDone();
     } catch (e) {
-      notify.fromError(e, "Couldn't create a spreadsheet from that data");
+      notify.fromError(e, "Couldn’t create a spreadsheet from that data");
       setBusy(false);
     }
   };

@@ -31,7 +31,7 @@ export function ConflictSheet({ open, pageId, draft, onResolved, onOpenChange }:
       onResolved({ doc: null, rev });
       notify.success('Kept your version', { description: 'The other version is in page history.' });
     } catch (e) {
-      notify.fromError(e, "Couldn't save your version");
+      notify.fromError(e, "Couldn’t save your version");
     } finally {
       setBusy(null);
     }
@@ -49,7 +49,7 @@ export function ConflictSheet({ open, pageId, draft, onResolved, onOpenChange }:
       onResolved({ doc: normaliseDocJson(page.doc), rev });
       notify.success('Loaded the other version', { description: 'Your draft is saved in page history.' });
     } catch (e) {
-      notify.fromError(e, "Couldn't load the other version");
+      notify.fromError(e, "Couldn’t load the other version");
     } finally {
       setBusy(null);
     }

@@ -2,10 +2,13 @@
  * Life-apps demo seed (§13.6 "demo: all 6 life apps installed with sample data"). Installs every v1 app through the
  * same code path as the wizard, with realistic answers, then backdates installs and ticks a few checklist items so
  * Getting-started lists look lived-in. Runs before the finance seed (150), which adopts these instances.
+ * Each app's answers are stored where the wizard stores them (kv `ui.lifeapps` / `answers:<instance>`), so the demo's
+ * Tune up starts from the answers the demo was set up with, as after a real setup (r4-apps#3).
  * Refs: 'lifeapp.instance.<appId>', 'lifeapp.root.<appId>'.
  */
 import type { MockCtx } from '../ctx';
 import { installApp } from '../commands/lifeapp';
+import { kvWrite } from '../commands/kv';
 import { instancesTable } from '@/features/lifeapps/mock/env';
 
 export const order = 60;
@@ -48,10 +51,15 @@ const DEMO: { appId: string; answers: Record<string, unknown>; daysAgo: number; 
   {
     appId: 'tax-organizer',
     daysAgo: 70,
+    // The household, deduction choice and payments the demo's Taxes profile holds (src/backend/mock/seed/finance.ts
+    // `ui.tax` / `profile`), so the hub reads the same figures from these answers (r4-apps#3). The year is the one
+    // the demo's tables are for (set in `seed`).
     answers: {
       jurisdiction: { country: 'US', region: 'CA', year: 2026, residency: 'resident' },
       household: { filingStatus: 'single', dependents: 0, seniorOrBlind: 0 },
       income: ['employment', 'self_employment', 'interest', 'dividends', 'brokerage'],
+      deductions: 'not_sure',
+      payments: { withholdingYtd: 15890, withholdingRemaining: 0, estimatesPaid: 2700, priorTax: 16420, priorAgi: 118300, expectEstimated: true },
       preparer: 'professional',
     },
   },
@@ -82,9 +90,15 @@ export async function seed(ctx: MockCtx): Promise<void> {
   } catch {
     return;
   }
+  // The tax year the demo's Taxes tables are for (as the finance seed's `provisionTax` picks it: last year until the
+  // filing deadline has passed), so the answers name the year the hub shows.
+  const today = ctx.clock.today(ctx.clock.now());
+  const taxYear = today.slice(5) < '04-16' ? Number(today.slice(0, 4)) - 1 : Number(today.slice(0, 4));
   for (const app of DEMO) {
     try {
-      const res = await installApp(ctx, { appId: app.appId, answers: app.answers, mode: 'guided', disabledKeys: [], workspaceId: ws, sampleData: true });
+      const j = app.answers.jurisdiction;
+      const answers = app.appId === 'tax-organizer' && j && typeof j === 'object' ? { ...app.answers, jurisdiction: { ...j, year: taxYear } } : app.answers;
+      const res = await installApp(ctx, { appId: app.appId, answers, mode: 'guided', disabledKeys: [], workspaceId: ws, sampleData: true });
       const installedAt = ctx.clock.now() - app.daysAgo * DAY;
       instancesTable(ctx).update(res.instanceId, (x) => {
         x.installedAt = installedAt;
@@ -94,6 +108,9 @@ export async function seed(ctx: MockCtx): Promise<void> {
       ctx.pages.table().update(res.rootPageId, (p) => {
         p.createdAt = installedAt;
       });
+      // What the wizard stores after setup: the answers as setup resolved them (WizardSheet `resolved`).
+      const inst = instancesTable(ctx).get(res.instanceId);
+      if (inst) kvWrite(ctx, 'ui.lifeapps', `answers:${res.instanceId}`, inst.answers);
       ctx.seedRefs.set(`lifeapp.instance.${app.appId}`, res.instanceId);
       ctx.seedRefs.set(`lifeapp.root.${app.appId}`, res.rootPageId);
     } catch (err) {

@@ -809,6 +809,43 @@ pub fn follow_lots(
     }
 }
 
+/// Tune-up review of Portfolio (r3-fin-basis review#2): a new cost-basis method in setup works the Lots out again for
+/// every account without a "Basis method" of its own — their cost basis and realised gains change — although no
+/// record the app makes changes. `diff` (what `lifeapp_tuneup_preview` found for `answers`) then lists the Lots
+/// database as updated ("Update Lots" in the review, "Updated Lots" when done) instead of "No changes yet". Only when
+/// the Lots database is there and such an account has transactions; app upkeep rewrites it after the tune-up
+/// ([`follow_lots`]).
+pub fn tuneup_lots(
+    store: &Store,
+    instance_id: &str,
+    answers: &serde_json::Map<String, Value>,
+    diff: &mut emp_store::PlanDiff,
+) {
+    if diff.update.iter().any(|u| u.key == "lots")
+        || method_of_answers(answers) == default_method(store, instance_id)
+        || !super::finance::find_instance(store, instance_id)
+            .is_ok_and(|(_, app)| app == "portfolio")
+    {
+        return;
+    }
+    let Ok(data) = PortfolioData::load(store, instance_id) else {
+        return;
+    };
+    let follows_setup = data
+        .txns
+        .iter()
+        .any(|t| !data.methods.contains_key(&t.account_id));
+    if data.lots_db.is_none() || !follows_setup {
+        return;
+    }
+    diff.keep.retain(|k| k != "lots");
+    diff.update.push(emp_store::lifeapps::plan::PlanUpdate {
+        key: "lots".into(),
+        fields: vec!["basis".into()],
+        conflict: false,
+    });
+}
+
 /// `portfolio_rebuild({ instanceId, onEvent })` (job) ⇒ `{ lots, realizedEvents }`: replays every investment
 /// transaction into tax lots and rewrites the *Lots* database.
 #[tauri::command]
@@ -2789,6 +2826,78 @@ mod tests {
             Decimal::from(750),
             "short-term gains for Taxes"
         );
+    }
+
+    /// A tune-up review names the Lots database when a new setup method changes them (r3-fin-basis review#2: it read
+    /// "No changes yet"), and not when the method stays or every account with transactions has its own.
+    #[test]
+    fn a_tuneup_review_names_the_lots_a_new_method_changes() {
+        let (_dir, store) = super::super::finance::test_support::temp_store();
+        let ws = store.workspace_list().unwrap().remove(0).id;
+        let req: emp_store::LifeappInstall = serde_json::from_value(json!({
+            "appId": "portfolio", "answers": { "basis": "fifo" }, "mode": "guided", "disabledKeys": [], "workspaceId": ws, "sampleData": false
+        }))
+        .unwrap();
+        let inst = store
+            .lifeapp_install(&req, &emp_store::NoProgress)
+            .unwrap()
+            .instance_id;
+        let lots_lines = |answers: &serde_json::Map<String, Value>| {
+            let mut d = store.lifeapp_tuneup_preview(&inst, answers).unwrap();
+            assert!(
+                d.update.iter().all(|u| u.key != "lots"),
+                "no record the app makes changes"
+            );
+            tuneup_lots(&store, &inst, answers, &mut d);
+            let keep = d.keep.iter().any(|k| k == "lots");
+            let lines: Vec<(String, Vec<String>, bool)> = d
+                .update
+                .into_iter()
+                .filter(|u| u.key == "lots")
+                .map(|u| (u.key, u.fields, u.conflict))
+                .collect();
+            (lines, keep)
+        };
+        let same = store.lifeapp_raw_answers(&inst).unwrap();
+        let mut avg = same.clone();
+        avg.insert("basis".into(), json!("average"));
+        // No transactions yet: nothing to work out again.
+        assert!(lots_lines(&avg).0.is_empty());
+        let acct = PortfolioData::load(&store, &inst).unwrap().accounts[0]
+            .id
+            .clone();
+        trade(&store, &trade_req(json!({ "instanceId": inst, "date": "2026-01-05", "type": "buy", "symbol": "VTI", "qty": "10", "price": "100", "accountId": acct }))).unwrap();
+        assert_eq!(lots_lines(&same), (vec![], true));
+        assert_eq!(
+            lots_lines(&avg),
+            (
+                vec![("lots".to_owned(), vec!["basis".to_owned()], false)],
+                false
+            ),
+            "Update Lots"
+        );
+        // The account's own method wins over the setup's: the Lots stay as they are.
+        let (_, dbs) = load_instance(&store, &inst).unwrap();
+        let basis = dbs
+            .get("inv_accounts")
+            .unwrap()
+            .col("iacct.basis", &["Basis method"])
+            .unwrap();
+        let mut v = BTreeMap::new();
+        v.insert(
+            basis.id.clone(),
+            Some(CellValue::Select {
+                v: option_for_key(basis, "fifo", BASIS_METHODS),
+            }),
+        );
+        store
+            .db_rows_update(vec![emp_store::dbmodel::RowUpdate {
+                id: acct,
+                values: v,
+                base_rev: None,
+            }])
+            .unwrap();
+        assert!(lots_lines(&avg).0.is_empty());
     }
 
     /// The Lots database follows the cost-basis method (r3-fin-basis review): an account's own "Basis method" edited
