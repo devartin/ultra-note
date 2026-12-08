@@ -11,6 +11,7 @@
 //! * Secret cells store their value in the `secrets` table (provider `emp:row`); rows only keep a mask.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
 use std::time::Instant;
 
@@ -37,7 +38,7 @@ use crate::query::model::{
 };
 use crate::repo::databases::{
     bump, bump_edited, live_properties, load_db, load_world_cached, page_info, patch_cached_rows,
-    save_db, uid_value,
+    save_db, uid_value, warm_dbs,
 };
 use crate::repo::docs::{insert_or_replace_doc, load_doc};
 use crate::repo::views::load_view;
@@ -271,7 +272,27 @@ pub(crate) fn load_rows(conn: &Connection, codec: &Codec, db_id: &str) -> Result
             batches += 1;
         }
         drop(tx);
+        // The reader decodes the batches no decoding thread has taken yet instead of waiting idle for them: on a
+        // loaded machine the decoding threads may not even be running (fix round 2C: Money's cold ledger build).
         let mut parts = Vec::with_capacity(batches);
+        while err.is_none() {
+            let job = rx.lock().try_recv();
+            let Ok((i, batch)) = job else {
+                break;
+            };
+            let mut out = Vec::with_capacity(batch.len());
+            for r in batch {
+                match r.decode(codec) {
+                    Ok(Some(row)) => out.push(row),
+                    Ok(None) => {}
+                    Err(e) => {
+                        err = Some(e);
+                        break;
+                    }
+                }
+            }
+            parts.push((i, out));
+        }
         for w in workers {
             match w.join() {
                 Ok(Ok(done)) => parts.extend(done),
@@ -331,42 +352,64 @@ fn row_dtos(world: &World, ord: usize, ctx: DateCtx) -> Result<Vec<RowDto>> {
     let mut live: Vec<&str> = d.props.iter().map(|p| p.id.as_str()).collect();
     live.sort_unstable();
     let live = &live;
-    let range = |from: usize, to: usize| {
-        let ev = Evaluator::new(world, ctx);
-        (from..to)
-            .filter_map(|i| {
-                let values = &d.rows[i].payload.values;
-                if stored_only && keys_within(values.keys(), live) {
-                    let mut dto = ev.row_dto(ord, i, Some(NO_VALUES))?;
+    let materialise = |ev: &Evaluator, from: usize, to: usize, out: &mut Vec<RowDto>| {
+        for i in from..to {
+            let values = &d.rows[i].payload.values;
+            let dto = if stored_only && keys_within(values.keys(), live) {
+                ev.row_dto(ord, i, Some(NO_VALUES)).map(|mut dto| {
                     dto.values = values.clone();
-                    Some(dto)
-                } else {
-                    ev.row_dto(ord, i, None)
-                }
-            })
-            .collect::<Vec<_>>()
+                    dto
+                })
+            } else {
+                ev.row_dto(ord, i, None)
+            };
+            out.extend(dto);
+        }
     };
     if n < PARALLEL_DECODE_MIN || threads < 2 {
-        return Ok(range(0, n));
+        let mut out = Vec::with_capacity(n);
+        materialise(&Evaluator::new(world, ctx), 0, n, &mut out);
+        return Ok(out);
     }
-    let per = n.div_ceil(threads);
-    let parts: Vec<Result<Vec<RowDto>>> = std::thread::scope(|sc| {
-        let handles: Vec<_> = (0..threads)
-            .map(|k| (k * per, ((k + 1) * per).min(n)))
-            .filter(|(a, b)| a < b)
-            .map(|(a, b)| sc.spawn(move || range(a, b)))
-            .collect();
-        handles
-            .into_iter()
-            .map(|h| {
-                h.join()
-                    .map_err(|_| StoreError::Internal("row materialise thread".into()))
-            })
-            .collect()
-    });
+    // Chunks are handed out as threads come free rather than split evenly up front, and the calling thread takes
+    // them too: on a loaded machine a thread that is run late holds up one chunk, not a fixed share of the rows
+    // (fix round 2C: Money's cold ledger build).
+    let chunk = n.div_ceil(threads * 4).max(256);
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let ev = Evaluator::new(world, ctx);
+        let mut done = Vec::new();
+        loop {
+            let k = next.fetch_add(1, Ordering::Relaxed);
+            let from = k.saturating_mul(chunk);
+            if from >= n {
+                break;
+            }
+            let mut out = Vec::with_capacity(chunk);
+            materialise(&ev, from, (from + chunk).min(n), &mut out);
+            done.push((k, out));
+        }
+        done
+    };
+    let mut parts = std::thread::scope(|sc| {
+        let helpers: Vec<_> = (1..threads).map(|_| sc.spawn(work)).collect();
+        let mut parts = work();
+        let mut failed = false;
+        for h in helpers {
+            match h.join() {
+                Ok(done) => parts.extend(done),
+                Err(_) => failed = true,
+            }
+        }
+        if failed {
+            return Err(StoreError::Internal("row materialise thread".into()));
+        }
+        Ok(parts)
+    })?;
+    parts.sort_unstable_by_key(|(k, _)| *k);
     let mut out = Vec::with_capacity(n);
-    for p in parts {
-        out.extend(p?);
+    for (_, p) in parts {
+        out.extend(p);
     }
     Ok(out)
 }
@@ -2052,6 +2095,16 @@ impl Store {
             QueryResponse::Rows(r) => Ok(r.rows),
             QueryResponse::NotModified { .. } => Ok(Vec::new()),
         }
+    }
+
+    /// Decodes the databases `database_ids` into the session cache, in order, so that snapshots taken next find
+    /// them decoded (each is skipped when already cached). For a reader that would otherwise wait for a large
+    /// database another thread is decoding: it decodes the smaller ones that database's world also needs
+    /// meanwhile, instead of the other thread decoding them one after another once it is done (fix round 2C:
+    /// Money's cold ledger build). A database that cannot be read is left to the snapshot that needs it.
+    pub fn db_rows_warm(&self, database_ids: &[&str]) -> Result<()> {
+        let s = self.session()?;
+        self.read(|c| warm_dbs(c, &s, database_ids))
     }
 
     /// Every row of a database in manual order (what [`Self::db_query_all`] returns without a view) and the mark
