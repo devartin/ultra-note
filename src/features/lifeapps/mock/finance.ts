@@ -8,7 +8,6 @@ import type { MockCtx } from '@/backend/mock/ctx';
 import type { DbApi, RowRecord } from '@/backend/mock/commands/db';
 import { FINANCE_DISCLAIMER, MONEY_METHODS } from '../engine/manifests';
 import { nextOccurrence } from '../engine/recurrence';
-import { interpolate } from '../engine/expr';
 import { localDay, taxPack } from '../engine/reminderPlan';
 import { TAX_DEDUCTION_CATEGORIES } from '@/backend/taxDeductions';
 import { finSets } from '@/backend/mock/seed/finance';
@@ -318,73 +317,6 @@ const CATEGORIES: { name: string; group: string; fifty: string; essential?: bool
   { name: 'Debt payments', group: 'Savings & Debt', fifty: 'Savings & Debt', target: 250, icon: 'credit-card' },
 ];
 
-/**
- * The text of money-hq.json's pages that follow the emergency-fund answers, as Rust's build fills them in: `order`
- * names your starter fund and how many months the full fund covers, and `ef_guide` your target and starter fund. A
- * tune-up that changes either rewrites a page still as the app made it (r4-apps#2: the review lists both).
- */
-export const MONEY_ANSWER_PAGES: Record<string, (answers: Record<string, unknown>) => string> = {
-  order: (answers) => orderMd(answers),
-  ef_guide: (answers) => efGuideMd(answers),
-};
-
-const fill = (text: string, answers: Record<string, unknown>) => interpolate(text, { answers, currency: moneyCurrency(answers) });
-
-/** money-hq.json `order`. */
-export function orderMd(answers: Record<string, unknown>): string {
-  const steps = [
-    '1. Budget, plus a starter emergency fund of {{fmt_money(coalesce(answers.emergency_starter, 1000))}}',
-    '2. Get the full employer retirement match (it is an instant return)',
-    '3. Pay off high-interest debt (roughly 10% APR and above)',
-    '4. Build the full emergency fund: {{coalesce(answers.emergency_months, 6)}} months of essential expenses',
-    '5. Save in tax-advantaged accounts (retirement, HSA)',
-    '6. Fund other goals: sinking funds, down payment, education',
-    '7. Invest in taxable accounts',
-  ];
-  return fill(
-    `Where **the next dollar** goes. Work down the list; it is fine to split money between two steps.
-
-${steps.map((x) => `- [ ] ${x}`).join('\n')}
-
-## Why this order
-- **A starter fund first** keeps a surprise bill from going on a credit card.
-- **The match** is free money; skipping it costs more than almost any debt.
-- **High-interest debt** is a guaranteed "return" equal to its APR.
-- **A full emergency fund** protects everything above it from a job loss.
-- **Tax-advantaged accounts** before taxable ones, because taxes compound too.
-
-> [!note] ${FINANCE_DISCLAIMER}`,
-    answers,
-  );
-}
-
-/** money-hq.json `ef_guide`. */
-export function efGuideMd(answers: Record<string, unknown>): string {
-  return fill(
-    `## Target
-Your target is **{{coalesce(answers.emergency_months, 6)}} months** of *essential* expenses: rent or mortgage, utilities, groceries, insurance, minimum payments and transport. It is not a share of income.
-
-| Situation | Typical target |
-|---|---|
-| Two stable incomes, no dependents | 3 months |
-| One income, or dependents | 6 months |
-| Irregular, commission or self-employed income | 9–12 months |
-
-## Start small
-A **starter fund** of {{fmt_money(coalesce(answers.emergency_starter, 1000))}} (about one month of essentials, or a common $1,000 minimum) comes before paying extra on debt.
-
-## Where to keep it
-- A separate, high-yield **savings account**: easy to reach, but not in your daily checking.
-- Not invested in stocks: the point is that it is there when markets and jobs are bad at the same time.
-
-## When to use it
-Job loss, medical bills, urgent car or home repairs. Predictable costs belong in sinking funds in **Goals**.
-
-> [!note] ${FINANCE_DISCLAIMER}`,
-    answers,
-  );
-}
-
 export async function installMoneyHq(env: Env): Promise<void> {
   const { ctx, answers } = env;
   const currency = moneyCurrency(answers);
@@ -399,41 +331,21 @@ export async function installMoneyHq(env: Env): Promise<void> {
   if (env.on(howKey)) env.page(howKey, {
     title: 'How your budget works',
     icon: lucide('book-open'),
-    blocks: md(`> [!info] Method: **${methodLabel[method] ?? method}**. You can change it any time with a tune-up.
+    // The 50/30/20 page (`how`) names your paychecks' total, so it is written from its desktop template after setup.
+    blocks: fifty ? [] : md(`> [!info] Method: **${methodLabel[method] ?? method}**. You can change it any time with a tune-up.
 ## The idea
-${fifty ? 'Split take-home pay into three buckets: about **50% for needs**, **30% for wants** and **20% for savings and debt**. It is simple enough to keep.' : method === 'zero_based' ? 'Assign all income to categories before the month starts. Income minus everything you assign should equal **zero** — not because you spend it all, but because savings and debt payments get jobs too.' : method === 'pay_yourself_first' ? 'Move savings out on payday, then spend the rest freely. The savings transfer is the budget.' : method === 'envelopes' ? 'Each category is an envelope with a fixed amount. When it is empty, it is empty — or you move money from another envelope.' : 'No targets — just a clear picture of where money goes. Most people start here.'}
+${method === 'zero_based' ? 'Assign all income to categories before the month starts. Income minus everything you assign should equal **zero** — not because you spend it all, but because savings and debt payments get jobs too.' : method === 'pay_yourself_first' ? 'Move savings out on payday, then spend the rest freely. The savings transfer is the budget.' : method === 'envelopes' ? 'Each category is an envelope with a fixed amount. When it is empty, it is empty — or you move money from another envelope.' : 'No targets — just a clear picture of where money goes. Most people start here.'}
 ## How to use it
 - Each category belongs to one group (see **Categories**).
 - The Budget tab compares what you assigned with what you spent.
 - A weekly check-in of ten minutes keeps it honest.
 ${disclaimer}`),
   });
-  env.page('order', { title: 'Financial order of operations', icon: lucide('list-todo'), blocks: md(orderMd(answers)) });
-  env.page('ef_guide', { title: 'Your emergency fund', icon: lucide('life-buoy'), blocks: md(efGuideMd(answers)) });
-  if (env.on('debt_guide')) {
-    const debt = isObj(answers.debt) ? answers.debt : {};
-    const strategy = String(debt.strategy ?? 'avalanche');
-    env.page('debt_guide', {
-      title: 'Avalanche vs snowball',
-      icon: lucide('snowflake'),
-      blocks: md(`## Two ways to pay down debt
-Always pay the **minimum on every debt**. Then put every extra dollar on one *target* debt; when it is paid off, roll its payment into the next.
-
-| | Avalanche | Snowball |
-|---|---|---|
-| Order | Highest APR first | Smallest balance first |
-| Interest paid | Least | More |
-| Motivation | Slower first win | Quick wins |
-
-You chose **${strategy === 'snowball' ? 'snowball' : strategy === 'hybrid' ? 'hybrid' : 'avalanche'}** with **${money0(Number(debt.extra ?? 0) || 0, currency)}** extra per month. The dashboard shows your estimated debt-free date.
-
-## Good to know
-- **Hybrid** clears the two smallest balances first for momentum, then switches to avalanche.
-- A balance transfer or refinance helps only when its fees are lower than the interest saved.
-- Credit scores typically favour card utilization under about 30% of the limit.
-${disclaimer}`),
-    });
-  }
+  // money-hq.json `order` and `ef_guide` name your starter fund and months: written from their desktop templates after
+  // setup (mock/rustPages), as are `how` (your paychecks' total) and `debt_guide` (your strategy and extra payment).
+  env.page('order', { title: 'Financial order of operations', icon: lucide('list-todo'), blocks: [] });
+  env.page('ef_guide', { title: 'Your emergency fund', icon: lucide('life-buoy'), blocks: [] });
+  if (env.on('debt_guide')) env.page('debt_guide', { title: 'Avalanche vs snowball', icon: lucide('snowflake'), blocks: [] });
   if (env.on('weekly')) env.page('weekly', { title: 'Weekly check-in', icon: lucide('calendar'), blocks: md('- [ ] Categorise new transactions\n- [ ] Check categories close to their limit\n- [ ] Look at bills due in the next 7 days\n- [ ] Move money if something ran over') });
   if (env.on('monthly')) env.page('monthly', { title: 'Monthly review', icon: lucide('calendar'), blocks: md('## Last month\n- [ ] Reconcile every account\n- [ ] Compare budget vs actual by group\n- [ ] Snapshot net worth\n## Next month\n- [ ] Assign income to categories\n- [ ] Adjust sinking-fund targets') });
   // The two rituals (money-hq.json `weekly_ritual`, `monthly_ritual`), each on its own page as on desktop.
@@ -674,15 +586,6 @@ ${disclaimer}`),
   for (const h of [accounts, categories, payees, txns, recurring, goals, networth, ...(budgets ? [budgets] : []), ...(subs ? [subs] : []), ...(rules ? [rules] : [])]) if (!ctx.seeding) env.db.emitChanged(ctx, h.id);
 }
 
-/** "$1,000" for page copy. */
-function money0(n: number, currency: string): string {
-  try {
-    return new Intl.NumberFormat('en-US', { style: 'currency', currency, maximumFractionDigits: 0 }).format(n);
-  } catch {
-    return `${Math.round(n)} ${currency}`;
-  }
-}
-
 /** A bill's rule from the wizard (`schedule`: a rule string or `{ rrule }`), or '' when it has none. */
 /** The day of the month a monthly rule falls on (`BYMONTHDAY=12` is 12), or null. */
 function ruleDay(rule: string): number | null {
@@ -822,38 +725,24 @@ const TARGETS: Record<string, [string, number][]> = {
 /** portfolio.json's asset-class keys (`targets.custom[].class`) and the names the Investments pages use. */
 const CLASS_LABEL: Record<string, string> = { us_equity: 'US equity', intl_developed: 'Intl developed', emerging: 'Emerging', bonds: 'Bonds', inflation_linked: 'Inflation-linked', reit: 'REIT', cash: 'Cash', crypto: 'Crypto', other: 'Other' };
 
-export async function installPortfolio(env: Env): Promise<void> {
-  const { ctx, answers } = env;
-  await env.step('Writing your Investment Policy Statement');
-  // portfolio.json answers: targets { preset, age, custom: [{ class, target }] } (whole percents), rebalance { mode, … }.
+/** The target allocation your answers set (portfolio.json `targets`: a preset, or your own classes in whole percents). */
+function targetAllocation(answers: Record<string, unknown>): [string, number][] {
   const targetAnswer = isObj(answers.targets) ? answers.targets : { preset: answers.targets };
   const target = typeof targetAnswer.preset === 'string' ? targetAnswer.preset : 'three_fund';
   const custom = (Array.isArray(targetAnswer.custom) ? targetAnswer.custom : [])
     .filter(isObj)
     .map((r): [string, number] => [CLASS_LABEL[String(r.class)] ?? 'Other', (Number(r.target) || 0) / 100])
     .filter(([, v]) => v > 0);
-  const tg = target === 'custom' ? custom : (TARGETS[target] ?? TARGETS.three_fund);
-  const rebalance = String(isObj(answers.rebalance) ? (answers.rebalance.mode ?? 'hybrid') : (answers.rebalance ?? 'hybrid'));
-  env.page('ips', {
-    title: 'Investment Policy Statement',
-    icon: lucide('scroll-text'),
-    blocks: md(`> [!note] Written by you, for you. ${FINANCE_DISCLAIMER}
-## Purpose
-Long-term growth for retirement and big goals, with risk I can live with.
-## Target allocation (example starting point, not a recommendation)
-| Asset class | Target |
-|---|---|
-${tg.map(([k, v]) => `| ${k} | ${Math.round(v * 100)}% |`).join('\n') || '| (set your targets) | |'}
-## Rebalancing
-${rebalance === 'calendar' ? 'Check once a quarter and rebalance back to targets.' : rebalance === 'threshold' ? 'Rebalance when any class drifts 5 percentage points (or 25% relative) from target.' : 'Check quarterly; act only when a class drifts more than 5 percentage points.'} New money goes to the most underweight class first; avoid selling in taxable accounts where possible.
-## Rules I follow when markets fall
-- [ ] I don’t sell because prices dropped
-- [ ] I re-read this page before any change
-- [ ] I keep contributing on schedule
-## Signature
-Signed ____________________  Date ____________`),
-  });
-  env.page('rebalance', { title: 'Rebalance planner', icon: lucide('scale'), blocks: md('Compare current weights with targets. Cash-flow first: direct contributions to underweight classes before selling anything.\n- [ ] Check drift\n- [ ] Plan contributions\n- [ ] Only then plan trades (minimum trade: $50)') });
+  return target === 'custom' ? custom : (TARGETS[target] ?? TARGETS.three_fund);
+}
+
+export async function installPortfolio(env: Env): Promise<void> {
+  const { ctx, answers } = env;
+  await env.step('Writing your Investment Policy Statement');
+  // portfolio.json `ips` and `rebalance` name your goal, horizon, preset and bands: written from their desktop
+  // templates after setup (mock/rustPages), so a tune-up rewrites exactly what desktop rewrites.
+  env.page('ips', { title: 'Investment Policy Statement', icon: lucide('scroll-text'), blocks: [] });
+  env.page('rebalance', { title: 'Rebalance planner', icon: lucide('scale'), blocks: [] });
   env.page('review', { title: 'Annual investing review', icon: lucide('search'), blocks: md(`- [ ] Re-read the Investment Policy Statement\n- [ ] Check allocation against targets and bands\n- [ ] Review fees and expense ratios\n- [ ] Confirm contributions (employer match, IRA, HSA limits)\n- [ ] Look for tax-loss harvesting opportunities in taxable accounts\n- [ ] Update beneficiaries\n- [ ] Sign and date the IPS again\n> [!note] ${FINANCE_DISCLAIMER}`) });
 
   if (provisioned(env, 'portfolio.provision', { accounts: 'inv_accounts', securities: 'securities', txns: 'inv_txns', targets: 'targets' })) {
@@ -912,7 +801,7 @@ Signed ____________________  Date ____________`),
   const total = env.sample ? SAMPLE_HOLDINGS.reduce((s, h) => s + h.qty * h.price, 0) : 0;
   const byClass: Record<string, number> = {};
   if (env.sample) for (const h of SAMPLE_HOLDINGS) byClass[h.cls] = (byClass[h.cls] ?? 0) + (h.qty * h.price) / total;
-  for (const [cls, t] of tg) {
+  for (const [cls, t] of targetAllocation(answers)) {
     const cur = byClass[cls] ?? 0;
     const drift = env.sample ? cur - t : 0;
     env.row(targets, { 'Asset class': c.text(cls), Target: c.num(t), 'Band (abs)': c.num(0.05), 'Band (rel)': c.num(0.25), Current: env.sample ? c.num(Math.round(cur * 1000) / 1000) : null, Drift: env.sample ? c.num(Math.round(drift * 1000) / 1000) : null, Status: sel(Math.abs(drift) > 0.05 ? 'Outside band' : 'In band') }, { sample: false });
@@ -1030,7 +919,8 @@ export async function installTax(env: Env): Promise<void> {
   await env.step(env.on('estimator') ? 'Creating the estimator' : 'Creating your organizer');
   if (env.on('estimator')) env.page('estimator', { title: 'Estimator', icon: lucide('calculator'), blocks: md(`Pulls figures from Money HQ and Portfolio when installed; each pulled figure needs your confirmation.\n## How it is calculated\nEvery line of the estimate is listed with its source.\n## Scenarios\n- +$5,000 self-employment income\n- +$X retirement contribution\n${disclaimer}`) });
   if (env.on('quarterly')) env.page('quarterly', { title: 'Quarterly payments', icon: lucide('calendar'), blocks: md(`Estimated payments for tax year ${year}: April 15 · June 15 · September 15 · January 15.\n- [ ] Q1 paid\n- [ ] Q2 paid\n- [ ] Q3 paid\n- [ ] Q4 paid\n${disclaimer}`) });
-  if (env.on('packet')) env.page('packet', { title: 'Preparer packet', icon: lucide('package'), blocks: md('Everything your preparer needs, in one place. Export to PDF from the page menu.\n## Documents received\n## Income summary\n## Deductions & credits\n## Estimated payments\n## Questions for my preparer') });
+  // tax-organizer.json `packet` names your filing status and dependents: written from its desktop template after setup.
+  if (env.on('packet')) env.page('packet', { title: 'Preparer packet', icon: lucide('package'), blocks: [] });
   if (env.on('year_end')) env.page('year_end', { title: 'Year-end planning checklist', icon: lucide('circle-check'), blocks: md(`- [ ] Max out retirement contributions you planned\n- [ ] Use HSA / FSA balances\n- [ ] Bunch charitable gifts if close to itemizing\n- [ ] Review unrealized losses (December)\n- [ ] Confirm Q4 estimated payment\n${disclaimer}`) });
   if (env.on('retention')) env.page('retention', { title: 'Record retention guide', icon: lucide('archive'), blocks: md('| Record | Keep for |\n|---|---|\n| Returns and supporting documents | 3 years after filing |\n| Records for unreported income > 25% | 6 years |\n| Property and investment basis records | Until 3 years after you sell |\n| Employment tax records | 4 years |') });
 

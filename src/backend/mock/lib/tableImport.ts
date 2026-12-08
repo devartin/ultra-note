@@ -1,111 +1,124 @@
 /**
- * Text → cell for table imports (CSV, TSV, Excel into a database), read the way Rust reads it so the mock stores the
- * same values and counts the same "couldn’t be converted" warnings as the desktop app.
+ * Table imports (CSV, TSV, Excel into a database), read the way the desktop app reads them so the mock infers the same
+ * column types, makes the same columns and options, stores the same values and counts the same "couldn’t be
+ * converted" warnings.
  *
- * Mirrors crates/emp-store/src/query/cells.rs `from_text_order` followed by `validate`, as
- * crates/emp-store/src/import/table.rs `db_import_table` applies them:
- * - blank text, read-only properties (formulas, rollups, timestamps, IDs, computed) and secrets are skipped silently;
- * - text the property can't hold is left empty and counted ('bad'): junk in number, money, date, checkbox, rating and
- *   progress columns, links without http://, https:// or mailto:, select and status names that aren't options,
- *   multi-select text with no known option, invalid tickers, and types text never converts to (files, relations,
- *   repeat rules).
- * Options: the caller decides which names resolve (Rust creates a new column's options from the file before the rows
- * go in; an existing column keeps the options it has).
+ * Ports of crates/emp-store:
+ * - import/table.rs `infer_type` (1,000 sampled rows) and `specs_for` (column names, options) for new databases;
+ * - query/cells.rs `from_text_order` followed by `validate`, as `import_rows` applies them to every cell: blank text,
+ *   read-only properties and secrets are skipped silently; text the property can't hold is left empty and counted.
+ *
+ * Rust semantics kept on purpose: `str::trim` (Unicode White_Space, which leaves U+FEFF and strips U+0085), ASCII-only
+ * case folding for option names, check boxes and tickers, UTF-8 byte limits (link 4,096, email 320, phone 64,
+ * ticker 32), code-point limits (text 200,000), and chrono's date grammar (`NaiveDate::parse_from_str`,
+ * `DateTime::parse_from_rfc3339` / `to_rfc3339`). crates/emp-store/tests/fixtures/import_parity.json holds the cases
+ * with the outputs Rust gives; src/backend/mock/importParity.test.ts checks this file against them.
  */
-import type { CellValue, DateValue, Id, Property } from '../../types';
-import { isReadOnlyType, rt } from '@/features/databases/engine/values';
+import type { BlockColor, CellValue, DateValue, Id, PropType, Property } from '../../types';
+import { isReadOnlyType, optionsOf, rt } from '@/features/databases/engine/values';
 
 export type ImportCell = { value: CellValue } | 'skip' | 'bad';
 
-/** Rust `MAX_TEXT_CHARS`, `MONEY_MAX_SCALE`. */
+/** Rust `SAMPLE_ROWS`, `MAX_COLUMNS`, `MAX_SELECT_DISTINCT`, `MAX_TEXT_CHARS`, `MONEY_MAX_SCALE`. */
+export const SAMPLE_ROWS = 1_000;
+export const MAX_COLUMNS = 200;
+const MAX_SELECT_DISTINCT = 50;
 const MAX_TEXT_CHARS = 200_000;
 const MONEY_MAX_SCALE = 8;
+/** Rust `OPTION_PALETTE` (repo/databases.rs). */
+const OPTION_PALETTE: BlockColor[] = ['gray', 'brown', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'red'];
 
-export function importCell(p: Property, raw: string, dayFirst: boolean, option: (name: string) => Id | null): ImportCell {
-  if (isReadOnlyType(p.type) || p.type === 'secret' || !raw.trim()) return 'skip';
-  const v = fromText(p, raw, dayFirst, option);
-  return v ? { value: v } : 'bad';
+// ───────────────────────────────────────────────────────────────────────────── Rust string semantics
+
+/** `char::is_whitespace` (Unicode White_Space); all of them are single UTF-16 units. */
+function isWs(c: number): boolean {
+  return (
+    (c >= 0x09 && c <= 0x0d) ||
+    c === 0x20 ||
+    c === 0x85 ||
+    c === 0xa0 ||
+    c === 0x1680 ||
+    (c >= 0x2000 && c <= 0x200a) ||
+    c === 0x2028 ||
+    c === 0x2029 ||
+    c === 0x202f ||
+    c === 0x205f ||
+    c === 0x3000
+  );
 }
 
-function fromText(p: Property, s: string, dayFirst: boolean, option: (name: string) => Id | null): CellValue | null {
-  const t = s.trim();
-  switch (p.type) {
-    case 'title':
-    case 'text':
-      return [...s].length > MAX_TEXT_CHARS ? null : { t: 'text', v: rt(s) };
-    case 'number': {
-      const n = parseNumberText(t);
-      return n === null ? null : { t: 'number', v: n };
-    }
-    case 'money': {
-      const m = checkMoney([...t].filter((c) => /[0-9.-]/.test(c)).join(''));
-      return m === null ? null : { t: 'money', v: m, cur: String(p.config.currency ?? 'USD') };
-    }
-    case 'select':
-    case 'status': {
-      const id = option(t);
-      return id ? { t: p.type, v: id } : null;
-    }
-    case 'multi_select': {
-      const ids = [...new Set(splitList(t).map(option).filter((x): x is Id => !!x))];
-      return ids.length ? { t: 'multi', v: ids } : null;
-    }
-    case 'date': {
-      const d = parseDateText(t, dayFirst);
-      return d && dateShapeOk(d) ? { t: 'date', v: d } : null;
-    }
-    case 'checkbox': {
-      const b = parseBoolText(t);
-      return b === null ? null : { t: 'check', v: b };
-    }
-    case 'url':
-      return urlAllowed(t) && t.length <= 4096 ? { t: 'url', v: t } : null;
-    case 'email':
-      return t.length <= 320 ? { t: 'email', v: t } : null;
-    case 'phone':
-      return t.length <= 64 ? { t: 'phone', v: t } : null;
-    case 'rating': {
-      const n = parseNumberText(t);
-      if (n === null) return null;
-      const v = Math.min(10, Math.max(1, Math.round(n)));
-      const cfg = Number(p.config.max ?? 5);
-      const max = Math.min(10, Math.max(1, Number.isFinite(cfg) ? Math.trunc(cfg) : 5));
-      return v > max ? null : { t: 'rating', v };
-    }
-    case 'progress': {
-      const n = parseNumberText(t);
-      return n === null ? null : { t: 'progress', v: Math.min(1, Math.max(0, n > 1 ? n / 100 : n)) };
-    }
-    case 'ticker': {
-      const v = t.toUpperCase();
-      return v.length <= 32 && /^[A-Z0-9:.\-^=]+$/.test(v) ? { t: 'ticker', v } : null;
-    }
-    default:
-      // Files, relations and repeat rules have no text form (Rust's `_ => return None`).
-      return null;
+/** `str::trim_start`. */
+export function rustTrimStart(s: string): string {
+  let i = 0;
+  while (i < s.length && isWs(s.charCodeAt(i))) i++;
+  return i ? s.slice(i) : s;
+}
+
+/** `str::trim`. */
+export function rustTrim(s: string): string {
+  let a = 0;
+  let b = s.length;
+  while (a < b && isWs(s.charCodeAt(a))) a++;
+  while (b > a && isWs(s.charCodeAt(b - 1))) b--;
+  return a === 0 && b === s.length ? s : s.slice(a, b);
+}
+
+/** `to_ascii_lowercase` / `to_ascii_uppercase` / `eq_ignore_ascii_case`: only A-Z and a-z change. */
+const asciiLower = (s: string) => s.replace(/[A-Z]+/g, (m) => m.toLowerCase());
+const asciiUpper = (s: string) => s.replace(/[a-z]+/g, (m) => m.toUpperCase());
+export const eqIgnoreAsciiCase = (a: string, b: string) => a.length === b.length && asciiLower(a) === asciiLower(b);
+
+/** `str::len`: UTF-8 bytes. */
+function utf8Len(s: string): number {
+  let n = 0;
+  for (const ch of s) {
+    const c = ch.codePointAt(0) ?? 0;
+    n += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
   }
+  return n;
 }
 
-/** Rust `split_list`: comma-separated, trimmed, empties dropped. */
-const splitList = (s: string) => s.split(',').map((x) => x.trim()).filter(Boolean);
+/** `chars().count()`. */
+function charCount(s: string): number {
+  let n = 0;
+  for (const _ of s) n++;
+  return n;
+}
 
-/** Rust `parse_bool`: yes/no words; anything else isn't a checkbox value. */
+/** import/mod.rs `clean_title`: control characters dropped, trimmed, at most 1,024 characters, "Untitled" when empty. */
+export function cleanTitle(s: string): string {
+  // eslint-disable-next-line no-control-regex
+  const t = [...rustTrim(s.replace(/[\u0000-\u001f\u007f-\u009f]/g, ''))].slice(0, 1024).join('');
+  return t || 'Untitled';
+}
+
+/** `f64::clamp` (keeps -0, unlike Math.max/min). */
+const clamp = (x: number, lo: number, hi: number) => (x < lo ? lo : x > hi ? hi : x);
+/** `f64::round`: half away from zero. */
+const roundHalfAway = (n: number) => (n < 0 ? -Math.round(-n) : Math.round(n));
+
+// ───────────────────────────────────────────────────────────────────────────── cells.rs parsers
+
+/** `split_list`: comma-separated, trimmed, empties dropped. */
+export const splitList = (s: string) => s.split(',').map(rustTrim).filter(Boolean);
+
+/** `parse_bool`: yes/no words (ASCII case); anything else isn't a checkbox value. */
 export function parseBoolText(s: string): boolean | null {
-  const t = s.trim().toLowerCase();
+  const t = asciiLower(rustTrim(s));
   if (['yes', 'true', '1', 'y', 'x', 'checked', '✓', '✔'].includes(t)) return true;
   if (['no', 'false', '0', 'n', '', 'unchecked'].includes(t)) return false;
   return null;
 }
 
-/** Rust `parse_number`: `1,234.5`, `$12`, `45%`, `(3)`. */
+/** `parse_number`: `1,234.5`, `$12`, `45%`, `(3)`; Rust's f64 grammar (no hex, no Unicode minus, no `_`). */
 export function parseNumberText(s: string): number | null {
-  let t = s.trim();
+  let t = rustTrim(s);
   if (!t) return null;
   const neg = t.startsWith('(') && t.endsWith(')');
   if (neg) t = t.slice(1, -1);
   const pct = t.endsWith('%');
   const cleaned = t.replace(/[, $€£¥% ]/g, '');
-  // Rust's f64 grammar: no hex, no empty string, no stray signs ("inf"/"nan" parse but aren't finite).
+  // inf / nan parse in Rust but aren't finite, so they are rejected there too.
   if (!/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(cleaned)) return null;
   const n = Number(cleaned);
   if (!Number.isFinite(n)) return null;
@@ -113,7 +126,11 @@ export function parseNumberText(s: string): number | null {
   return neg ? -v : v;
 }
 
-/** Rust `check_money` on the digits, dots and minus signs of the text: a decimal, at most 8 places, below 10^15. */
+/**
+ * `check_money` on the digits, dots and minus signs of the text (rust_decimal's grammar for those characters): a
+ * leading minus, at least one digit, one point; at most 8 places; below 10^15; printed with the scale it was written
+ * with, leading zeros dropped and no sign on zero.
+ */
 export function checkMoney(s: string): string | null {
   const m = /^(-?)(\d*)(?:\.(\d*))?$/.exec(s);
   if (!m || !(m[2] || m[3])) return null;
@@ -125,98 +142,209 @@ export function checkMoney(s: string): string | null {
   return `${m[1] && !zero ? '-' : ''}${int}${frac ? `.${frac}` : ''}`;
 }
 
-/** Rust `url_allowed`. */
-export const urlAllowed = (s: string) => /^(https?:\/\/|mailto:)/i.test(s.trim());
+/** `url_allowed`. */
+export const urlAllowed = (s: string) => /^(https?:\/\/|mailto:)/.test(asciiLower(rustTrim(s)));
 
-// ───────────────────────────────────────────────────────────────────────────── dates (Rust parse_date_text_order)
+// ───────────────────────────────────────────────────────────────────────────── chrono, as cells.rs uses it
 
-const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+type Fmt = ({ k: 'num'; f: 'Y' | 'm' | 'd' | 'H' | 'I' | 'M' | 'S' } | { k: 'month'; long: boolean } | { k: 'ampm' } | { k: 'lit'; s: string } | { k: 'sp' })[];
 
-/** chrono's `%b`/`%B` when parsing: the three-letter name or the full name, any case. */
-function monthOf(name: string): number | null {
-  const l = name.toLowerCase();
-  const i = MONTHS.findIndex((m) => l === m || l === m.slice(0, 3));
-  return i < 0 ? null : i + 1;
+/** `StrftimeItems`: specifiers, runs of whitespace (match zero or more), literal runs (match exactly). */
+function compile(fmt: string): Fmt {
+  const out: Fmt = [];
+  let i = 0;
+  while (i < fmt.length) {
+    if (fmt[i] === '%') {
+      const f = fmt[i + 1];
+      i += 2;
+      if (f === 'B' || f === 'b') out.push({ k: 'month', long: f === 'B' });
+      else if (f === 'p') out.push({ k: 'ampm' });
+      else out.push({ k: 'num', f: f as 'Y' });
+      continue;
+    }
+    let j = i;
+    if (isWs(fmt.charCodeAt(i))) {
+      while (j < fmt.length && isWs(fmt.charCodeAt(j))) j++;
+      out.push({ k: 'sp' });
+    } else {
+      while (j < fmt.length && fmt[j] !== '%' && !isWs(fmt.charCodeAt(j))) j++;
+      out.push({ k: 'lit', s: fmt.slice(i, j) });
+    }
+    i = j;
+  }
+  return out;
 }
 
-const leap = (y: number) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
-function validDay(y: number, m: number, d: number): boolean {
-  if (m < 1 || m > 12 || d < 1) return false;
-  return d <= [31, leap(y) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1];
+const fmtCache = new Map<string, Fmt>();
+const fmtOf = (f: string) => fmtCache.get(f) ?? (fmtCache.set(f, compile(f)), fmtCache.get(f)!);
+
+interface Parsed {
+  year?: number;
+  month?: number;
+  day?: number;
+  hourDiv12?: number;
+  hourMod12?: number;
+  minute?: number;
+  second?: number;
 }
-const p2 = (n: number) => String(n).padStart(2, '0');
-const ymd = (y: number, m: number, d: number) => `${String(y).padStart(4, '0')}-${p2(m)}-${p2(d)}`;
+
+/** `scan::number`: ASCII digits, at least `min`, at most `max`; past i64 is out of range. */
+function scanNumber(s: string, min: number, max: number): [string, number] | null {
+  let i = 0;
+  let n = 0n;
+  while (i < s.length && i < max && s.charCodeAt(i) >= 48 && s.charCodeAt(i) <= 57) {
+    n = n * 10n + BigInt(s.charCodeAt(i) - 48);
+    if (n > 9_223_372_036_854_775_807n) return null;
+    i++;
+  }
+  return i < min ? null : [s.slice(i), Number(n)];
+}
+
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const LONG_SUFFIX = ['uary', 'ruary', 'ch', 'il', '', 'e', 'y', 'ust', 'tember', 'ober', 'ember', 'ember'];
+
+/** `set_*` with chrono's ranges; a field set twice must agree. */
+function set(p: Parsed, key: keyof Parsed, v: number): boolean {
+  if (p[key] !== undefined && p[key] !== v) return false;
+  p[key] = v;
+  return true;
+}
+
+/** `format::parse`: every item must match and nothing may be left over. */
+function parseWith(s: string, fmt: string): Parsed | null {
+  const p: Parsed = {};
+  for (const it of fmtOf(fmt)) {
+    if (it.k === 'lit') {
+      if (!s.startsWith(it.s)) return null;
+      s = s.slice(it.s.length);
+    } else if (it.k === 'sp') {
+      s = rustTrimStart(s);
+    } else if (it.k === 'month') {
+      const m = MONTHS.indexOf(asciiLower(s.slice(0, 3)));
+      if (s.length < 3 || m < 0 || !/^[A-Za-z]{3}/.test(s)) return null;
+      s = s.slice(3);
+      const suffix = LONG_SUFFIX[m];
+      if (it.long && suffix && asciiLower(s.slice(0, suffix.length)) === suffix) s = s.slice(suffix.length);
+      if (!set(p, 'month', m + 1)) return null;
+    } else if (it.k === 'ampm') {
+      const a = asciiLower(s.slice(0, 2));
+      if (a !== 'am' && a !== 'pm') return null;
+      if (!set(p, 'hourDiv12', a === 'pm' ? 1 : 0)) return null;
+      s = s.slice(2);
+    } else {
+      s = rustTrimStart(s);
+      let v: number;
+      if (it.f === 'Y' && (s[0] === '-' || s[0] === '+')) {
+        const r = scanNumber(s.slice(1), 1, Infinity);
+        if (!r) return null;
+        [s, v] = [r[0], s[0] === '-' ? -r[1] : r[1]];
+      } else {
+        const r = scanNumber(s, 1, it.f === 'Y' ? 4 : 2);
+        if (!r) return null;
+        [s, v] = r;
+      }
+      const ok =
+        it.f === 'Y'
+          ? v >= -2_147_483_648 && v <= 2_147_483_647 && set(p, 'year', v)
+          : it.f === 'm'
+            ? v >= 1 && v <= 12 && set(p, 'month', v)
+            : it.f === 'd'
+              ? v >= 1 && v <= 31 && set(p, 'day', v)
+              : it.f === 'H'
+                ? v <= 23 && set(p, 'hourDiv12', v >= 12 ? 1 : 0) && set(p, 'hourMod12', v % 12)
+                : it.f === 'I'
+                  ? v >= 1 && v <= 12 && set(p, 'hourMod12', v % 12)
+                  : it.f === 'M'
+                    ? v <= 59 && set(p, 'minute', v)
+                    : v <= 60 && set(p, 'second', v);
+      if (!ok) return null;
+    }
+  }
+  return s === '' ? p : null;
+}
+
+const leapYear = (y: number) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+const daysIn = (y: number, m: number) => [31, leapYear(y) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1];
 
 type Ymd = [number, number, number];
-/** Day-only formats in Rust's order; each returns [y, m, d] or null. `%Y` reads 1-4 digits, `%m`/`%d` 1-2. */
-const DATE_FORMATS: ((s: string, dayFirst: boolean) => Ymd | null)[] = [
-  (s) => num3(/^(\d{1,4})-(\d{1,2})-(\d{1,2})$/.exec(s), 1, 2, 3),
-  (s, df) => num3(/^(\d{1,2})\/(\d{1,2})\/(\d{1,4})$/.exec(s), 3, df ? 2 : 1, df ? 1 : 2),
-  (s, df) => num3(/^(\d{1,2})\/(\d{1,2})\/(\d{1,4})$/.exec(s), 3, df ? 1 : 2, df ? 2 : 1),
-  (s) => named(/^([A-Za-z]+)\s*(\d{1,2}),\s*(\d{1,4})$/.exec(s)),
-  (s) => num3(/^(\d{1,2})\.(\d{1,2})\.(\d{1,4})$/.exec(s), 3, 2, 1),
-  (s) => num3(/^(\d{1,4})\/(\d{1,2})\/(\d{1,2})$/.exec(s), 1, 2, 3),
-];
-function num3(m: RegExpExecArray | null, yi: number, mi: number, di: number): Ymd | null {
-  return m ? [Number(m[yi]), Number(m[mi]), Number(m[di])] : null;
-}
-function named(m: RegExpExecArray | null): Ymd | null {
-  const mo = m ? monthOf(m[1]) : null;
-  return m && mo ? [Number(m[3]), mo, Number(m[2])] : null;
+/** `to_naive_date` / `NaiveDate::from_ymd_opt` (years -262,143 to 262,142). */
+function toDate(p: Parsed): Ymd | null {
+  const { year: y, month: m, day: d } = p;
+  if (y === undefined || m === undefined || d === undefined) return null;
+  if (y < -262_143 || y > 262_142 || d > daysIn(y, m)) return null;
+  return [y, m, d];
 }
 
-/** Naive date-times, read as UTC (Rust appends `Z`). */
-const DATETIME_FORMATS: RegExp[] = [
-  /^([A-Za-z]+)\s*(\d{1,2}),\s*(\d{1,4})\s*(\d{1,2}):(\d{1,2})\s*([AaPp][Mm])$/,
-  /^(\d{1,4})-(\d{1,2})-(\d{1,2})\s*(\d{1,2}):(\d{1,2})$/,
-  /^(\d{1,4})-(\d{1,2})-(\d{1,2})T(\d{1,2}):(\d{1,2}):(\d{1,2})$/,
-  /^(\d{1,4})-(\d{1,2})-(\d{1,2})\s*(\d{1,2}):(\d{1,2}):(\d{1,2})$/,
-  /^(\d{1,2})\/(\d{1,2})\/(\d{1,4})\s*(\d{1,2}):(\d{1,2})$/,
-  /^(\d{1,2})\/(\d{1,2})\/(\d{1,4})\s*(\d{1,2}):(\d{1,2})\s*([AaPp][Mm])$/,
-];
-function naiveDateTime(s: string): string | null {
-  for (const [i, re] of DATETIME_FORMATS.entries()) {
-    const m = re.exec(s);
-    if (!m) continue;
-    let y: number, mo: number, d: number, h: number, mi: number, sec = 0;
-    let ampm: string | undefined;
-    if (i === 0) {
-      const n = monthOf(m[1]);
-      if (!n) continue;
-      [y, mo, d, h, mi, ampm] = [Number(m[3]), n, Number(m[2]), Number(m[4]), Number(m[5]), m[6]];
-    } else if (i >= 4) {
-      [y, mo, d, h, mi, ampm] = [Number(m[3]), Number(m[1]), Number(m[2]), Number(m[4]), Number(m[5]), m[6]];
-    } else {
-      [y, mo, d, h, mi] = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4]), Number(m[5])];
-      if (m[6] !== undefined) sec = Number(m[6]);
-    }
-    if (ampm !== undefined) {
-      if (h < 1 || h > 12) continue;
-      h = (h % 12) + (ampm.toLowerCase() === 'pm' ? 12 : 0);
-    }
-    if (!validDay(y, mo, d) || h > 23 || mi > 59 || sec > 59) continue;
-    return `${ymd(y, mo, d)}T${p2(h)}:${p2(mi)}:${p2(sec)}Z`;
+/** `to_naive_time`: seconds may be left out; 60 is a leap second. Returns [h, m, s] with s = 60 for a leap second. */
+function toTime(p: Parsed): [number, number, number] | null {
+  if (p.hourDiv12 === undefined || p.hourMod12 === undefined || p.minute === undefined) return null;
+  return [p.hourDiv12 * 12 + p.hourMod12, p.minute, p.second ?? 0];
+}
+
+const p2 = (n: number) => String(n).padStart(2, '0');
+/** chrono's `%Y`: four digits for 0-9999, otherwise signed and at least four digits. */
+const fmtYear = (y: number) => (y >= 0 && y <= 9999 ? String(y).padStart(4, '0') : `${y < 0 ? '-' : '+'}${String(Math.abs(y)).padStart(4, '0')}`);
+const fmtDate = ([y, m, d]: Ymd) => `${fmtYear(y)}-${p2(m)}-${p2(d)}`;
+
+/** `NaiveDate::parse_from_str`. */
+function naiveDate(s: string, fmt: string): Ymd | null {
+  const p = parseWith(s, fmt);
+  return p ? toDate(p) : null;
+}
+
+/** `DateTime::parse_from_rfc3339` then `to_rfc3339()`: strict RFC 3339, written back with `+HH:MM` and 0/3/6/9 places. */
+export function rfc3339(s: string): string | null {
+  if (s.length < 19) return null;
+  const dig = (i: number) => {
+    const c = s.charCodeAt(i) - 48;
+    return c >= 0 && c <= 9 ? c : NaN;
+  };
+  const y = dig(0) * 1000 + dig(1) * 100 + dig(2) * 10 + dig(3);
+  const mo = dig(5) * 10 + dig(6);
+  const d = dig(8) * 10 + dig(9);
+  const h = dig(11) * 10 + dig(12);
+  const mi = dig(14) * 10 + dig(15);
+  let sec = dig(17) * 10 + dig(18);
+  if ([y, mo, d, h, mi, sec].some(Number.isNaN)) return null;
+  if (s[4] !== '-' || s[7] !== '-' || !'tT '.includes(s[10]) || s[13] !== ':' || s[16] !== ':') return null;
+  if (mo < 1 || mo > 12 || d < 1 || d > daysIn(y, mo)) return null;
+  let nano = 0;
+  if (sec === 60) [sec, nano] = [59, 1_000_000_000];
+  let rest = s.slice(19);
+  if (rest[0] === '.') {
+    const r = /^[0-9]+/.exec(rest.slice(1));
+    if (!r) return null;
+    nano += Number(r[0].slice(0, 9).padEnd(9, '0'));
+    rest = rest.slice(1 + r[0].length);
   }
-  return null;
+  if (h >= 24 || mi >= 60 || sec >= 60 || (nano >= 1_000_000_000 && sec !== 59)) return null;
+  // Offset: Z, or a sign (- + or U+2212), two digits, a colon and two digits (minutes 00-59); under 24 hours.
+  let off: number;
+  if (rest === 'Z' || rest === 'z') off = 0;
+  else {
+    const m = /^([+\-−])([0-9]{2}):([0-9]{2})$/.exec(rest);
+    if (!m || Number(m[3]) > 59) return null;
+    off = (Number(m[2]) * 60 + Number(m[3])) * (m[1] === '+' ? 1 : -1);
+    if (Math.abs(off) >= 24 * 60) return null;
+  }
+  const leap = nano >= 1_000_000_000;
+  const ns = nano % 1_000_000_000;
+  // SecondsFormat::AutoSi: no fraction, or 3, 6 or 9 places.
+  const places = ns === 0 ? 0 : ns % 1_000_000 === 0 ? 3 : ns % 1000 === 0 ? 6 : 9;
+  const frac = places ? `.${String(ns).padStart(9, '0').slice(0, places)}` : '';
+  const a = Math.abs(off);
+  return `${fmtDate([y, mo, d])}T${p2(h)}:${p2(mi)}:${leap ? '60' : p2(sec)}${frac}${off < 0 ? '-' : '+'}${p2(Math.floor(a / 60))}:${p2(a % 60)}`;
 }
 
-/** chrono `parse_from_rfc3339` → `to_rfc3339()` (Z reads as +00:00; fractions in 3, 6 or 9 digits). */
-const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?([Zz]|[+-]\d{2}:\d{2})$/;
-function rfc3339(s: string): string | null {
-  const m = RFC3339.exec(s);
-  if (!m) return null;
-  const [y, mo, d, h, mi, sec] = m.slice(1, 7).map(Number);
-  if (!validDay(y, mo, d) || h > 23 || mi > 59 || sec > 60) return null;
-  const off = /^[Zz]$/.test(m[8]) ? '+00:00' : m[8];
-  if (off !== '+00:00' && (Number(off.slice(1, 3)) > 23 || Number(off.slice(4)) > 59)) return null;
-  const nanos = (m[7] ?? '').slice(0, 9).padEnd(9, '0');
-  const frac = /^0+$/.test(nanos) ? '' : nanos.endsWith('000000') ? nanos.slice(0, 3) : nanos.endsWith('000') ? nanos.slice(0, 6) : nanos;
-  return `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}${frac ? `.${frac}` : ''}${off}`;
-}
+const DAY_FORMATS = (dayFirst: boolean) => ['%Y-%m-%d', dayFirst ? '%d/%m/%Y' : '%m/%d/%Y', dayFirst ? '%m/%d/%Y' : '%d/%m/%Y', '%B %d, %Y', '%b %d, %Y', '%d.%m.%Y', '%Y/%m/%d'];
+const DATETIME_FORMATS = ['%B %d, %Y %I:%M %p', '%b %d, %Y %I:%M %p', '%Y-%m-%d %H:%M', '%Y-%m-%dT%H:%M:%S', '%Y-%m-%d %H:%M:%S', '%m/%d/%Y %H:%M', '%m/%d/%Y %I:%M %p'];
 
-/** Rust `parse_date_text_order`: day formats (the date setting's day/month order first), RFC 3339, naive date-times, `A → B` ranges. */
+/**
+ * `parse_date_text_order`: day formats (the date setting's day/month order first), RFC 3339, naive date-times read
+ * as UTC, `A → B` ranges. Parsing only: `validate` (see `checkDateStr`) can still refuse what this returns.
+ */
 export function parseDateText(text: string, dayFirst: boolean): DateValue | null {
-  const s = text.trim();
+  const s = rustTrim(text);
   if (!s) return null;
   const arrow = s.indexOf('→');
   if (arrow >= 0) {
@@ -224,17 +352,160 @@ export function parseDateText(text: string, dayFirst: boolean): DateValue | null
     const b = a && parseDateText(s.slice(arrow + 1), dayFirst);
     return a && b ? { start: a.start, end: b.start, time: a.time && b.time } : null;
   }
-  for (const f of DATE_FORMATS) {
-    const r = f(s, dayFirst);
-    if (r && validDay(...r)) return { start: ymd(...r), time: false };
+  for (const f of DAY_FORMATS(dayFirst)) {
+    const d = naiveDate(s, f);
+    if (d) return { start: fmtDate(d), time: false };
   }
   const iso = rfc3339(s);
   if (iso) return { start: iso, time: true };
-  const naive = naiveDateTime(s);
-  return naive ? { start: naive, time: true } : null;
+  for (const f of DATETIME_FORMATS) {
+    const p = parseWith(s, f);
+    const d = p && toDate(p);
+    const t = p && toTime(p);
+    if (d && t) return { start: `${fmtDate(d)}T${p2(t[0])}:${p2(t[1])}:${p2(t[2])}Z`, time: true };
+  }
+  return null;
 }
 
-/** Rust `validate` on a date: all-day values are YYYY-MM-DD, timed ones RFC 3339 (a range mixing the two fails). */
-function dateShapeOk(d: DateValue): boolean {
-  return [d.start, d.end].every((x) => x === undefined || x.includes('T') === d.time);
+/** `check_date_str`: timed values are RFC 3339 with an offset, all-day values `%Y-%m-%d`. */
+function checkDateStr(s: string, time: boolean): boolean {
+  return time ? rfc3339(s) !== null : naiveDate(s, '%Y-%m-%d') !== null;
+}
+
+// ───────────────────────────────────────────────────────────────────────────── one cell (import_rows)
+
+/** `import_rows` on one cell: skipped, stored (`from_text_order` + `validate`), or left empty and counted ('bad'). */
+export function importCell(p: Property, raw: string, dayFirst: boolean): ImportCell {
+  if (isReadOnlyType(p.type) || p.type === 'secret' || !rustTrim(raw)) return 'skip';
+  const v = fromText(p, raw, dayFirst);
+  return v ? { value: v } : 'bad';
+}
+
+function option(p: Property, name: string): Id | null {
+  return optionsOf(p).find((o) => eqIgnoreAsciiCase(o.name, name))?.id ?? null;
+}
+
+function fromText(p: Property, s: string, dayFirst: boolean): CellValue | null {
+  const t = rustTrim(s);
+  switch (p.type) {
+    case 'title':
+    case 'text':
+      return charCount(s) > MAX_TEXT_CHARS ? null : { t: 'text', v: rt(s) };
+    case 'number': {
+      const n = parseNumberText(t);
+      return n === null ? null : { t: 'number', v: n };
+    }
+    case 'money': {
+      const m = checkMoney(t.replace(/[^0-9.-]/g, ''));
+      const cur = typeof p.config.currency === 'string' ? p.config.currency : 'USD';
+      return m === null || !/^[A-Za-z0-9]{3,10}$/.test(cur) ? null : { t: 'money', v: m, cur: asciiUpper(cur) };
+    }
+    case 'select':
+    case 'status': {
+      const id = option(p, t);
+      return id ? { t: p.type, v: id } : null;
+    }
+    case 'multi_select': {
+      const ids = [...new Set(splitList(t).map((n) => option(p, n)).filter((x): x is Id => !!x))];
+      return ids.length ? { t: 'multi', v: ids } : null;
+    }
+    case 'date': {
+      const d = parseDateText(t, dayFirst);
+      return d && checkDateStr(d.start, d.time) && (d.end === undefined || checkDateStr(d.end, d.time)) ? { t: 'date', v: d } : null;
+    }
+    case 'checkbox': {
+      const b = parseBoolText(t);
+      return b === null ? null : { t: 'check', v: b };
+    }
+    case 'url':
+      return urlAllowed(t) && utf8Len(t) <= 4096 ? { t: 'url', v: t } : null;
+    case 'email':
+      return utf8Len(t) <= 320 ? { t: 'email', v: t } : null;
+    case 'phone':
+      return utf8Len(t) <= 64 ? { t: 'phone', v: t } : null;
+    case 'rating': {
+      const n = parseNumberText(t);
+      if (n === null) return null;
+      const v = clamp(roundHalfAway(n), 1, 10);
+      // RatingConfig.max is a u32 (anything else reads as the default, 5), clamped to 1-10.
+      const cfg = p.config.max;
+      const max = clamp(typeof cfg === 'number' && Number.isInteger(cfg) && cfg >= 0 && cfg <= 4_294_967_295 ? cfg : 5, 1, 10);
+      return v > max ? null : { t: 'rating', v };
+    }
+    case 'progress': {
+      const n = parseNumberText(t);
+      return n === null ? null : { t: 'progress', v: clamp(n > 1 ? n / 100 : n, 0, 1) };
+    }
+    case 'ticker': {
+      const v = asciiUpper(t);
+      return utf8Len(v) <= 32 && /^[A-Za-z0-9:.\-^=]+$/.test(v) ? { t: 'ticker', v } : null;
+    }
+    default:
+      // Files, relations and repeat rules have no text form (Rust's `_ => return None`).
+      return null;
+  }
+}
+
+// ───────────────────────────────────────────────────────────────────────────── new columns (table.rs)
+
+/** `looks_money`. */
+function looksMoney(s: string): boolean {
+  const t = rustTrim(s);
+  return /^[$€£¥]/.test(t) || /[€£]$/.test(t) || t.startsWith('-$');
+}
+
+/**
+ * `infer_type` over a column's sampled values (the first 1,000 rows): check box, number or money, date (either
+ * day/month order), link, email, multi-select, select, else text.
+ */
+export function inferColumnType(values: string[]): PropType {
+  const vals = values.map(rustTrim).filter(Boolean);
+  if (!vals.length) return 'text';
+  if (vals.every((v) => ['yes', 'no', 'true', 'false'].includes(asciiLower(v)))) return 'checkbox';
+  if (vals.every((v) => parseNumberText(v) !== null)) return vals.some(looksMoney) ? 'money' : 'number';
+  if (vals.every((v) => parseDateText(v, false) !== null || parseDateText(v, true) !== null)) return 'date';
+  if (vals.every((v) => urlAllowed(v) && !v.includes(' '))) return 'url';
+  if (vals.every((v) => v.includes('@') && (v.split('@')[1] ?? '').includes('.') && !v.includes(' '))) return 'email';
+  const distinct = new Set(vals.map((v) => v.toLowerCase()));
+  const items = new Set(vals.flatMap(splitList).map((v) => v.toLowerCase()));
+  const long = vals.some((v) => charCount(v) > 80);
+  if (!long && vals.length >= 2) {
+    if (vals.some((v) => v.includes(',')) && items.size <= MAX_SELECT_DISTINCT && items.size < vals.length * 2) return 'multi_select';
+    if (distinct.size <= MAX_SELECT_DISTINCT && distinct.size < vals.length && vals.every((v) => charCount(v) <= 40)) return 'select';
+  }
+  return 'text';
+}
+
+export interface ImportSpec {
+  name: string;
+  type: PropType;
+  config?: Record<string, unknown>;
+}
+
+/**
+ * `specs_for`: the first 200 columns, named from the header (cleaned; an empty name past the first column is
+ * "Column N"; ASCII-case duplicates get " 2", " 3"), select options from every row's distinct values in file order
+ * (at most 200, palette colours in order), money in USD.
+ */
+export function importSpecs(header: string[], rows: string[][], types: PropType[]): ImportSpec[] {
+  const seen: string[] = [];
+  return header.slice(0, MAX_COLUMNS).map((h, i) => {
+    let name = cleanTitle(h);
+    if (name === 'Untitled' && i > 0) name = `Column ${i + 1}`;
+    const base = name;
+    for (let n = 2; seen.some((x) => eqIgnoreAsciiCase(x, name)); n++) name = `${base} ${n}`;
+    seen.push(name);
+    const type = types[i] ?? 'text';
+    if (type === 'select' || type === 'multi_select') {
+      const opts: string[] = [];
+      for (const r of rows) {
+        const v = r[i] ?? '';
+        for (const it of type === 'multi_select' ? splitList(v) : [rustTrim(v)]) {
+          if (it && opts.length < 200 && !opts.some((o) => eqIgnoreAsciiCase(o, it))) opts.push(it);
+        }
+      }
+      return { name, type, config: { options: opts.map((o, j) => ({ name: o, color: OPTION_PALETTE[j % OPTION_PALETTE.length] })) } };
+    }
+    return type === 'money' ? { name, type, config: { currency: 'USD' } } : { name, type };
+  });
 }

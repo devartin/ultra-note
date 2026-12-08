@@ -29,7 +29,13 @@ export function detectDelimiter(sample: string): string {
 }
 
 /** RFC 4180-ish parser (quoted fields, doubled quotes, CRLF). */
-export function parseCsv(text: string, delimiter = detectDelimiter(text), maxRows = IMPORT_MAX_ROWS): string[][] {
+/** `maxCols` caps each row (default 200); the mock table import passes the Rust reader's 16,384. */
+export function parseCsv(
+  text: string,
+  delimiter = detectDelimiter(text),
+  maxRows = IMPORT_MAX_ROWS,
+  maxCols = IMPORT_MAX_COLS,
+): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = '';
@@ -55,14 +61,14 @@ export function parseCsv(text: string, delimiter = detectDelimiter(text), maxRow
       if (ch === '\r' && text[i + 1] === '\n') i++;
       row.push(field);
       field = '';
-      if (row.length > 1 || row[0] !== '') rows.push(row.slice(0, IMPORT_MAX_COLS));
+      if (row.length > 1 || row[0] !== '') rows.push(row.slice(0, maxCols));
       row = [];
       if (rows.length > maxRows) break;
     } else field += ch;
   }
   if (field !== '' || row.length) {
     row.push(field);
-    if (row.length > 1 || row[0] !== '') rows.push(row.slice(0, IMPORT_MAX_COLS));
+    if (row.length > 1 || row[0] !== '') rows.push(row.slice(0, maxCols));
   }
   return rows;
 }

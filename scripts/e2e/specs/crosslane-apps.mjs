@@ -1102,6 +1102,76 @@ export default async function run({ shots }) {
       }
     }
 
+    // Apps round 4 review r3: a tune-up lists exactly the pages whose text your answers fill, and Apply rewrites them
+    // (the old text kept as a "Before tune-up" version). A Tasks ritual's time or rule lists only its reminder, since no
+    // page names the time; the way of prioritising rewrites "How Tasks works"; the Habits identity line is on the
+    // dashboard, not the weekly review, and the streak rule is in "How habits stick". The browser preview does the same
+    // (tuneup.mock.test.ts "pages a tune-up rewrites, as desktop").
+    {
+      const pws = (await call(s, 'workspace_create', { name: 'Tune-up pages' })).id;
+      const docText = (n) => (!n ? '' : n.type === 'text' ? n.text ?? '' : (n.content ?? []).map(docText).join(' '));
+      const pageText = async (id) => docText((await call(s, 'page_get', { id })).doc);
+      const versionsOf = async (id) => (await call(s, 'version_list', { targetId: id, targetKind: 'page_doc' })).length;
+      const updKeys = (d) => JSON.stringify((d.update ?? []).map((x) => `${x.key}[${(x.fields ?? []).join('+')}]${x.conflict ? ' (conflict)' : ''}`).sort());
+      const pageOf = async (inst, title) =>
+        (await call(s, 'workspace_open', { id: pws })).pages.find((p) => p.appInstanceId === inst && p.kind !== 'database' && p.title === title && !p.deletedAt)?.id ?? null;
+      const setUp = async (appId, answers, ch) => {
+        const j = await ipc(s, 'lifeapp_install', { appId, answers, mode: 'quick', disabledKeys: [], workspaceId: pws, sampleData: false, onEvent: `__CHANNEL__:${ch}` });
+        check(!j.err, `${appId} failed to set up: ${JSON.stringify(j.err)}`);
+        return waitFor(async () => (await call(s, 'lifeapp_instances', { workspaceId: pws })).find((i) => i.appId === appId) ?? null, 30000, appId).catch(() => null);
+      };
+      const pagesOf = async (inst, titles) => (inst ? Promise.all(titles.map((t) => waitFor(() => pageOf(inst.id, t), 30000, t).catch(() => null))) : titles.map(() => null));
+      const rewrite = async (inst, answers, ch, id, needle) => {
+        const j = await ipc(s, 'lifeapp_tuneup_apply', { instanceId: inst.id, answers, acceptConflicts: [], onEvent: `__CHANNEL__:${ch}` });
+        check(!j.err, `${inst.appId} tune-up failed: ${JSON.stringify(j.err)}`);
+        return waitFor(async () => ((await pageText(id)).includes(needle) ? true : null), 20000, needle).catch(() => false);
+      };
+
+      const rituals = {
+        daily: { rrule: 'FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR', time: '08:30' },
+        shutdown: { rrule: 'FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR', time: '17:30' },
+        weekly: { rrule: 'FREQ=WEEKLY;BYDAY=FR', time: '16:00' },
+        monthly: { rrule: 'FREQ=MONTHLY;BYMONTHDAY=1', time: '09:00' },
+      };
+      const t0 = { style: 'simple', areas: ['work', 'health'], priority: 'p1_p4', rituals };
+      const tasks = await setUp('life-os', t0, 4268);
+      const [tWeekly, tGuide] = await pagesOf(tasks, ['Weekly review', 'How Tasks works']);
+      check(!!tasks && !!tWeekly && !!tGuide, `Tasks: instance ${!!tasks}, Weekly review ${!!tWeekly}, How Tasks works ${!!tGuide}`);
+      if (tasks && tWeekly && tGuide) {
+        const wt = await pageText(tWeekly);
+        check(!/Friday|4:00/.test(wt), `the Tasks weekly review names the ritual time: ${wt.slice(0, 200)}`);
+        const time = await call(s, 'lifeapp_tuneup_preview', { instanceId: tasks.id, answers: { ...t0, rituals: { ...rituals, daily: { ...rituals.daily, time: '07:30' } } } });
+        check(updKeys(time) === '["reminder:daily_plan[fireAt]"]', `Tasks, a ritual's time lists: ${updKeys(time)}`);
+        const rule = await call(s, 'lifeapp_tuneup_preview', { instanceId: tasks.id, answers: { ...t0, rituals: { ...rituals, weekly: { rrule: 'FREQ=WEEKLY;BYDAY=SU', time: '16:00' } } } });
+        check(updKeys(rule) === '["reminder:weekly_ritual[fireAt]"]', `Tasks, a ritual's rule lists: ${updKeys(rule)}`);
+        const top3 = { ...t0, priority: 'top3' };
+        const pv = await call(s, 'lifeapp_tuneup_preview', { instanceId: tasks.id, answers: top3 });
+        check(updKeys(pv) === '["method[content]"]', `Tasks, the way of prioritising lists: ${updKeys(pv)}`);
+        check(await rewrite(tasks, top3, 4269, tGuide, 'Top 3 per day'), 'Tasks: Apply left "How Tasks works" without "Top 3 per day"');
+        check((await versionsOf(tGuide)) === 1, `Tasks: "How Tasks works" versions after the tune-up: ${await versionsOf(tGuide)}`);
+        const again = await call(s, 'lifeapp_tuneup_preview', { instanceId: tasks.id, answers: top3 });
+        check(updKeys(again) === '[]', `Tasks, the same answers again list: ${updKeys(again)}`);
+      }
+
+      const h0 = { pick: [{ name: 'Journal', type: 'yes_no', schedule: 'daily' }], identity: 'a calm person', grace: 'never_miss_twice', review: true };
+      const habits = await setUp('habits', h0, 4270);
+      const [hHub, hWeekly, hGuide] = await pagesOf(habits, ['Habits', 'Weekly habit review', 'How habits stick']);
+      check(!!habits && !!hHub && !!hWeekly && !!hGuide, `Habits: instance ${!!habits}, dashboard ${!!hHub}, weekly ${!!hWeekly}, guide ${!!hGuide}`);
+      if (habits && hHub && hWeekly && hGuide) {
+        check((await pageText(hHub)).includes('someone who a calm person'), 'Habits: the identity line is not on the dashboard');
+        check(!(await pageText(hWeekly)).includes('becoming'), 'Habits: the weekly review carries the identity line');
+        const h1 = { ...h0, identity: 'a reader' };
+        const pv = await call(s, 'lifeapp_tuneup_preview', { instanceId: habits.id, answers: h1 });
+        check(updKeys(pv) === '["dashboard[content]"]', `Habits, the identity lists: ${updKeys(pv)}`);
+        const strict = await call(s, 'lifeapp_tuneup_preview', { instanceId: habits.id, answers: { ...h0, grace: 'strict' } });
+        check(updKeys(strict) === '["guide[content]"]', `Habits, the streak rule lists: ${updKeys(strict)}`);
+        check(await rewrite(habits, h1, 4271, hHub, 'someone who a reader'), 'Habits: Apply left the dashboard without the new identity line');
+        check((await versionsOf(hHub)) === 1, `Habits: dashboard versions after the tune-up: ${await versionsOf(hHub)}`);
+        const again = await call(s, 'lifeapp_tuneup_preview', { instanceId: habits.id, answers: h1 });
+        check(updKeys(again) === '[]', `Habits, the same answers again list: ${updKeys(again)}`);
+      }
+    }
+
     const errs = (await u.errors()).filter((e) => !/ResizeObserver/.test(e));
     check(!errs.length, `console errors: ${errs.join(' | ').slice(0, 500)}`);
   } catch (e) {

@@ -7,9 +7,11 @@ mod common;
 
 use std::collections::BTreeMap;
 
-use common::env;
+use common::{Env, env};
 use emp_store::NoProgress;
-use emp_store::import::table::TableTarget;
+use emp_store::import::table::{TableTarget, infer_type};
+use emp_store::query::cells;
+use emp_store::query::config::HasConfig;
 use emp_store::query::model::*;
 use serde_json::{Value, json};
 
@@ -158,4 +160,229 @@ fn every_value_a_property_cannot_hold_is_left_empty_and_counted() {
     );
     assert_eq!(cell(3, "Site"), None);
     assert_eq!(cell(3, "Price"), None);
+}
+
+// ───────────────────────────────────────────────────────────────────────────── golden parity fixture
+
+/// Inputs written by hand, outputs from this code (`UPDATE_IMPORT_PARITY=1 cargo test -p emp-store --test
+/// shell_round4` rewrites them). src/backend/mock/importParity.test.ts runs the browser mock over the same file and
+/// must give the same outputs: cell by cell (`from_text_order` + `validate` as `import_rows` applies them), column
+/// types (`infer_type`), and whole files imported into new and existing databases (names, types, options, the
+/// warning, the stored values).
+const PARITY: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/import_parity.json"
+);
+
+/// A stored value with option ids replaced by option names and rich text by its plain text.
+fn norm_cell(p: &Property, v: &CellValue) -> Value {
+    let opts = p.select_options();
+    let name = |id: &str| {
+        opts.iter()
+            .find(|o| o.id == id)
+            .map_or_else(|| format!("?{id}"), |o| o.name.clone())
+    };
+    match v {
+        CellValue::Text { .. } => json!({ "t": "text", "v": cells::plain_text(v) }),
+        CellValue::Select { v: Some(id) } => json!({ "t": "select", "v": name(id) }),
+        CellValue::Status { v: Some(id) } => json!({ "t": "status", "v": name(id) }),
+        CellValue::Multi { v: ids } => {
+            json!({ "t": "multi", "v": ids.iter().map(|i| name(i)).collect::<Vec<_>>() })
+        }
+        other => serde_json::to_value(other).unwrap(),
+    }
+}
+
+/// One cell as `import_rows` treats it: skipped (read-only, secret, blank), stored, or left empty and counted.
+fn import_cell(p: &Property, text: &str, day_first: bool) -> Value {
+    if p.kind.is_read_only() || p.kind == PropType::Secret || text.trim().is_empty() {
+        return json!("skip");
+    }
+    match cells::from_text_order(p, text, day_first).map(|v| cells::validate(p, v)) {
+        Some(Ok(Some(v))) => norm_cell(p, &v),
+        Some(Ok(None)) => json!("none"),
+        _ => json!("bad"),
+    }
+}
+
+/// Imports one fixture file and describes the result: columns, warning, and the first 10 and last 5 rows.
+fn run_import(e: &Env, ws: &str, name: &str, csv: &str, target: &Value) -> Value {
+    let target = if target == "new" {
+        TableTarget::New {
+            workspace_id: ws.to_owned(),
+            parent_id: None,
+            title: name.trim_end_matches(".csv").to_owned(),
+        }
+    } else {
+        let mut specs = vec![PropertySpec::new("Name", PropType::Title)];
+        for p in target["properties"].as_array().unwrap() {
+            let kind: PropType = serde_json::from_value(p[1].clone()).unwrap();
+            let mut s = PropertySpec::new(p[0].as_str().unwrap(), kind);
+            if let Some(c) = p.get(2) {
+                s = s.with_config(c.clone());
+            }
+            specs.push(s);
+        }
+        let db = e
+            .store
+            .db_create(DbCreate::new(ws, None, name).with_properties(specs))
+            .unwrap();
+        let mapping = target["mapping"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(h, to)| {
+                let to = to.as_str().unwrap();
+                let id = match to {
+                    "new" | "skip" => to.to_owned(),
+                    "title" => db
+                        .schema
+                        .properties
+                        .iter()
+                        .find(|p| p.kind == PropType::Title)
+                        .unwrap()
+                        .id
+                        .clone(),
+                    n => db.schema.property_named(n).unwrap().id.clone(),
+                };
+                (h.clone(), id)
+            })
+            .collect();
+        TableTarget::Existing {
+            database_id: db.page.id.clone(),
+            mapping,
+        }
+    };
+    let r = e
+        .store
+        .db_import_table(name, csv.as_bytes(), target, None, &NoProgress)
+        .unwrap();
+    let schema = e.store.db_get_schema(&r.database_id).unwrap();
+    let columns: Vec<Value> = schema
+        .properties
+        .iter()
+        .map(|p| {
+            let mut c = json!({ "name": p.name, "type": p.kind.as_str() });
+            if matches!(
+                p.kind,
+                PropType::Select | PropType::MultiSelect | PropType::Status
+            ) {
+                c["options"] = p
+                    .select_options()
+                    .iter()
+                    .map(|o| json!({ "name": o.name, "color": o.color }))
+                    .collect();
+            }
+            c
+        })
+        .collect();
+    let mut rows = Vec::new();
+    loop {
+        let mut q = QueryRequest::new(&r.database_id, None, 500);
+        q.window.offset = rows.len();
+        let QueryResponse::Rows(page) = e.store.db_query(q).unwrap() else {
+            panic!("unexpected notModified");
+        };
+        let n = page.rows.len();
+        rows.extend(page.rows);
+        if n < 500 {
+            break;
+        }
+    }
+    let total = rows.len();
+    let sample: Vec<Value> = rows
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i < 10 || *i + 5 >= total)
+        .map(|(i, row)| {
+            let mut o = serde_json::Map::new();
+            o.insert("#".into(), json!(i));
+            for p in &schema.properties {
+                if p.kind.is_read_only() {
+                    continue;
+                }
+                if let Some(v) = row.values.get(&p.id)
+                    && !cells::is_empty(Some(v))
+                {
+                    o.insert(p.name.clone(), norm_cell(p, v));
+                }
+            }
+            Value::Object(o)
+        })
+        .collect();
+    json!({
+        "inserted": r.inserted,
+        "warnings": r.warnings,
+        "rows": total,
+        "columns": columns,
+        "sample": sample,
+    })
+}
+
+fn settle(diffs: &mut Vec<String>, update: bool, slot: &mut Value, got: Value, label: &str) {
+    if update {
+        *slot = got;
+    } else if *slot != got {
+        diffs.push(format!("{label}: fixture {slot} but Rust gives {got}"));
+    }
+}
+
+#[test]
+fn import_parity_fixture_matches_rust() {
+    let update = std::env::var_os("UPDATE_IMPORT_PARITY").is_some();
+    let text = std::fs::read_to_string(PARITY).unwrap();
+    let mut doc: Value = serde_json::from_str(&text).unwrap();
+    let mut diffs = Vec::new();
+
+    for (gi, g) in doc["cells"].as_array_mut().unwrap().iter_mut().enumerate() {
+        let label = format!("cells[{gi}] {}", g["type"]);
+        let p: Property = serde_json::from_value(json!({
+            "id": "p1", "name": "P", "type": g["type"], "config": g["config"], "hidden": false, "sortKey": "a",
+        }))
+        .unwrap();
+        let day_first = g["dayFirst"].as_bool().unwrap();
+        for c in g["cases"].as_array_mut().unwrap() {
+            let input = c[0].as_str().unwrap().to_owned();
+            let got = import_cell(&p, &input, day_first);
+            settle(
+                &mut diffs,
+                update,
+                &mut c[1],
+                got,
+                &format!("{label} {input:?}"),
+            );
+        }
+    }
+
+    for (i, case) in doc["infer"].as_array_mut().unwrap().iter_mut().enumerate() {
+        let values: Vec<String> = serde_json::from_value(case["values"].clone()).unwrap();
+        let refs: Vec<&str> = values.iter().map(String::as_str).collect();
+        let got = json!(infer_type(&refs).as_str());
+        settle(
+            &mut diffs,
+            update,
+            &mut case["type"],
+            got,
+            &format!("infer[{i}]"),
+        );
+    }
+
+    let e = env(false);
+    let ws = e.workspace();
+    for imp in doc["imports"].as_array_mut().unwrap() {
+        let name = imp["name"].as_str().unwrap().to_owned();
+        let csv = imp["csv"].as_str().unwrap().to_owned();
+        let got = run_import(&e, &ws, &name, &csv, &imp["target"]);
+        settle(&mut diffs, update, &mut imp["out"], got, &name);
+    }
+
+    if update {
+        let mut out = Vec::new();
+        let fmt = serde_json::ser::PrettyFormatter::with_indent(b" ");
+        let mut ser = serde_json::Serializer::with_formatter(&mut out, fmt);
+        serde::Serialize::serialize(&doc, &mut ser).unwrap();
+        out.push(b'\n');
+        std::fs::write(PARITY, out).unwrap();
+    }
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
 }

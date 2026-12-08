@@ -24,9 +24,10 @@ import { createRituals, repeatMs, ritualFiring, ritualsFor } from '@/features/li
 import { createEnv, instancesTable, isoDay, lucide, type InstanceRecord, type Env } from '@/features/lifeapps/mock/env';
 import { addAreaRows, areaRows, installLifeOs, sampleLifeOs } from '@/features/lifeapps/mock/lifeos';
 import { addHabitRows, habitItems, habitRowValues, installHabits, refreshHabitStats, sampleHabits } from '@/features/lifeapps/mock/habits';
-import { accountByTitle, addMoneyRows, addTaxRows, installMoneyHq, installPortfolio, installTax, MONEY_ANSWER_PAGES, moneyAnswerRows, moneyGroupChanges, moneyMethodOf, moneyRowValues, setMoneyGroups, taxRowTitles, taxRowValues, type AccountLookup, type AnswerRow, type RowValues } from '@/features/lifeapps/mock/finance';
+import { accountByTitle, addMoneyRows, addTaxRows, installMoneyHq, installPortfolio, installTax, moneyAnswerRows, moneyGroupChanges, moneyMethodOf, moneyRowValues, setMoneyGroups, taxRowTitles, taxRowValues, type AccountLookup, type AnswerRow, type RowValues } from '@/features/lifeapps/mock/finance';
 import { installSheets, addStudioSpreadsheet } from '@/features/lifeapps/mock/sheets';
 import { insightsFor, metricsFor, rawMetrics } from '@/features/lifeapps/mock/metrics';
+import { fillsAnswers, pageBlocks, pageFingerprint, pageTemplateKeys, renderPage, viewName, type RenderedPage } from '@/features/lifeapps/mock/rustPages';
 import { habitsView, lifeosLists, lifeosToday } from '@/features/lifeapps/mock/views';
 import { cellDate, cellText, c } from '@/features/lifeapps/mock/env';
 import { nextOccurrence } from '@/features/lifeapps/engine/recurrence';
@@ -245,6 +246,8 @@ export async function installApp(
     instancesTable(ctx).delete(instanceId);
     throw e;
   }
+  // The pages your answers fill in, and the dashboard, as the desktop writes them (before they count as made).
+  writeAnswerPages(ctx, inst, resolved, plan, rootItem?.key);
   instancesTable(ctx).update(instanceId, (x) => {
     x.keyMap = inst.keyMap;
     x.created = inst.created;
@@ -276,11 +279,6 @@ function removeInstanceContent(ctx: MockCtx, inst: InstanceRecord): void {
 }
 
 // ───────────────────────────────────────────────────────────────────────────── tune-up
-
-function changedSteps(before: Record<string, unknown>, after: Record<string, unknown>): string[] {
-  const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
-  return [...keys].filter((k) => JSON.stringify(before[k] ?? null) !== JSON.stringify(after[k] ?? null));
-}
 
 /** Keys of the app's required (non-optional) databases the plan makes whose page is in the Trash. */
 function trashedCoreDbs(ctx: MockCtx, inst: InstanceRecord, plan: GenerationPlan): string[] {
@@ -728,29 +726,84 @@ function valueChanges(ctx: MockCtx, inst: InstanceRecord, next: Record<string, u
   return { changes, held };
 }
 
+/** The keys a plan makes (Rust's `enabled`): the pages a dashboard links to and the databases a page shows. */
+const enabledKeys = (plan: GenerationPlan): Set<string> => new Set(plan.items.filter((i) => i.enabled).map((i) => i.key));
+
 /**
- * Money's pages whose text the answers fill in (money-hq.json `order` and `ef_guide`: the starter fund and the months
- * the full fund covers) that the new answers change, as Rust lists their `content` (r4-apps#2: emergency months 6 to
- * 3 updates both pages and the emergency fund). A page you edited since the app made it is a conflict.
+ * The app's pages and dashboard whose content the new answers change, as Rust's `diff` lists them (`content`): each
+ * page the app made is rendered from its desktop template with the old and the new answers (text the answers fill
+ * in, the pages a dashboard links to and the databases a page shows, as each plan turns them on) and listed when the
+ * two differ. A ritual's time changes no page; Habits' identity line is on the dashboard and its streak rule in the
+ * guide (r4 review). A page you edited since the app made it is a conflict.
  */
-function answerPageChanges(ctx: MockCtx, inst: InstanceRecord, next: Record<string, unknown>, leaving: ReadonlySet<string>): { key: string; id: Id; conflict: boolean; generated: Record<string, string> }[] {
-  if (inst.appId !== 'money-hq') return [];
-  const out: { key: string; id: Id; conflict: boolean; generated: Record<string, string> }[] = [];
+function answerPageChanges(ctx: MockCtx, inst: InstanceRecord, next: Record<string, unknown>, leaving: ReadonlySet<string>): { key: string; id: Id; conflict: boolean; generated: Record<string, string>; page: RenderedPage }[] {
+  const keys = pageTemplateKeys(inst.appId);
+  if (!keys.length) return [];
+  const m = requireManifest(inst.appId);
+  const now = ctx.clock.now();
+  const today = isoDay(now);
+  const was = enabledKeys(buildPlan(m, inst.answers, 'guided', [], today, now));
+  const will = enabledKeys(buildPlan(m, next, 'guided', [], today, now));
+  const out: { key: string; id: Id; conflict: boolean; generated: Record<string, string>; page: RenderedPage }[] = [];
   let stamped: { now: Record<Id, string>; made: Record<Id, string> } | null = null;
-  for (const [key, text] of Object.entries(MONEY_ANSWER_PAGES)) {
+  for (const key of keys) {
     const id = inst.keyMap[key];
-    const page = id ? ctx.pages.get(id) : undefined;
-    if (!id || !page || page.deletedAt || leaving.has(key)) continue;
-    // What the app last wrote: the old answers' text, or the text kept for a page whose rewrite was not written.
-    const generated = inst.basis?.[id] ?? { content: text(inst.answers) };
-    if (generated.content === text(next)) continue;
+    const p = id ? ctx.pages.get(id) : undefined;
+    if (!id || !p || p.deletedAt || leaving.has(key)) continue;
+    const before = renderPage(inst.appId, key, inst.answers, (k) => was.has(k), today);
+    const after = renderPage(inst.appId, key, next, (k) => will.has(k), today);
+    if (!before || !after) continue;
+    // What the app last wrote: the old answers' page, or the one kept for a page whose rewrite was not written.
+    const generated = inst.basis?.[id] ?? { content: pageFingerprint(before) };
+    if (generated.content === pageFingerprint(after)) continue;
     if (!stamped) {
-      const now = stamps(ctx, inst);
-      stamped = { now, made: inst.made ?? now };
+      const st = stamps(ctx, inst);
+      stamped = { now: st, made: inst.made ?? st };
     }
-    out.push({ key, id, conflict: !(stamped.made[id] !== undefined && stamped.made[id] === stamped.now[id]), generated });
+    out.push({ key, id, conflict: !(stamped.made[id] !== undefined && stamped.made[id] === stamped.now[id]), generated, page: after });
   }
   return out;
+}
+
+/**
+ * The document of a rendered page, its links and views pointing at what `keyMap` names (a page or database in the
+ * Trash is left out, as Rust leaves out what is off).
+ */
+function renderedDoc(ctx: MockCtx, inst: InstanceRecord, page: RenderedPage, keyMap: Record<string, Id>): ReturnType<typeof makeDoc> {
+  const live = (k: string): Id | undefined => {
+    const x = keyMap[k];
+    const p = x ? ctx.pages.get(x) : undefined;
+    return p && !p.deletedAt ? x : undefined;
+  };
+  const view = (dbKey: string, viewKey: string): Id | null => {
+    const dbId = live(dbKey);
+    const name = viewName(inst.appId, dbKey, viewKey);
+    if (!dbId || !name) return null;
+    return ctx.db.table<{ id: Id; databaseId: Id; name: string }>('db_views').find((v) => v.databaseId === dbId && v.name === name)?.id ?? null;
+  };
+  return makeDoc(pageBlocks(page, { instanceId: inst.id, id: live, view }));
+}
+
+/** Writes a rendered page into the page the app made; the new document's revision. */
+function writeRenderedPage(ctx: MockCtx, inst: InstanceRecord, id: Id, page: RenderedPage, keyMap: Record<string, Id>): number {
+  return ctx.docs.save(id, 'page', renderedDoc(ctx, inst, page, keyMap)).rev;
+}
+
+/**
+ * After setup: the pages whose text follows your answers, and the dashboard, written from their desktop templates
+ * (Rust renders every page this way), so a later tune-up brings exactly these up to date.
+ */
+function writeAnswerPages(ctx: MockCtx, inst: InstanceRecord, answers: Record<string, unknown>, plan: GenerationPlan, rootKey: string | undefined): void {
+  const on = enabledKeys(plan);
+  const today = isoDay(ctx.clock.now());
+  for (const key of pageTemplateKeys(inst.appId)) {
+    const id = inst.keyMap[key];
+    if (!id || !ctx.pages.get(id)) continue;
+    // A page the app's own generator wrote stays as written unless the desktop fills it from your answers.
+    if (key !== rootKey && !fillsAnswers(inst.appId, key)) continue;
+    const page = renderPage(inst.appId, key, answers, (k) => on.has(k), today);
+    if (page) writeRenderedPage(ctx, inst, id, page, inst.keyMap);
+  }
 }
 
 /**
@@ -874,7 +927,15 @@ function templatePage(ctx: MockCtx, inst: InstanceRecord, key: string, answers: 
   const t = m.templates.find((x) => x.key === key);
   if (!t || t.kind !== 'page') return null;
   const spec = (t.spec ?? {}) as { title?: string; icon?: string; blocks?: { t?: string; md?: string; items?: string[] }[] };
-  const scope = { answers, today: isoDay(ctx.clock.now()) };
+  const icon = typeof spec.icon === 'string' && spec.icon.startsWith('lucide:') ? lucide(spec.icon.slice('lucide:'.length)) : undefined;
+  const now = ctx.clock.now();
+  // As desktop writes it: its desktop template with these answers, showing the databases these answers make.
+  const on = enabledKeys(buildPlan(m, answers, 'guided', [], isoDay(now), now));
+  const rendered = renderPage(inst.appId, key, answers, (k) => on.has(k), isoDay(now));
+  if (rendered) {
+    return ctx.pages.create({ workspaceId: inst.workspaceId, parentId: inst.rootPageId, kind: 'doc', title: rendered.title, icon, appInstanceId: inst.id, templateKey: `${inst.appId}:${key}`, doc: renderedDoc(ctx, inst, rendered, inst.keyMap) }).id;
+  }
+  const scope = { answers, today: isoDay(now) };
   const parts: string[] = [];
   for (const b of spec.blocks ?? []) {
     if (b.t === 'md' && b.md) parts.push(interpolate(b.md, scope));
@@ -882,7 +943,6 @@ function templatePage(ctx: MockCtx, inst: InstanceRecord, key: string, answers: 
     else if (b.t === 'checklist') parts.push((b.items ?? []).map((i) => `- [ ] ${interpolate(i, scope)}`).join('\n'));
     else if (b.t === 'disclaimer') parts.push(`> [!note] ${FINANCE_DISCLAIMER}`);
   }
-  const icon = typeof spec.icon === 'string' && spec.icon.startsWith('lucide:') ? lucide(spec.icon.slice('lucide:'.length)) : undefined;
   return ctx.pages.create({
     workspaceId: inst.workspaceId,
     parentId: inst.rootPageId,
@@ -963,7 +1023,6 @@ function tuneupDiff(ctx: MockCtx, inst: InstanceRecord, answers: Record<string, 
   const today = isoDay(ctx.clock.now());
   const next = resolveAnswers(m, { ...inst.answers, ...answers }, 'guided', today).answers;
   const plan = buildPlan(m, next, 'guided', [], today, ctx.clock.now());
-  const changed = changedSteps(inst.answers, next);
   // Spreadsheet Studio's first spreadsheet (`wb_<intent>`) is an ordinary spreadsheet setup makes next to the hub, never
   // part of the app: a tune-up neither lists it nor makes another (Rust builds `wb_*` only for "New spreadsheet").
   const studioSheet = (i: PlanItem) => inst.appId === 'spreadsheet-studio' && i.key.startsWith('wb_');
@@ -975,34 +1034,16 @@ function tuneupDiff(ctx: MockCtx, inst: InstanceRecord, answers: Record<string, 
   }
   const update: PlanDiff['update'] = [];
   const keep: string[] = [];
-  // What answers change in the records the app keeps. The rows answers make (habits, areas, tax documents, deadlines,
-  // estimated payments, Money's accounts, bills and goals) are listed row by row below, never as an update of their
-  // database, as Rust lists them.
-  const affects: Record<string, string[]> = {
-    'life-os': ['tasks:priority', 'weekly:rituals'],
-    // The hub's text names the weekly review (Rust brings the dashboard up to date when it is turned on or off).
-    habits: ['weekly:identity', 'dashboard:review'],
-    // The budget method changes Money's hub (its "Left to spend" / "To be assigned" tile) and its guide page; the
-    // categories it regroups are listed row by row below, as Rust lists them.
-    // The 50/30/20 guide also names what your paychecks add up to.
-    'money-hq': ['hq:method', 'how:method', 'how:income'],
-    portfolio: ['targets:targets', 'ips:targets', 'ips:rebalance', 'inv_accounts:accounts'],
-    'tax-organizer': ['hub:jurisdiction'],
-  };
-  const map = affects[inst.appId] ?? [];
   const gone = outdated(ctx, inst, next, plan);
   const leaving = new Set(gone.filter((g) => g.how === 'trash').map((g) => g.item.key));
-  // Money's pages that name your emergency-fund answers are rewritten when those answers change (r4-apps#2).
+  // The pages whose content the answers change, as desktop renders them (a ritual's time changes no page; Habits'
+  // identity line is on the dashboard). The rows answers make (habits, areas, tax documents, Money's accounts, bills
+  // and goals) are listed row by row below, never as an update of their database, as Rust lists them.
   const pages = new Map(answerPageChanges(ctx, inst, next, leaving).map((p) => [p.key, p]));
   for (const key of Object.keys(inst.keyMap)) {
     if (leaving.has(key)) continue;
     const page = pages.get(key);
-    if (page) {
-      update.push({ key, fields: ['content'], conflict: page.conflict });
-      continue;
-    }
-    const fields = map.filter((s) => s.startsWith(`${key}:`)).map((s) => s.split(':')[1]).filter((f) => changed.includes(f));
-    if (fields.length) update.push({ key, fields, conflict: fields.some((f) => (inst.touched[key] ?? []).includes(f)) });
+    if (page) update.push({ key, fields: ['content'], conflict: page.conflict });
     else keep.push(key);
   }
   // Money's categories the new budget method regroups, one update per row as Rust lists them ("16 rows in Categories"
@@ -1106,16 +1147,6 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
   // A row whose group you changed is regrouped only when you accepted it, as Rust overwrites a conflict.
   const regroup = inst.appId === 'money-hq' ? moneyGroupChanges(ctx, inst.keyMap.categories, moneyMethodOf(inst.answers), moneyMethodOf(next)).filter((g) => !g.conflict || acceptConflicts.includes(g.key)) : [];
   for (const u of pageUpdates) if (!changed.includes(inst.keyMap[u.key])) await tick(`Updating ${u.key.replace(/_/g, ' ')}`);
-  // Money's pages that name your emergency-fund answers get their new text (r4-apps#2), the old one kept as a version.
-  for (const p of rewrite) {
-    const text = MONEY_ANSWER_PAGES[p.key];
-    const cur = ctx.docs.get(p.id);
-    if (cur) ctx.versions.create({ targetId: p.id, targetKind: 'page_doc', reason: 'pre_lifeapp', label: 'Before tune-up', snapshot: cur.doc });
-    const saved = ctx.docs.save(p.id, 'page', makeDoc(md(text(next))));
-    ctx.pages.touch(p.id);
-    ctx.emit('page:changed', { id: p.id, docRev: saved.rev });
-    changed.push(p.id);
-  }
   if (regroup.length && inst.keyMap.categories) {
     await tick('Updating categories');
     setMoneyGroups(ctx, inst.keyMap.categories, regroup);
@@ -1182,6 +1213,18 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
     if (id) madePages.push([a.key, id]);
   }
   changed.push(...madePages.map(([, id]) => id));
+  // The pages the review listed get the content the new answers give them, as desktop renders it (r4-apps#2, r4
+  // review: the dashboard's identity line, a guide's streak rule, Money's emergency-fund pages), the old content kept
+  // as a version; their links and views point at what the app has now, pages it just made or restored included.
+  const linkKeys = { ...inst.keyMap, ...Object.fromEntries(madePages) };
+  for (const p of rewrite) {
+    const cur = ctx.docs.get(p.id);
+    if (cur) ctx.versions.create({ targetId: p.id, targetKind: 'page_doc', reason: 'pre_lifeapp', label: 'Before tune-up', snapshot: cur.doc });
+    const rev = writeRenderedPage(ctx, inst, p.id, p.page, linkKeys);
+    ctx.pages.touch(p.id);
+    ctx.emit('page:changed', { id: p.id, docRev: rev });
+    changed.push(p.id);
+  }
   // The reminders the review listed: a template these answers turn on or bring back, and new items of one kept.
   for (const { key, planned: r } of reminderAdds(ctx, inst, next, plan, back)) {
     const target = inst.keyMap[REMINDER_TARGET[key] ?? ''] ?? inst.rootPageId;
