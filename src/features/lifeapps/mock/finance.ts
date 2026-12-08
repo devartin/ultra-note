@@ -13,7 +13,7 @@ import { TAX_DEDUCTION_CATEGORIES } from '@/backend/taxDeductions';
 import { finSets } from '@/backend/mock/seed/finance';
 import { md } from './content';
 import { ritualReminders, ritualsFor, templateReminders } from './rituals';
-import { c, DAY, F, isoDay, lucide, P, prng, sel, type DbHandle, type Env } from './env';
+import { adoptSampleRows, c, DAY, F, isoDay, lucide, P, prng, sel, type DbHandle, type Env } from './env';
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const listOf = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter(isObj) : isObj(v) && Array.isArray(v.items) ? (v.items as unknown[]).filter(isObj) : []);
@@ -47,6 +47,123 @@ function provisioned(env: Env, service: string, keys: Record<string, string>, ex
 }
 
 // ───────────────────────────────────────────────────────────────────────────── Money HQ
+
+/** A row an app makes from its answers: its database key, its key as the manifest keys it, its title, its answer. */
+export interface AnswerRow {
+  db: string;
+  key: string;
+  title: string;
+  item?: Record<string, unknown>;
+}
+
+/** The text a list item names itself with (`name`), trimmed; '' when it has none. */
+const nameOf = (x: Record<string, unknown>) => (typeof x.name === 'string' ? x.name.trim() : '');
+
+/**
+ * The rows money-hq.json makes from the answers, keyed as it keys them: an account per `accounts` item (`<name>`), a
+ * recurring item per bill (`bill:<name>`) and per paycheck with an amount (`income:<name>`), the emergency fund
+ * (`emergency`) and a goal per `goals` item (`<name>`).
+ */
+export function moneyAnswerRows(answers: Record<string, unknown>): AnswerRow[] {
+  const out: AnswerRow[] = [];
+  for (const a of listOf(answers.accounts)) if (nameOf(a)) out.push({ db: 'accounts', key: nameOf(a), title: nameOf(a), item: a });
+  for (const b of listOf(answers.bills)) if (nameOf(b)) out.push({ db: 'recurring', key: `bill:${nameOf(b)}`, title: nameOf(b), item: b });
+  const income = isObj(answers.income) ? listOf(answers.income.items) : [];
+  for (const i of income) if (nameOf(i) && Number(i.amount ?? 0) > 0) out.push({ db: 'recurring', key: `income:${nameOf(i)}`, title: nameOf(i), item: i });
+  out.push({ db: 'goals', key: 'emergency', title: 'Emergency fund' });
+  for (const g of listOf(answers.goals)) if (nameOf(g)) out.push({ db: 'goals', key: nameOf(g), title: nameOf(g), item: g });
+  return out;
+}
+
+/** Money's currency from the answers (`currency.code`, or a bare code), US dollars when not answered. */
+function moneyCurrency(answers: Record<string, unknown>): string {
+  const fallback = 'USD';
+  return isObj(answers.currency) ? String(answers.currency.code ?? fallback) : typeof answers.currency === 'string' ? answers.currency : fallback;
+}
+
+/** A paycheck's schedule as money-hq.json writes it (weekly, every two weeks, twice a month or monthly). */
+function payRule(frequency: unknown): string {
+  return frequency === 'weekly' ? 'FREQ=WEEKLY' : frequency === 'biweekly' ? 'FREQ=WEEKLY;INTERVAL=2' : frequency === 'semimonthly' ? 'FREQ=MONTHLY;BYMONTHDAY=1,15' : 'FREQ=MONTHLY';
+}
+
+/**
+ * Writes the rows `rows` names (from {@link moneyAnswerRows}) to Money's Accounts, Recurring and Goals, as
+ * money-hq.json makes them at setup and on a tune-up: the values the answers give, by role. Returns each row's id
+ * with its key.
+ */
+export function addMoneyRows(ctx: MockCtx, db: DbApi, keyMap: Record<string, Id>, answers: Record<string, unknown>, rows: AnswerRow[]): [AnswerRow, Id][] {
+  const today = isoDay(ctx.clock.now());
+  const currency = moneyCurrency(answers);
+  const props = (id: Id) => db.schema(ctx, id).properties;
+  const role = (id: Id, r: string) => props(id).find((p) => p.role === r);
+  const titleOf = (id: Id) => props(id).find((p) => p.type === 'title');
+  const optId = (id: Id, r: string, key: string) => ((role(id, r)?.config.options as { id: string; name: string }[] | undefined) ?? []).find((o) => o.id === key || o.name.toLowerCase() === key.toLowerCase())?.id;
+  const rowByTitle = (id: Id | undefined, title: string) => {
+    if (!id || !title) return undefined;
+    const t = titleOf(id);
+    return t ? db.rows(ctx, id).find((r) => { const v = r.values[t.id]; return v?.t === 'text' && v.v.map((x) => x.text).join('') === title; })?.id : undefined;
+  };
+  const money = (v: unknown) => (v === undefined || v === null || v === '' || !Number.isFinite(Number(v)) ? null : c.money(Number(v), currency));
+  const made: [AnswerRow, Id][] = [];
+  for (const r of rows) {
+    const dbId = keyMap[r.db];
+    const title = dbId ? titleOf(dbId) : undefined;
+    if (!dbId || !title) continue;
+    const values: Record<Id, CellValue> = { [title.id]: c.text(r.title)! };
+    const put = (rl: string, v: CellValue | null | undefined) => {
+      const p = role(dbId, rl);
+      if (p && v) values[p.id] = v;
+    };
+    const it = r.item ?? {};
+    let icon: string | undefined;
+    if (r.db === 'accounts') {
+      const type = optId(dbId, 'acct.type', String(it.type ?? 'checking'));
+      if (type) put('acct.type', { t: 'select', v: type });
+      put('acct.currency', c.text(currency));
+      put('acct.opening', money(it.balance));
+      put('acct.apr', c.num(it.apr === undefined || it.apr === null ? null : Number(it.apr)));
+      put('acct.min_payment', money(it.minPayment));
+      put('acct.limit', money(it.limit));
+      put('acct.on_budget', c.check(it.onBudget !== false));
+      put('acct.low_threshold', c.money(answers.method === 'track_only' ? 0 : 100, currency));
+    } else if (r.db === 'recurring') {
+      const income = r.key.startsWith('income:');
+      put('rec.amount', money(it.amount));
+      const rule = income ? payRule(it.frequency) : billRule(it);
+      const start = income && typeof it.nextPayDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(it.nextPayDate) ? it.nextPayDate : today;
+      if (rule) put('rec.schedule', c.recurrence(rule, start));
+      const kind = optId(dbId, 'rec.kind', income ? 'income' : 'bill');
+      if (kind) put('rec.kind', { t: 'select', v: kind });
+      if (!income) {
+        put('rec.autopay', c.check(it.autopay === true));
+        const days = isObj(answers.rituals) ? Number(answers.rituals.billDays ?? 3) : 3;
+        put('rec.reminder_days', c.num(Number.isFinite(days) ? days : 3));
+        put('rec.account', c.rel([rowByTitle(keyMap.accounts, typeof it.account === 'string' ? it.account.trim() : '')]));
+      }
+      put('rec.category', c.rel([rowByTitle(keyMap.categories, income ? 'Paycheck' : r.title)]));
+    } else if (r.db === 'goals') {
+      const em = isObj(answers.emergency) ? answers.emergency : {};
+      if (r.key === 'emergency') {
+        const months = Number(answers.emergency_months ?? em.months ?? 6) || 6;
+        put('goal.kind', optId(dbId, 'goal.kind', 'emergency') ? { t: 'select', v: optId(dbId, 'goal.kind', 'emergency')! } : null);
+        put('goal.target', c.money(Math.round(months * (Number(em.starter ?? 1000) || 0)), currency));
+        put('goal.saved', c.money(Number(em.current ?? 0) || 0, currency));
+        put('goal.priority', optId(dbId, 'goal.priority', 'high') ? { t: 'select', v: optId(dbId, 'goal.priority', 'high')! } : null);
+        icon = 'life-buoy';
+      } else {
+        put('goal.kind', optId(dbId, 'goal.kind', 'sinking') ? { t: 'select', v: optId(dbId, 'goal.kind', 'sinking')! } : null);
+        put('goal.target', money(it.target));
+        put('goal.date', typeof it.date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(it.date) ? c.date(it.date.slice(0, 10)) : null);
+        put('goal.saved', c.money(0, currency));
+        const prio = optId(dbId, 'goal.priority', String(it.priority ?? 'medium'));
+        if (prio) put('goal.priority', { t: 'select', v: prio });
+      }
+    }
+    made.push([r, db.createRow(ctx, dbId, { values, ...(icon ? { icon: lucide(icon) } : {}), silent: true }).id]);
+  }
+  for (const k of new Set(made.map(([r]) => r.db))) if (keyMap[k] && !ctx.seeding) db.emitChanged(ctx, keyMap[k]);
+  return made;
+}
 
 /**
  * The categories whose group follows the budget method, as money-hq.json's `categories` rows do ("needs"/"wants" under
@@ -158,7 +275,7 @@ const CATEGORIES: { name: string; group: string; fifty: string; essential?: bool
 
 export async function installMoneyHq(env: Env): Promise<void> {
   const { ctx, answers } = env;
-  const currency = isObj(answers.currency) ? String(answers.currency.code ?? 'USD') : typeof answers.currency === 'string' ? answers.currency : 'USD';
+  const currency = moneyCurrency(answers);
   const method = String(answers.method ?? 'fifty_thirty_twenty');
   const fifty = method === 'fifty_thirty_twenty';
   const methodLabel: Record<string, string> = { fifty_thirty_twenty: '50/30/20', zero_based: 'Zero-based', pay_yourself_first: 'Pay yourself first', envelopes: 'Envelopes', track_only: 'Track only' };
@@ -268,6 +385,11 @@ ${disclaimer}`),
       made.push(subs);
     }
     if (catId && env.on('rules')) made.push(rulesDb(env, catId));
+    // money-hq.json's rows from the answers (the accounts, bills, paychecks and goals you entered, and the emergency
+    // fund), as desktop makes them with or without sample data (r3-apps#2: a tune-up compares with these); a sample
+    // row of the same name is that row (adoptSampleRows), so the demo's ledger keeps one emergency fund.
+    const answerRows = moneyAnswerRows(answers);
+    addMoneyRows(ctx, env.db, env.inst.keyMap, answers, env.sample ? adoptSampleRows(ctx, env.db, env.inst.keyMap, answerRows) : answerRows);
     templateReminders(env, 'bill_reminders', env.inst.keyMap.recurring);
     for (const h of made) if (!ctx.seeding) env.db.emitChanged(ctx, h.id);
     return;
@@ -832,15 +954,22 @@ export async function installTax(env: Env): Promise<void> {
   const delegated = provisioned(env, 'tax.provision', { documents: 'documents', deductions: 'deductions', payments: 'estimates' }, { country });
   if (delegated) {
     await env.step('Building your document checklist');
-    // The US sample set has its own prior-year return; the Generic organizer's sample rows come with last year's
-    // return, as Rust makes the template rows and the sample rows together.
-    if (!env.sample || country !== 'US') packDocuments(env);
+    // The forms the pack selects and last year's return, with or without sample data, as Rust makes the template rows
+    // and the sample rows together (r3-apps#2 review); a sample form of the same name is that row.
+    packDocuments(env);
     await env.step(country === 'US' ? 'Setting up deductions and estimated payments' : 'Setting up deductions and deadlines');
     const deadlines = taxDeadlines(env);
     // The Generic organizer's sample deadlines, as crates/emp-store's sample generator makes them.
     if (env.sample && country !== 'US') {
       env.row(deadlines, { Deadline: c.text('Property tax installment'), Date: c.date(isoDay(env.now + 10 * DAY)), Kind: sel('Local') });
       env.row(deadlines, { Deadline: c.text('Send receipts to your accountant'), Date: c.date(isoDay(env.now + 2 * DAY)), Kind: sel('Personal') });
+    }
+    // tax-organizer.json `estimates` rows (the pack's periods) for self-employment or expected estimated payments; the
+    // US sample set's period of the same name is that row.
+    if (estimating && env.inst.keyMap.estimates) {
+      const periods = estimatePeriods(answers).map((p) => ({ db: 'estimates', title: p }));
+      const left = env.sample ? adoptSampleRows(ctx, env.db, env.inst.keyMap, periods) : periods;
+      addEstimateRows(ctx, env.db, env.inst.keyMap.estimates, answers, left.map((p) => p.title));
     }
     const mileage = env.on('mileage') ? mileageDb(env) : null;
     taxReminders(env);
@@ -912,11 +1041,15 @@ function taxDeadlines(env: Env): DbHandle {
 
 /**
  * tax-organizer.json `documents` rows on the provisioned Document checklist: the forms the pack selects for the
- * answers (none for the Generic organizer), then last year's return (r1-apps-x-taxbackfill).
+ * answers (none for the Generic organizer), then last year's return (r1-apps-x-taxbackfill). With sample data a sample
+ * form of the same name (the US sample set's W-2, 1099-INT …) is that row (adoptSampleRows).
  */
 function packDocuments(env: Env): void {
   const id = env.inst.keyMap.documents;
-  if (id) addPackDocuments(env.ctx, env.db, id, env.answers);
+  if (!id) return;
+  const forms = packDocumentList(env.answers).map((d) => ({ db: 'documents', title: d.name }));
+  const left = env.sample ? adoptSampleRows(env.ctx, env.db, env.inst.keyMap, forms) : forms;
+  addPackDocuments(env.ctx, env.db, id, env.answers, new Set(left.map((d) => d.title)));
 }
 
 /** The documents the pack selects for the answers, then last year's return (tax-organizer.json `documents` rows). */
@@ -953,10 +1086,45 @@ export function taxRowTitles(ctx: MockCtx, answers: Record<string, unknown>): Re
   const pack = taxPack(answers);
   const income = Array.isArray(answers.income) ? (answers.income as string[]) : ['employment'];
   const documents = ctx.services.get('tax.provision') ? packDocumentList(answers).map((d) => d.name) : pack.id === 'generic' ? [] : DOCS.filter((d) => !d.when || income.includes(d.when)).map((d) => d.doc);
-  return { documents, deadlines: pack.deadlines.map((d) => d.name) };
+  return { documents, deadlines: pack.deadlines.map((d) => d.name), estimates: estimatePeriods(answers) };
 }
 
-/** A tune-up makes these rows again (by database key and title): the pack's documents and deadlines. */
+/**
+ * The estimated-payment periods the answers make rows for (tax-organizer.json `estimates`: the US pack's periods, for
+ * self-employment income or expected estimated payments; none outside the US).
+ */
+export function estimatePeriods(answers: Record<string, unknown>): string[] {
+  const pack = taxPack(answers);
+  if (pack.id === 'generic') return [];
+  const income = Array.isArray(answers.income) ? (answers.income as string[]) : ['employment'];
+  const payments = isObj(answers.payments) ? answers.payments : {};
+  if (!income.includes('self_employment') && payments.expectEstimated !== true) return [];
+  return periodsOf(answers).map((p) => p.id);
+}
+
+function periodsOf(answers: Record<string, unknown>): { id: string; due: string }[] {
+  const j = isObj(answers.jurisdiction) ? answers.jurisdiction : {};
+  const year = Number(j.year ?? new Date().getUTCFullYear());
+  const packPeriods = taxPack(answers).periods;
+  return packPeriods.length ? packPeriods : [{ id: 'Q1', due: `${year}-04-15` }, { id: 'Q2', due: `${year}-06-15` }, { id: 'Q3', due: `${year}-09-15` }, { id: 'Q4', due: `${year + 1}-01-15` }];
+}
+
+/** Writes the estimated-payment periods named in `ids` to the Estimated payments table (period and due date). */
+function addEstimateRows(ctx: MockCtx, db: DbApi, estimatesId: Id, answers: Record<string, unknown>, ids: string[]): Id[] {
+  const props = db.schema(ctx, estimatesId).properties;
+  const title = props.find((p) => p.type === 'title')?.id;
+  const due = props.find((p) => p.role === 'taxpay.due' || p.role === 'est.due')?.id;
+  if (!title) return [];
+  const made: Id[] = [];
+  for (const p of periodsOf(answers).filter((x) => ids.includes(x.id))) {
+    const values: Record<Id, CellValue> = { [title]: c.text(p.id)! };
+    if (due) values[due] = c.date(p.due)!;
+    made.push(db.createRow(ctx, estimatesId, { values, silent: true }).id);
+  }
+  return made;
+}
+
+/** A tune-up makes these rows (by database key and title): the pack's documents, deadlines and estimated payments. */
 export function addTaxRows(ctx: MockCtx, db: DbApi, keyMap: Record<string, Id>, answers: Record<string, unknown>, titles: Record<string, string[]>): Id[] {
   const made: Id[] = [];
   if (keyMap.documents && titles.documents?.length && ctx.services.get('tax.provision')) made.push(...addPackDocuments(ctx, db, keyMap.documents, answers, new Set(titles.documents)));
@@ -976,6 +1144,7 @@ export function addTaxRows(ctx: MockCtx, db: DbApi, keyMap: Record<string, Id>, 
       made.push(db.createRow(ctx, dl, { values, silent: true }).id);
     }
   }
+  if (keyMap.estimates && titles.estimates?.length) made.push(...addEstimateRows(ctx, db, keyMap.estimates, answers, titles.estimates));
   return made;
 }
 

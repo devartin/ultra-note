@@ -185,8 +185,9 @@ struct FolderResolver<'a, 'b> {
 }
 
 /// The page a link in a file of folder `dir` points at: a relative path (with or without extension, a folder's own
-/// page included, as `.` or `../Notes`), else a wikilink by file name, preferring the same folder. An empty target is
-/// no link (it used to resolve to the folder the file is in, fix round 3).
+/// page included, as `.` or `../Notes`), else a wikilink by file name, preferring the same folder, else by a folder's
+/// name (`[[Notes]]` from a file in `Notes/` is that folder's own page), the nearest first. An empty target is no
+/// link: it stays as written (it used to resolve to the folder the file is in, r3-x-selflink).
 fn resolve_page(
     dir: &str,
     target: &str,
@@ -207,11 +208,26 @@ fn resolve_page(
         return Some(id.clone());
     }
     let s = super::zipfs::strip_ext(t.rsplit('/').next().unwrap_or(t)).to_lowercase();
-    let cands = pages_by_stem.get(&s)?;
-    cands
+    if let Some(cands) = pages_by_stem.get(&s) {
+        return cands
+            .iter()
+            .find(|(path, _)| dir_of(path) == dir)
+            .or_else(|| cands.first())
+            .map(|(_, id)| id.clone());
+    }
+    // No file of that name: a folder of it (keys without a file are folders), the folder itself or one beside the
+    // file first, then the shortest path, then by name (the map's order is not stable).
+    pages_by_path
         .iter()
-        .find(|(path, _)| dir_of(path) == dir)
-        .or_else(|| cands.first())
+        .filter(|(key, _)| key.rsplit('/').next().unwrap_or(key).to_lowercase() == s)
+        .min_by_key(|(key, _)| {
+            (
+                key.as_str() != dir,
+                dir_of(key) != dir,
+                key.len(),
+                key.as_str(),
+            )
+        })
         .map(|(_, id)| id.clone())
 }
 
@@ -412,5 +428,9 @@ mod tests {
         assert_eq!(r("Plan").as_deref(), Some("plan"));
         assert_eq!(r("Plan.md").as_deref(), Some("plan"));
         assert_eq!(r("../../x"), None);
+        // A wikilink by the folder's own name finds the folder page, as in the browser preview.
+        assert_eq!(r("Notes").as_deref(), Some("folder"));
+        assert_eq!(r("notes").as_deref(), Some("folder"));
+        assert_eq!(r("Elsewhere"), None);
     }
 }

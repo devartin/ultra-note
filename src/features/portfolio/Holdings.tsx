@@ -1,4 +1,4 @@
-/** Holdings table with expandable FIFO lots (account, acquired, qty, cost, gain, short/long term). */
+/** Holdings table with expandable lots (account, acquired, qty, cost, gain, short/long term), by each account's cost-basis method. */
 import { ChevronRight, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import { m } from "motion/react";
 import { Fragment, lazy, Suspense, useState } from "react";
@@ -18,7 +18,7 @@ import { daysBetween, dayLabel, fmtPct, fmtPrice, fmtQty, num, todayIso, fmtWhol
 import { useFlip } from "../finance/shared/hooks";
 import { Section, Signed, disclose } from "../finance/shared/ui";
 import { ticker } from "../markets/data";
-import { type BookTxn, usePortfolioBook } from "./data";
+import { type BookTxn, basisLabel, usePortfolioBook } from "./data";
 
 const TradeDialog = lazy(() => import("./TradeDialog"));
 
@@ -33,7 +33,7 @@ export default function Holdings({ instanceId, summary: s }: { instanceId: Id; s
   const totalCost = num(s.totalCost?.amount);
   return (
     <div className="flex flex-col gap-4">
-    <Section title="All holdings" subtitle={<>Cost basis <Sensitive>{fmtWhole(totalCost)}</Sensitive>{num(s.cash?.amount) > 0 ? <> · <Sensitive>{fmtWhole(s.cash!.amount)}</Sensitive> cash in the accounts (sales and dividends not reinvested)</> : null} · lots matched first-in, first-out</>} pad={false}>
+    <Section title="All holdings" subtitle={<>Cost basis <Sensitive>{fmtWhole(totalCost)}</Sensitive>{num(s.cash?.amount) > 0 ? <> · <Sensitive>{fmtWhole(s.cash!.amount)}</Sensitive> cash in the accounts (sales and dividends not reinvested)</> : null} · lots matched by {basisLabel(book.accountList.map((a) => book.basisOf(a.id)), book.basisDefault)}</>} pad={false}>
       <div className="overflow-x-auto">
         <table className="fh-table" style={{ minWidth: 760 }}>
         <thead>

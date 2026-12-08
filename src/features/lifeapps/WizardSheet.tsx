@@ -621,7 +621,7 @@ function DiffPreview({ diff, plan, note }: { diff: PlanDiff; plan: GenerationPla
         <p className="mt-2 text-caption text-tertiary">
           Your new answers no longer need these.
           {trashes ? " Pages and databases go to the Trash, where you can restore them." : null}
-          {deletes ? " Rows and reminders marked Remove are deleted." : null}
+          {deletes ? " Rows, reminders and choices marked Remove are deleted." : null}
         </p>
       ) : null}
       {has("stay") ? <p className="mt-2 text-caption text-tertiary">Items marked Stays stay as they are because you changed them or other items use them.</p> : null}

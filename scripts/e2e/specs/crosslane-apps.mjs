@@ -302,6 +302,14 @@ export default async function run({ shots }) {
       menu = await appMenuUntil((m) => m.includes('Remove sample data'));
       check(menu.includes('Remove sample data') && !menu.includes('Add sample data'), `Habits menu, with sample rows: ${JSON.stringify(menu)}`);
       await escape(s);
+      // Apps round 3: the sample data never repeats a habit you picked (the default "Walk 8k steps" showed twice in the
+      // check-in); its sample entries are logged against your habit instead.
+      const habitsDb = (await call(s, 'workspace_open', { id: ws })).pages.find((p) => p.appInstanceId === habits.id && p.kind === 'database' && p.title === 'Habits' && !p.deletedAt)?.id;
+      if (check(!!habitsDb, 'no Habits database')) {
+        const hp = (await call(s, 'db_get_schema', { id: habitsDb })).database.primaryPropId;
+        const names = (await call(s, 'db_query', { databaseId: habitsDb, window: { offset: 0, limit: 200 }, reqId: 9 })).rows.map((r) => (r.values[hp]?.t === 'text' ? r.values[hp].v.map((x) => x.text).join('') : ''));
+        check(names.length > 0 && new Set(names).size === names.length, `Habits with sample data repeats a habit: ${JSON.stringify(names)}`);
+      }
     } else await escape(s);
 
     // r3-apps#1: a Habits tune-up that turns the weekly reflection off (then on again) names the page and its repeating
@@ -598,7 +606,7 @@ export default async function run({ shots }) {
     check(!titles.some((t) => /Filing status|income|deductions|Payments so far|prepare the return|Deadline reminders/i.test(t)), `Taxes for Canada asks US questions: ${JSON.stringify(titles)}`);
     check(counts === '3 databases · 1 dashboard', `Taxes for Canada: "What gets created" reads ${JSON.stringify(counts)} (want "3 databases · 1 dashboard")`);
     // fix2c-apps r2 #2: the preview names no US deadline ("Next deadline Apr 15") and lists no reminders it won't set.
-    check(!!side && !/Next deadline|Apr 15|Jan 15|Deadline reminders|Final deadline reminders|Estimated payment reminders/.test(side), `Taxes for Canada preview: ${side.replace(/\s+/g, ' ').slice(0, 400)}`);
+    check(!!side && !/Next deadline|Apr 15|Jan 15|Deadline reminders|Final deadline reminders|Estimated payment reminder/.test(side), `Taxes for Canada preview: ${side.replace(/\s+/g, ' ').slice(0, 400)}`);
     await waitFor(async () => ((await call(s, 'lifeapp_instances', { workspaceId: ws })).some((i) => i.appId === 'tax-organizer') ? true : null), 60000, 'Taxes to be set up');
     await waitFor(async () => ((await u.hash()).startsWith('#/app/') ? true : null), 30000, 'the Taxes hub').catch(() => undefined);
     const taxes = (await call(s, 'lifeapp_instances', { workspaceId: ws })).find((i) => i.appId === 'tax-organizer');
@@ -680,6 +688,27 @@ export default async function run({ shots }) {
     check(Array.isArray(usReady), `Taxes tuned up to the US: ${JSON.stringify(usReady)}`);
     const usCats = await dedCats();
     check(!!usCats && US_ONLY_CATS.every((c) => usCats.includes(c)) && usCats.length === 11, `deduction categories after the tune-up to the US: ${JSON.stringify(usCats)}`);
+    // Round 3 review (r3-apps#2): a form you renamed is listed under its new name as staying when a tune-up no longer
+    // makes it (the browser preview mirrors this); renamed back, it is as the app made it again and goes as before.
+    {
+      const docsId = await taxDb(/Document checklist/);
+      const tp = docsId ? (await call(s, 'db_get_schema', { id: docsId })).database.primaryPropId : null;
+      const rows = docsId ? (await call(s, 'db_query', { databaseId: docsId, window: { offset: 0, limit: 200 }, reqId: 3 })).rows : [];
+      const text = (r) => (r.values[tp]?.t === 'text' ? r.values[tp].v.map((x) => x.text).join('') : '');
+      const w2 = rows.find((r) => text(r) === 'W-2');
+      check(!!w2, 'no W-2 row to rename in the Document checklist');
+      if (w2) {
+        const was = w2.values[tp];
+        await call(s, 'db_rows_update', { updates: [{ id: w2.id, values: { [tp]: { t: 'text', v: [{ text: 'W-2 from Acme' }] } } }] });
+        const pv = await call(s, 'lifeapp_tuneup_preview', { instanceId: taxes.id, answers: { jurisdiction: { country: 'CA', year: 2026 } } });
+        const stays = (pv.stay ?? []).filter((i) => i.kind === 'row').map((i) => `${i.parentKey}:${i.title}`);
+        const goes = (pv.remove ?? []).filter((i) => i.kind === 'row' && i.parentKey === 'documents').map((i) => i.title);
+        check(stays.includes('documents:W-2 from Acme') && !goes.length, `a renamed W-2 on a tune-up to Canada: stays ${JSON.stringify(stays)}, goes ${JSON.stringify(goes)}`);
+        await call(s, 'db_rows_update', { updates: [{ id: w2.id, values: { [tp]: was } }] });
+        const pv2 = await call(s, 'lifeapp_tuneup_preview', { instanceId: taxes.id, answers: { jurisdiction: { country: 'CA', year: 2026 } } });
+        check((pv2.remove ?? []).some((i) => i.kind === 'row' && i.title === 'W-2'), 'the W-2 renamed back is not taken away on a tune-up to Canada');
+      }
+    }
     await call(s, 'kv_set', { ns: 'ui.lifeapps', key: `answers:${taxes.id}`, value: US_ANSWERS });
     await call(s, 'kv_set', { ns: 'ui.tax', key: `profile:${taxes.id}`, value: null });
     await u.route('#/lifeapps');
@@ -876,6 +905,38 @@ export default async function run({ shots }) {
         await s.keys(KEY.escape).catch(() => undefined);
         await sleep(400);
       }
+    }
+
+    // Apps round 3 review #2: a scheduled bill nobody touched is still as Money made it once upkeep has filled its
+    // calculated "Next date", so a tune-up that drops it removes it with its reminders, never "Stays … because you
+    // changed them or other items use them" (the row fingerprint leaves calculated cells out).
+    {
+      const money = (await call(s, 'lifeapp_instances', { workspaceId: ws })).find((i) => i.appId === 'money-hq');
+      const stored = money ? await call(s, 'kv_get', { ns: 'ui.lifeapps', key: `answers:${money.id}` }) : null;
+      check(!!money && !!stored, `Money: no setup answers to tune up from (instance ${!!money}, answers ${!!stored})`);
+      const recId = money ? (await call(s, 'workspace_open', { id: ws })).pages.find((p) => p.appInstanceId === money.id && p.kind === 'database' && p.title === 'Recurring' && !p.deletedAt)?.id : null;
+      if (money && stored && recId) {
+        const bill = { name: 'Phone plan', amount: 40, schedule: 'FREQ=MONTHLY;BYMONTHDAY=1', autopay: false, account: '' };
+        const base = { ...stored, bills: (Array.isArray(stored.bills) ? stored.bills : []).filter((b) => b?.name !== bill.name) };
+        const sc = await call(s, 'db_get_schema', { id: recId });
+        const next = sc.properties.find((p) => p.role === 'rec.next')?.id;
+        const tp = sc.database.primaryPropId;
+        const recRows = async () => (await call(s, 'db_query', { databaseId: recId, window: { offset: 0, limit: 300 }, reqId: 7 })).rows.map((r) => ({ r, title: r.values[tp]?.t === 'text' ? r.values[tp].v.map((x) => x.text).join('') : '' }));
+        const aj = await ipc(s, 'lifeapp_tuneup_apply', { instanceId: money.id, answers: { ...base, bills: [...base.bills, bill] }, acceptConflicts: [], onEvent: '__CHANNEL__:4261' });
+        check(!aj.err, `Money tune-up adding a scheduled bill failed: ${JSON.stringify(aj.err)}`);
+        const filled = await waitFor(async () => {
+          const row = (await recRows()).find((x) => x.title === bill.name)?.r;
+          return row && next && row.values[next]?.t === 'computed' ? row : null;
+        }, 20000, 'the bill and its next date').catch(() => null);
+        check(!!filled, 'Money: the tune-up made no "Phone plan" bill, or upkeep never filled its next date');
+        const pv = await call(s, 'lifeapp_tuneup_preview', { instanceId: money.id, answers: base });
+        const rowsOf = (l) => (l ?? []).filter((i) => i.kind === 'row').map((i) => `${i.parentKey}:${i.title}`);
+        check(rowsOf(pv.remove).includes('recurring:Phone plan') && !rowsOf(pv.stay).includes('recurring:Phone plan'), `a scheduled bill nobody touched, dropped: remove ${JSON.stringify(rowsOf(pv.remove))}, stay ${JSON.stringify(rowsOf(pv.stay))}`);
+        const bj = await ipc(s, 'lifeapp_tuneup_apply', { instanceId: money.id, answers: base, acceptConflicts: [], onEvent: '__CHANNEL__:4262' });
+        check(!bj.err, `Money tune-up dropping the bill failed: ${JSON.stringify(bj.err)}`);
+        const gone = await waitFor(async () => ((await recRows()).every((x) => x.title !== bill.name) ? true : null), 20000, 'the bill to go').catch(() => false);
+        check(gone, 'Money: the dropped scheduled bill is still in Recurring');
+      } else check(false, `Money: no Recurring database (${recId})`);
     }
 
     const errs = (await u.errors()).filter((e) => !/ResizeObserver/.test(e));

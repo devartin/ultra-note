@@ -3,6 +3,8 @@
  * Lists / Areas / Daily notes (and Resources) databases and their views, and the four rituals, keyed as in life-os.json.
  */
 import type { Id } from '@/backend/types';
+import type { MockCtx } from '@/backend/mock/ctx';
+import type { DbApi } from '@/backend/mock/commands/db';
 import { LIFE_AREAS } from '../engine/manifests';
 import { md } from './content';
 import { ritualReminders, ritualsFor } from './rituals';
@@ -28,7 +30,8 @@ const QUADRANTS = [
   { name: 'Delegate', color: 'orange' },
   { name: 'Drop', color: 'gray' },
 ];
-const AREA_ICON: Record<string, string> = { Work: 'briefcase', Health: 'heart-pulse', Money: 'piggy-bank', Home: 'house', Relationships: 'heart', Learning: 'library', Fun: 'party-popper', 'Side project': 'wrench', Family: 'users', Community: 'handshake' };
+// life-os.json's Areas row icons.
+const AREA_ICON: Record<string, string> = { Work: 'briefcase', Health: 'biceps-flexed', Money: 'piggy-bank', Home: 'house', Relationships: 'heart', Learning: 'library', Fun: 'party-popper', 'Side project': 'rocket', Family: 'users', Community: 'handshake' };
 const AREA_STANDARD: Record<string, string> = {
   Work: 'Clear priorities each week; no surprises for my team.',
   Health: 'Move daily, sleep 7+ hours, check-ups on time.',
@@ -321,8 +324,26 @@ export function sampleLifeOs(
 
 /** The Areas rows life-os.json makes for the answers: one per picked area, named and ordered as the app lists them. */
 export function areaNames(answers: Record<string, unknown>): string[] {
+  return areaRows(answers).map((a) => a.name);
+}
+
+/** The same rows with their keys as life-os.json keys them (`learning`, `side_project`): what a tune-up compares. */
+export function areaRows(answers: Record<string, unknown>): { key: string; name: string }[] {
   const picked = new Set((Array.isArray(answers.areas) ? (answers.areas as unknown[]) : ['work', 'health', 'home']).filter((a): a is string => typeof a === 'string').map(areaKey));
-  return LIFE_AREAS.filter((a) => picked.has(areaKey(a)));
+  return LIFE_AREAS.filter((a) => picked.has(areaKey(a))).map((name) => ({ key: areaKey(name), name }));
+}
+
+/** Writes Areas rows named `names` (a tune-up's new areas), as setup makes them: the area's name, standard and icon. */
+export function addAreaRows(ctx: MockCtx, db: DbApi, areasId: Id, names: string[]): Id[] {
+  const props = db.schema(ctx, areasId).properties;
+  const title = props.find((p) => p.type === 'title');
+  const standard = props.find((p) => p.role === 'area.standard');
+  if (!title) return [];
+  return names.map((n) => {
+    const values: Record<Id, NonNullable<ReturnType<typeof c.text>>> = { [title.id]: c.text(n)! };
+    if (standard && AREA_STANDARD[n]) values[standard.id] = c.text(AREA_STANDARD[n])!;
+    return db.createRow(ctx, areasId, { values, icon: lucide(AREA_ICON[n] ?? 'compass'), silent: true }).id;
+  });
 }
 
 /** An area's answer key ("Side project" and "side_project" are both `side_project`). */

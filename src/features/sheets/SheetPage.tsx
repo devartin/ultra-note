@@ -183,7 +183,7 @@ const SheetHeader = memo(function SheetHeader({ ctrl, pageId, onFind }: { ctrl: 
       }
     } catch (e) {
       if (hasCode(e, 'REAUTH_REQUIRED')) {
-        notify.warning('Confirm your password to export', { description: 'Exported files aren’t encrypted. Enter your password in Settings, Privacy & security, then try again.' });
+        notify.warning('Confirm your password to export', { description: 'Exported files aren’t encrypted, so Ultranote asks for your password first. Try the export again.' });
         return;
       }
       notify.fromError(e, 'Couldn’t export');

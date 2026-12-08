@@ -187,9 +187,11 @@ enum LinkState {
     Image {
         src: String,
     },
-    /// `[[ ]]`: a wikilink with nothing in it is no link; it stays as written (fix round 3).
+    /// `[[ ]]`: a wikilink with nothing in it is no link; it stays as written, `|` and label included (fix round 3).
     EmptyWiki {
         start: usize,
+        target: String,
+        pothole: bool,
     },
 }
 
@@ -354,11 +356,13 @@ impl Builder<'_> {
         self.list_or_top().children.push(c);
     }
 
-    /// Places a block content node: the first paragraph of an item / quote becomes its content.
+    /// Places a block content node: the first paragraph of an item / quote becomes its content, when it is the
+    /// first block in it. A paragraph after another block (an item or quote with no text of its own whose first
+    /// block is a heading, a list, an image, …) stays a nested block, in its place (fix round 3 r2).
     fn place(&mut self, block: TipTapNode) -> Result<()> {
         self.first_block = false;
         let top = self.list_or_top();
-        if top.content.is_none() && block.kind == "paragraph" {
+        if top.content.is_none() && top.children.is_empty() && block.kind == "paragraph" {
             match &top.kind {
                 Kind::Item { ordered, checked } => {
                     let mut n = match (checked, ordered) {
@@ -557,7 +561,8 @@ impl Builder<'_> {
             Kind::Item { ordered, checked } => {
                 let content = f.content.unwrap_or_else(|| match (checked, ordered) {
                     (Some(c), _) => TipTapNode::new("todoItem").with_attr("checked", json!(c)),
-                    (None, Some(_)) => TipTapNode::new("numberedItem"),
+                    // An item with no text keeps its list's number too (`3.` on its own).
+                    (None, Some(s)) => TipTapNode::new("numberedItem").with_attr("start", json!(s)),
                     (None, None) => TipTapNode::new("bulletItem"),
                 });
                 let c = container(content, Some(f.children))?;
@@ -781,6 +786,8 @@ impl Builder<'_> {
                 if wiki && decoded.trim().is_empty() {
                     self.links.push(LinkState::EmptyWiki {
                         start: self.inline.len(),
+                        target: dest.clone(),
+                        pothole: matches!(link_type, LinkType::WikiLink { has_pothole: true }),
                     });
                 } else if wiki || local {
                     let target = decoded.split('#').next().unwrap_or("").to_owned();
@@ -1000,10 +1007,19 @@ impl Builder<'_> {
                         }
                     }
                 }
-                Some(LinkState::EmptyWiki { start }) => {
+                Some(LinkState::EmptyWiki {
+                    start,
+                    target,
+                    pothole,
+                }) => {
                     let label: Vec<TipTapNode> =
                         self.inline.drain(start.min(self.inline.len())..).collect();
-                    self.text(&format!("[[{}]]", plain(&label)));
+                    let label = plain(&label);
+                    self.text(&if pothole {
+                        format!("[[{target}|{label}]]")
+                    } else {
+                        format!("[[{label}]]")
+                    });
                 }
                 _ => {}
             },

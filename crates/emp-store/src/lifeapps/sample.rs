@@ -102,7 +102,7 @@ pub fn generate(
         "portfolio" => portfolio(&mut r, &mut rng, today),
         "tax_organizer" => tax(&mut r, today, in_us(answers)),
         "life_os" => life_os(&mut r, &mut rng, today),
-        "habits" => habits(&mut r, &mut rng, today),
+        "habits" => habits(&mut r, &mut rng, today, &picked_habits(answers)),
         _ => {}
     }
     r.0
@@ -378,26 +378,70 @@ fn life_os(r: &mut Rows, rng: &mut Rng, today: NaiveDate) {
     r.add("tasks", "garage-next", json!({"title": "Buy storage bins", "status": "next", "project": ["sample:garage"], "estimate": 30}));
 }
 
-fn habits(r: &mut Rows, rng: &mut Rng, today: NaiveDate) {
+/// The habits the answers pick (`pick`: items with a `name`, or bare names), lowercased.
+fn picked_habits(answers: &Map<String, Value>) -> Vec<String> {
+    answers
+        .get("pick")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|h| match h {
+                    Value::String(s) => Some(s.as_str()),
+                    Value::Object(o) => o.get("name").and_then(Value::as_str),
+                    _ => None,
+                })
+                .map(|n| n.trim().to_lowercase())
+                .filter(|n| !n.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn habits(r: &mut Rows, rng: &mut Rng, today: NaiveDate, picked: &[String]) {
     let start = today - Duration::days(40);
-    r.add("habits", "walk", json!({"name": "Walk 8k steps", "type": "count", "schedule": "daily", "target": 8000, "unit": "steps", "two_minute": "Walk to the corner", "active": true, "started": day(start)}));
-    r.add("habits", "read", json!({"name": "Read 20 minutes", "type": "duration", "schedule": "daily", "target": 20, "unit": "min", "two_minute": "Read one page", "active": true, "started": day(start)}));
-    r.add("habits", "floss", json!({"name": "Floss", "type": "yes_no", "schedule": "daily", "active": true, "started": day(start)}));
+    // A sample habit the answers already make (the default pick "Walk 8k steps") is not made a second time: its sample
+    // log entries go to the answers' habit of that name instead (a relation finds a row by key, then by title), as the
+    // browser preview logs sample entries against the habits you picked.
+    let mut habit = |key: &str, values: Value| -> Value {
+        let name = values
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        if picked.contains(&name.to_lowercase()) {
+            json!([name])
+        } else {
+            r.add("habits", key, values);
+            json!([format!("sample:{key}")])
+        }
+    };
+    let walk = habit(
+        "walk",
+        json!({"name": "Walk 8k steps", "type": "count", "schedule": "daily", "target": 8000, "unit": "steps", "two_minute": "Walk to the corner", "active": true, "started": day(start)}),
+    );
+    let read = habit(
+        "read",
+        json!({"name": "Read 20 minutes", "type": "duration", "schedule": "daily", "target": 20, "unit": "min", "two_minute": "Read one page", "active": true, "started": day(start)}),
+    );
+    let floss = habit(
+        "floss",
+        json!({"name": "Floss", "type": "yes_no", "schedule": "daily", "active": true, "started": day(start)}),
+    );
     for back in 0..40i64 {
         let d = today - Duration::days(back);
         // Walk: done most days but not yesterday.
         if back != 1 && back != 0 && rng.below(10) < 8 {
-            r.add("log", &format!("walk{back}"), json!({"name": "Walk", "date": day(d), "habit": ["sample:walk"], "status": "done", "value": 8000 + rng.below(3000)}));
+            r.add("log", &format!("walk{back}"), json!({"name": "Walk", "date": day(d), "habit": walk.clone(), "status": "done", "value": 8000 + rng.below(3000)}));
         }
         // Read: about one day in five.
         if back % 5 == 2 {
-            r.add("log", &format!("read{back}"), json!({"name": "Read", "date": day(d), "habit": ["sample:read"], "status": "done", "value": 20}));
+            r.add("log", &format!("read{back}"), json!({"name": "Read", "date": day(d), "habit": read.clone(), "status": "done", "value": 20}));
         }
         // Floss: every day including today.
         r.add(
             "log",
             &format!("floss{back}"),
-            json!({"name": "Floss", "date": day(d), "habit": ["sample:floss"], "status": "done"}),
+            json!({"name": "Floss", "date": day(d), "habit": floss.clone(), "status": "done"}),
         );
     }
 }
@@ -421,6 +465,36 @@ mod tests {
         }
         assert!(generate("money_hq", 1, t, &Map::new()).len() > 40);
         assert!(generate("spreadsheet_studio", 1, t, &Map::new()).is_empty());
+    }
+
+    #[test]
+    fn a_sample_habit_the_answers_pick_is_not_made_twice() {
+        let t = NaiveDate::from_ymd_opt(2026, 11, 26).unwrap();
+        let habits = |answers: Value| -> (Vec<String>, Vec<Value>) {
+            let rows = generate("habits", 7, t, answers.as_object().unwrap_or(&Map::new()));
+            let names = rows
+                .iter()
+                .filter(|r| r.db == "habits")
+                .filter_map(|r| {
+                    r.values
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                })
+                .collect();
+            let walks = rows
+                .iter()
+                .filter(|r| r.db == "log" && r.values.get("name") == Some(&json!("Walk")))
+                .filter_map(|r| r.values.get("habit").cloned())
+                .collect();
+            (names, walks)
+        };
+        let (none, walks) = habits(json!({}));
+        assert_eq!(none, vec!["Walk 8k steps", "Read 20 minutes", "Floss"]);
+        assert!(walks.iter().all(|h| h == &json!(["sample:walk"])));
+        let (picked, walks) = habits(json!({"pick": [{"name": "Walk 8k steps"}, "floss"]}));
+        assert_eq!(picked, vec!["Read 20 minutes"]);
+        assert!(!walks.is_empty() && walks.iter().all(|h| h == &json!(["Walk 8k steps"])));
     }
 
     #[test]

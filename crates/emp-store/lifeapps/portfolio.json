@@ -586,6 +586,25 @@
             ]
           },
           {
+            "key": "basis",
+            "name": "Basis method",
+            "type": "select",
+            "role": "iacct.basis",
+            "description": "How gains are worked out when you sell. Leave it empty to use the method you chose in setup.",
+            "options": [
+              {
+                "key": "fifo",
+                "name": "FIFO",
+                "color": "gray"
+              },
+              {
+                "key": "average",
+                "name": "Average cost",
+                "color": "gray"
+              }
+            ]
+          },
+          {
             "key": "notes",
             "name": "Notes",
             "type": "text",

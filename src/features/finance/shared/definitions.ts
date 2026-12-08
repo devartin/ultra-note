@@ -44,7 +44,7 @@ export const FIGURES = {
   // ── Portfolio
   "pf.value": { label: "Total value", definition: "Quantity times the last price, summed over every holding, plus any uninvested cash the portfolio records." },
   "pf.day": { label: "Today", definition: "Change in value since the previous close." },
-  "pf.unrealised": { label: "Unrealised gain", definition: "The value of your holdings minus the cost basis of the lots you still hold (first in, first out). Uninvested cash is not counted." },
+  "pf.unrealised": { label: "Unrealised gain", definition: "The value of your holdings minus the cost basis of the shares you still hold, by each account's cost-basis method (first in, first out unless you chose average cost). Uninvested cash is not counted." },
   "pf.mwr.all": { label: "Money-weighted · since first buy", definition: "The yearly rate that turns every deposit and withdrawal since your first purchase into today's value (XIRR), annualised." },
   "pf.mwr.ytd": { label: "Money-weighted · this year", definition: "The money-weighted return from January 1 to today: the YTD range's XIRR, turned into this year's own return. Not annualised." },
   "pf.mwr.range": { label: "Money-weighted · range", definition: "The money-weighted return (XIRR) over the selected range. Annualised only when the range is a year or longer." },

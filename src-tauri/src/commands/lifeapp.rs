@@ -843,12 +843,16 @@ fn upkeep_pass(
             .map(|(d, r)| (d.clone(), r.as_ref().map(|s| s.iter().cloned().collect())))
             .collect();
         match store.lifeapp_react(&list) {
-            Ok(touched) => money.extend(
-                touched
-                    .into_iter()
-                    .filter(|(_, app)| app == "money-hq")
-                    .map(|(id, _)| id),
-            ),
+            Ok(touched) => {
+                // Portfolio's Lots database follows an account's "Basis method" and a tune-up's method (r3-fin-basis).
+                super::portfolio::follow_lots(store, &touched, changes);
+                money.extend(
+                    touched
+                        .into_iter()
+                        .filter(|(_, app)| app == "money-hq")
+                        .map(|(id, _)| id),
+                );
+            }
             Err(e) => tracing::warn!(code = e.code(), "app upkeep failed"),
         }
     }

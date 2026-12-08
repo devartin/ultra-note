@@ -14,7 +14,7 @@ use emp_finance::money::{from_f64, to_f64};
 use emp_finance::portfolio::alloc::Target;
 use emp_finance::portfolio::holdings::{PriceQuote, SecurityInfo, Valuation};
 use emp_finance::portfolio::lots::{LotBook, RebuildOptions};
-use emp_finance::portfolio::{InvTxn, InvTxnType, TaxTreatment};
+use emp_finance::portfolio::{CostMethod, InvTxn, InvTxnType, TaxTreatment};
 use emp_integrations::market::{BarInterval, Quote};
 use emp_store::Store;
 use emp_store::dbmodel::{CellValue, ComputedKind, ComputedValue, DateValue, RowDto};
@@ -61,6 +61,11 @@ pub struct PortfolioData {
     pub accounts: Vec<PfAccount>,
     /// Database ids by key (`inv_accounts`, `securities`, `investments`, `allocation`, `lots`).
     pub db_ids: BTreeMap<String, String>,
+    /// Cost-basis method of the accounts without one of their own: Portfolio's setup answer `basis` (FIFO unless
+    /// the person chose average cost).
+    pub default_method: CostMethod,
+    /// Accounts whose "Basis method" (`iacct.basis`) names a method of their own.
+    pub methods: HashMap<String, CostMethod>,
 }
 
 /// An investment account.
@@ -107,6 +112,11 @@ pub const ASSET_CLASSES: OptionKeys = &[
     ("crypto", &[]),
     ("other", &[]),
 ];
+/// Cost-basis methods (`iacct.basis`, Portfolio's setup question `basis`).
+pub const BASIS_METHODS: OptionKeys = &[
+    ("fifo", &["FIFO", "First in, first out"]),
+    ("average", &["Average cost", "Average"]),
+];
 /// Investment transaction types.
 pub const INV_TYPES: OptionKeys = &[
     ("buy", &[]),
@@ -121,8 +131,9 @@ pub const INV_TYPES: OptionKeys = &[
     ("interest", &[]),
 ];
 
-/// Revision fingerprint of a Portfolio instance (see `Ledger::load`).
-type PfKey = (Vec<(String, String, i64, i64)>, String);
+/// Revision fingerprint of a Portfolio instance (see `Ledger::load`), with the setup's cost-basis method (a tune-up
+/// can change it without touching a database).
+type PfKey = (Vec<(String, String, i64, i64)>, String, CostMethod);
 
 /// Cached Portfolio data by instance id.
 type PfCache = HashMap<String, (PfKey, Arc<PortfolioData>)>;
@@ -132,6 +143,56 @@ static PORTFOLIOS: LazyLock<Mutex<PfCache>> = LazyLock::new(|| Mutex::new(HashMa
 
 /// Build gates of [`PortfolioData::load`].
 static PORTFOLIO_GATES: super::finance::BuildGates = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// A cost-basis method with the cache epoch and write stamp it was read at.
+type MethodAt = (u64, u64, CostMethod);
+
+/// The setup's cost-basis method by instance id, with the cache epoch and write stamp it was read at: answers only
+/// change in a write (a tune-up), so a Portfolio read between writes does not decode the instance record again.
+static DEFAULT_METHODS: LazyLock<Mutex<HashMap<String, MethodAt>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The cost-basis method Portfolio instance `instance_id` was set up with (its wizard answer `basis`, resolved as
+/// generation saw it): FIFO unless the person chose average cost (r3-fin-basis). Accounts with a "Basis method" of
+/// their own override it.
+pub fn default_method(store: &Store, instance_id: &str) -> CostMethod {
+    let epoch = super::finance::cache_epoch();
+    let stamp = store.write_stamp();
+    if let Some((e, s, m)) = DEFAULT_METHODS.lock().get(instance_id)
+        && *e == epoch
+        && *s == stamp
+    {
+        return *m;
+    }
+    let m = match store.lifeapp_answers(instance_id) {
+        Ok(a) => method_of_answers(&a),
+        Err(e) => {
+            tracing::debug!(
+                code = e.code(),
+                "life-app answers unavailable; FIFO cost basis"
+            );
+            CostMethod::Fifo
+        }
+    };
+    let mut cache = DEFAULT_METHODS.lock();
+    if super::finance::epoch_current(epoch) {
+        if cache.len() >= 64 && !cache.contains_key(instance_id) {
+            cache.clear();
+        }
+        cache.insert(instance_id.to_owned(), (epoch, stamp, m));
+    }
+    m
+}
+
+/// The cost-basis method of Portfolio's wizard answers (`basis`: `fifo` or `average`; FIFO when unanswered).
+#[must_use]
+pub fn method_of_answers(answers: &serde_json::Map<String, Value>) -> CostMethod {
+    answers
+        .get("basis")
+        .and_then(Value::as_str)
+        .and_then(CostMethod::from_choice)
+        .unwrap_or_default()
+}
 
 /// Drops every cached Portfolio (vault lock). Ends the cache epoch first (`finance::cache_epoch`), so a build still
 /// running from before the lock does not store its data afterwards.
@@ -209,6 +270,7 @@ impl PortfolioData {
                     })
                     .collect(),
                 currency.clone(),
+                default_method(store, instance_id),
             );
             Ok((currency, key))
         };
@@ -231,7 +293,9 @@ impl PortfolioData {
             return Ok(d);
         }
         let (_, dbs) = load_instance(store, instance_id)?;
-        let d = Arc::new(Self::build(dbs, currency));
+        let mut d = Self::build(dbs, currency);
+        d.default_method = key.2;
+        let d = Arc::new(d);
         let mut cache = PORTFOLIOS.lock();
         if !super::finance::epoch_current(epoch) {
             return Ok(d);
@@ -279,7 +343,17 @@ impl PortfolioData {
         if let Some(d) = dbs.get("inv_accounts") {
             let tt = d.keyed("tax_treatment", &["Tax treatment"]);
             let ty = d.keyed("type", &["Type"]);
+            let basis = d.col(
+                "iacct.basis",
+                &["Basis method", "Cost-basis method", "Cost basis method"],
+            );
             for r in &d.rows {
+                if let Some(m) = option_key(r, basis, BASIS_METHODS)
+                    .as_deref()
+                    .and_then(CostMethod::from_choice)
+                {
+                    p.methods.insert(r.id.clone(), m);
+                }
                 let t = option_key(r, tt, TREATMENTS)
                     .map(|k| treatment_of_key(&k))
                     .or_else(|| d.option_name(r, tt).map(|n| treatment(Some(&n))))
@@ -370,16 +444,31 @@ impl PortfolioData {
         p
     }
 
-    /// Rebuilds the lot book (FIFO, US long-term threshold).
+    /// How lots are rebuilt: each account's cost-basis method (its own "Basis method", else the setup's), the US
+    /// long-term threshold. Every cost basis and gain Portfolio shows or hands on (holdings, lots, realised gains,
+    /// the Taxes input, the rebalance estimate, Money's valuation at cost) comes from a rebuild with these.
+    #[must_use]
+    pub fn rebuild_options(&self) -> RebuildOptions {
+        RebuildOptions {
+            default_method: self.default_method,
+            methods: self.methods.clone(),
+            long_term_days: emp_finance::portfolio::US_LONG_TERM_DAYS,
+        }
+    }
+
+    /// The cost-basis method of an account.
+    #[must_use]
+    pub fn method_of(&self, account_id: &str) -> CostMethod {
+        self.methods
+            .get(account_id)
+            .copied()
+            .unwrap_or(self.default_method)
+    }
+
+    /// Rebuilds the lot book with [`PortfolioData::rebuild_options`].
     #[must_use]
     pub fn book(&self) -> LotBook {
-        emp_finance::portfolio::lots::rebuild(
-            &self.txns,
-            &RebuildOptions {
-                long_term_days: emp_finance::portfolio::US_LONG_TERM_DAYS,
-                ..RebuildOptions::default()
-            },
-        )
+        emp_finance::portfolio::lots::rebuild(&self.txns, &self.rebuild_options())
     }
 
     /// Symbols currently held.
@@ -473,6 +562,137 @@ fn computed(kind: ComputedKind, value: Value, display: String) -> CellValue {
     }
 }
 
+/// The Lots database's columns.
+struct LotCols {
+    title: String,
+    sec: Option<String>,
+    acct: Option<String>,
+    acq: Option<String>,
+    qty: Option<String>,
+    basis: Option<String>,
+    term: Option<String>,
+}
+
+impl LotCols {
+    fn of(db: &InstanceDb) -> Self {
+        Self {
+            title: db.title_id().to_owned(),
+            sec: db.keyed_id("security", &["Security"]),
+            acct: db.keyed_id("account", &["Account"]),
+            acq: db.keyed_id("acquired", &["Acquired"]),
+            qty: db.keyed_id("qty", &["Quantity"]),
+            basis: db.keyed_id("basis", &["Cost basis"]),
+            term: db.keyed_id("term", &["Term"]),
+        }
+    }
+}
+
+/// One row of the Lots database: what [`write_lots`] writes for a lot, and what an existing row reads back as.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct LotRow {
+    security: Option<String>,
+    account: Option<String>,
+    acquired: Option<NaiveDate>,
+    qty: String,
+    /// The cost basis to the cent, as the computed cell stores it.
+    basis_value: String,
+    /// The cost basis as shown.
+    basis: String,
+    term: String,
+    title: String,
+}
+
+/// The rows the Lots database should hold for `book` (one per open lot, in the book's order).
+fn lot_rows(cols: &LotCols, data: &PortfolioData, book: &LotBook, today: NaiveDate) -> Vec<LotRow> {
+    let row_of: HashMap<&str, &str> = data
+        .symbol_of
+        .iter()
+        .map(|(row, sym)| (sym.as_str(), row.as_str()))
+        .collect();
+    book.lots
+        .iter()
+        .map(|l| {
+            let long = (today - l.acquired).num_days() > emp_finance::portfolio::US_LONG_TERM_DAYS;
+            LotRow {
+                security: cols
+                    .sec
+                    .as_ref()
+                    .and_then(|_| row_of.get(l.security.as_str()))
+                    .map(|r| (*r).to_owned()),
+                account: cols
+                    .acct
+                    .as_ref()
+                    .filter(|_| !l.account_id.is_empty())
+                    .map(|_| l.account_id.clone()),
+                acquired: cols.acq.as_ref().map(|_| l.acquired),
+                qty: cols
+                    .qty
+                    .as_ref()
+                    .map(|_| l.qty.normalize().to_string())
+                    .unwrap_or_default(),
+                basis_value: cols
+                    .basis
+                    .as_ref()
+                    .map(|_| l.basis.round_dp(2).to_string())
+                    .unwrap_or_default(),
+                // Shown as money ("$2,000", "$750.50"), the way Money's calculated columns read.
+                basis: cols
+                    .basis
+                    .as_ref()
+                    .map(|_| {
+                        emp_store::lifeapps::metrics::format_money(
+                            to_f64(l.basis.round_dp(2)),
+                            &data.currency,
+                        )
+                    })
+                    .unwrap_or_default(),
+                term: cols
+                    .term
+                    .as_ref()
+                    .map(|_| if long { "Long" } else { "Short" }.to_owned())
+                    .unwrap_or_default(),
+                // The ticker without its market ("VTI", not "VTI:XNAS").
+                title: format!(
+                    "{} · {}",
+                    l.security.split(':').next().unwrap_or(&l.security),
+                    l.acquired
+                ),
+            }
+        })
+        .collect()
+}
+
+/// An existing Lots row, read the way [`lot_rows`] describes one.
+fn read_lot_row(cols: &LotCols, r: &RowDto) -> LotRow {
+    let get = |c: &Option<String>| c.as_ref().and_then(|p| r.values.get(p));
+    LotRow {
+        security: rel(get(&cols.sec)),
+        account: rel(get(&cols.acct)),
+        acquired: date(get(&cols.acq)),
+        qty: text(get(&cols.qty)),
+        basis_value: match get(&cols.basis) {
+            Some(CellValue::Computed { v }) => v.value.as_str().unwrap_or_default().to_owned(),
+            _ => String::new(),
+        },
+        basis: text(get(&cols.basis)),
+        term: text(get(&cols.term)),
+        title: text(r.values.get(&cols.title)),
+    }
+}
+
+/// Whether the Lots database already holds exactly the rows `book` makes (in any order).
+fn lots_current(db: &InstanceDb, data: &PortfolioData, book: &LotBook, today: NaiveDate) -> bool {
+    let cols = LotCols::of(db);
+    if db.rows.len() != book.lots.len() {
+        return false;
+    }
+    let mut want = lot_rows(&cols, data, book, today);
+    let mut have: Vec<LotRow> = db.rows.iter().map(|r| read_lot_row(&cols, r)).collect();
+    want.sort_unstable();
+    have.sort_unstable();
+    want == have
+}
+
 fn write_lots(
     store: &Store,
     db: &InstanceDb,
@@ -484,46 +704,24 @@ fn write_lots(
     for c in old.chunks(1_000) {
         store.db_rows_purge(c)?;
     }
-    let sec = db.keyed_id("security", &["Security"]);
-    let acct = db.keyed_id("account", &["Account"]);
-    let acq = db.keyed_id("acquired", &["Acquired"]);
-    let qty = db.keyed_id("qty", &["Quantity"]);
-    let basis = db.keyed_id("basis", &["Cost basis"]);
-    let term = db.keyed_id("term", &["Term"]);
-    let row_of: HashMap<&str, &str> = data
-        .symbol_of
-        .iter()
-        .map(|(row, sym)| (sym.as_str(), row.as_str()))
-        .collect();
+    let cols = LotCols::of(db);
+    let want = lot_rows(&cols, data, book, today);
     let mut rows = Vec::new();
-    for l in &book.lots {
+    for w in &want {
         let mut v = BTreeMap::new();
-        v.insert(
-            db.title_id().to_owned(),
-            CellValue::text(&format!("{} · {}", l.security, l.acquired)),
-        );
-        if let (Some(p), Some(r)) = (&sec, row_of.get(l.security.as_str())) {
-            v.insert(
-                p.clone(),
-                CellValue::Relation {
-                    v: vec![(*r).to_owned()],
-                },
-            );
+        v.insert(cols.title.clone(), CellValue::text(&w.title));
+        if let (Some(p), Some(r)) = (&cols.sec, &w.security) {
+            v.insert(p.clone(), CellValue::Relation { v: vec![r.clone()] });
         }
-        if let (Some(p), false) = (&acct, l.account_id.is_empty()) {
-            v.insert(
-                p.clone(),
-                CellValue::Relation {
-                    v: vec![l.account_id.clone()],
-                },
-            );
+        if let (Some(p), Some(a)) = (&cols.acct, &w.account) {
+            v.insert(p.clone(), CellValue::Relation { v: vec![a.clone()] });
         }
-        if let Some(p) = &acq {
+        if let (Some(p), Some(d)) = (&cols.acq, w.acquired) {
             v.insert(
                 p.clone(),
                 CellValue::Date {
                     v: Some(DateValue {
-                        start: l.acquired.to_string(),
+                        start: d.to_string(),
                         end: None,
                         time: false,
                         tz: None,
@@ -537,36 +735,78 @@ fn write_lots(
     for c in rows.chunks(1_000) {
         ids.extend(store.db_rows_insert_bulk(db.id(), c.to_vec(), None)?);
     }
-    for (id, l) in ids.iter().zip(&book.lots) {
-        if let Some(p) = &qty {
+    for ((id, l), w) in ids.iter().zip(&book.lots).zip(&want) {
+        if let Some(p) = &cols.qty {
             store.db_row_set_computed(
                 id,
                 p,
-                computed(
-                    ComputedKind::Number,
-                    json!(to_f64(l.qty)),
-                    l.qty.normalize().to_string(),
-                ),
+                computed(ComputedKind::Number, json!(to_f64(l.qty)), w.qty.clone()),
             )?;
         }
-        if let Some(p) = &basis {
+        if let Some(p) = &cols.basis {
             store.db_row_set_computed(
                 id,
                 p,
-                computed(
-                    ComputedKind::Money,
-                    json!(l.basis.round_dp(2).to_string()),
-                    l.basis.round_dp(2).to_string(),
-                ),
+                computed(ComputedKind::Money, json!(w.basis_value), w.basis.clone()),
             )?;
         }
-        if let Some(p) = &term {
-            let long = (today - l.acquired).num_days() > emp_finance::portfolio::US_LONG_TERM_DAYS;
-            let t = if long { "Long" } else { "Short" };
-            store.db_row_set_computed(id, p, computed(ComputedKind::Text, json!(t), t.into()))?;
+        if let Some(p) = &cols.term {
+            store.db_row_set_computed(
+                id,
+                p,
+                computed(ComputedKind::Text, json!(w.term), w.term.clone()),
+            )?;
         }
     }
     Ok(())
+}
+
+/// Serialises rewrites of Lots databases: a trade's refresh, "Recalculate cost basis" and app upkeep's follow-up can
+/// meet, and each loads, compares and writes under this lock (two rewrites at once would each insert a full set).
+static LOTS_WRITE: Mutex<()> = Mutex::new(());
+
+/// Rewrites the Lots database of Portfolio instance `instance_id` when it no longer holds what the transactions and
+/// each account's cost-basis method make; returns whether it did. Nothing is written when the rows already match.
+pub fn sync_lots(store: &Store, instance_id: &str) -> ApiResult<bool> {
+    let _writing = LOTS_WRITE.lock();
+    let data = PortfolioData::load(store, instance_id)?;
+    let Some(db) = &data.lots_db else {
+        return Ok(false);
+    };
+    let book = data.book();
+    let today = local_today(store);
+    if lots_current(db, &data, &book, today) {
+        return Ok(false);
+    }
+    write_lots(store, db, &data, &book, today)?;
+    Ok(true)
+}
+
+/// Portfolio databases whose writes can change the lots (the Lots database's own rewrite is not among them).
+const LOT_INPUTS: [&str; 3] = ["inv_accounts", "investments", "securities"];
+
+/// App upkeep after writes (`touched`: the `(instance id, app id)` whose databases `changes` holds): keeps each
+/// Portfolio's Lots database in step with its inputs (r3-fin-basis). An account's "Basis method" edited in its
+/// table, a tune-up that changes the setup's method (it reports every database of the app as changed) and
+/// transactions edited by hand all reach the Lots database here; trades refresh it themselves.
+pub fn follow_lots(
+    store: &Store,
+    touched: &[(String, String)],
+    changes: &BTreeMap<String, Option<std::collections::BTreeSet<String>>>,
+) {
+    for (id, _) in touched.iter().filter(|(_, app)| app == "portfolio") {
+        let inputs_changed = instance_layout(store, id).is_ok_and(|lay| {
+            lay.dbs.iter().any(|(k, s, _)| {
+                LOT_INPUTS.contains(&k.as_str()) && changes.contains_key(&s.database.id)
+            })
+        });
+        if !inputs_changed {
+            continue;
+        }
+        if let Err(e) = sync_lots(store, id) {
+            tracing::warn!(code = e.code.as_str(), "Lots database not refreshed");
+        }
+    }
 }
 
 /// `portfolio_rebuild({ instanceId, onEvent })` (job) ⇒ `{ lots, realizedEvents }`: replays every investment
@@ -582,6 +822,7 @@ pub async fn portfolio_rebuild(
     let sink = job_sink(&webview, &req.on_event);
     Ok(state.jobs.spawn("portfolio_rebuild", true, store.now(), sink, move |ctx| {
         ctx.report(0, 3, Some("Loading"));
+        let _writing = LOTS_WRITE.lock();
         let data = PortfolioData::load(&store, &req.instance_id)?;
         ctx.check_cancelled()?;
         ctx.report(1, 3, Some("Rebuilding lots"));
@@ -692,13 +933,7 @@ pub fn summarize(
         // The value on Jan 1: the positions held at the end of Dec 31 at their cost (no closes here), plus the cash
         // then. Lots are rebuilt from the earlier transactions, so shares sold since still count.
         let before: Vec<InvTxn> = data.txns.iter().filter(|t| t.date < d).cloned().collect();
-        let open = emp_finance::portfolio::lots::rebuild(
-            &before,
-            &RebuildOptions {
-                long_term_days: emp_finance::portfolio::US_LONG_TERM_DAYS,
-                ..RebuildOptions::default()
-            },
-        );
+        let open = emp_finance::portfolio::lots::rebuild(&before, &data.rebuild_options());
         let b: Decimal = open.lots.iter().map(|l| l.basis).sum();
         (d, to_f64(b + cash_book.total_on(d.pred_opt().unwrap_or(d))))
     });
@@ -1191,27 +1426,51 @@ pub async fn portfolio_realized(app: AppHandle, req: YearReq) -> ApiResult<Value
     blocking(move || {
         let store = app.state::<AppState>().session()?;
         let data = PortfolioData::load(&store, &req.instance_id)?;
-        let book = data.book();
-        let (mut short, mut long) = (Decimal::ZERO, Decimal::ZERO);
-        let lots: Vec<Value> = book
-            .realized
-            .iter()
-            .filter(|r| r.sold.year() == req.year)
-            .map(|r| {
-                match r.term {
-                    emp_finance::portfolio::lots::Term::Short => short += r.gain,
-                    emp_finance::portfolio::lots::Term::Long => long += r.gain,
-                }
-                json!({
-                    "symbol": r.symbol, "acquired": r.acquired.to_string(), "sold": r.sold.to_string(),
-                    "qty": r.qty.normalize().to_string(), "proceeds": r.proceeds.round_dp(2).to_string(),
-                    "basis": r.basis.round_dp(2).to_string(), "gain": r.gain.round_dp(2).to_string(), "term": r.term,
-                })
-            })
-            .collect();
-        Ok(json!({ "lots": lots, "totals": { "short": short.round_dp(2).to_string(), "long": long.round_dp(2).to_string() } }))
+        Ok(realized_report(&data, req.year))
     })
     .await
+}
+
+/// `portfolio_realized` over loaded data (pure): the year's sales with each account's cost-basis method, their
+/// totals by term, and the methods behind them (every account's when nothing was sold) for the section's note.
+#[must_use]
+pub fn realized_report(data: &PortfolioData, year: i32) -> Value {
+    let book = data.book();
+    let (mut short, mut long) = (Decimal::ZERO, Decimal::ZERO);
+    let mut methods: Vec<&'static str> = Vec::new();
+    let lots: Vec<Value> = book
+        .realized
+        .iter()
+        .filter(|r| r.sold.year() == year)
+        .map(|r| {
+            match r.term {
+                emp_finance::portfolio::lots::Term::Short => short += r.gain,
+                emp_finance::portfolio::lots::Term::Long => long += r.gain,
+            }
+            let m = data.method_of(&r.account_id).key();
+            if !methods.contains(&m) {
+                methods.push(m);
+            }
+            json!({
+                "symbol": r.symbol, "accountId": r.account_id, "acquired": r.acquired.to_string(), "sold": r.sold.to_string(),
+                "qty": r.qty.normalize().to_string(), "proceeds": r.proceeds.round_dp(2).to_string(),
+                "basis": r.basis.round_dp(2).to_string(), "gain": r.gain.round_dp(2).to_string(), "term": r.term,
+            })
+        })
+        .collect();
+    if methods.is_empty() {
+        for a in &data.accounts {
+            let m = data.method_of(&a.id).key();
+            if !methods.contains(&m) {
+                methods.push(m);
+            }
+        }
+    }
+    if methods.is_empty() {
+        methods.push(data.default_method.key());
+    }
+    methods.sort_unstable();
+    json!({ "lots": lots, "totals": { "short": short.round_dp(2).to_string(), "long": long.round_dp(2).to_string() }, "methods": methods })
 }
 
 // ───────────────────────────────────────────────────────────────────────────── book view and trades (ULTRANOTE-1.0 §5)
@@ -1307,6 +1566,10 @@ pub struct BookDto {
     income: Vec<BookIncomeDto>,
     txns: Vec<BookTxnDto>,
     warnings: Vec<String>,
+    /// Each account's cost-basis method (`fifo` | `average`), as its lots are rebuilt (r3-fin-basis).
+    basis_methods: BTreeMap<String, &'static str>,
+    /// The setup's method, which accounts without a "Basis method" of their own use.
+    basis_default: &'static str,
 }
 
 fn kind_key(k: InvTxnType) -> String {
@@ -1327,8 +1590,9 @@ fn m2(d: Decimal) -> String {
     d.to_string()
 }
 
-/// `portfolio_book` over loaded data (pure): accounts, securities, open FIFO lots, income and the latest
-/// transactions — what the Holdings, holding page, rebalance and Taxes views read instead of whole databases.
+/// `portfolio_book` over loaded data (pure): accounts, securities, open lots (each account's cost-basis method),
+/// income and the latest transactions — what the Holdings, holding page, rebalance and Taxes views read instead of
+/// whole databases.
 #[must_use]
 pub fn book_view(data: &PortfolioData) -> BookDto {
     let book = data.book();
@@ -1425,6 +1689,12 @@ pub fn book_view(data: &PortfolioData) -> BookDto {
             })
             .collect(),
         warnings: book.warnings,
+        basis_methods: data
+            .accounts
+            .iter()
+            .map(|a| (a.id.clone(), data.method_of(&a.id).key()))
+            .collect(),
+        basis_default: data.default_method.key(),
     }
 }
 
@@ -1886,12 +2156,7 @@ pub fn trade(store: &Store, req: &TradeReq) -> ApiResult<TradeDto> {
 
 /// Keeps the Lots database in step with the transactions.
 fn refresh_lots(store: &Store, instance_id: &str) -> ApiResult<()> {
-    let data = PortfolioData::load(store, instance_id)?;
-    if let Some(db) = &data.lots_db {
-        let book = data.book();
-        write_lots(store, db, &data, &book, local_today(store))?;
-    }
-    Ok(())
+    sync_lots(store, instance_id).map(|_| ())
 }
 
 /// `portfolio_trade({ instanceId, id?, date, type, symbol?, name?, assetClass?, accountId?, qty?, price?, amount?,
@@ -2336,5 +2601,370 @@ mod tests {
         )
         .unwrap();
         assert!((one - 0.10).abs() < 1e-6, "{one}");
+    }
+
+    const BASIS_FIXTURE: &str =
+        include_str!("../../../crates/emp-finance/tests/fixtures/parity/portfolio-basis.json");
+
+    fn money2(s: &str) -> String {
+        m2(s.trim().parse::<Decimal>().unwrap())
+    }
+
+    /// Mock ↔ desktop parity of the cost-basis method (r3-fin-basis): `portfolio-basis.json` runs here through the
+    /// app's own install, trade and read paths, and through the browser mock in `src/backend/mock/portfolioBasis.test.ts`;
+    /// both must produce exactly its `expect`.
+    #[test]
+    fn basis_fixture_matches_the_mock() {
+        let fx: Value = serde_json::from_str(BASIS_FIXTURE).unwrap();
+        let (_dir, store) = super::super::finance::test_support::temp_store();
+        let ws = store.workspace_list().unwrap().remove(0).id;
+        let mut answers = fx["answers"].clone();
+        answers["accounts"] = Value::Array(
+            fx["accounts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| json!({ "name": a["name"], "broker": "", "currency": "USD", "type": a["type"], "taxTreatment": a["taxTreatment"] }))
+                .collect(),
+        );
+        let req: emp_store::LifeappInstall = serde_json::from_value(json!({
+            "appId": "portfolio", "answers": answers, "mode": "quick", "disabledKeys": [], "workspaceId": ws, "sampleData": false
+        }))
+        .unwrap();
+        let inst = store
+            .lifeapp_install(&req, &emp_store::NoProgress)
+            .unwrap()
+            .instance_id;
+        let data = PortfolioData::load(&store, &inst).unwrap();
+        let id_of: HashMap<String, String> = data
+            .accounts
+            .iter()
+            .map(|a| (a.name.clone(), a.id.clone()))
+            .collect();
+        let name_of: HashMap<String, String> =
+            id_of.iter().map(|(n, i)| (i.clone(), n.clone())).collect();
+        // An account's own "Basis method".
+        let (_, dbs) = load_instance(&store, &inst).unwrap();
+        let accts = dbs.get("inv_accounts").unwrap();
+        let basis = accts
+            .col("iacct.basis", &["Basis method"])
+            .expect("Investment accounts has a Basis method");
+        for a in fx["accounts"].as_array().unwrap() {
+            let Some(m) = a["basis"].as_str() else {
+                continue;
+            };
+            let mut v = BTreeMap::new();
+            v.insert(
+                basis.id.clone(),
+                Some(CellValue::Select {
+                    v: option_for_key(basis, m, BASIS_METHODS),
+                }),
+            );
+            store
+                .db_rows_update(vec![emp_store::dbmodel::RowUpdate {
+                    id: id_of[a["name"].as_str().unwrap()].clone(),
+                    values: v,
+                    base_rev: None,
+                }])
+                .unwrap();
+        }
+        for t in fx["trades"].as_array().unwrap() {
+            trade(
+                &store,
+                &trade_req(json!({
+                    "instanceId": inst, "date": t["date"], "type": t["type"], "symbol": t["symbol"],
+                    "qty": t["qty"], "price": t["price"], "accountId": id_of[t["account"].as_str().unwrap()],
+                })),
+            )
+            .unwrap();
+        }
+        let data = PortfolioData::load(&store, &inst).unwrap();
+        let ex = &fx["expect"];
+        let tick = |k: &str| k.split(':').next().unwrap_or_default().to_owned();
+
+        let b = book_view(&data);
+        assert_eq!(b.basis_default, ex["basisDefault"].as_str().unwrap());
+        let methods: BTreeMap<String, String> = b
+            .basis_methods
+            .iter()
+            .map(|(id, m)| (name_of[id].clone(), (*m).to_owned()))
+            .collect();
+        let want: BTreeMap<String, String> =
+            serde_json::from_value(ex["basisMethods"].clone()).unwrap();
+        assert_eq!(methods, want, "methods");
+
+        let r = realized_report(&data, i32::try_from(fx["year"].as_i64().unwrap()).unwrap());
+        assert_eq!(
+            (
+                money2(r["totals"]["short"].as_str().unwrap()),
+                money2(r["totals"]["long"].as_str().unwrap())
+            ),
+            (
+                money2(ex["realized"]["short"].as_str().unwrap()),
+                money2(ex["realized"]["long"].as_str().unwrap())
+            ),
+            "realised totals"
+        );
+        let got: Vec<Value> = r["lots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| {
+                json!({
+                    "account": name_of[l["accountId"].as_str().unwrap()], "symbol": tick(l["symbol"].as_str().unwrap()),
+                    "acquired": l["acquired"], "qty": l["qty"], "basis": money2(l["basis"].as_str().unwrap()),
+                    "gain": money2(l["gain"].as_str().unwrap()), "term": l["term"],
+                })
+            })
+            .collect();
+        assert_eq!(Value::Array(got), ex["realizedLots"], "realised lots");
+
+        let book = data.book();
+        let sum = summarize(&data, &book, &HashMap::new(), d("2026-11-26"), 0);
+        let cost: BTreeMap<String, String> = sum
+            .holdings
+            .iter()
+            .map(|h| (tick(&h.symbol), money2(&h.cost_basis.amount)))
+            .collect();
+        let want: BTreeMap<String, String> =
+            serde_json::from_value(ex["costBasis"].clone()).unwrap();
+        assert_eq!(cost, want, "cost basis");
+
+        let mut lots: Vec<Value> = b
+            .lots
+            .iter()
+            .map(|l| {
+                json!({ "account": name_of[&l.account_id], "symbol": tick(&l.symbol), "acquired": l.acquired, "qty": l.qty, "basis": l.basis })
+            })
+            .collect();
+        lots.sort_by_key(|l| {
+            (
+                l["account"].as_str().unwrap_or_default().to_owned(),
+                l["acquired"].as_str().unwrap_or_default().to_owned(),
+            )
+        });
+        assert_eq!(Value::Array(lots), ex["lots"], "open lots");
+    }
+
+    /// The setup's method follows a tune-up (the cached Portfolio is rebuilt though no database changed), and an
+    /// account's own method keeps winning.
+    #[test]
+    fn a_tuneup_changes_the_default_method() {
+        let (_dir, store) = super::super::finance::test_support::temp_store();
+        let ws = store.workspace_list().unwrap().remove(0).id;
+        let req: emp_store::LifeappInstall = serde_json::from_value(json!({
+            "appId": "portfolio", "answers": { "basis": "fifo" }, "mode": "guided", "disabledKeys": [], "workspaceId": ws, "sampleData": false
+        }))
+        .unwrap();
+        let inst = store
+            .lifeapp_install(&req, &emp_store::NoProgress)
+            .unwrap()
+            .instance_id;
+        let acct = PortfolioData::load(&store, &inst).unwrap().accounts[0]
+            .id
+            .clone();
+        for (date, kind, qty, price) in [
+            ("2026-01-05", "buy", "10", "100"),
+            ("2026-02-05", "buy", "10", "200"),
+            ("2026-03-05", "sell", "5", "300"),
+        ] {
+            trade(&store, &trade_req(json!({ "instanceId": inst, "date": date, "type": kind, "symbol": "VTI", "qty": qty, "price": price, "accountId": acct }))).unwrap();
+        }
+        let gain = |store: &Store| {
+            let data = PortfolioData::load(store, &inst).unwrap();
+            data.book().realized.iter().map(|r| r.gain).sum::<Decimal>()
+        };
+        assert_eq!(gain(&store), Decimal::from(1000));
+        let mut answers = store.lifeapp_raw_answers(&inst).unwrap();
+        answers.insert("basis".into(), json!("average"));
+        store
+            .lifeapp_tuneup_apply(&inst, &answers, &[], &emp_store::NoProgress)
+            .unwrap();
+        assert_eq!(default_method(&store, &inst), CostMethod::AverageCost);
+        assert_eq!(gain(&store), Decimal::from(750));
+        // The tax estimate's capital gains come from the same rebuild.
+        let data = PortfolioData::load(&store, &inst).unwrap();
+        assert_eq!(
+            data.book().realized_totals(2026).0,
+            Decimal::from(750),
+            "short-term gains for Taxes"
+        );
+    }
+
+    /// The Lots database follows the cost-basis method (r3-fin-basis review): an account's own "Basis method" edited
+    /// in its table, and a tune-up that changes the setup's method, reach it through app upkeep ([`follow_lots`]),
+    /// and nothing is rewritten while it already matches.
+    #[test]
+    fn the_lots_database_follows_the_method() {
+        let (_dir, store) = super::super::finance::test_support::temp_store();
+        let ws = store.workspace_list().unwrap().remove(0).id;
+        let req: emp_store::LifeappInstall = serde_json::from_value(json!({
+            "appId": "portfolio", "mode": "quick", "disabledKeys": [], "workspaceId": ws, "sampleData": false,
+            "answers": { "basis": "average", "accounts": [
+                { "name": "Brokerage", "broker": "", "currency": "USD", "type": "taxable", "taxTreatment": "taxable" },
+                { "name": "Roth IRA", "broker": "", "currency": "USD", "type": "roth_ira", "taxTreatment": "free" }
+            ] }
+        }))
+        .unwrap();
+        let inst = store
+            .lifeapp_install(&req, &emp_store::NoProgress)
+            .unwrap()
+            .instance_id;
+        let data = PortfolioData::load(&store, &inst).unwrap();
+        let id_of: HashMap<String, String> = data
+            .accounts
+            .iter()
+            .map(|a| (a.name.clone(), a.id.clone()))
+            .collect();
+        for (acct, date, kind, sym, qty, price) in [
+            ("Brokerage", "2026-01-05", "buy", "VTI", "10", "100"),
+            ("Brokerage", "2026-02-05", "buy", "VTI", "10", "200"),
+            ("Brokerage", "2026-03-05", "sell", "VTI", "5", "300"),
+            ("Roth IRA", "2025-01-10", "buy", "BND", "10", "70"),
+            ("Roth IRA", "2025-06-10", "buy", "BND", "10", "80"),
+        ] {
+            trade(&store, &trade_req(json!({ "instanceId": inst, "date": date, "type": kind, "symbol": sym, "qty": qty, "price": price, "accountId": id_of[acct] }))).unwrap();
+        }
+        // (account name, acquired, basis) of every Lots row, sorted.
+        let lots_db = |store: &Store| {
+            let data = PortfolioData::load(store, &inst).unwrap();
+            let db = data.lots_db.as_ref().unwrap();
+            let cols = LotCols::of(db);
+            let name_of: HashMap<&str, &str> = data
+                .accounts
+                .iter()
+                .map(|a| (a.id.as_str(), a.name.as_str()))
+                .collect();
+            let mut out: Vec<(String, String, String)> =
+                super::super::db::all_rows(store, db.id(), None)
+                    .unwrap()
+                    .iter()
+                    .map(|r| {
+                        let l = read_lot_row(&cols, r);
+                        let basis = super::super::finance::amount(
+                            cols.basis.as_ref().and_then(|p| r.values.get(p)),
+                        )
+                        .unwrap_or_default();
+                        (
+                            name_of[l.account.as_deref().unwrap_or_default()].to_owned(),
+                            l.acquired.map(|d| d.to_string()).unwrap_or_default(),
+                            m2(basis),
+                        )
+                    })
+                    .collect();
+            out.sort();
+            out
+        };
+        let row = |a: &str, d: &str, b: &str| (a.to_owned(), d.to_owned(), b.to_owned());
+        assert_eq!(
+            lots_db(&store),
+            vec![
+                row("Brokerage", "2026-01-05", "750.00"),
+                row("Brokerage", "2026-02-05", "1500.00"),
+                row("Roth IRA", "2025-01-10", "750.00"),
+                row("Roth IRA", "2025-06-10", "750.00"),
+            ],
+            "average cost after the trades"
+        );
+        // What app upkeep hands over after writes to these databases.
+        let upkeep = |store: &Store, keys: &[&str]| {
+            let data = PortfolioData::load(store, &inst).unwrap();
+            let changes: BTreeMap<String, Option<std::collections::BTreeSet<String>>> = keys
+                .iter()
+                .map(|k| (data.db_ids[*k].clone(), None))
+                .collect();
+            let list: Vec<(String, Option<Vec<String>>)> =
+                changes.keys().map(|d| (d.clone(), None)).collect();
+            let touched = store.lifeapp_react(&list).unwrap();
+            assert!(
+                touched
+                    .iter()
+                    .any(|(i, app)| i == &inst && app == "portfolio")
+            );
+            follow_lots(store, &touched, &changes);
+        };
+        let row_ids = |store: &Store| {
+            let data = PortfolioData::load(store, &inst).unwrap();
+            let mut ids: Vec<String> = data
+                .lots_db
+                .as_ref()
+                .unwrap()
+                .rows
+                .iter()
+                .map(|r| r.id.clone())
+                .collect();
+            ids.sort();
+            ids
+        };
+        // Nothing to do: the rows already match (no rewrite, the same row ids).
+        let before = row_ids(&store);
+        upkeep(&store, &["inv_accounts", "investments"]);
+        assert_eq!(row_ids(&store), before, "no rewrite while the rows match");
+        assert!(!sync_lots(&store, &inst).unwrap());
+
+        // Brokerage's own "Basis method" → FIFO, set in the Investment accounts table.
+        let (_, dbs) = load_instance(&store, &inst).unwrap();
+        let accts = dbs.get("inv_accounts").unwrap();
+        let basis = accts.col("iacct.basis", &["Basis method"]).unwrap();
+        let mut v = BTreeMap::new();
+        v.insert(
+            basis.id.clone(),
+            Some(CellValue::Select {
+                v: option_for_key(basis, "fifo", BASIS_METHODS),
+            }),
+        );
+        store
+            .db_rows_update(vec![emp_store::dbmodel::RowUpdate {
+                id: id_of["Brokerage"].clone(),
+                values: v,
+                base_rev: None,
+            }])
+            .unwrap();
+        // A write to the Lots database alone (its own rewrite) is not an input.
+        upkeep(&store, &["lots"]);
+        assert_eq!(lots_db(&store)[0], row("Brokerage", "2026-01-05", "750.00"));
+        upkeep(&store, &["inv_accounts"]);
+        assert_eq!(
+            lots_db(&store),
+            vec![
+                row("Brokerage", "2026-01-05", "500.00"),
+                row("Brokerage", "2026-02-05", "2000.00"),
+                row("Roth IRA", "2025-01-10", "750.00"),
+                row("Roth IRA", "2025-06-10", "750.00"),
+            ],
+            "Brokerage by FIFO, the Roth IRA still by the setup's average cost"
+        );
+
+        // A tune-up to FIFO: the Roth IRA (no method of its own) follows. A tune-up reports every database as changed.
+        let mut answers = store.lifeapp_raw_answers(&inst).unwrap();
+        answers.insert("basis".into(), json!("fifo"));
+        store
+            .lifeapp_tuneup_apply(&inst, &answers, &[], &emp_store::NoProgress)
+            .unwrap();
+        let keys: Vec<String> = PortfolioData::load(&store, &inst)
+            .unwrap()
+            .db_ids
+            .keys()
+            .cloned()
+            .collect();
+        let all: Vec<&str> = keys.iter().map(String::as_str).collect();
+        upkeep(&store, &all);
+        assert_eq!(
+            lots_db(&store),
+            vec![
+                row("Brokerage", "2026-01-05", "500.00"),
+                row("Brokerage", "2026-02-05", "2000.00"),
+                row("Roth IRA", "2025-01-10", "700.00"),
+                row("Roth IRA", "2025-06-10", "800.00"),
+            ],
+            "every account by FIFO after the tune-up"
+        );
+        let before = row_ids(&store);
+        upkeep(&store, &all);
+        assert_eq!(
+            row_ids(&store),
+            before,
+            "a second pass leaves the rows alone"
+        );
     }
 }

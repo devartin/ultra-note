@@ -319,7 +319,10 @@ fn a_chart_changed_in_place_is_never_brought_back() {
     let err = w
         .update_chart(s, "c1", edited, anchor)
         .expect_err("a gone chart is refused");
-    assert!(matches!(err, SheetError::NotFound(ref what) if what == "chart"), "{err:?}");
+    assert!(
+        matches!(err, SheetError::NotFound(ref what) if what == "chart"),
+        "{err:?}"
+    );
     assert!(w.charts(s).is_empty(), "it stays deleted");
     // Its settings are still checked as an upsert's are.
     w.upsert_chart(s, "c2", spec(ChartKind::Bar, "A1:C4"), anchor)

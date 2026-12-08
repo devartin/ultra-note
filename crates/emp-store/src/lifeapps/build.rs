@@ -238,6 +238,18 @@ fn hash<T: Serialize>(v: &T) -> String {
     format!("{:016x}", fnv64(&[&b]))
 }
 
+/// A row's values as a tune-up compares them: without its calculated cells (`computed`), which upkeep writes after
+/// setup (a recurring item's "Next date", a habit's streaks, a budget line's activity) and nobody edits by hand. A
+/// scheduled bill nobody touched is still as the app made it, and a tune-up that drops it takes it away (apps round 3
+/// review #2). No manifest seeds a computed cell, and a row without one hashes as it always did.
+fn row_values_hash(values: &BTreeMap<String, CellValue>) -> String {
+    let own: BTreeMap<&String, &CellValue> = values
+        .iter()
+        .filter(|(_, v)| !matches!(v, CellValue::Computed { .. }))
+        .collect();
+    hash(&own)
+}
+
 impl Build {
     /// Generated items of a template (rows, reminders) for plan counts.
     #[must_use]
@@ -286,7 +298,7 @@ impl Build {
             for r in &d.rows {
                 out.insert(
                     r.id.clone(),
-                    BTreeMap::from([("values".to_owned(), hash(&r.payload.values))]),
+                    BTreeMap::from([("values".to_owned(), row_values_hash(&r.payload.values))]),
                 );
             }
         }
@@ -341,10 +353,10 @@ pub mod fp {
         m
     }
 
-    /// Row fingerprint.
+    /// Row fingerprint (its values, calculated cells left out).
     #[must_use]
     pub fn row(values: &BTreeMap<String, CellValue>) -> BTreeMap<String, String> {
-        BTreeMap::from([("values".to_owned(), hash(values))])
+        BTreeMap::from([("values".to_owned(), row_values_hash(values))])
     }
 
     /// Reminder fingerprint.

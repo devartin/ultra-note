@@ -2132,6 +2132,8 @@ pub struct PortfolioMarks {
     /// Cash in the investment accounts (sale proceeds and income stay there): part of the value.
     cash: emp_finance::portfolio::cash::CashBook,
     txns: Vec<emp_finance::portfolio::InvTxn>,
+    /// How Portfolio rebuilds lots (each account's cost-basis method), for the cost of earlier positions.
+    lots: emp_finance::portfolio::lots::RebuildOptions,
     closes: HashMap<String, BTreeMap<NaiveDate, Decimal>>,
     fallback: HashMap<String, Decimal>,
 }
@@ -2175,6 +2177,7 @@ impl PortfolioMarks {
             now_value,
             cash,
             txns: data.txns.clone(),
+            lots: data.rebuild_options(),
             closes,
             fallback,
         }
@@ -2218,13 +2221,7 @@ impl PortfolioMarks {
     fn basis_on(&self, d: NaiveDate) -> HashMap<String, Decimal> {
         let before: Vec<emp_finance::portfolio::InvTxn> =
             self.txns.iter().filter(|t| t.date <= d).cloned().collect();
-        let book = emp_finance::portfolio::lots::rebuild(
-            &before,
-            &emp_finance::portfolio::lots::RebuildOptions {
-                long_term_days: emp_finance::portfolio::US_LONG_TERM_DAYS,
-                ..emp_finance::portfolio::lots::RebuildOptions::default()
-            },
-        );
+        let book = emp_finance::portfolio::lots::rebuild(&before, &self.lots);
         let mut m: HashMap<String, Decimal> = HashMap::new();
         for l in &book.lots {
             *m.entry(l.security.clone()).or_default() += l.basis;

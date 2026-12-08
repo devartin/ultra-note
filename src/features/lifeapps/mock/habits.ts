@@ -77,6 +77,46 @@ export function habitItems(answers: Record<string, unknown>): (PickItem & { icon
   return out.slice(0, 30);
 }
 
+/** A habit's area, as setup files it. */
+function areaOf(name: string): string {
+  return /walk|run|sleep|water|strength|stretch|floss/i.test(name) ? 'Health' : /read|language/i.test(name) ? 'Learning' : /budget/i.test(name) ? 'Money' : /inbox/i.test(name) ? 'Work' : 'Mind';
+}
+
+/**
+ * Writes Habits rows for `items` (a tune-up's new habits) with the same values setup gives them (habits.json `habits`
+ * rows: name, type, schedule, target, unit, two-minute version, cue, time of day, active, started today).
+ */
+export function addHabitRows(ctx: MockCtx, db: DbApi, habitsId: Id, items: (PickItem & { icon: string })[], today: string): Id[] {
+  const props = db.schema(ctx, habitsId).properties;
+  const by = (name: string) => props.find((p) => p.name === name);
+  const opt = (name: string, label: string | undefined) => ((by(name)?.config.options as { id: Id; name: string }[] | undefined) ?? []).find((o) => o.name === label)?.id;
+  return items.map((it) => {
+    const name = it.name ?? 'Habit';
+    const values: RowDTO['values'] = {};
+    const set = (prop: string, v: RowDTO['values'][string] | null | undefined) => {
+      const p = by(prop);
+      if (p && v) values[p.id] = v;
+    };
+    const choose = (prop: string, label: string | undefined) => {
+      const id = opt(prop, label);
+      if (id) set(prop, { t: 'select', v: id });
+    };
+    set('Name', c.text(name));
+    choose('Type', TYPE_LABEL[it.type ?? 'yes_no'] ?? 'Yes/no');
+    choose('Schedule', SCHED_LABEL[it.schedule ?? 'daily'] ?? 'Daily');
+    set('Per week', c.num(it.schedule === 'x_per_week' ? (it.perWeek ?? 3) : null));
+    set('Target', c.num(it.target ?? null));
+    set('Unit', c.text(it.unit));
+    set('Two-minute version', c.text(it.twoMinute));
+    set('Cue', c.text(it.cue));
+    choose('Time of day', TOD_LABEL[it.timeOfDay ?? 'anytime'] ?? 'Anytime');
+    choose('Area', areaOf(name));
+    set('Active', c.check(true));
+    set('Started', c.date(today));
+    return db.createRow(ctx, habitsId, { values, icon: lucide(it.icon), silent: true }).id;
+  });
+}
+
 export async function installHabits(env: Env): Promise<void> {
   const { ctx, answers } = env;
   const items = habitItems(answers);
@@ -144,7 +184,7 @@ export async function installHabits(env: Env): Promise<void> {
         'Two-minute version': c.text(it.twoMinute),
         Cue: c.text(it.cue),
         'Time of day': sel(TOD_LABEL[it.timeOfDay ?? 'anytime'] ?? 'Anytime'),
-        Area: sel(/walk|run|sleep|water|strength|stretch|floss/i.test(it.name ?? '') ? 'Health' : /read|language/i.test(it.name ?? '') ? 'Learning' : /budget/i.test(it.name ?? '') ? 'Money' : /inbox/i.test(it.name ?? '') ? 'Work' : 'Mind'),
+        Area: sel(areaOf(it.name ?? '')),
         Active: c.check(true),
         Started: c.date(env.sample ? isoDay(env.now - (150 - i * 18) * DAY) : started),
       },

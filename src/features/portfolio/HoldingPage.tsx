@@ -24,7 +24,7 @@ import PriceChart from "../markets/CandleChart";
 import { ticker, useMarketAvailability, useSymbolInfo } from "../markets/data";
 import { useSettings } from "@/stores/settings";
 import "../markets/markets.css";
-import { usePortfolioBook } from "./data";
+import { basisLabel, usePortfolioBook } from "./data";
 import "./portfolio.css";
 
 interface Note {
@@ -125,7 +125,7 @@ export default function HoldingPage({ instanceId, symbol, summary }: { instanceI
           </div>
           <ResearchNote symbol={symbol} />
         </div>
-        <Section className="fh-span-12" title="Lots" subtitle={`${lots.length} open ${lots.length === 1 ? "lot" : "lots"} · first-in, first-out`} pad={false}>
+        <Section className="fh-span-12" title="Lots" subtitle={book.loading ? undefined : `${lots.length} open ${lots.length === 1 ? "lot" : "lots"} · ${basisLabel(lots.length ? lots.map((l) => book.basisOf(l.accountId)) : book.accountList.map((a) => book.basisOf(a.id)), book.basisDefault)}`} pad={false}>
           {book.loading ? (
             <div className="p-4"><Skeleton height={120} /></div>
           ) : (
