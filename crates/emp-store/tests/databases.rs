@@ -611,13 +611,13 @@ fn conversions_templates_options_and_secrets() {
         )
         .unwrap();
     assert_eq!(n, 2);
-    // Unsupported conversion.
+    // A conversion the "Change type" menu doesn't offer is refused in plain words (fix round 5).
     assert_eq!(
         e.store
             .db_property_convert(&when, PropType::Checkbox, None, &NoProgress)
             .unwrap_err()
             .code(),
-        "UNSUPPORTED"
+        "INVALID"
     );
     // Option delete clears values.
     let opt_id = options[0]["id"].as_str().unwrap().to_owned();

@@ -71,7 +71,7 @@ export default function Goals() {
       </section>
       {!l.goals.length ? (
         <section className="fh-card">
-          <Quiet icon={Target} title="No goals yet" body="Name something you're saving for and Ultranote works out the monthly amount it needs." action={<Button variant="secondary" icon={Plus} onClick={() => setAdding(true)}>New goal</Button>} />
+          <Quiet icon={Target} title="No goals yet" body="Name something you’re saving for and Ultranote works out the monthly amount it needs." action={<Button variant="secondary" icon={Plus} onClick={() => setAdding(true)}>New goal</Button>} />
         </section>
       ) : (
         <div className="fh-goals">
@@ -140,7 +140,7 @@ function GoalCard({ g, saved: s, plan }: { g: GoalRow; saved: number; plan: Plan
       setAmount(null);
       l.reload();
     } catch (e) {
-      notify.fromError(e, "Couldn't add to the goal");
+      notify.fromError(e, "Couldn’t add to the goal");
     } finally {
       setBusy(false);
     }
@@ -258,7 +258,7 @@ function AddGoal({ onClose }: { onClose: () => void }) {
       l.reload();
       onClose();
     } catch (e) {
-      notify.fromError(e, "Couldn't add the goal");
+      notify.fromError(e, "Couldn’t add the goal");
     } finally {
       setBusy(false);
     }

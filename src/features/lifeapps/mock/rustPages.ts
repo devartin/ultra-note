@@ -15,7 +15,7 @@ import { templates as lifeOsTemplates } from '../../../../crates/emp-store/lifea
 import { disclaimer as moneyDisclaimer, templates as moneyTemplates } from '../../../../crates/emp-store/lifeapps/money-hq.json';
 import { disclaimer as portfolioDisclaimer, templates as portfolioTemplates } from '../../../../crates/emp-store/lifeapps/portfolio.json';
 import { disclaimer as taxDisclaimer, templates as taxTemplates } from '../../../../crates/emp-store/lifeapps/tax-organizer.json';
-import { interpolate } from '../engine/expr';
+import { chosenCurrency, DEFAULT_CURRENCY, interpolate } from '../engine/expr';
 import { md } from './content';
 import { lucide } from './env';
 
@@ -78,22 +78,16 @@ export function fillsAnswers(appId: string, key: string): boolean {
   return !!tpl && JSON.stringify(tpl.spec).includes('answers.');
 }
 
-/** The currency `fmt_money` writes in: the answers' (`currency.code` or a bare code); `fmtMoney`'s US dollars otherwise. */
-function currencyOf(answers: Record<string, unknown>): string | undefined {
-  const c = answers.currency;
-  if (c && typeof c === 'object' && !Array.isArray(c) && typeof (c as { code?: unknown }).code === 'string') return (c as { code: string }).code;
-  return typeof c === 'string' && c ? c : undefined;
-}
-
 /**
  * A page or dashboard template rendered with `answers`; `on(key)` says whether the plan for those answers makes a
  * page or database (Rust's `enabled`). Null when the app has no such template on desktop.
  */
-export function renderPage(appId: string, key: string, answers: Record<string, unknown>, on: (key: string) => boolean, today?: string): RenderedPage | null {
+export function renderPage(appId: string, key: string, answers: Record<string, unknown>, on: (key: string) => boolean, today?: string, base = DEFAULT_CURRENCY): RenderedPage | null {
   const tpl = pageTemplate(appId, key);
   if (!tpl) return null;
-  const currency = currencyOf(answers);
-  const scope = { answers, ...(currency ? { currency } : {}), ...(today ? { today } : {}) };
+  // A one-argument `fmt_money` writes in the person's currency for the app, else the workspace's (`base`), as Rust.
+  const currency = chosenCurrency(answers) ?? base;
+  const scope = { answers, currency, ...(today ? { today } : {}) };
   const fill = (s: string) => interpolate(s, scope);
   const spec = tpl.spec;
   // A dashboard is its subtitle (in italics), then its tiles, then its blocks (build.rs).

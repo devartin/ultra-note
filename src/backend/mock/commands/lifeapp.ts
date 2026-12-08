@@ -15,18 +15,19 @@ import type { MockCtx, MockHandlers } from '../ctx';
 import type { DbApi, RowRecord } from './db';
 import { createReminder, reminders, type ReminderRecord } from './reminder';
 import { FINANCE_DISCLAIMER, MANIFESTS, manifestById } from '@/features/lifeapps/engine/manifests';
-import { interpolate } from '@/features/lifeapps/engine/expr';
+import { chosenCurrency, fmtMoney, fmtPct, interpolate } from '@/features/lifeapps/engine/expr';
+import { vaultSettings } from '../lib/settings';
 import { md } from '@/features/lifeapps/mock/content';
 import { makeDoc } from '../lib/doc';
 import { buildPlan, recommend, resolveAnswers } from '@/features/lifeapps/engine/plan';
-import { plannedReminders, type PlannedReminder } from '@/features/lifeapps/engine/reminderPlan';
+import { localAt, nextRuleFiring, plannedReminders, type PlannedReminder } from '@/features/lifeapps/engine/reminderPlan';
 import { createRituals, repeatMs, ritualFiring, ritualsFor } from '@/features/lifeapps/mock/rituals';
 import { createEnv, instancesTable, isoDay, lucide, type InstanceRecord, type Env } from '@/features/lifeapps/mock/env';
 import { addAreaRows, areaRows, installLifeOs, sampleLifeOs } from '@/features/lifeapps/mock/lifeos';
 import { addHabitRows, habitItems, habitRowValues, installHabits, refreshHabitStats, sampleHabits } from '@/features/lifeapps/mock/habits';
-import { accountByTitle, addMoneyRows, addTaxRows, installMoneyHq, installPortfolio, installTax, moneyAnswerRows, moneyGroupChanges, moneyMethodOf, moneyRowValues, setMoneyGroups, taxRowTitles, taxRowValues, type AccountLookup, type AnswerRow, type RowValues } from '@/features/lifeapps/mock/finance';
+import { accountByTitle, addMoneyRows, addPortfolioRows, addTaxRows, answerCurrencyDbs, appMoneyProps, installMoneyHq, installPortfolio, installTax, moneyAnswerRows, moneyGroupChanges, moneyMethodOf, moneyRowValues, moveMoneyColumns, portfolioAnswerRows, portfolioRowValues, setMoneyGroups, taxRowTitles, taxRowValues, type AccountLookup, type AnswerRow, type RowValues } from '@/features/lifeapps/mock/finance';
 import { installSheets, addStudioSpreadsheet } from '@/features/lifeapps/mock/sheets';
-import { insightsFor, metricsFor, rawMetrics } from '@/features/lifeapps/mock/metrics';
+import { appCurrency, insightsFor, metricsFor, rawMetrics } from '@/features/lifeapps/mock/metrics';
 import { fillsAnswers, pageBlocks, pageFingerprint, pageTemplateKeys, renderPage, viewName, type RenderedPage } from '@/features/lifeapps/mock/rustPages';
 import { habitsView, lifeosLists, lifeosToday } from '@/features/lifeapps/mock/views';
 import { cellDate, cellText, c } from '@/features/lifeapps/mock/env';
@@ -194,7 +195,7 @@ export async function installApp(
     const parent = ctx.pages.get(parentId);
     if (!parent || parent.deletedAt || parent.workspaceId !== input.workspaceId) throw new BackendError('NOT_FOUND', 'parent page not found');
     if (parent.kind !== 'doc') throw new BackendError('INVALID', 'apps can only be added to documents and projects', { field: 'parentId' });
-    if (parent.appInstanceId) throw new BackendError('INVALID', "apps can't be added inside another app", { field: 'parentId' });
+    if (parent.appInstanceId) throw new BackendError('INVALID', "apps can’t be added inside another app", { field: 'parentId' });
   }
   const today = isoDay(ctx.clock.now());
   const plan: GenerationPlan = buildPlan(m, answers, input.mode, input.disabledKeys ?? [], today, ctx.clock.now());
@@ -209,7 +210,9 @@ export async function installApp(
   const root = ctx.pages.create({
     workspaceId: input.workspaceId,
     parentId,
-    kind: 'app',
+    // As Rust makes the hub from its template: a dashboard, or a document for an app whose hub is a page
+    // (r5-apps-mockparity #5).
+    kind: rootItem && rootItem.kind !== 'dashboard' ? 'doc' : 'dashboard',
     title: rootTitle,
     icon: lucide(m.icon),
     appInstanceId: instanceId,
@@ -323,6 +326,37 @@ interface AnswerReminder {
   text: string;
   fireAt: number;
   rrule?: string;
+  /** A repeating reminder's schedule ({@link schedOf}): what a tune-up compares, never the instant it next fires. */
+  sched?: string;
+}
+
+/**
+ * A repeating reminder's schedule as one string (`rule|time|lead days|first day`), as Rust stores a reminder's
+ * `ReminderSchedule`: two days apart the same answers make the same schedule, whatever instant it next fires at.
+ */
+const schedOf = (rrule: string, time = '', daysBefore = 0, firstDay = '') => `${rrule}|${time}|${daysBefore}|${firstDay}`;
+
+const HOUR = 3_600_000;
+
+/**
+ * Whether `fireAt` is where schedule `sched` puts its reminder (an occurrence of its rule less its lead days, within the
+ * hour a daylight-saving change can shift it), as Rust's `on_schedule`: a repeating reminder that fired and was re-armed
+ * is still as the app made it, never a change of yours.
+ */
+function onSchedule(sched: string, fireAt: number): boolean {
+  const [rrule = '', time = '', lead = '0', firstDay = ''] = sched.split('|');
+  if (firstDay) {
+    // First on its first day (Investments' yearly review, `@today+1y`), then by its rule from that day.
+    const first = localAt(firstDay, time);
+    if (Math.abs(first - fireAt) <= HOUR) return true;
+    if (!(fireAt > first)) return false;
+    if (/FREQ=YEARLY/i.test(rrule) && !/BY/i.test(rrule)) {
+      const day = `${new Date(fireAt).getFullYear()}${firstDay.slice(4)}`;
+      return Math.abs(localAt(day, time) - fireAt) <= HOUR;
+    }
+  }
+  const at = nextRuleFiring(rrule, time, fireAt - 2 * HOUR, Number(lead) || 0);
+  return at !== null && Math.abs(at - fireAt) <= HOUR;
 }
 
 /**
@@ -331,19 +365,26 @@ interface AnswerReminder {
  * (`recurring` templates). What a tune-up compares with the reminders the app made (r4 review: a bill's reminder days,
  * its schedule or a habit's reminder time change the reminder's time and text).
  */
-function answerReminders(inst: InstanceRecord, answers: Record<string, unknown>, now: number): AnswerReminder[] {
+function answerReminders(inst: InstanceRecord, answers: Record<string, unknown>, now: number, madeAt?: (key: string) => number): AnswerReminder[] {
   const m = requireManifest(inst.appId);
   const on = new Set(buildPlan(m, answers, 'guided', [], isoDay(now), now).items.filter((i) => i.enabled).map((i) => i.key));
   const out: AnswerReminder[] = [];
   for (const t of m.templates.filter((x) => x.kind === 'reminder' && on.has(x.key))) {
-    for (const p of plannedReminders(m.id, t.key, answers, now) ?? []) out.push({ key: `${t.key}:${p.index}`, template: t.key, text: p.text, fireAt: p.fireAt, ...(p.rrule ? { rrule: p.rrule } : {}) });
+    for (const p of plannedReminders(m.id, t.key, answers, now) ?? []) out.push({ key: `${t.key}:${p.index}`, template: t.key, text: p.text, fireAt: p.fireAt, ...(p.rrule ? { rrule: p.rrule, sched: schedOf(p.rrule, p.time, p.daysBefore) } : {}) });
   }
-  for (const r of ritualsFor(inst.appId, inst.keyMap, inst.rootPageId, now)) {
+  for (const made of ritualsFor(inst.appId, inst.keyMap, inst.rootPageId, now)) {
+    // A ritual whose first day counts from today (the yearly review) counts from the day the app made its reminder.
+    const r = made.firstDay && madeAt ? (ritualsFor(inst.appId, inst.keyMap, inst.rootPageId, madeAt(made.key)).find((x) => x.key === made.key) ?? made) : made;
     const at = on.has(r.key) && r.targetId ? ritualFiring(answers, r, now) : null;
-    if (at) out.push({ key: r.key, template: r.key, text: r.text, fireAt: at.fireAt, rrule: at.rrule });
+    if (at) out.push({ key: r.key, template: r.key, text: r.text, fireAt: at.fireAt, rrule: at.rrule, sched: schedOf(at.rrule, at.time, 0, r.firstDay) });
   }
   return out;
 }
+
+/** The day the app made record `id` (Rust's `made_on`): the day a tune-up made it, else the day of setup. */
+/** The workspace's base currency: what an app without a currency answer writes its amounts in (Rust `BuildCtx.currency`). */
+const baseCurrency = (ctx: MockCtx): string => vaultSettings(ctx).baseCurrency || 'USD';
+const madeDay = (inst: InstanceRecord, id: Id | undefined): string => (id ? inst.madeOn?.[id] : undefined) ?? isoDay(inst.installedAt);
 
 /** A reminder's key as Rust keys it, from its template and item; none for a list's reminder made before items were kept. */
 function reminderKeyOf(m: ReturnType<typeof requireManifest>, r: ReminderRecord): string | undefined {
@@ -372,8 +413,18 @@ function liveRemindersByKey(ctx: MockCtx, inst: InstanceRecord, old: AnswerRemin
   return out;
 }
 
-/** What a reminder's fingerprint covers in Rust (`text`, `fireAt`), as comparable strings. */
-const reminderPrint = (text: string, fireAt: number): Record<string, string> => ({ fireAt: String(fireAt), text });
+/**
+ * What a reminder's fingerprint covers in Rust (`text`, `fireAt`), as comparable strings: a repeating reminder's time
+ * is its schedule, as Rust compares a repeating reminder by its stored schedule (r5-apps-today: a later day's tune-up
+ * with the same answers moves nothing).
+ */
+const reminderPrint = (text: string, fireAt: number, sched?: string): Record<string, string> => ({ fireAt: sched ? `rule:${sched}` : String(fireAt), text });
+
+/** A reminder as it is now, against what the app last wrote: one still on that schedule is as the app wrote it. */
+function diskPrint(rec: ReminderRecord, generated: Record<string, string>): Record<string, string> {
+  const g = generated.fireAt ?? '';
+  return { fireAt: g.startsWith('rule:') && onSchedule(g.slice(5), rec.fireAt) ? g : String(rec.fireAt), text: rec.text };
+}
 
 /** A reminder a tune-up brings up to date: its record, its new time and text, the fields that change. */
 interface ReminderChange {
@@ -400,18 +451,19 @@ interface Held {
  */
 function reminderChanges(ctx: MockCtx, inst: InstanceRecord, next: Record<string, unknown>): { changes: ReminderChange[]; held: Held[] } {
   const now = ctx.clock.now();
-  const old = answerReminders(inst, inst.answers, now);
+  const live = liveRemindersByKey(ctx, inst, answerReminders(inst, inst.answers, now));
+  const madeAt = (key: string) => localAt(madeDay(inst, live.get(key)?.id), '12:00');
+  const old = answerReminders(inst, inst.answers, now, madeAt);
   const oldBy = new Map(old.map((r) => [r.key, r]));
-  const live = liveRemindersByKey(ctx, inst, old);
   const changes: ReminderChange[] = [];
   const held: Held[] = [];
-  for (const f of answerReminders(inst, next, now)) {
+  for (const f of answerReminders(inst, next, now, madeAt)) {
     const rec = live.get(f.key);
     const o = oldBy.get(f.key);
-    const generated = rec ? (inst.basis?.[rec.id] ?? (o ? reminderPrint(o.text, o.fireAt) : null)) : null;
+    const generated = rec ? (inst.basis?.[rec.id] ?? (o ? reminderPrint(o.text, o.fireAt, o.sched) : null)) : null;
     if (!rec || !generated) continue;
-    const fresh = reminderPrint(f.text, f.fireAt);
-    const disk = reminderPrint(rec.text, rec.fireAt);
+    const fresh = reminderPrint(f.text, f.fireAt, f.sched);
+    const disk = diskPrint(rec, generated);
     const fields = Object.keys(fresh).filter((k) => disk[k] !== fresh[k] && generated[k] !== fresh[k]);
     if (!fields.length) {
       if (Object.keys(fresh).some((k) => generated[k] !== fresh[k])) held.push({ id: rec.id, generated });
@@ -438,7 +490,11 @@ function nextBasis(prev: InstanceRecord['basis'], compared: { id: Id; generated:
   return Object.keys(out).length ? out : undefined;
 }
 
-/** What the app has now, stamped as `InstanceRecord.made` (edited time and title; a database by title). */
+/**
+ * What the app has now, stamped as `InstanceRecord.made`: a page by its title and its content, each hashed apart as
+ * Rust fingerprints a page (`fp::page`: title, content; its icon is not part of it), so a rename or a new icon is not
+ * an edit of what the app writes (r5-apps-pageconflict); a database by title.
+ */
 function stamps(ctx: MockCtx, inst: InstanceRecord): Record<Id, string> {
   const out: Record<Id, string> = {};
   const dbs = new Set<Id>();
@@ -448,7 +504,7 @@ function stamps(ctx: MockCtx, inst: InstanceRecord): Record<Id, string> {
     if (p.kind === 'database') {
       out[id] = `db:${p.title}`;
       dbs.add(id);
-    } else out[id] = `${p.updatedAt}:${p.title}`;
+    } else out[id] = `page:${hash(p.title)}:${hash(JSON.stringify(ctx.docs.get(id)?.doc ?? null))}`;
   }
   // A row by the values it holds, as Rust fingerprints it (`row_values_hash`): an edit counts even within the same
   // millisecond, and writing back the same value does not. Computed cells and the columns the app keeps up to date
@@ -465,12 +521,25 @@ const DERIVED_ROLES: ReadonlySet<string> = new Set(['habit.streak', 'habit.best'
 /** Property types whose cells are computed, not stored edits. */
 const COMPUTED_TYPES: ReadonlySet<string> = new Set(['formula', 'rollup', 'created_time', 'updated_time']);
 
-/** A row's stored values in key order, without empty, computed and skipped cells (what its fingerprint covers). */
+/**
+ * A row's stored values in key order, without empty, computed and skipped cells (what its fingerprint covers). An
+ * amount counts without its currency, as Rust's `row_values_hash` counts it: a cell's currency follows its column, so
+ * a tune-up that moves the column to another currency has not made the row yours (r5-apps-currency).
+ */
 function rowValuesOf(r: RowRecord, skip?: ReadonlySet<Id>): [Id, unknown][] {
   return Object.keys(r.values)
     .filter((k) => !skip?.has(k) && r.values[k] && r.values[k]?.t !== 'computed')
     .sort()
-    .map((k) => [k, r.values[k]]);
+    .map((k) => {
+      const v = r.values[k];
+      return [k, v?.t === 'money' ? { t: 'money', v: v.v } : v];
+    });
+}
+
+/** One part of a page's stamp (`page:<title>:<content>`), or the whole stamp for anything else. */
+function stampPart(stamp: string | undefined, part: 'title' | 'content'): string | undefined {
+  if (stamp === undefined || !stamp.startsWith('page:')) return stamp;
+  return stamp.split(':')[part === 'title' ? 1 : 2];
 }
 
 /** A short FNV-1a hash of `s` (stamps compare equal content, never store it). */
@@ -574,6 +643,7 @@ function answerRows(ctx: MockCtx, appId: string, answers: Record<string, unknown
   else if (appId === 'habits') rows = habitItems(answers).map((h) => ({ db: 'habits', key: h.name ?? 'Habit', title: h.name ?? 'Habit' }));
   else if (appId === 'life-os') rows = areaRows(answers).map((a) => ({ db: 'areas', key: a.key, title: a.name }));
   else if (appId === 'money-hq') rows = moneyAnswerRows(answers);
+  else if (appId === 'portfolio') rows = portfolioAnswerRows(answers);
   const seen = new Set<string>();
   return rows.filter((r) => !seen.has(rowKey(r)) && !!seen.add(rowKey(r)));
 }
@@ -633,6 +703,7 @@ function answerRowValues(ctx: MockCtx, inst: InstanceRecord, answers: Record<str
   const db = dbApi(ctx);
   if (inst.appId === 'money-hq') return moneyRowValues(ctx, db, inst.keyMap, answers, r, { today, account });
   if (inst.appId === 'tax-organizer') return taxRowValues(ctx, db, inst.keyMap, answers, r);
+  if (inst.appId === 'portfolio') return r.db === 'targets' ? portfolioRowValues(ctx, db, inst.keyMap, r) : null;
   if (inst.appId === 'habits') {
     const id = inst.keyMap.habits;
     const page = id ? ctx.pages.get(id) : undefined;
@@ -642,7 +713,27 @@ function answerRowValues(ctx: MockCtx, inst: InstanceRecord, answers: Record<str
   return null;
 }
 
-/** A cell as a comparable string ('' when empty): equal strings, equal values (`45` and `45.00` are one amount). */
+const DAY_MS = 86_400_000;
+
+/**
+ * `values` written over row cells `cur` as Rust's `merge_row_values` writes them: a cell the app fills with the day it
+ * made the row keeps the day the row holds (Started stays; a schedule takes the new rule from its own start).
+ */
+function keepDays(cur: Record<Id, CellValue | null | undefined>, values: Record<Id, CellValue>, dayProps: readonly Id[]): Record<Id, CellValue> {
+  const out = { ...values };
+  for (const p of dayProps) {
+    const had = cur[p];
+    const v = values[p];
+    if (had?.t === 'date' && had.v && v?.t === 'date') out[p] = had;
+    else if (had?.t === 'recurrence' && had.v && v?.t === 'recurrence' && v.v) out[p] = { ...v, v: { ...v.v, dtstart: had.v.dtstart } };
+  }
+  return out;
+}
+
+/**
+ * A cell as a comparable string ('' when empty): equal strings, equal values (`45` and `45.00` are one amount). An
+ * amount is compared without its currency, which follows its column (Rust's `row_values_hash`, r5-apps-currency).
+ */
 function cellKey(v: CellValue | null | undefined): string {
   if (!v) return '';
   switch (v.t) {
@@ -651,7 +742,7 @@ function cellKey(v: CellValue | null | undefined): string {
       return t ? `text:${t}` : '';
     }
     case 'money':
-      return `money:${Number(v.v)}:${v.cur ?? ''}`;
+      return `money:${Number(v.v)}`;
     case 'relation':
       return v.v.length ? `rel:${[...v.v].sort().join(',')}` : '';
     case 'date':
@@ -675,6 +766,8 @@ interface ValueChange {
   conflict: boolean;
   /** What the app last wrote to the row (property → value), kept when this update is not written. */
   generated: Record<string, string>;
+  /** The cells the app fills with the day it made the row (a habit's Started, a bill's schedule start). */
+  dayProps: Id[];
 }
 
 /** Each cell as {@link cellKey} reads it, by property. */
@@ -689,7 +782,7 @@ const cellKeys = (values: Record<Id, CellValue>): Record<string, string> => Obje
  * (`InstanceRecord.basis`, as Rust keeps a declined conflict's fingerprint): a conflict you left unticked is offered
  * again by the next tune-up. Rows in a database the tune-up takes away, or that is in the Trash, are left alone.
  */
-function valueChanges(ctx: MockCtx, inst: InstanceRecord, next: Record<string, unknown>, today: string, leaving: ReadonlySet<string>): { changes: ValueChange[]; held: Held[] } {
+function valueChanges(ctx: MockCtx, inst: InstanceRecord, next: Record<string, unknown>, leaving: ReadonlySet<string>): { changes: ValueChange[]; held: Held[] } {
   const keyed = liveRowsByKey(ctx, inst);
   const byTitle = accountByTitle(ctx, dbApi(ctx), inst.keyMap);
   const account: AccountLookup = (name) => keyed.get(`accounts.row:${name}`)?.id ?? byTitle(name);
@@ -703,9 +796,12 @@ function valueChanges(ctx: MockCtx, inst: InstanceRecord, next: Record<string, u
     const row = keyed.get(k);
     const dbId = inst.keyMap[r.db];
     if (!row || !dbId || row.databaseId !== dbId || leaving.has(r.db)) continue;
-    const fresh = answerRowValues(ctx, inst, next, r, today, account);
+    // "Today" is the day the app made the row (r5-apps-today, Rust's `made_on`): a later day's tune-up with the same
+    // answers changes nothing, and one that changes a target never re-stamps Started or a schedule's start.
+    const day = madeDay(inst, row.id);
+    const fresh = answerRowValues(ctx, inst, next, r, day, account);
     if (!fresh) continue;
-    const old = inst.basis?.[row.id] ? null : was ? answerRowValues(ctx, inst, inst.answers, was, today, account) : null;
+    const old = inst.basis?.[row.id] ? null : was ? answerRowValues(ctx, inst, inst.answers, was, day, account) : null;
     const generated = inst.basis?.[row.id] ?? (old ? cellKeys(old.values) : null);
     if (!generated) continue;
     // Only what the answers change: values the app wrote and the new answers write alike are left as you have them.
@@ -721,7 +817,10 @@ function valueChanges(ctx: MockCtx, inst: InstanceRecord, next: Record<string, u
       stamped = { now: st, made: inst.made ?? st };
     }
     const asMade = stamped.made[row.id] !== undefined && stamped.made[row.id] === stamped.now[row.id];
-    changes.push({ key: k, rowId: row.id, dbId, values: fresh.values, conflict: !asMade, generated });
+    // The cells that read the day: what the same answers write a year on differs there.
+    const later = answerRowValues(ctx, inst, next, r, isoDay(localAt(day, '12:00') + 400 * DAY_MS), account)?.values ?? {};
+    const dayProps = Object.keys(fresh.values).filter((p) => cellKey(fresh.values[p]) !== cellKey(later[p]));
+    changes.push({ key: k, rowId: row.id, dbId, values: fresh.values, conflict: !asMade, generated, dayProps });
   }
   return { changes, held };
 }
@@ -744,14 +843,15 @@ function answerPageChanges(ctx: MockCtx, inst: InstanceRecord, next: Record<stri
   const today = isoDay(now);
   const was = enabledKeys(buildPlan(m, inst.answers, 'guided', [], today, now));
   const will = enabledKeys(buildPlan(m, next, 'guided', [], today, now));
+  const base = baseCurrency(ctx);
   const out: { key: string; id: Id; conflict: boolean; generated: Record<string, string>; page: RenderedPage }[] = [];
   let stamped: { now: Record<Id, string>; made: Record<Id, string> } | null = null;
   for (const key of keys) {
     const id = inst.keyMap[key];
     const p = id ? ctx.pages.get(id) : undefined;
     if (!id || !p || p.deletedAt || leaving.has(key)) continue;
-    const before = renderPage(inst.appId, key, inst.answers, (k) => was.has(k), today);
-    const after = renderPage(inst.appId, key, next, (k) => will.has(k), today);
+    const before = renderPage(inst.appId, key, inst.answers, (k) => was.has(k), today, base);
+    const after = renderPage(inst.appId, key, next, (k) => will.has(k), today, base);
     if (!before || !after) continue;
     // What the app last wrote: the old answers' page, or the one kept for a page whose rewrite was not written.
     const generated = inst.basis?.[id] ?? { content: pageFingerprint(before) };
@@ -760,7 +860,10 @@ function answerPageChanges(ctx: MockCtx, inst: InstanceRecord, next: Record<stri
       const st = stamps(ctx, inst);
       stamped = { now: st, made: inst.made ?? st };
     }
-    out.push({ key, id, conflict: !(stamped.made[id] !== undefined && stamped.made[id] === stamped.now[id]), generated, page: after });
+    // As Rust: a conflict only when you changed what the app rewrites (the content), not when you renamed the page or
+    // gave it a new icon (r5-apps-pageconflict).
+    const madeContent = stampPart(stamped.made[id], 'content');
+    out.push({ key, id, conflict: !(madeContent !== undefined && madeContent === stampPart(stamped.now[id], 'content')), generated, page: after });
   }
   return out;
 }
@@ -801,7 +904,7 @@ function writeAnswerPages(ctx: MockCtx, inst: InstanceRecord, answers: Record<st
     if (!id || !ctx.pages.get(id)) continue;
     // A page the app's own generator wrote stays as written unless the desktop fills it from your answers.
     if (key !== rootKey && !fillsAnswers(inst.appId, key)) continue;
-    const page = renderPage(inst.appId, key, answers, (k) => on.has(k), today);
+    const page = renderPage(inst.appId, key, answers, (k) => on.has(k), today, baseCurrency(ctx));
     if (page) writeRenderedPage(ctx, inst, id, page, inst.keyMap);
   }
 }
@@ -846,6 +949,62 @@ interface OptionChange {
  * As Rust's `option_changes` (r3-x-taxdeduct): the choices the new answers turn on (added unless the property has them)
  * or off (taken away unless a row uses them or you renamed them, and then they stay).
  */
+/**
+ * A database whose money columns a new currency moves (desktop lists it as `<db>[schema]`): the currency the app last
+ * wrote to them (`was`), the one the answers choose now, the columns that do not have it yet, and whether one of them
+ * holds a currency you chose yourself (a conflict, left as it is unless you take the app's version).
+ */
+interface CurrencyChange {
+  key: string;
+  dbId: Id;
+  props: Id[];
+  was: string;
+  currency: string;
+  conflict: boolean;
+}
+
+/**
+ * The databases a new currency moves, as desktop's tune-up compares a database's settings (`setting_moves`,
+ * r5-apps-currency): when the answers choose another currency than the one the app last wrote to a database, each of
+ * its generated money columns that does not have the new one moves to it, cells and all. A column in a currency you
+ * chose yourself (neither the app's old one nor the new one) makes the move a conflict; after you declined an earlier
+ * move, any column off the app's last currency does (desktop then no longer has what the app made, `made_db`). A
+ * database already in the new currency is compared but not written (`held`), as desktop keeps its fingerprint.
+ */
+function currencyChanges(ctx: MockCtx, inst: InstanceRecord, next: Record<string, unknown>): { changes: CurrencyChange[]; held: { id: Id; generated: Record<string, string> }[] } {
+  const answered = chosenCurrency(inst.answers) ?? baseCurrency(ctx);
+  const now = chosenCurrency(next) ?? baseCurrency(ctx);
+  const db = dbApi(ctx);
+  const changes: CurrencyChange[] = [];
+  const held: { id: Id; generated: Record<string, string> }[] = [];
+  for (const key of answerCurrencyDbs(inst.appId)) {
+    const dbId = inst.keyMap[key];
+    const page = dbId ? ctx.pages.get(dbId) : undefined;
+    if (!dbId || !page || page.deletedAt || !ctx.db.table<{ id: Id }>('db_databases').has(dbId)) continue;
+    const was = inst.basis?.[dbId]?.currency ?? answered;
+    if (was === now) continue;
+    const cols = appMoneyProps(ctx, db, dbId);
+    const moving = cols.filter((p) => p.currency !== now);
+    if (!moving.length) {
+      held.push({ id: dbId, generated: { currency: was } });
+      continue;
+    }
+    const conflict = was === answered ? moving.some((p) => p.currency !== was) : cols.some((p) => p.currency !== was);
+    changes.push({ key, dbId, props: moving.map((p) => p.id), was, currency: now, conflict });
+  }
+  return { changes, held };
+}
+
+/** Moves the money columns (and their cells) of the currency changes given; returns the databases it changed. */
+function applyCurrencyChanges(ctx: MockCtx, changes: CurrencyChange[]): Id[] {
+  const db = dbApi(ctx);
+  for (const c of changes) {
+    moveMoneyColumns(ctx, c.dbId, c.props, c.currency);
+    db.emitChanged(ctx, c.dbId);
+  }
+  return changes.map((c) => c.dbId);
+}
+
 function optionChanges(ctx: MockCtx, inst: InstanceRecord, next: Record<string, unknown>): OptionChange[] {
   const out: OptionChange[] = [];
   const db = dbApi(ctx);
@@ -931,11 +1090,11 @@ function templatePage(ctx: MockCtx, inst: InstanceRecord, key: string, answers: 
   const now = ctx.clock.now();
   // As desktop writes it: its desktop template with these answers, showing the databases these answers make.
   const on = enabledKeys(buildPlan(m, answers, 'guided', [], isoDay(now), now));
-  const rendered = renderPage(inst.appId, key, answers, (k) => on.has(k), isoDay(now));
+  const rendered = renderPage(inst.appId, key, answers, (k) => on.has(k), isoDay(now), baseCurrency(ctx));
   if (rendered) {
     return ctx.pages.create({ workspaceId: inst.workspaceId, parentId: inst.rootPageId, kind: 'doc', title: rendered.title, icon, appInstanceId: inst.id, templateKey: `${inst.appId}:${key}`, doc: renderedDoc(ctx, inst, rendered, inst.keyMap) }).id;
   }
-  const scope = { answers, today: isoDay(now) };
+  const scope = { answers, today: isoDay(now), currency: chosenCurrency(answers) ?? baseCurrency(ctx) };
   const parts: string[] = [];
   for (const b of spec.blocks ?? []) {
     if (b.t === 'md' && b.md) parts.push(interpolate(b.md, scope));
@@ -1014,6 +1173,8 @@ function makeAnswerRows(ctx: MockCtx, inst: InstanceRecord, answers: Record<stri
     for (const dbKey of Object.keys(byDb)) if (inst.keyMap[dbKey]) titled(dbKey, ids.filter((id) => rowsTable.get(id)?.databaseId === inst.keyMap[dbKey]));
   } else if (inst.appId === 'money-hq') {
     for (const [r, id] of addMoneyRows(ctx, db, inst.keyMap, answers, specs)) out.push([rowKey(r), id]);
+  } else if (inst.appId === 'portfolio') {
+    for (const [r, id] of addPortfolioRows(ctx, db, inst.keyMap, specs)) out.push([rowKey(r), id]);
   }
   return out;
 }
@@ -1049,11 +1210,11 @@ function tuneupDiff(ctx: MockCtx, inst: InstanceRecord, answers: Record<string, 
   // Money's categories the new budget method regroups, one update per row as Rust lists them ("16 rows in Categories"
   // in the review); a row whose group you changed is a conflict (r3-apps#2).
   if (inst.appId === 'money-hq') {
-    for (const g of moneyGroupChanges(ctx, inst.keyMap.categories, moneyMethodOf(inst.answers), moneyMethodOf(next))) update.push({ key: g.key, fields: ['group'], conflict: g.conflict });
+    for (const g of moneyGroupChanges(ctx, inst.keyMap.categories, moneyMethodOf(inst.answers), moneyMethodOf(next))) update.push({ key: g.key, fields: ['values'], conflict: g.conflict });
   }
   // The rows the answers make whose values they change (a bill's amount, an account's balance, the emergency fund's
   // target, a habit's target), one update each as Rust lists them (r4-apps#2: "A row in Recurring" in the review).
-  for (const v of valueChanges(ctx, inst, next, today, leaving).changes) update.push({ key: v.key, fields: ['values'], conflict: v.conflict });
+  for (const v of valueChanges(ctx, inst, next, leaving).changes) update.push({ key: v.key, fields: ['values'], conflict: v.conflict });
   // The reminders the answers fill whose time or text they change (a bill's reminder days, a habit's reminder time),
   // one update each, as Rust lists them (r4 review).
   for (const r of reminderChanges(ctx, inst, next).changes) update.push({ key: r.key, fields: r.fields, conflict: r.conflict });
@@ -1080,6 +1241,18 @@ function tuneupDiff(ctx: MockCtx, inst: InstanceRecord, answers: Record<string, 
     if (!dbKey || update.some((u) => u.key === dbKey)) continue;
     update.push({ key: dbKey, fields: ['schema'], conflict: false });
     const k = keep.indexOf(dbKey);
+    if (k >= 0) keep.splice(k, 1);
+  }
+  // A new currency moves the money columns of the databases that hold amounts (r5-apps-currency), one `schema`
+  // update each, as desktop lists them; a column whose currency you chose yourself makes it a conflict.
+  for (const c of currencyChanges(ctx, inst, next).changes) {
+    const u = update.find((x) => x.key === c.key);
+    if (u) {
+      u.conflict = u.conflict || c.conflict;
+      continue;
+    }
+    update.push({ key: c.key, fields: ['schema'], conflict: c.conflict });
+    const k = keep.indexOf(c.key);
     if (k >= 0) keep.splice(k, 1);
   }
   // The reminders it sets, one item each under their template (as Rust lists them and as `remove` lists reminders).
@@ -1120,18 +1293,21 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
   // overwritten only when you accepted it, as Rust overwrites a conflict.
   const accepted = (c: { key: string; conflict: boolean }) => !c.conflict || acceptConflicts.includes(c.key);
   const pagesListed = answerPageChanges(ctx, inst, next, leavingNow);
-  const rowsListed = valueChanges(ctx, inst, next, today, leavingNow);
+  const rowsListed = valueChanges(ctx, inst, next, leavingNow);
   const remindersListed = reminderChanges(ctx, inst, next);
+  const currencyListed = currencyChanges(ctx, inst, next);
   const rewrite = pagesListed.filter(accepted);
   const values = rowsListed.changes.filter(accepted);
   const retimed = remindersListed.changes.filter(accepted);
+  const currency = currencyListed.changes.filter(accepted);
   // What the app last wrote to each record it compared, kept for those it does not write now (Rust keeps their
   // fingerprints): a conflict left unticked is offered again by the next tune-up, and can be accepted then.
   const compared = [
     ...pagesListed.map((p) => ({ id: p.id, generated: p.generated, written: accepted(p) })),
     ...rowsListed.changes.map((v) => ({ id: v.rowId, generated: v.generated, written: accepted(v) })),
     ...remindersListed.changes.map((r) => ({ id: r.rec.id, generated: r.generated, written: accepted(r) })),
-    ...[...rowsListed.held, ...remindersListed.held].map((h) => ({ ...h, written: false })),
+    ...currencyListed.changes.map((c) => ({ id: c.dbId, generated: { currency: c.was }, written: accepted(c) })),
+    ...[...rowsListed.held, ...remindersListed.held, ...currencyListed.held].map((h) => ({ ...h, written: false })),
   ];
   const regroupRows = diff.update.some((u) => u.key.startsWith('categories.row:'));
   const total = Math.max(1, diff.add.length + pageUpdates.length + (regroupRows ? 1 : 0) + (values.length ? 1 : 0) + (retimed.length ? 1 : 0)) + 1;
@@ -1141,7 +1317,7 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
     progress(done, total, label);
     if (!ctx.seeding) await ctx.sleep(160);
   };
-  // What the review listed for choices, rituals and rows, decided before anything changes (as Rust does).
+  // What the review listed for choices, currency, rituals and rows, decided before anything changes (as Rust does).
   const opts = optionChanges(ctx, inst, next);
   const rituals = ritualAdds(inst, plan, comingBack(ctx, inst, next, plan), ctx.clock.now());
   // A row whose group you changed is regrouped only when you accepted it, as Rust overwrites a conflict.
@@ -1156,7 +1332,8 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
   // Rust inserts every generated value; what you added to a row stays.
   if (values.length) {
     await tick(values.length === 1 ? 'Updating a row' : 'Updating rows');
-    db.updateRows(ctx, values.map((v) => ({ id: v.rowId, values: v.values })));
+    const rowsNow = ctx.db.table<RowRecord>('db_rows');
+    db.updateRows(ctx, values.map((v) => ({ id: v.rowId, values: keepDays(rowsNow.get(v.rowId)?.values ?? {}, v.values, v.dayProps) })));
     for (const d of new Set(values.map((v) => v.dbId))) db.emitChanged(ctx, d);
     if (inst.appId === 'habits') refreshHabitStats(ctx, db, inst);
     changed.push(...values.map((v) => v.rowId));
@@ -1188,6 +1365,7 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
   const toTrash = gone.filter((g) => g.how === 'trash').map((g) => g.id);
   if (toTrash.length) ctx.pages.trash(toTrash);
   changed.push(...applyOptionChanges(ctx, opts));
+  changed.push(...applyCurrencyChanges(ctx, currency));
   const backPages = back.map((k) => inst.keyMap[k]).filter((id): id is Id => !!id && !!ctx.pages.get(id)?.deletedAt);
   if (backPages.length) {
     ctx.pages.restore(backPages);
@@ -1226,6 +1404,7 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
     changed.push(p.id);
   }
   // The reminders the review listed: a template these answers turn on or bring back, and new items of one kept.
+  const hadReminders = new Set(reminders(ctx).filter((r) => r.instanceId === inst.id).map((r) => r.id));
   for (const { key, planned: r } of reminderAdds(ctx, inst, next, plan, back)) {
     const target = inst.keyMap[REMINDER_TARGET[key] ?? ''] ?? inst.rootPageId;
     createReminder(ctx, { fireAt: r.fireAt, targetKind: 'page', targetId: target, text: r.text, instanceId: inst.id, templateKey: key, itemIndex: r.index, ...(r.rrule ? { everyMs: repeatMs(r.rrule) } : {}) });
@@ -1235,10 +1414,13 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
     const keyMap = { ...inst.keyMap, ...Object.fromEntries(madePages) };
     createRituals(ctx, inst.id, next, ritualsFor(inst.appId, keyMap, inst.rootPageId, ctx.clock.now()).filter((r) => rituals.includes(r.key)), ctx.clock.now());
   }
-  // Money's budget method drives the preview's budget figures (its finance set), as the answers do on desktop.
-  if (inst.appId === 'money-hq' && typeof next.method === 'string') {
+  // Money's budget method drives the preview's budget figures (its finance set), as the answers do on desktop; its
+  // figures are in the currency the answers choose, as desktop's ledger is (r5-apps-currency).
+  if (inst.appId === 'money-hq') {
     const fs = finSets(ctx).find((f) => f.instanceId === inst.id);
-    if (fs && fs.method !== next.method) finSets(ctx).update(fs.id, (f) => void (f.method = next.method as typeof f.method));
+    if (fs && typeof next.method === 'string' && fs.method !== next.method) finSets(ctx).update(fs.id, (f) => void (f.method = next.method as typeof f.method));
+    const cur = chosenCurrency(next) ?? baseCurrency(ctx);
+    if (fs && fs.baseCurrency !== cur) finSets(ctx).update(fs.id, (f) => void (f.baseCurrency = cur));
   }
   // A reminder taken away from a template the answers keep (a bill gone) does not take the template away.
   const takenAway = gone.filter((g) => !g.partial).map((g) => (g.how === 'reminder' ? g.item.parentKey! : g.item.key));
@@ -1259,13 +1441,33 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
     for (const g of gone) delete made[g.id];
     const fresh = stamps(ctx, x);
     for (const [id, st] of Object.entries(fresh)) if (!(id in made)) made[id] = st;
-    // Rows the tune-up itself regrouped or brought up to date, and pages it rewrote, are as the app made them.
-    for (const id of [...regroup.map((g) => g.rowId), ...values.map((v) => v.rowId), ...rewrite.map((p) => p.id)]) if (fresh[id]) made[id] = fresh[id];
+    // Rows the tune-up itself regrouped or brought up to date are as the app made them.
+    for (const id of [...regroup.map((g) => g.rowId), ...values.map((v) => v.rowId)]) if (fresh[id]) made[id] = fresh[id];
+    // A rewritten page's content is the app's again; a title you gave it stays yours (Rust writes only the content).
+    for (const { id } of rewrite) {
+      if (!fresh[id]) continue;
+      const title = made[id]?.startsWith('page:') ? stampPart(made[id], 'title') : undefined;
+      made[id] = title === undefined ? fresh[id] : `page:${title}:${stampPart(fresh[id], 'content')}`;
+    }
     x.made = made;
+    // What it made today reads today from now on (r5-apps-today); what it took away is forgotten.
+    const madeOn = { ...(x.madeOn ?? {}) };
+    for (const g of gone) delete madeOn[g.id];
+    const newReminders = reminders(ctx).filter((r) => r.instanceId === inst.id && !hadReminders.has(r.id));
+    for (const id of [...madeRows.map(([, id]) => id), ...newReminders.map((r) => r.id)]) madeOn[id] = today;
+    if (Object.keys(madeOn).length) x.madeOn = madeOn;
+    else delete x.madeOn;
     const basis = nextBasis(x.basis, compared, gone.map((g) => g.id));
     if (basis) x.basis = basis;
     else delete x.basis;
   });
+  // Every database the app has hears that it changed, as Rust's `after_write` tells each database of the build
+  // (r5-apps-mockparity #7): open tables, totals and insights read the tune-up's work.
+  const after = instancesTable(ctx).get(inst.id) ?? inst;
+  for (const id of new Set(Object.values(after.keyMap))) {
+    const page = ctx.pages.get(id);
+    if (page && !page.deletedAt && ctx.db.table<{ id: Id }>('db_databases').has(id)) db.emitChanged(ctx, id);
+  }
   progress(total, total, 'Done');
   return changed;
 }
@@ -1322,14 +1524,9 @@ function onDbChanged(ctx: MockCtx, databaseId: Id, rowIds: Id[] | undefined): vo
 // ───────────────────────────────────────────────────────────────────────────── finance metrics (default hooks)
 
 const money = (m: { amount: string; currency: string } | undefined) => (m ? Number(m.amount) : 0);
-const fmtM = (n: number, cur = 'USD') => {
-  try {
-    return new Intl.NumberFormat('en-US', { style: 'currency', currency: cur, maximumFractionDigits: Math.abs(n) >= 1000 ? 0 : 2 }).format(n).replace('-', '−');
-  } catch {
-    return `$${n.toFixed(0)}`;
-  }
-};
-const pct = (f: number) => `${(f * 100).toFixed(Math.abs(f) < 0.1 ? 1 : 0)}%`;
+// Rust's `fmt_money` / `fmt_pct` (metric displays), so figures read the same as on desktop.
+const fmtM = fmtMoney;
+const pct = (f: number) => fmtPct(f);
 
 function asMetrics(ctx: MockCtx, raw: Raw) {
   const asOf = ctx.clock.now();
@@ -1349,7 +1546,9 @@ const moneyHook: LifeAppHooks = {
     const today = isoDay(ctx.clock.now());
     const o = await fn({ instanceId, month: today.slice(0, 7) }, ctx as MockCallCtx);
     const l = readLedger(ctx, resolveSet(ctx, instanceId));
-    const cur = o.netWorth.currency;
+    // Figures in the currency the person chose for the app, else the workspace's (Rust `MetricData.currency`).
+    const inst = instancesTable(ctx).get(instanceId);
+    const cur = inst ? appCurrency(ctx, inst) : o.netWorth.currency;
     const f = fmtM;
     const nw = money(o.netWorth);
     const assets = money(o.assets);
@@ -1411,7 +1610,8 @@ const portfolioHook: LifeAppHooks = {
     const fn = portfolioHandlers.portfolio_summary;
     if (!fn) return null;
     const s2 = await fn({ instanceId }, ctx as MockCallCtx);
-    const cur = s2.totalValue.currency;
+    const inst = instancesTable(ctx).get(instanceId);
+    const cur = inst ? appCurrency(ctx, inst) : s2.totalValue.currency;
     const raw: Raw = {
       total_value: { value: money(s2.totalValue), display: fmtM(money(s2.totalValue), cur) },
       day_change: { value: money(s2.dayChange), display: fmtM(money(s2.dayChange), cur) },
@@ -1507,7 +1707,7 @@ export const handlers: MockHandlers = {
     // As Rust: the finance hubs are the app itself (they find their databases through the app link), so they can't
     // be detached; uninstalling with "keep" keeps their pages and databases.
     if (FINANCE_HUBS.has(inst.appId)) {
-      throw new BackendError('INVALID', `${manifestById(inst.appId)?.title ?? 'This app'} can't be detached. To keep its pages and databases without the app, uninstall it and keep them.`);
+      throw new BackendError('INVALID', `${manifestById(inst.appId)?.title ?? 'This app'} can’t be detached. To keep its pages and databases without the app, uninstall it and keep them.`);
     }
     instancesTable(ctx).update(inst.id, (x) => void (x.detached = true));
     reminders(ctx).deleteWhere((r) => r.instanceId === inst.id && !!r.everyMs);
@@ -1587,7 +1787,7 @@ export const handlers: MockHandlers = {
         const titleOf = (h: NonNullable<typeof areasDb>) => Object.values(h.props).find((p) => p.type === 'title');
         const areaIds: Record<string, Id> = {};
         for (const r of db.rows(ctx, areasDb.id)) areaIds[cellText(r, titleOf(areasDb))] = r.id;
-        sampleLifeOs(env, { tasks, projects, areasDb, daily, resources: env.handle('resources'), areaIds, prioName: tasks.props.Quadrant ? 'Quadrant' : 'Priority' });
+        sampleLifeOs(env, { tasks, projects, areasDb, daily, resources: env.handle('resources'), areaIds });
       }
     } else if (inst.appId === 'habits') {
       const log = env.handle('log');

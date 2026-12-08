@@ -126,9 +126,12 @@ export interface TaxData {
   organizer: boolean;
 }
 
-/** The currency tax figures are in: the estimate's, else the pack's (both additive), else the workspace base currency. */
-export function taxCurrency(est?: TaxEstimate | null, pack?: TaxPackInfo | null): string {
-  return est?.currency ?? pack?.currency ?? baseCurrency();
+/**
+ * The currency tax figures are in: the estimate's, else the pack's (both additive), else the one the organizer's
+ * records are kept in (its Deductions column, fixed when it was made), else the workspace base currency.
+ */
+export function taxCurrency(est?: TaxEstimate | null, pack?: TaxPackInfo | null, recorded?: string | null): string {
+  return est?.currency ?? pack?.currency ?? (recorded || baseCurrency());
 }
 
 /** Money formatters bound to a tax currency (whole units, exact, compact). */
@@ -235,7 +238,7 @@ export function useTaxData(instanceId: Id): TaxData {
   const est = useAsync(() => (input && !organizer ? api.tax.estimate(input) : Promise.resolve(undefined)), [inputKey, organizer], { enabled: !!input && !organizer });
   const packs = useAsync(() => api.tax.packs({}), []);
   const pack = packs.data?.find((p) => p.id === profile?.packId);
-  const currency = taxCurrency(est.data, pack);
+  const currency = taxCurrency(est.data, pack, recs.data?.currency);
 
   const setDocStatus = useCallback(
     async (id: Id, status: string) => {
@@ -243,7 +246,7 @@ export function useTaxData(instanceId: Id): TaxData {
       try {
         await api.tax.docStatus({ instanceId, id, status: status as TaxDocStatus });
       } catch (e) {
-        notify.fromError(e, "Couldn't update the document");
+        notify.fromError(e, "Couldn’t update the document");
         recs.reload();
       }
     },
@@ -256,7 +259,7 @@ export function useTaxData(instanceId: Id): TaxData {
         notify.success("Deduction logged");
         recs.reload();
       } catch (e) {
-        notify.fromError(e, "Couldn't log the deduction");
+        notify.fromError(e, "Couldn’t log the deduction");
       }
     },
     [instanceId, recs, year],
@@ -268,7 +271,7 @@ export function useTaxData(instanceId: Id): TaxData {
         notify.success(`${period} payment recorded`);
         recs.reload();
       } catch (e) {
-        notify.fromError(e, "Couldn't record the payment");
+        notify.fromError(e, "Couldn’t record the payment");
       }
     },
     [instanceId, recs, year],

@@ -369,7 +369,7 @@ function NetWorthHero({ chart }: { chart: boolean }) {
             summaryLabel="Net worth"
             loading={s.loading && !s.data}
             // One point per month: in your first month there is nothing to compare yet (fix1 e2e-b#5).
-            empty={data.length < 2 ? "Your trend appears once there's a second month to compare" : undefined}
+            empty={data.length < 2 ? "Your trend appears once there’s a second month to compare" : undefined}
             hero
           />
         ) : (
@@ -710,7 +710,7 @@ function Envelopes() {
         </div>
       ) : list.length === 0 ? (
         left ? (
-          <Quiet icon={PiggyBank} title="No category has its own amount" body="Your budget works from this month's income. Give a category an amount on the Budget tab to follow it here." />
+          <Quiet icon={PiggyBank} title="No category has its own amount" body="Your budget works from this month’s income. Give a category an amount on the Budget tab to follow it here." />
         ) : (
           <Quiet icon={PiggyBank} title="Nothing assigned to categories this month" body="Give each category an amount on the Budget tab, and its progress shows here." />
         )

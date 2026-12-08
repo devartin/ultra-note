@@ -53,8 +53,8 @@ interface RitualDef {
 const WEEKDAYS = { rrule: 'FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR', time: '08:30' };
 const RITUAL_DEFS: Record<string, RitualDef[]> = {
   'life-os': [
-    { key: 'daily_plan', ritual: 'daily', text: "Plan your day: pick today's top 3", target: 'root', fallback: WEEKDAYS },
-    { key: 'shutdown', ritual: 'shutdown', text: "Shutdown: process the inbox and choose tomorrow's top 3", target: 'root', fallback: { ...WEEKDAYS, time: '17:30' } },
+    { key: 'daily_plan', ritual: 'daily', text: "Plan your day: pick today’s top 3", target: 'root', fallback: WEEKDAYS },
+    { key: 'shutdown', ritual: 'shutdown', text: "Shutdown: process the inbox and choose tomorrow’s top 3", target: 'root', fallback: { ...WEEKDAYS, time: '17:30' } },
     { key: 'weekly_ritual', ritual: 'weekly', text: 'Time for your weekly review', target: 'weekly', or: 'root', fallback: { rrule: 'FREQ=WEEKLY;BYDAY=FR', time: '16:00' } },
     { key: 'monthly_reset', ritual: 'monthly', text: 'Monthly reset: review areas and lists', target: 'projects', fallback: { rrule: 'FREQ=MONTHLY;BYMONTHDAY=1', time: '09:00' } },
   ],
@@ -102,7 +102,7 @@ export function createRituals(ctx: MockCtx, instanceId: Id, answers: Record<stri
  * When ritual `r` first fires for `answers` (the rituals step's rule and time, else its default) and the rule it
  * repeats on; null when it has no firing ahead. Setup makes its reminder from this and a tune-up compares with it.
  */
-export function ritualFiring(answers: Record<string, unknown>, r: Ritual, now: number): { fireAt: number; rrule: string } | null {
+export function ritualFiring(answers: Record<string, unknown>, r: Ritual, now: number): { fireAt: number; rrule: string; time: string } | null {
   const steps = isObj(answers.rituals) ? answers.rituals : {};
   const v = steps[r.ritual];
   const a: Record<string, unknown> = isObj(v) ? v : {};
@@ -110,7 +110,7 @@ export function ritualFiring(answers: Record<string, unknown>, r: Ritual, now: n
   const time = typeof a.time === 'string' && /^\d{2}:\d{2}$/.test(a.time) ? a.time : r.fallback.time;
   // Local wall-clock time, as Rust reads the ritual's time in the Settings time zone (never UTC).
   const fireAt = r.firstDay ? localAt(r.firstDay, time) : nextRuleFiring(rrule, time, now);
-  return fireAt === null || !Number.isFinite(fireAt) || fireAt <= now ? null : { fireAt, rrule };
+  return fireAt === null || !Number.isFinite(fireAt) || fireAt <= now ? null : { fireAt, rrule, time };
 }
 
 export function ritualReminders(env: Env, rituals: Ritual[]): void {

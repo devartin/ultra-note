@@ -190,7 +190,7 @@ describe('What gets created', () => {
       const got = {
         page: made.filter((p) => p.kind === 'doc').length,
         database: made.filter((p) => p.kind === 'database').length,
-        dashboard: made.filter((p) => p.kind === 'app').length,
+        dashboard: made.filter((p) => p.kind === 'dashboard').length,
         timed: reminders.length,
       };
       const want = { page: plan.counts.page ?? 0, database: plan.counts.database ?? 0, dashboard: plan.counts.dashboard ?? 0, timed: (plan.counts.reminder ?? 0) + (plan.counts.recurring ?? 0) };
@@ -218,7 +218,7 @@ describe('What gets created', () => {
     const title = schema.properties.find((p) => p.type === 'title')!.id;
     const r = await api.db.query({ databaseId: docs.id, window: { offset: 0, limit: 50 }, reqId: 1 });
     const names = 'rows' in r ? r.rows.map((row) => { const v = row.values[title]; return v?.t === 'text' ? v.v.map((s) => s.text).join('') : ''; }) : [];
-    expect(names).toEqual(["Last year's tax return"]);
+    expect(names).toEqual(["Last year’s tax return"]);
     const deadlines = made.find((p) => p.title === 'Deadlines')!;
     const d = await api.db.query({ databaseId: deadlines.id, window: { offset: 0, limit: 50 }, reqId: 2 });
     expect('rows' in d ? d.rows.length : -1).toBe(0);
@@ -253,7 +253,7 @@ describe('reminder times are local', () => {
     };
     const tasks = await at('life-os', {});
     expect(tasks).toContain('Time for your weekly review @ 12/4 16:00');
-    expect(tasks).toContain("Plan your day: pick today's top 3 @ 12/3 8:30");
+    expect(tasks).toContain("Plan your day: pick today’s top 3 @ 12/3 8:30");
     const money = await at('money-hq', {});
     expect(money).toContain('Time for your 10-minute money check-in @ 12/6 10:00');
     const tax = await at('tax-organizer', {});

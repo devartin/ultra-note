@@ -6,7 +6,8 @@
 import type { Id, Insight, InsightMath, LifeAppMetric, Property, Route, RowDTO } from '@/backend/types';
 import type { MockCtx } from '@/backend/mock/ctx';
 import type { DbApi } from '@/backend/mock/commands/db';
-import { evalExpr, interpolate, test } from '../engine/expr';
+import { chosenCurrency, evalExpr, fmtMoney, fmtPct, interpolate, test } from '../engine/expr';
+import { vaultSettings } from '@/backend/mock/lib/settings';
 import { manifestById } from '../engine/manifests';
 import { streakStats, addDays } from '../engine/habitMath';
 import { readHabits } from './habits';
@@ -22,14 +23,8 @@ export interface LifeAppHooks {
 
 export type Raw = Record<string, { value: unknown; display: string; math?: InsightMath[] }>;
 
-const fmtMoney = (n: number, cur = 'USD') => {
-  try {
-    return new Intl.NumberFormat('en-US', { style: 'currency', currency: cur, maximumFractionDigits: Math.abs(n) >= 1000 ? 0 : 2 }).format(n).replace('-', '−');
-  } catch {
-    return `$${n.toFixed(0)}`;
-  }
-};
-const fmtPct = (f: number) => `${(f * 100).toFixed(Math.abs(f) < 0.1 ? 1 : 0)}%`;
+/** The currency an app's figures are in: the person's choice for the app, else the workspace's (Rust `MetricData.currency`). */
+export const appCurrency = (ctx: MockCtx, inst: InstanceRecord): string => chosenCurrency(inst.answers) ?? (vaultSettings(ctx).baseCurrency || 'USD');
 const fmtDay = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
 
 interface Table {
@@ -147,7 +142,7 @@ function moneyMetrics(ctx: MockCtx, db: DbApi, inst: InstanceRecord): Raw {
   const out: Raw = {};
   const now = ctx.clock.now();
   const today = isoDay(now);
-  const cur = typeof inst.answers.currency === 'object' && inst.answers.currency ? String((inst.answers.currency as { code?: string }).code ?? 'USD') : 'USD';
+  const cur = appCurrency(ctx, inst);
   const acc = table(ctx, db, inst, 'accounts');
   const tx = table(ctx, db, inst, 'transactions');
   const cats = table(ctx, db, inst, 'categories');
@@ -264,31 +259,66 @@ function moneyMetrics(ctx: MockCtx, db: DbApi, inst: InstanceRecord): Raw {
   return out;
 }
 
+/** Whether a stored cost-basis choice names average cost (true) or FIFO (false), as Rust's `average_method`. */
+function averageMethod(s: string): boolean | undefined {
+  const k = s.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (k === 'fifo' || k === 'firstinfirstout') return false;
+  if (k === 'average' || k === 'averagecost' || k === 'avg' || k === 'avgcost') return true;
+  return undefined;
+}
+
 function portfolioMetrics(ctx: MockCtx, db: DbApi, inst: InstanceRecord): Raw {
+  const cur = appCurrency(ctx, inst);
   const out: Raw = {};
   const secs = table(ctx, db, inst, 'securities');
   const tx = table(ctx, db, inst, 'inv_txns');
   const tg = table(ctx, db, inst, 'targets');
   const dv = table(ctx, db, inst, 'dividends');
   if (!secs || !tx) return out;
+  // As Rust (metrics.rs `holdings`): each account's cost-basis method (its "Basis method", else the setup's, FIFO by
+  // default) decides which shares a sale takes, so the cost basis is right whichever method an account uses.
+  const accts = table(ctx, db, inst, 'inv_accounts');
+  const defaultAvg = averageMethod(String(inst.answers?.basis ?? '')) ?? false;
+  const avgFor = (acc: string): boolean => {
+    const row = accts?.rows.find((x) => x.id === acc);
+    return (row ? averageMethod(cellOpt(row, accts?.role('iacct.basis')) ?? '') : undefined) ?? defaultAvg;
+  };
   const qty = new Map<Id, number>();
-  const cost = new Map<Id, number>();
-  for (const r of tx.rows) {
+  const books = new Map<Id, Map<string, { avg: boolean; lots: [number, number][] }>>();
+  const dated = [...tx.rows].sort((a, b) => (dayOf(cellDate(a, tx.role('inv.date'))) ?? '').localeCompare(dayOf(cellDate(b, tx.role('inv.date'))) ?? ''));
+  for (const r of dated) {
     const type = cellOpt(r, tx.role('inv.type'));
     const sid = cellRel(r, tx.role('inv.security'))[0];
     if (!sid) continue;
     const q = cellNum(r, tx.role('inv.qty')) ?? 0;
     const p = cellNum(r, tx.role('inv.price')) ?? 0;
+    const acc = cellRel(r, tx.role('inv.account'))[0] ?? '';
+    const perSec = books.get(sid) ?? new Map<string, { avg: boolean; lots: [number, number][] }>();
+    books.set(sid, perSec);
+    const book = perSec.get(acc) ?? { avg: avgFor(acc), lots: [] };
+    perSec.set(acc, book);
     if (type === 'Buy') {
       qty.set(sid, (qty.get(sid) ?? 0) + q);
-      cost.set(sid, (cost.get(sid) ?? 0) + q * p);
+      const last = book.lots[book.lots.length - 1];
+      if (book.avg && last) {
+        last[0] += q;
+        last[1] += q * p;
+      } else book.lots.push([q, q * p]);
     } else if (type === 'Sell') {
-      const held = qty.get(sid) ?? 0;
-      const avg = held ? (cost.get(sid) ?? 0) / held : 0;
-      qty.set(sid, held - q);
-      cost.set(sid, (cost.get(sid) ?? 0) - avg * q);
+      qty.set(sid, (qty.get(sid) ?? 0) - q);
+      let left = q;
+      while (left > 1e-12 && book.lots.length) {
+        const lot = book.lots[0];
+        const take = Math.min(left, lot[0]);
+        if (lot[0] > 0) lot[1] -= (lot[1] * take) / lot[0];
+        lot[0] -= take;
+        left -= take;
+        if (lot[0] <= 1e-12) book.lots.shift();
+      }
     }
   }
+  const cost = new Map<Id, number>();
+  for (const [sid, perSec] of books) cost.set(sid, [...perSec.values()].reduce((s2, b) => s2 + b.lots.reduce((t, l) => t + l[1], 0), 0));
   let value = 0;
   let basis = 0;
   let fees = 0;
@@ -305,11 +335,11 @@ function portfolioMetrics(ctx: MockCtx, db: DbApi, inst: InstanceRecord): Raw {
     const seed = cellText(r, secs.name('Name')).length;
     day += v * (((seed * 37) % 23) - 9) / 1000;
   }
-  out.total_value = { value, display: fmtMoney(value), math: [{ label: 'Σ quantity × last price', value: fmtMoney(value), source: 'Securities' }] };
-  out.day_change = { value: day, display: fmtMoney(day) };
+  out.total_value = { value, display: fmtMoney(value, cur), math: [{ label: 'Σ quantity × last price', value: fmtMoney(value, cur), source: 'Securities' }] };
+  out.day_change = { value: day, display: fmtMoney(day, cur) };
   out.day_change_pct = { value: value ? day / value : 0, display: fmtPct(value ? day / value : 0) };
-  out.unrealized = { value: value - basis, display: fmtMoney(value - basis), math: [{ label: 'Value', value: fmtMoney(value) }, { label: 'Cost basis', value: fmtMoney(basis), source: 'Lots' }] };
-  out.fees_per_year = { value: fees, display: fmtMoney(fees) };
+  out.unrealized = { value: value - basis, display: fmtMoney(value - basis, cur), math: [{ label: 'Market value', value: fmtMoney(value, cur) }, { label: 'Cost basis', value: fmtMoney(basis, cur), source: 'Investment transactions' }] };
+  out.fees_per_year = { value: fees, display: fmtMoney(fees, cur) };
   if (tg) {
     const drift = tg.rows.reduce((m, r) => Math.max(m, Math.abs(cellNum(r, tg.role('alloc.drift')) ?? 0)), 0);
     out.max_drift = { value: drift, display: fmtPct(drift), math: tg.rows.map((r) => ({ label: cellText(r, tg.role('alloc.class')), value: fmtPct(cellNum(r, tg.role('alloc.drift')) ?? 0), source: 'Target allocation' })) };
@@ -317,13 +347,14 @@ function portfolioMetrics(ctx: MockCtx, db: DbApi, inst: InstanceRecord): Raw {
   if (dv) {
     const from = addDays(isoDay(ctx.clock.now()), -365);
     const ttm = dv.rows.filter((r) => (cellDate(r, dv.role('div.date'))?.start ?? '') >= from).reduce((s, r) => s + (cellNum(r, dv.role('div.amount')) ?? 0), 0);
-    out.div_ttm = { value: ttm, display: fmtMoney(ttm) };
-    out.div_fwd_12m = { value: ttm * 1.03, display: fmtMoney(ttm * 1.03) };
+    out.div_ttm = { value: ttm, display: fmtMoney(ttm, cur) };
+    out.div_fwd_12m = { value: ttm * 1.03, display: fmtMoney(ttm * 1.03, cur) };
   }
   return out;
 }
 
 function taxMetrics(ctx: MockCtx, db: DbApi, inst: InstanceRecord): Raw {
+  const cur = appCurrency(ctx, inst);
   const out: Raw = {};
   const today = isoDay(ctx.clock.now());
   const docs = table(ctx, db, inst, 'documents');
@@ -348,7 +379,7 @@ function taxMetrics(ctx: MockCtx, db: DbApi, inst: InstanceRecord): Raw {
     }
   }
   const dedTotal = ded ? ded.rows.reduce((s, r) => s + (cellNum(r, ded.role('ded.amount', 'taxded.amount')) ?? 0), 0) : 0;
-  out.deductions_total = { value: dedTotal, display: fmtMoney(dedTotal) };
+  out.deductions_total = { value: dedTotal, display: fmtMoney(dedTotal, cur) };
   // Rough federal estimate (single filer brackets, standard deduction) — the finance engine replaces this on desktop.
   const wages = 82_200;
   const taxable = Math.max(0, wages - 15_000);
@@ -361,11 +392,11 @@ function taxMetrics(ctx: MockCtx, db: DbApi, inst: InstanceRecord): Raw {
     prev = cap;
   }
   const paid = (est ? est.rows.reduce((s, r) => s + (cellNum(r, est.role('est.paid', 'taxpay.amount')) ?? 0), 0) : 0) + wages * 0.085;
-  out.est_balance = { value: Math.round(tax - paid), display: fmtMoney(Math.abs(Math.round(tax - paid))), math: [{ label: 'Estimated federal tax', value: fmtMoney(Math.round(tax)), source: 'Single · standard deduction' }, { label: 'Withholding + estimates paid', value: fmtMoney(Math.round(paid)), source: 'Estimated payments' }] };
+  out.est_balance = { value: Math.round(tax - paid), display: fmtMoney(Math.abs(Math.round(tax - paid)), cur), math: [{ label: 'Estimated federal tax', value: fmtMoney(Math.round(tax), cur), source: 'Single · standard deduction' }, { label: 'Withholding + estimates paid', value: fmtMoney(Math.round(paid), cur), source: 'Estimated payments' }] };
   out.est_effective_rate = { value: tax / wages, display: fmtPct(tax / wages) };
   if (est) {
     const next = est.rows.filter((r) => !cellNum(r, est.role('est.paid', 'taxpay.amount')) && (cellDate(r, est.role('est.due', 'taxpay.due'))?.start ?? '') >= today).sort((a, b) => (cellDate(a, est.role('est.due', 'taxpay.due'))?.start ?? '').localeCompare(cellDate(b, est.role('est.due', 'taxpay.due'))?.start ?? ''))[0];
-    if (next) out.quarterly_next = { value: cellNum(next, est.role('est.suggested', 'taxpay.suggested')) ?? 0, display: `${fmtMoney(cellNum(next, est.role('est.suggested', 'taxpay.suggested')) ?? 0)} by ${fmtDay(cellDate(next, est.role('est.due', 'taxpay.due'))!.start.slice(0, 10))}` };
+    if (next) out.quarterly_next = { value: cellNum(next, est.role('est.suggested', 'taxpay.suggested')) ?? 0, display: `${fmtMoney(cellNum(next, est.role('est.suggested', 'taxpay.suggested')) ?? 0, cur)} by ${fmtDay(cellDate(next, est.role('est.due', 'taxpay.due'))!.start.slice(0, 10))}` };
   }
   return out;
 }
@@ -435,7 +466,7 @@ export async function insightsFor(ctx: MockCtx, db: DbApi, inst: InstanceRecord)
   const raw = await collectMetrics(ctx, db, inst);
   const metrics: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(raw)) metrics[k] = v.value;
-  const scope = { answers: inst.answers, metrics, today: isoDay(now) };
+  const scope = { answers: inst.answers, metrics, today: isoDay(now), currency: appCurrency(ctx, inst) };
   const out: Insight[] = [];
   for (const rule of m.advisor) {
     const muted = inst.muted[rule.id];

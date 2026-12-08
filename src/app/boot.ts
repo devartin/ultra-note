@@ -36,8 +36,10 @@ import { useWorkspace } from '@/stores/workspace';
 import { installJobTracking } from '@/stores/jobs';
 import { resetMarket } from '@/stores/market';
 import { resumeSetup } from '@/features/vault/Onboarding/setup';
+import { primeFirstRun, primeHome } from '@/features/home/prime';
 import { registerAppCommands } from './commands';
 import { formatRoute, initialHashRoute, isContentRoute, navigate, startRouter, type AppRoute } from './router';
+import { dropFirstReads } from './firstReads';
 import { ROUTE_READY_EVENT } from './routeReady';
 import { installShortcuts } from './shortcuts';
 
@@ -202,9 +204,18 @@ export async function boot(): Promise<AppPhase> {
 export async function enterShell(opts: { route?: AppRoute } = {}): Promise<void> {
   mark('shell:enter');
   const ui = useUi.getState();
-  // Not the index status: asking it starts the post-unlock jobs (index build) during Home's first render.
-  await Promise.all([useSettings.getState().load(), ui.loadPrefs(), useSearch.getState().load({ status: false })]);
-  const ws = await useWorkspace.getState().openDefault();
+  // Home's longest read chain (Getting started: kv, then the tour page) needs neither, so it leaves first when the
+  // shell is likely to open on Home; an answer nobody takes only cost its reads (src/app/firstReads.ts).
+  const homeLikely = opts.route ? opts.route.t === 'home' : !pendingRoute || pendingRoute.t === 'home';
+  const firstRun = homeLikely ? primeFirstRun() : undefined;
+  // Not the index status: asking it starts the post-unlock jobs (index build) during Home's first render. The
+  // workspace opens alongside the settings rather than after them (r5-perf-unlock): neither reads the other.
+  const [, , , ws] = await Promise.all([
+    useSettings.getState().load(),
+    ui.loadPrefs(),
+    useSearch.getState().load({ status: false }),
+    useWorkspace.getState().openDefault(),
+  ]);
   const vault = useSettings.getState().vault;
 
   usePrivacy.getState().setHidden(!!vault?.hideNumbersOnLaunch);
@@ -218,9 +229,12 @@ export async function enterShell(opts: { route?: AppRoute } = {}): Promise<void>
   }
   if (!isContentRoute(route)) route = { t: 'home' };
   pendingRoute = null;
-  // A Home start paints without the editor chunk; any other start route warms it now.
-  if (route.t === 'home') preloadShellWhenIdle();
-  else void preloadShell();
+  // A Home start paints without the editor chunk; any other start route warms it now. Home's own reads leave now,
+  // while the shell renders, rather than from Home's effects after its first long frames (r5-perf-unlock).
+  if (route.t === 'home') {
+    if (ws) primeHome(firstRun);
+    preloadShellWhenIdle();
+  } else void preloadShell();
   reportSettledOnce();
   useNav.getState().reset(route);
   // The URL shows where the shell opened (first run lands on #/home), so a reload returns there.
@@ -302,6 +316,7 @@ export async function handleLocked(reason: LockReason, opts: { inferred?: boolea
 }
 
 export function resetSessionStores(): void {
+  dropFirstReads();
   useTree.getState().reset();
   useWorkspace.getState().reset();
   useSearch.getState().clear();

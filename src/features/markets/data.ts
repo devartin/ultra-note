@@ -357,7 +357,7 @@ export const useWatchlists = create<WatchState>()((set, get) => ({
       await api.watchlist.save({ id: list.id, name: list.name, symbols: list.symbols });
     } catch (e) {
       set({ lists: prev });
-      notify.fromError(e, "Couldn't save the watchlist");
+      notify.fromError(e, "Couldn’t save the watchlist");
     }
   },
   async create(name, symbols = []) {
@@ -366,7 +366,7 @@ export const useWatchlists = create<WatchState>()((set, get) => ({
       set({ lists: [...get().lists, { id, name, symbols }] });
       return id;
     } catch (e) {
-      notify.fromError(e, "Couldn't create the watchlist");
+      notify.fromError(e, "Couldn’t create the watchlist");
       return null;
     }
   },

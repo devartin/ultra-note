@@ -5,7 +5,7 @@
 import { readdirSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { busyPorts, PORT_OFFSETS } from './lib/wd.mjs';
+import { busyPorts, PORT_OFFSETS, takeEnvEvents } from './lib/wd.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const shots = resolve(process.env.E2E_SHOTS || join(here, '..', '..', 'test-results', 'e2e'));
@@ -25,18 +25,47 @@ for (const f of files) {
     }
   }
   const t0 = Date.now();
+  let { problems, env } = await attempt(mod);
+  let retried = false;
+  // The shared dev server reloaded or dropped the page while the spec ran (lib/flows.mjs holdDevReloads): the
+  // failure says nothing about the app. Say so plainly, show what the first attempt saw, and run the spec once more.
+  // A failure without the dev server's own evidence is never retried (Tauri's callback-id warning alone is not
+  // evidence: it also happens in ordinary runs), and a retry that fails again still fails the run.
+  if (problems.length && env.length && process.env.E2E_NO_RETRY !== '1') {
+    console.log(`env  ${mod.name}: ENVIRONMENT PROBLEM (not an app failure): ${describeEnv(env)}. Problems in that attempt:`);
+    for (const p of problems) console.log(`  (attempt 1) - ${p}`);
+    console.log(`env  ${mod.name}: running it once more`);
+    retried = true;
+    ({ problems, env } = await attempt(mod));
+  }
+  const secs = ((Date.now() - t0) / 1000).toFixed(1);
+  if (problems.length) {
+    failed++;
+    const again = env.length ? ` — ENVIRONMENT PROBLEM again: ${describeEnv(env)}` : '';
+    console.log(`FAIL ${mod.name} (${secs}s${retried ? ', on the retry' : ''})${again}`);
+    for (const p of problems) console.log(`  - ${p}`);
+  } else {
+    console.log(`ok   ${mod.name} (${secs}s${retried ? ', passed on the retry after an environment problem' : ''})`);
+    if (env.length) console.log(`  note: ${describeEnv(env)}; the spec passed anyway`);
+  }
+}
+console.log(failed ? `\n${failed} spec(s) failed` : '\nall specs passed');
+
+/** Runs one spec; returns its problems and the dev-server events its sessions recorded (lib/wd.mjs). */
+async function attempt(mod) {
+  takeEnvEvents();
   let problems;
   try {
     problems = await mod.default({ shots });
   } catch (e) {
     problems = [`threw: ${e.stack || e.message}`];
   }
-  const secs = ((Date.now() - t0) / 1000).toFixed(1);
-  if (problems.length) {
-    failed++;
-    console.log(`FAIL ${mod.name} (${secs}s)`);
-    for (const p of problems) console.log(`  - ${p}`);
-  } else console.log(`ok   ${mod.name} (${secs}s)`);
+  return { problems, env: takeEnvEvents().filter((e) => e.devServer) };
 }
-console.log(failed ? `\n${failed} spec(s) failed` : '\nall specs passed');
+
+function describeEnv(env) {
+  const notes = [...new Set(env.flatMap((e) => e.notes))];
+  const reloaded = env.some((e) => e.reloaded === true) ? 'the page was reloaded under the spec; ' : '';
+  return `${reloaded}${notes.join('; ')}`;
+}
 process.exit(failed ? 1 : 0);

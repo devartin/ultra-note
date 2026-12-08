@@ -11,7 +11,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use emp_crypto::password::{lockout_until, retry_after_ms};
 use emp_crypto::recovery::RecoveryWords;
@@ -33,6 +33,10 @@ use crate::model::{
 };
 use crate::search::SearchIndex;
 use crate::{Progress, Result, StoreError};
+
+/// [`Store::last_unlock_timings`].
+static LAST_UNLOCK_KDF_MS: AtomicU64 = AtomicU64::new(0);
+static LAST_UNLOCK_OPEN_MS: AtomicU64 = AtomicU64::new(0);
 
 /// Re-auth ("sudo mode") validity: 5 minutes.
 pub const REAUTH_MS: i64 = 5 * 60 * 1000;
@@ -1083,15 +1087,31 @@ impl Store {
         let slots = self.slots()?;
         let slot = find_slot(&slots, KeyslotKind::Password)
             .ok_or(StoreError::Unsupported("this vault has no password"))?;
+        let kdf_at = std::time::Instant::now();
         let dek = match slot.unwrap_password(&self.inner.vault_id, password) {
             Ok(d) => d,
             Err(emp_crypto::CryptoError::BadPassword) => return Err(self.record_failure()?),
             Err(e) => return Err(e.into()),
         };
+        let kdf_ms = kdf_at.elapsed().as_millis() as u64;
         // A password slot only exists in encrypted vaults (it is added and the device slot removed in the same
         // transaction), so the slot that just authenticated decides the mode — never the unauthenticated
         // `vault_meta.encryption` flag.
-        self.complete_unlock(dek, SecurityEvent::UnlockOk, true)
+        let open_at = std::time::Instant::now();
+        let status = self.complete_unlock(dek, SecurityEvent::UnlockOk, true)?;
+        LAST_UNLOCK_KDF_MS.store(kdf_ms, Ordering::Relaxed);
+        LAST_UNLOCK_OPEN_MS.store(open_at.elapsed().as_millis() as u64, Ordering::Relaxed);
+        Ok(status)
+    }
+
+    /// How long the last successful password unlock in this process spent deriving the key (Argon2id with the vault's
+    /// own parameters) and then opening the store (keys, the unlock record, header MAC, session), in ms. Timings
+    /// only, for the app log's unlock breakdown (r5-perf-unlock); `(0, 0)` before any password unlock.
+    pub fn last_unlock_timings() -> (u64, u64) {
+        (
+            LAST_UNLOCK_KDF_MS.load(Ordering::Relaxed),
+            LAST_UNLOCK_OPEN_MS.load(Ordering::Relaxed),
+        )
     }
 
     /// Unlocks an unencrypted vault with the device key.

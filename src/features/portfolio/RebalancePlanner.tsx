@@ -51,7 +51,7 @@ export default function RebalancePlanner({ instanceId, summary: s }: { instanceI
           setDone(new Set());
           checklistEvent("rebalance.checked");
         })
-        .catch((e) => notify.fromError(e, "Couldn't plan the rebalance"));
+        .catch((e) => notify.fromError(e, "Couldn’t plan the rebalance"));
     }, 160);
     return () => {
       live = false;
@@ -78,9 +78,9 @@ export default function RebalancePlanner({ instanceId, summary: s }: { instanceI
     const lines = plan.trades.map((x) => `${x.side.toUpperCase()} ${fmtQty(x.qty)} ${ticker(x.symbol)} (~${fmtWhole(x.amount)}) in ${book.accounts.get(x.accountId)?.name ?? "account"}`);
     try {
       await navigator.clipboard.writeText(lines.join("\n"));
-      notify.success("Trade list copied", { description: "Paste it next to your broker's order screen." });
+      notify.success("Trade list copied", { description: "Paste it next to your broker’s order screen." });
     } catch {
-      notify.error("Couldn't copy to the clipboard");
+      notify.error("Couldn’t copy to the clipboard");
     }
   };
   const reduced = useReducedMotionPref();

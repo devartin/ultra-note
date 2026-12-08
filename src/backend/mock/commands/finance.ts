@@ -1689,7 +1689,7 @@ export const handlers: MockHandlers = {
       if (u.memo !== undefined) values[R['txn.memo']] = V.text(u.memo);
       if (u.date !== undefined) {
         const day = isoDate(ctx, 'date', u.date);
-        if (t.splitParent && day !== t.date) ctx.fail('INVALID', "this is part of a split: change the transaction's date instead", { field: 'date' });
+        if (t.splitParent && day !== t.date) ctx.fail('INVALID', "this is part of a split: change the transaction’s date instead", { field: 'date' });
         values[R['txn.date']] = V.date(day);
         // A split's parts are the same transaction: they move with it (Rust `txns_update`).
         for (const part of parts) out.push({ id: part.id, values: { [R['txn.date']]: V.date(day) } });
@@ -1776,7 +1776,7 @@ export const handlers: MockHandlers = {
     const parts = req.parts.map((p) => {
       const c = amountCents(ctx, 'parts.amount', p.amount);
       if (!l.catById.has(p.categoryId)) ctx.fail('INVALID', 'unknown category', { field: 'parts.categoryId' });
-      if (c === 0 || c < 0 !== parent.amount < 0) ctx.fail('INVALID', "each part must have the transaction's sign", { field: 'parts.amount' });
+      if (c === 0 || c < 0 !== parent.amount < 0) ctx.fail('INVALID', "each part must have the transaction’s sign", { field: 'parts.amount' });
       return { categoryId: p.categoryId, cents: c };
     });
     if (parts.length && parts.reduce((s, p) => s + p.cents, 0) !== parent.amount) ctx.fail('INVALID', 'the parts must add up to the transaction', { field: 'parts' });

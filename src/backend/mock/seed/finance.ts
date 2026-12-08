@@ -521,6 +521,9 @@ function seedMoneySample(ctx: MockCtx, set: FinSet): void {
   for (const a of ACCOUNTS) {
     const r = createRow(ctx, set.dbs.accounts, {
       silent: true,
+      // Sample data like every row of the sample set, as desktop flags its sample accounts: "Remove sample data"
+      // takes them away with their transactions.
+      sample: true,
       values: {
         [primary(set.dbs.accounts)]: V.text(a.name),
         [A['acct.type']]: V.sel(a.type),
@@ -1086,7 +1089,8 @@ function seedTaxSample(ctx: MockCtx, set: TaxSet): void {
     ['1098-E', 'Federal Direct', 'Student loan interest', `${next}-01-31`, 'expected'],
     ['5498', 'Harbor Brokerage', 'Roth IRA contributions', `${next}-05-31`, 'expected'],
     ['1099-K', 'Ledgerline Exchange', 'Crypto platform activity', `${next}-01-31`, 'na', 'Below reporting threshold'],
-    [`Prior-year return (${y - 1})`, 'Self', 'Safe-harbor amounts', `${y}-04-15`, 'reviewed', 'AGI and total tax for safe harbor'],
+    // tax-organizer.json's `prior-return` row, named as desktop names it (a setup's answer row of this name stands for it).
+    ['Last year’s tax return', 'Self', 'Safe-harbor amounts', `${y}-04-15`, 'reviewed', 'AGI and total tax for safe harbor'],
   ];
   for (const [doc, issuer, purpose, by, status, notes] of docs) {
     createRow(ctx, set.dbs.documents, { silent: true, sample: true, values: { [P(set.dbs.documents)]: V.text(doc), [D['taxdoc.issuer']]: V.text(issuer), [D['taxdoc.for']]: V.text(purpose), [D['taxdoc.expected']]: V.date(by), [D['taxdoc.status']]: V.status(status), ...(notes ? { [D['taxdoc.notes']]: V.text(notes) } : {}) } });
@@ -1115,8 +1119,11 @@ function seedTaxSample(ctx: MockCtx, set: TaxSet): void {
   for (const [period, due, amt, paid] of payDb ? pays : []) {
     createRow(ctx, payDb as Id, { silent: true, sample: true, values: { [P(payDb as Id)]: V.text(period), [Q['taxpay.due']]: V.date(due), ...(amt ? { [Q['taxpay.amount']]: V.money(amt), [Q['taxpay.method']]: V.sel('direct_pay') } : {}), ...(paid ? { [Q['taxpay.date']]: V.date(paid) } : {}) } });
   }
-  // Household profile (wizard answers) used by the estimator; editable in the hub.
-  kvWrite(ctx, 'ui.tax', 'profile', {
+  // The demo's household profile (what its wizard answers say, plus the incomes the estimator works from), kept as
+  // the hub keeps an app's own profile: `profile:<instance>`. Only the demo seed writes one: desktop's sample data
+  // writes no profile, so a Taxes set up with sample data opens on its own answers, as on desktop.
+  if (!ctx.seeding || ctx.seedKind !== 'demo' || !set.instanceId) return;
+  kvWrite(ctx, 'ui.tax', `profile:${set.instanceId}`, {
     v: 1,
     packId: `us-federal-${y}`,
     year: y,

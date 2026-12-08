@@ -340,6 +340,11 @@ function lotsDbOf(ctx: MockCtx, set: PfSet): Id | null {
 /** The Lots columns a row is compared and written by (Rust `LotCols`). */
 const LOT_ROLES = ['lot.security', 'lot.account', 'lot.acquired', 'lot.qty', 'lot.basis', 'lot.term'] as const;
 
+/** Rust `lot_term`: a lot's holding term on `today` — "Long" once held more than a year (the US rule), "Short" until then. */
+function lotTerm(acquired: string, today: string): 'Long' | 'Short' {
+  return (Date.parse(`${today}T00:00:00Z`) - Date.parse(`${acquired}T00:00:00Z`)) / DAY > 365 ? 'Long' : 'Short';
+}
+
 /**
  * Rust `sync_lots`: the Lots database holds one row per open lot — "VTI · 2026-01-05", its security and account, the
  * day it was bought, the shares, their cost by the account's cost-basis method and the holding term — and is rewritten
@@ -356,14 +361,13 @@ export function syncLots(ctx: MockCtx, set: PfSet): boolean {
   const cur = vaultSettings(ctx).baseCurrency || 'USD';
   const want = book.lots.map((x) => {
     const sec = l.secById.get(x.secId);
-    const long = (Date.parse(`${today}T00:00:00Z`) - Date.parse(`${x.acquired}T00:00:00Z`)) / DAY > 365;
     const v: Record<Id, CellValue> = { [D.primaryPropId]: { t: 'text', v: [{ text: `${(sec?.key ?? '').split(':')[0]} · ${x.acquired}` }] } };
     if (col['lot.security'] && sec) v[col['lot.security']] = { t: 'relation', v: [x.secId] };
     if (col['lot.account'] && x.accountId) v[col['lot.account']] = { t: 'relation', v: [x.accountId] };
     if (col['lot.acquired']) v[col['lot.acquired']] = { t: 'date', v: { start: x.acquired, time: false } };
     if (col['lot.qty']) v[col['lot.qty']] = { t: 'number', v: Math.round(x.qty * 1e8) / 1e8 };
     if (col['lot.basis']) v[col['lot.basis']] = { t: 'money', v: centsToStr(Math.round(x.qty * x.cost)), cur };
-    if (col['lot.term']) v[col['lot.term']] = { t: 'text', v: [{ text: long ? 'Long' : 'Short' }] };
+    if (col['lot.term']) v[col['lot.term']] = { t: 'text', v: [{ text: lotTerm(x.acquired, today) }] };
     return v;
   });
   const g = (v: Record<Id, CellValue>, id: Id | undefined) => (id ? v[id] : undefined);
@@ -379,6 +383,37 @@ export function syncLots(ctx: MockCtx, set: PfSet): boolean {
   for (const values of want) api.createRow(ctx, lotsId, { values, silent: true });
   if (!ctx.seeding) api.emitChanged(ctx, lotsId);
   return true;
+}
+
+/**
+ * Rust `refresh_lot_terms` (r5-fin-lotsterm): a lot turns long-term the day after it has been held a year, with no write
+ * to anything the lots are made from. Sets each Lots row's Term to what its Acquired date makes it today, in place (the
+ * rows, their ids, their sample flag and their other cells stay); writes nothing while every Term is current. Returns
+ * how many rows changed.
+ */
+export function refreshLotTerms(ctx: MockCtx, set: PfSet): number {
+  const lotsId = lotsDbOf(ctx, set);
+  if (!lotsId) return 0;
+  const D = dbs(ctx).require(lotsId);
+  const termCol = D.roles['lot.term'] as Id | undefined;
+  const acqCol = D.roles['lot.acquired'] as Id | undefined;
+  if (!termCol || !acqCol) return 0;
+  const today = ctx.clock.today();
+  const table = ctx.db.table<RowRecord>('db_rows');
+  let n = 0;
+  for (const r of liveRows(ctx, lotsId)) {
+    const acquired = date(r.values[acqCol]);
+    if (!acquired) continue;
+    const want = lotTerm(acquired, today);
+    if (text(r.values[termCol]) === want) continue;
+    table.update(r.id, (x) => {
+      x.values = { ...x.values, [termCol]: { t: 'text', v: [{ text: want }] } };
+      x.updatedAt = ctx.clock.now();
+    });
+    n++;
+  }
+  if (n && !ctx.seeding) ctx.services.get<DbApi>('db.api')!.emitChanged(ctx, lotsId);
+  return n;
 }
 
 /**
@@ -430,6 +465,8 @@ const FOLLOW_MS = 40;
  */
 function followWrites(ctx: MockCtx): void {
   const seen = new Map<Id, string>();
+  /** The day of the last pass (Rust upkeep's `last_day`): none before the session's first pass. */
+  let day: string | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   const schedule = () => {
     if (!timer) timer = setTimeout(pass, FOLLOW_MS);
@@ -439,9 +476,20 @@ function followWrites(ctx: MockCtx): void {
     // The demo seed stamps its ids in order and brings its Lots up to date at its end; the pass waits for it.
     if (ctx.seeding) return schedule();
     // As desktop: no upkeep while Ultranote is locked; unlocking is a write, which brings the pass back.
-    if (ctx.db.meta<{ state?: string }>('vault')?.state !== 'unlocked') return;
+    if (ctx.db.meta<{ state?: string }>('vault')?.state !== 'unlocked') {
+      day = null;
+      return;
+    }
+    // Rust upkeep's daily step (r5-fin-lotsterm): the session's first pass and the first pass of each new day set the
+    // Lots' Terms before anything else, so a write the same pass follows does not rebuild the rows for a Term alone.
+    // Desktop's upkeep also wakes every ten minutes while idle; the mock has no idle timers, so here the first write
+    // of the day (unlocking, a page visit, any edit) brings it.
+    const today = ctx.clock.today();
+    const newDay = day !== today;
+    day = today;
     for (const set of pfSets(ctx).all()) {
       try {
+        if (newDay) refreshLotTerms(ctx, set);
         const k = lotInputs(ctx, set);
         if (k === null) {
           seen.delete(set.id);

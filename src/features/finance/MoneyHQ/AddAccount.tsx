@@ -43,7 +43,7 @@ export default function AddAccount({ instanceId, onClose, onCreated, initialType
       onCreated?.(res.id);
       onClose();
     } catch (e) {
-      notify.fromError(e, "Couldn't add the account");
+      notify.fromError(e, "Couldn’t add the account");
     } finally {
       setBusy(false);
     }
@@ -53,7 +53,7 @@ export default function AddAccount({ instanceId, onClose, onCreated, initialType
       open
       onOpenChange={(o) => !o && onClose()}
       title="Add an account"
-      description={debt ? "Enter what you owe today as the opening balance." : "Enter today's balance, or leave it empty and import a statement."}
+      description={debt ? "Enter what you owe today as the opening balance." : "Enter today’s balance, or leave it empty and import a statement."}
       size="sm"
       footer={
         <>

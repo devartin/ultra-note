@@ -614,7 +614,7 @@ fn import_inner(
     }
     if kept_as_values > 0 {
         warnings.push(format!(
-            "{kept_as_values} formula(s) couldn't be read and were kept as their results."
+            "{kept_as_values} formula(s) couldn’t be read and were kept as their results."
         ));
     }
     if !unsupported.is_empty() {

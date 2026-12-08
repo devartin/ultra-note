@@ -1,8 +1,8 @@
 /**
- * CSV parsing/serialising and column type inference for imports (§8, §9.16 import hardening: bounded sizes,
- * no formula evaluation, CSV-injection-safe export).
+ * CSV parsing/serialising and cell parsers for imports (§8, §9.16 import hardening: bounded sizes, no formula
+ * evaluation, CSV-injection-safe export). Column types are inferred by the port of Rust's `infer_type`
+ * (backend/mock/lib/tableImport.ts).
  */
-import type { PropType } from '@/backend/types';
 
 export const IMPORT_MAX_ROWS = 100_000;
 export const IMPORT_MAX_COLS = 200;
@@ -73,59 +73,7 @@ export function parseCsv(
   return rows;
 }
 
-const MONEY_RE = /^[-−(]?\s?[$€£¥₹]\s?-?[\d,]+(\.\d+)?\)?$|^-?[\d,]+(\.\d+)?\s?(USD|EUR|GBP|JPY|CHF|CAD|AUD)$/i;
-const NUM_RE = /^[-−]?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?%?$/;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2})?(\.\d+)?(Z|[+-]\d{2}:?\d{2})?)?$/;
-const US_DATE_RE = /^\d{1,2}\/\d{1,2}\/\d{2,4}$/;
-const BOOL_RE = /^(true|false|yes|no|y|n|checked|unchecked|✓|x)$/i;
-const URL_RE = /^https?:\/\/\S+$/i;
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-export function inferType(values: string[], isFirst: boolean): PropType {
-  if (isFirst) return 'title';
-  const vs = values.map((v) => v.trim()).filter(Boolean);
-  if (!vs.length) return 'text';
-  const all = (re: RegExp) => vs.every((v) => re.test(v));
-  if (all(BOOL_RE) && new Set(vs.map((v) => v.toLowerCase())).size <= 2) return 'checkbox';
-  if (all(MONEY_RE)) return 'money';
-  if (all(NUM_RE)) return 'number';
-  if (all(ISO_DATE_RE) || all(US_DATE_RE)) return 'date';
-  if (all(URL_RE)) return 'url';
-  if (all(EMAIL_RE)) return 'email';
-  const distinct = new Set(vs);
-  if (vs.some((v) => v.includes(',')) && vs.every((v) => v.length < 80)) {
-    const parts = new Set(vs.flatMap((v) => v.split(',').map((x) => x.trim()).filter(Boolean)));
-    if (parts.size <= 40 && parts.size < vs.length) return 'multi_select';
-  }
-  if (distinct.size <= Math.max(2, Math.min(30, vs.length * 0.5)) && vs.every((v) => v.length < 40) && vs.length >= 3) return 'select';
-  return 'text';
-}
-
-export function parseNumber(s: string): number | null {
-  const t = s.trim().replace(/[−]/g, '-').replace(/,/g, '');
-  if (!t) return null;
-  const pct = t.endsWith('%');
-  const n = Number(pct ? t.slice(0, -1) : t);
-  if (!Number.isFinite(n)) return null;
-  return pct ? n / 100 : n;
-}
-
-export function parseMoney(s: string): string | null {
-  let t = s.trim();
-  if (!t) return null;
-  let neg = false;
-  if (/^\(.*\)$/.test(t)) {
-    neg = true;
-    t = t.slice(1, -1);
-  }
-  t = t.replace(/[−]/g, '-').replace(/[$€£¥₹,\s]|USD|EUR|GBP|JPY|CHF|CAD|AUD/gi, '');
-  if (t.startsWith('-')) {
-    neg = !neg;
-    t = t.slice(1);
-  }
-  if (!/^\d+(\.\d+)?$/.test(t)) return null;
-  return (neg ? '-' : '') + t;
-}
 
 /** `dayFirst`: "3/12/2026" is 3 December (the date format setting's order, as Rust's `parse_date_text_order`). */
 export function parseDateInput(s: string, dayFirst = false): { start: string; time: boolean } | null {
@@ -150,10 +98,6 @@ export function parseDateInput(s: string, dayFirst = false): { start: string; ti
     return { start: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`, time: false };
   }
   return null;
-}
-
-export function parseBool(s: string): boolean {
-  return /^(true|yes|y|checked|✓|x|1)$/i.test(s.trim());
 }
 
 /** Quote a field; neutralise leading = + - @ (CSV injection, §9.16). */

@@ -107,7 +107,8 @@ the desktop engine.
   (`dbus-daemon --session --fork --print-address=1`) and export its address.
 - `waitBoot` also calls `holdDevReloads(s)`: against the dev-server binary, every saved source file makes Vite reload
   the open page and restart the spec halfway; this keeps the page on the code it booted with (no effect on a release
-  build). Call it again after the app reloads itself (a lock does).
+  build). Call it again after the app reloads itself (a lock does). It also records evidence of the reloads it cannot
+  stop (see "The shared dev server can still reload a spec's page" below).
 
 ## Known quirks (read before writing a spec)
 
@@ -132,6 +133,20 @@ the desktop engine.
   longer open. Prefer a route change (`location.hash = …`) to reset a screen; when a reload is the point of the test,
   open menus afterwards with a dispatched `PointerEvent('pointerdown')` or with the keyboard (focus + Enter), and call
   `holdDevReloads(s)` and `ui().hookErrors()` again.
+- **The shared dev server can still reload a spec's page.** `holdDevReloads` stops Vite's update and reload messages,
+  but a dev server that restarts (someone restarts `npm run dev:mock`, a Vite config or dependency change) drops its
+  socket, and Vite reloads every open page once the server answers again; IPC answers meant for the old page then make
+  Tauri warn "Couldn't find callback id". The spec fails halfway with symptoms that look like an app bug (a missing
+  element, a lost dialog, a timeout). `holdDevReloads` records that evidence (Vite's `vite:ws:disconnect` and
+  `vite:beforeFullReload` events, and Tauri's warning on a page hooked again after a reload) in the page's
+  sessionStorage; `wd.mjs` collects it when the session ends, and `run.mjs` prints
+  `env  <spec>: ENVIRONMENT PROBLEM (not an app failure): …` with the first attempt's problems and runs the spec once
+  more. Only a failure that came with Vite's own evidence is retried: Tauri's warning alone is not enough (it also
+  appears when the app reloads itself or a listener goes away mid-call), so it is only shown as detail. The retry
+  decides the result, and an environment problem in the retry as well still fails the run
+  (`FAIL <spec> … — ENVIRONMENT PROBLEM again: …`). A spec that passes despite a reload gets a `note:` line.
+  `E2E_NO_RETRY=1` turns the retry off. A release build (`frontendDist` from a private `vite build`, see above) has no
+  Vite client, so none of this can happen there: use one when a run must not depend on other people's dev server.
 - **WebKitWebDriver input degrades within a session.** After a button-2 (right-click) pointer action, or after about
   ten minutes of one long session, pointer actions can stop sending `pointerdown` (Radix menus and toolbar menus no
   longer open) and Shift goes missing from typed text (`:` arrives as `;`, capitals as lower case). The app itself

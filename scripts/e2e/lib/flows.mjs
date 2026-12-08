@@ -51,13 +51,35 @@ export async function waitBoot(s, u, ms = 30000) {
  * no Vite client). Call again after the app reloads itself (lock).
  */
 export async function holdDevReloads(s) {
-  await s
+  const origin = await s
     .exec(
       `if(!window.__e2eHoldHmr&&document.querySelector('script[src*="/@vite/client"]')){window.__e2eHoldHmr=1;const p=JSON.parse;` +
-        `JSON.parse=function(t,r){const v=p.call(this,t,r);if(v&&typeof v==='object'&&!Array.isArray(v)&&(v.type==='full-reload'||v.type==='update'||v.type==='prune')&&Object.keys(v).length<=4)return{type:'custom',event:'e2e:held',data:null};return v}}`,
+        `JSON.parse=function(t,r){const v=p.call(this,t,r);if(v&&typeof v==='object'&&!Array.isArray(v)&&(v.type==='full-reload'||v.type==='update'||v.type==='prune')&&Object.keys(v).length<=4)return{type:'custom',event:'e2e:held',data:null};return v}}` +
+        WATCH_RELOADS +
+        `return performance.timeOrigin`,
     )
-    .catch(() => undefined);
+    .catch(() => null);
+  // The page this session booted (or re-booted after a lock): endSession compares it with the page at the end.
+  if (typeof origin === 'number') s.bootOrigin = origin;
 }
+
+/**
+ * Evidence that the shared dev server, not the app, reloaded the page (r5-harness-reload). The hold above stops
+ * Vite's reload messages, but a dev server that restarts (another lane restarting `npm run dev:mock`, a config
+ * change) drops the socket and Vite reloads the page once the server answers again; a spec then fails halfway with
+ * symptoms that look like an app bug. Each piece of evidence goes to sessionStorage (it survives the reload) as
+ * `__e2eDevReload`: Vite's own `vite:ws:disconnect` / `vite:beforeFullReload` events (through its HMR client), and
+ * Tauri's "Couldn't find callback id" warning (an IPC answer arriving after the page that asked was replaced; seen
+ * only on a page hooked again after a reload). `wd.mjs` reads it when the session ends and `run.mjs` reports it as an
+ * environment problem and runs the spec once more. A release build has no Vite client: nothing is installed there.
+ */
+const WATCH_RELOADS =
+  `if(!window.__e2eReloadWatch&&document.querySelector('script[src*="/@vite/client"]')){window.__e2eReloadWatch=1;` +
+  `const note=(why)=>{try{const k='__e2eDevReload';const a=JSON.parse(sessionStorage.getItem(k)||'[]');a.push({why:String(why).slice(0,200),at:Date.now()});sessionStorage.setItem(k,JSON.stringify(a.slice(-10)))}catch(e){}};` +
+  `import('/@vite/client').then((m)=>{const h=m.createHotContext('/@e2e/reload-watch');` +
+  `h.on('vite:ws:disconnect',()=>note('the dev server connection dropped (Vite reloads the page when the server is back)'));` +
+  `h.on('vite:beforeFullReload',(p)=>note('the dev server asked for a full page reload'+(p&&p.path?' ('+p.path+')':'')))}).catch(()=>{});` +
+  `const w=console.warn;console.warn=function(...a){try{const m=String(a[0]);if(m.includes("Couldn't find callback id"))note('Tauri: '+m.slice(0,140))}catch(e){}return w.apply(this,a)}}`;
 
 /** First-run card labels (1.0 brief §2.5). 0.3.x onboarding labels still work: they map to the new cards. */
 const CARD = {

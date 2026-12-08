@@ -504,10 +504,20 @@ function renderBlock(block: TipTapNode, content: TipTapNode, r: MdOut, indent: s
   const inline = () => escapeLineStarts(renderInline(content, r));
   const linkOf = () => attrStr(content, 'databaseId') ?? attrStr(content, 'workbookId') ?? '';
   switch (content.type) {
-    case 'paragraph':
-      pushLines(out, indent, '', inline());
+    case 'paragraph': {
+      const text = inline();
+      if (lead === 'marker') {
+        // The first block under an item (quote, callout) with nothing on its own line: a paragraph there would come back
+        // as the item's text, and an empty one would end the item, taking the blocks after it out of it. `<br>` stands
+        // for the item's empty text and for an empty paragraph, which the importer reads back as an empty line (Rust
+        // `render_block`, fix round 5).
+        pushLines(out, indent, '', '<br>');
+        blank(out, indent);
+        pushLines(out, indent, '', text === '' ? '<br>' : text);
+      } else pushLines(out, indent, '', text);
       blank(out, indent);
       return false;
+    }
     case 'heading': {
       const raw = (content.attrs as { level?: unknown } | undefined)?.level;
       const level = Math.min(3, Math.max(1, typeof raw === 'number' && raw >= 0 ? Math.floor(raw) : 1));
@@ -688,7 +698,14 @@ function renderGroup(group: TipTapNode, r: MdOut, indent: string, lead: Lead, ou
       const inner = `${indent}> `;
       if (groups.some((g) => kids(g).length)) {
         blank(out, inner);
-        for (const g of groups) renderGroup(g, r, inner, 'free', out);
+        // A quote or callout with no text of its own: its first nested block is read like an item's under a bare marker
+        // (a paragraph there would come back as its text) (Rust `render_group`, fix round 5).
+        let innerLead: Lead = bareMarker(content, r) ? 'marker' : 'free';
+        for (const g of groups) {
+          const before = out.length;
+          renderGroup(g, r, inner, innerLead, out);
+          if (out.length > before) innerLead = 'free';
+        }
         const tail = `\n${inner.trimEnd()}\n`;
         if (tailOf(out, tail.length).endsWith(tail)) dropTail(out, tail.length - 1);
       }

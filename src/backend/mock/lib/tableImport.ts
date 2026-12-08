@@ -6,7 +6,9 @@
  * Ports of crates/emp-store:
  * - import/table.rs `infer_type` (1,000 sampled rows) and `specs_for` (column names, options) for new databases;
  * - query/cells.rs `from_text_order` followed by `validate`, as `import_rows` applies them to every cell: blank text,
- *   read-only properties and secrets are skipped silently; text the property can't hold is left empty and counted.
+ *   read-only properties and secrets are skipped silently; text the property can't hold is left empty and counted;
+ * - repo/databases.rs `convert_value` (fix round 5) for "Change type": values go through `cells::display` and the same
+ *   `from_text_order`, so a text column becomes dates, money or check boxes exactly as an import would read it.
  *
  * Rust semantics kept on purpose: `str::trim` (Unicode White_Space, which leaves U+FEFF and strips U+0085), ASCII-only
  * case folding for option names, check boxes and tickers, UTF-8 byte limits (link 4,096, email 320, phone 64,
@@ -15,7 +17,8 @@
  * with the outputs Rust gives; src/backend/mock/importParity.test.ts checks this file against them.
  */
 import type { BlockColor, CellValue, DateValue, Id, PropType, Property } from '../../types';
-import { isReadOnlyType, optionsOf, rt } from '@/features/databases/engine/values';
+import { isReadOnlyType, optionsOf, plainText, rt } from '@/features/databases/engine/values';
+import { parseMoneyText } from '@/features/databases/engine/moneyText';
 
 export type ImportCell = { value: CellValue } | 'skip' | 'bad';
 
@@ -26,7 +29,7 @@ const MAX_SELECT_DISTINCT = 50;
 const MAX_TEXT_CHARS = 200_000;
 const MONEY_MAX_SCALE = 8;
 /** Rust `OPTION_PALETTE` (repo/databases.rs). */
-const OPTION_PALETTE: BlockColor[] = ['gray', 'brown', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'red'];
+export const OPTION_PALETTE: BlockColor[] = ['gray', 'brown', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'red'];
 
 // ───────────────────────────────────────────────────────────────────────────── Rust string semantics
 
@@ -396,7 +399,9 @@ function fromText(p: Property, s: string, dayFirst: boolean): CellValue | null {
       return n === null ? null : { t: 'number', v: n };
     }
     case 'money': {
-      const m = checkMoney(t.replace(/[^0-9.-]/g, ''));
+      // Brackets are negative, currency signs, commas in threes and spaces are fine, anything else is refused (Rust
+      // `parse_money_text`, fix round 5).
+      const m = parseMoneyText(t);
       const cur = typeof p.config.currency === 'string' ? p.config.currency : 'USD';
       return m === null || !/^[A-Za-z0-9]{3,10}$/.test(cur) ? null : { t: 'money', v: m, cur: asciiUpper(cur) };
     }
@@ -509,3 +514,95 @@ export function importSpecs(header: string[], rows: string[][], types: PropType[
     return type === 'money' ? { name, type, config: { currency: 'USD' } } : { name, type };
   });
 }
+
+// ───────────────────────────────────────────────────────────────────────────── type conversions (repo/databases.rs)
+
+/** Rust's `{}` for an `f64`: the shortest digits that read back (as JS's), never in exponent form. */
+function rustF64(n: number): string {
+  const s = String(n);
+  const m = /^(-?)(\d)(?:\.(\d+))?e([+-]\d+)$/.exec(s);
+  if (!m) return s;
+  const [, sign, lead, frac = '', e] = m;
+  const digits = lead + frac;
+  const exp = Number(e);
+  if (exp < 0) return `${sign}0.${'0'.repeat(-exp - 1)}${digits}`;
+  return sign + (digits.length > exp + 1 ? `${digits.slice(0, exp + 1)}.${digits.slice(exp + 1)}` : digits + '0'.repeat(exp + 1 - digits.length));
+}
+
+/** `cells::fmt_num`: whole numbers below 10^15 without a fraction (`{:.0}`, which keeps the sign of -0), else `{}`. */
+export function fmtNum(n: number): string {
+  if (Number.isFinite(n) && Number.isInteger(n) && Math.abs(n) < 1e15) return Object.is(n, -0) ? '-0' : n.toFixed(0);
+  const s = rustF64(n);
+  return s === '-0' ? '0' : s;
+}
+
+/** `cells::display`: option names for choices, else `plain_text` (machine forms: `1234.5`, `2026-12-01 → 2026-12-05`). */
+export function rustDisplay(c: CellValue, p: Property): string {
+  switch (c.t) {
+    case 'select':
+    case 'status':
+      return c.v ? (optionsOf(p).find((o) => o.id === c.v)?.name ?? '') : '';
+    case 'multi': {
+      const opts = optionsOf(p);
+      return c.v
+        .map((id) => opts.find((o) => o.id === id)?.name)
+        .filter((n): n is string => n !== undefined)
+        .join(', ');
+    }
+    case 'text':
+      return plainText(c.v);
+    case 'number':
+    case 'rating':
+    case 'progress':
+      return c.v === null || c.v === undefined ? '' : fmtNum(c.v);
+    case 'money':
+      return c.v ?? '';
+    case 'date':
+      return c.v ? (c.v.end ? `${c.v.start} → ${c.v.end}` : c.v.start) : '';
+    case 'check':
+      return c.v ? 'Yes' : 'No';
+    case 'url':
+    case 'email':
+    case 'phone':
+    case 'ticker':
+      return c.v ?? '';
+    default:
+      // Files, relations, ids, repeat rules, secrets and computed values have no conversion (convert.ts).
+      return '';
+  }
+}
+
+/** `cells::is_empty` for the values `from_text_order` makes (check boxes are never empty). */
+function blank(v: CellValue): boolean {
+  if (v.t === 'text') return !rustTrim(plainText(v.v));
+  if (v.t === 'url' || v.t === 'email' || v.t === 'phone') return !rustTrim(v.v ?? '');
+  if (v.t === 'multi') return v.v.length === 0;
+  return false;
+}
+
+/**
+ * `convert_value` (db_property_convert): one value of `from` as a value of `to`, or `null` to clear it. Choices keep
+ * their option ids (a multi-select's first), numbers and money convert directly, everything else goes through its
+ * text (`rustDisplay`) and is read as an import reads it (`from_text_order` + `validate`).
+ */
+export function convertValue(from: Property, to: Property, c: CellValue, dayFirst: boolean): CellValue | null {
+  const id = c.t === 'select' || c.t === 'status' ? c.v : c.t === 'multi' ? (c.v[0] ?? null) : null;
+  const options = optionsOf(to);
+  const known = (x: string | null): x is string => x !== null && options.some((o) => o.id === x);
+  if (from.type === 'number' && to.type === 'money') {
+    if (c.t !== 'number' || c.v === null || c.v === undefined) return null;
+    const m = checkMoney(fmtNum(c.v));
+    const cur = typeof to.config.currency === 'string' ? to.config.currency : 'USD';
+    return m === null || !/^[A-Za-z0-9]{3,10}$/.test(cur) ? null : { t: 'money', v: m, cur: asciiUpper(cur) };
+  }
+  if ((from.type === 'money' || from.type === 'rating' || from.type === 'progress') && to.type === 'number') {
+    const n = c.t === 'money' ? (c.v === null ? null : Number(c.v)) : c.t === 'rating' || c.t === 'progress' ? c.v : null;
+    return n === null || n === undefined || !Number.isFinite(n) ? null : { t: 'number', v: n };
+  }
+  const choice = from.type === 'select' || from.type === 'status' || from.type === 'multi_select';
+  if (choice && (to.type === 'select' || to.type === 'status')) return known(id) ? { t: to.type, v: id } : null;
+  if ((from.type === 'select' || from.type === 'status') && to.type === 'multi_select') return known(id) ? { t: 'multi', v: [id] } : null;
+  const v = fromText(to, rustDisplay(c, from), dayFirst);
+  return v && !blank(v) ? v : null;
+}
+

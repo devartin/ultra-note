@@ -164,7 +164,7 @@ pub fn plan(
             (
                 (target - withholding - paid_total).max(Decimal::ZERO),
                 format!(
-                    "Safe harbor: {}% of last year's tax, minus expected withholding and payments made.",
+                    "Safe harbor: {}% of last year’s tax, minus expected withholding and payments made.",
                     (pct * Decimal::ONE_HUNDRED).normalize()
                 ),
             )
@@ -172,7 +172,7 @@ pub fn plan(
         QuarterlyMethod::Current90 => (
             (sh.current_year_pct * e.total_tax - withholding - paid_total).max(Decimal::ZERO),
             format!(
-                "{}% of this year's estimated tax, minus expected withholding and payments made.",
+                "{}% of this year’s estimated tax, minus expected withholding and payments made.",
                 (sh.current_year_pct * Decimal::ONE_HUNDRED).normalize()
             ),
         ),

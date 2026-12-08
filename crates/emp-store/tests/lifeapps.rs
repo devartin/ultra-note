@@ -458,7 +458,7 @@ fn finance_hubs_refuse_detach_and_keep_their_link() {
         let err = e.store.lifeapp_detach(&r.instance_id).unwrap_err();
         assert_eq!(err.code(), "INVALID", "{app}");
         let msg = err.to_string();
-        assert!(msg.contains(&format!("{name} can't be detached")), "{msg}");
+        assert!(msg.contains(&format!("{name} can’t be detached")), "{msg}");
         assert!(msg.contains("uninstall it and keep them"), "{msg}");
         // Nothing changed: still attached, its hub still linked to it.
         let inst = e.store.lifeapp_instances(&ws).unwrap();

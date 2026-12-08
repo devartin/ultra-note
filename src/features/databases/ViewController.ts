@@ -2,8 +2,9 @@
  * ViewController (§13.2): a plain class per mounted view that owns the row windows of one `db_query`, read by
  * components through `useSyncExternalStore`.
  *
- * - Flat mode: windows of 200 rows aligned to 100-row pages, ±1 page prefetch in the scroll direction, LRU of
- *   2,000 rows, `knownQueryRev` on refresh.
+ * - Flat mode: rows in 100-row pages; the pages on screen first in one window, then windows of up to 200 rows for
+ *   the ±1 page prefetch (+1 more in the scroll direction) — see windowing.ts. LRU of 2,000 rows, `knownQueryRev`
+ *   on refresh.
  * - Grouped mode (board, grouped table/list): the group list first, then 50 rows per expanded group (infinite).
  * - Edits are optimistic and reconcile with the response; on error they roll back and toast.
  */
@@ -12,9 +13,9 @@ import { api, listen, latestRequest } from '@/backend';
 import type { CellValue, DbQueryGroup, DbQueryOverride, DbQueryResult, Id, RowDTO } from '@/backend/types';
 import { notify } from '@/stores/toasts';
 import { undoable, useUndo } from '@/stores/undo';
+import { NEED_WINDOW, PAGE, WINDOW, pageWindows, planPages } from './windowing';
 
-export const PAGE = 100;
-export const WINDOW = 200;
+export { PAGE, WINDOW };
 export const LRU_MAX = 2000;
 export const GROUP_PAGE = 50;
 
@@ -163,29 +164,45 @@ export class ViewController {
   }
 
   // ── flat windows
+  /**
+   * Makes sure rows `start..end` load, then their neighbours. The pages on screen go first, in one window, so they
+   * arrive (and render) once; the prefetch follows when they are in, planned around wherever the view is by then.
+   * Repeated calls for the same rows do nothing: pages are marked while in flight.
+   */
   async ensureRange(start: number, end: number, replace = false) {
     if (this.grouped) return;
-    this.dir = start >= this.lastRange[0] ? 1 : -1;
+    if (start !== this.lastRange[0]) this.dir = start > this.lastRange[0] ? 1 : -1;
     this.lastRange = [start, end];
-    const first = Math.max(0, Math.floor((start - PAGE) / PAGE));
-    let last = Math.floor((end + PAGE) / PAGE);
-    if (this.dir > 0) last += 1;
-    const wanted: number[] = [];
-    for (let p = first; p <= last; p++) {
-      if (this.snap.ready && p * PAGE >= this.snap.total) break;
-      if (replace || !this.pages.has(p)) wanted.push(p);
-    }
-    if (!wanted.length) return;
-    // batch contiguous pages into ≤200-row windows
-    const windows: [number, number][] = [];
-    for (const p of wanted) {
-      const w = windows[windows.length - 1];
-      if (w && w[1] === p - 1 && (w[1] - w[0] + 1) * PAGE < WINDOW) w[1] = p;
-      else windows.push([p, p]);
-    }
+    const plan = planPages(start, end, this.dir, this.snap.ready ? this.snap.total : null, (p) => !replace && this.pages.has(p));
+    if (!plan.need.length && !plan.prefetch.length) return;
     const epoch = this.epoch;
-    for (const p of wanted) this.pages.set(p, { at: Date.now() });
-    await Promise.all(windows.map(([a, b]) => this.fetchWindow(a * PAGE, (b - a + 1) * PAGE, epoch)));
+    if (plan.need.length) {
+      this.mark(plan.need);
+      this.needInFlight++;
+      try {
+        await Promise.all(pageWindows(plan.need, NEED_WINDOW).map(([offset, limit]) => this.fetchWindow(offset, limit, epoch)));
+      } finally {
+        this.needInFlight--;
+      }
+      if (this.disposed || epoch !== this.epoch) return;
+    } else if (this.needInFlight) {
+      // What is on screen is still on its way (the scroll handler asked for it before this render): the call fetching
+      // it plans the neighbours from `lastRange` when it lands, so they never compete with the visible window.
+      return;
+    }
+    const [lo, hi] = this.lastRange;
+    const prefetch = plan.need.length ? planPages(lo, hi, this.dir, this.snap.ready ? this.snap.total : null, (p) => this.pages.has(p)).prefetch : plan.prefetch;
+    if (!prefetch.length) return;
+    this.mark(prefetch);
+    await Promise.all(pageWindows(prefetch, WINDOW).map(([offset, limit]) => this.fetchWindow(offset, limit, epoch)));
+  }
+
+  /** `ensureRange` calls whose visible pages are still being fetched. */
+  private needInFlight = 0;
+
+  private mark(pages: number[]) {
+    const at = Date.now();
+    for (const p of pages) this.pages.set(p, { at });
   }
 
   private async fetchWindow(offset: number, limit: number, epoch: number, known?: string) {
@@ -272,7 +289,7 @@ export class ViewController {
       this.patchGroup(key, { ids, loaded: true, loading: false, count: res.total });
     } catch (e) {
       this.patchGroup(key, { loading: false });
-      notify.fromError(e, "Couldn't load rows");
+      notify.fromError(e, "Couldn’t load rows");
     }
   }
 
@@ -367,7 +384,7 @@ export class ViewController {
           undo: () => apply(prevValues),
         });
     } catch (e) {
-      notify.fromError(e, "Couldn't save that change");
+      notify.fromError(e, "Couldn’t save that change");
     }
   }
 
@@ -410,7 +427,7 @@ export class ViewController {
       useUndoPushCreate(this.databaseId, row.id);
       return row;
     } catch (e) {
-      notify.fromError(e, "Couldn't add a row");
+      notify.fromError(e, "Couldn’t add a row");
       return null;
     }
   }
@@ -439,7 +456,7 @@ export class ViewController {
     } catch (e) {
       this.snap = before;
       this.commit({});
-      notify.fromError(e, "Couldn't delete");
+      notify.fromError(e, "Couldn’t delete");
     }
   }
 
@@ -448,7 +465,7 @@ export class ViewController {
       const rows = await api.db.rowsDuplicate({ ids });
       notify.success(rows.length === 1 ? 'Row duplicated' : `${rows.length} rows duplicated`);
     } catch (e) {
-      notify.fromError(e, "Couldn't duplicate");
+      notify.fromError(e, "Couldn’t duplicate");
     }
   }
 
@@ -493,7 +510,7 @@ export class ViewController {
       const rows = new Map(this.snap.rows);
       if (prevRow) rows.set(rowId, prevRow);
       this.commit({ groups: prevGroups, rows });
-      notify.fromError(e, "Couldn't move the card");
+      notify.fromError(e, "Couldn’t move the card");
     } finally {
       const n = (this.pending.get(rowId) ?? 1) - 1;
       if (n <= 0) this.pending.delete(rowId);
@@ -519,7 +536,7 @@ export class ViewController {
       await api.db.rowsMove(beforeId ? { ids: [rowId], beforeId } : afterId ? { ids: [rowId], afterId } : { ids: [rowId] });
     } catch (e) {
       this.commit({ index: prev });
-      notify.fromError(e, "Couldn't move the row");
+      notify.fromError(e, "Couldn’t move the row");
     }
   }
 }

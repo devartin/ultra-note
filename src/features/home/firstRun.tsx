@@ -34,9 +34,10 @@ import { useReducedMotionPref } from "@/ui/motion/useReducedEffects";
 import { appName } from "@/features/lifeapps/identity";
 import { retrySetup, useSetup } from "@/features/vault/Onboarding/setup";
 import { RecoveryKeyDialog } from "@/features/vault/RecoveryKeyDialog";
-import { CHECK_KEYS, checklistCounter, isNewWorkspace, readyApps, tickedOnPage, type CheckKey } from "./checklist";
+import { firstReadKey, takeFirstRead } from "@/app/firstReads";
+import { CHECK_KEYS, checklistCounter, isNewWorkspace, readyApps, type CheckKey } from "./checklist";
+import { HOME_NS, readFirstRun, type FirstRunReads } from "./prime";
 
-const HOME_NS = "ui.home" as const;
 /** Start here retires once the workspace has this many pages of its own (not the tour, not app pages). */
 export const START_HERE_RETIRE_AT = 3;
 
@@ -57,13 +58,9 @@ export function useFirstRun(): [FirstRunState | null, (patch: { startHere?: Firs
   const paletteOpen = useUi((s) => s.paletteOpen);
   const importOpen = useUi((s) => s.importOpen);
   const load = useCallback(() => {
-    Promise.all([
-      api.kv.getMany({ ns: "ui.onboarding", keys: ["completedAt", "plan"] }),
-      api.kv.getMany({ ns: HOME_NS, keys: ["startHere", "checklist"] }),
-      api.kv.getMany({ ns: "ui.gettingStarted", keys: [...CHECK_KEYS, "tour"] }),
-    ])
-      .then(async ([onboarding, home, got]) => {
-        const onPage = await tickedOnPage(got.tour ?? null);
+    // The first answer may have been asked ahead, while the shell rendered (prime.ts).
+    (takeFirstRead<FirstRunReads>(firstReadKey.firstRun()) ?? readFirstRun())
+      .then(({ onboarding, home, got, onPage }) => {
         setState({
           isNew: isNewWorkspace(onboarding),
           startHere: home.startHere === "hidden" || home.startHere === "retired" ? home.startHere : "show",
@@ -161,7 +158,7 @@ export function RecoveryReminder() {
         <div className="hm-reminder" role="note">
           <KeyRound size={16} className="hm-reminder-icon" aria-hidden />
           <p className="hm-reminder-text">
-            <strong>Save your recovery key.</strong> If you forget your password, it's the only way back in.
+            <strong>Save your recovery key.</strong> If you forget your password, it’s the only way back in.
           </p>
           <Button size="sm" onClick={() => setOpen(true)}>
             Save it now
@@ -187,9 +184,9 @@ interface StartAction {
 const fail = (title: string) => (e: unknown) => void notify.fromError(e, title);
 
 const START_ACTIONS: StartAction[] = [
-  { key: "doc", label: "New document", short: "Document", icon: FilePlus2, run: () => createPageAndOpen(null).catch(fail("Couldn't create the document")) },
-  { key: "sheet", label: "New spreadsheet", short: "Spreadsheet", icon: Sheet, run: () => createSheetAndOpen(null).catch(fail("Couldn't create the spreadsheet")) },
-  { key: "project", label: "New project", short: "Project", icon: FolderPlus, run: () => createProjectAndOpen(null).catch(fail("Couldn't create the project")) },
+  { key: "doc", label: "New document", short: "Document", icon: FilePlus2, run: () => createPageAndOpen(null).catch(fail("Couldn’t create the document")) },
+  { key: "sheet", label: "New spreadsheet", short: "Spreadsheet", icon: Sheet, run: () => createSheetAndOpen(null).catch(fail("Couldn’t create the spreadsheet")) },
+  { key: "project", label: "New project", short: "Project", icon: FolderPlus, run: () => createProjectAndOpen(null).catch(fail("Couldn’t create the project")) },
   { key: "app", label: "Add an app", short: "App", icon: LayoutGrid, run: () => navigate({ t: "lifeapps" }) },
   { key: "import", label: "Import", short: "Import", icon: Upload, run: () => useUi.getState().setImportOpen(true) },
 ];
@@ -337,7 +334,7 @@ function SetupProgress() {
                   Open
                 </button>
               ) : null}
-              {r.state === "error" ? <span className="hm-row-meta is-late">{r.error ?? "Couldn't set it up"}</span> : null}
+              {r.state === "error" ? <span className="hm-row-meta is-late">{r.error ?? "Couldn’t set it up"}</span> : null}
             </li>
           );
         })}
@@ -366,8 +363,8 @@ function useChecklistItems(): CheckItem[] {
   const encrypted = useVault((s) => !!s.status?.encrypted);
   return useMemo(() => {
     const list: CheckItem[] = [
-      { key: "create_page", label: "Write a document", run: () => void createPageAndOpen(null).catch(fail("Couldn't create the document")) },
-      { key: "try_slash", label: "Add a heading, list or table: type / in a document", run: () => void createPageAndOpen(null).catch(fail("Couldn't create the document")) },
+      { key: "create_page", label: "Write a document", run: () => void createPageAndOpen(null).catch(fail("Couldn’t create the document")) },
+      { key: "try_slash", label: "Add a heading, list or table: type / in a document", run: () => void createPageAndOpen(null).catch(fail("Couldn’t create the document")) },
       { key: "capture", label: "Add a task or a note in the field above", run: () => document.querySelector<HTMLInputElement>(".hm-capture-input")?.focus() },
       { key: "open_palette", label: `Find anything with ${shortcutLabel("mod+k")}`, run: () => openPaletteHeld("all") },
     ];

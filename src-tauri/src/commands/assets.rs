@@ -319,7 +319,7 @@ pub async fn asset_open_external(app: AppHandle, req: AssetIdReq) -> ApiResult<(
             .ok_or_else(|| ApiError::not_found("asset"))?;
         if is_executable_name(&meta.name) {
             return Err(ApiError::unsupported(
-                "Ultranote doesn't open programs. Use Save as… instead.",
+                "Ultranote doesn’t open programs. Use Save as… instead.",
             ));
         }
         Ok(store.asset_open_external(&req.id)?)

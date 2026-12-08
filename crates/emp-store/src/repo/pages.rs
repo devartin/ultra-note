@@ -326,7 +326,7 @@ fn copy_tree(
         };
         if parent_app != payload.app_instance_id {
             return Err(StoreError::Unsupported(
-                "apps can't be duplicated; each app is installed once",
+                "apps can’t be duplicated; each app is installed once",
             ));
         }
     }

@@ -8,6 +8,8 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/backend";
+// Home's first answers may have been asked ahead by enterShell (r5-perf-unlock).
+import { firstReadKey, takeFirstRead } from "@/app/firstReads";
 import type { CellValue, HabitsView, Id, LifeOsList, LifeOsToday, LifeOsTodo } from "@/backend/types";
 import { zonedDay } from "@/lib/dates";
 import { useSettings } from "@/stores/settings";
@@ -72,7 +74,7 @@ function useView<T>(instanceId: Id | null | undefined, key: string, load: (insta
 
 /** `lifeos_today`: Tasks counts, Home's to-dos and the Review figures. `null` while loading. */
 export function useLifeOsToday(instanceId: Id | null | undefined, today: string, hold?: () => number) {
-  const { value, refresh, set } = useView<LifeOsToday>(instanceId, `${instanceId}|${today}`, (id) => api.lifeos.today({ instanceId: id, today }), hold);
+  const { value, refresh, set } = useView<LifeOsToday>(instanceId, `${instanceId}|${today}`, (id) => takeFirstRead<LifeOsToday>(firstReadKey.lifeosToday(id, today)) ?? api.lifeos.today({ instanceId: id, today }), hold);
   return { view: value, refresh, setView: set };
 }
 
@@ -84,7 +86,7 @@ export function useLifeOsLists(instanceId: Id | null | undefined) {
 
 /** `habits_view` with a `heatDays` heatmap (0 for a count only). `null` while loading. */
 export function useHabitsView(instanceId: Id | null | undefined, today: string, heatDays: number) {
-  const { value, refresh, set } = useView<HabitsView>(instanceId, `${instanceId}|${today}|${heatDays}`, (id) => api.habits.view({ instanceId: id, today, heatDays }));
+  const { value, refresh, set } = useView<HabitsView>(instanceId, `${instanceId}|${today}|${heatDays}`, (id) => takeFirstRead<HabitsView>(firstReadKey.habitsView(id, today, heatDays)) ?? api.habits.view({ instanceId: id, today, heatDays }));
   return { view: value, refresh, setView: set };
 }
 

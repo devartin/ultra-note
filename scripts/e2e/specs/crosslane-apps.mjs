@@ -31,10 +31,24 @@
 //   writes the answers' amount; the bills' reminder days move the bill's reminder ("reminder:bill_reminders:<n>",
 //   "due in 5 days"); Habits with sample data makes Floss and "Read 20 min" as sample habits of their own next to
 //   yours (started today), with desktop's check-ins, and "Remove sample data" leaves exactly yours.
+// - Apps round 5 (r5-apps-today): set up on one day (Settings time zone Pago Pago) and tuned up on a later one (zone
+//   moved to Kiritimati, a day or two ahead), Habits, Money, Investments and Tasks list nothing to change with the same
+//   answers (the Tune up review says "No changes yet"), applying them re-stamps no habit's Started and no bill's
+//   schedule start, and a later target change lists only that habit and keeps its Started.
+// - Apps round 5 (r5-apps-currency), plain and encrypted: Money set up in pounds writes "£1,000" in its pages and
+//   insight ("£0 saved of a £1,000 starter fund."), never "$"; a currency-only tune-up to euros lists and rewrites
+//   those pages (each keeps a "Before tune-up" version) and the insight; with the base currency in euros, Investments
+//   (no currency answer) writes "€50" in its Rebalance planner.
+// - Apps round 5 review (r5-apps-currency D1/D2), plain and encrypted: Money set up in pounds with sample data has every
+//   money column and amount (Accounts, Transactions, Budgets, Goals), Home's glance, the Overview's figures and its
+//   insights in pounds; a currency-only tune-up to euros lists each money database by its schema with no conflict,
+//   moves every column and amount to euros and leaves nothing to do; a Goals column you set to yen is a conflict, kept
+//   when declined (offered again) and moved when taken. In the encrypted window Home, the Overview and the Accounts
+//   table read £, then €, on screen and never $.
 // Ports: E2E_PORT (default 6300) + 10 and + 11.
 import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
-import { waitBoot, onboardPlain, endSession, waitHome } from '../lib/flows.mjs';
+import { waitBoot, onboardPlain, onboardEncrypted, endSession, waitHome } from '../lib/flows.mjs';
 import { fakeCommand } from '../lib/ipc.mjs';
 
 export const name = 'crosslane-apps';
@@ -75,6 +89,189 @@ const escape = async (s) => {
   await sleep(300);
 };
 const dialogText = (s) => s.exec(`const d=[...document.querySelectorAll('[role=dialog]')];return d.length?d[d.length-1].innerText:''`);
+
+// Apps round 5 (r5-apps-currency): an app's pages and insights write amounts in the currency the person chose (Money's
+// currency answer), else the workspace's base currency; a currency-only tune-up rewrites the pages that show amounts
+// and keeps a "Before tune-up" version of each. Run in a plain and in an encrypted workspace.
+async function currencyChecks(s, u, check, tag, ch0) {
+  const wsId = (await call(s, 'workspace_create', { name: `Currency ${tag}` })).id;
+  const setUp = async (appId, answers, ch) => {
+    const j = await ipc(s, 'lifeapp_install', { appId, answers, mode: 'quick', disabledKeys: [], workspaceId: wsId, sampleData: false, onEvent: `__CHANNEL__:${ch}` });
+    check(!j.err, `${tag}: ${appId} failed to set up: ${JSON.stringify(j.err)}`);
+    return waitFor(async () => (await call(s, 'lifeapp_instances', { workspaceId: wsId })).find((i) => i.appId === appId) ?? null, 60000, appId).catch(() => null);
+  };
+  const pageText = async (inst, title) => {
+    const id = await waitFor(async () => (await call(s, 'workspace_open', { id: wsId })).pages.find((p) => p.appInstanceId === inst.id && p.title === title && !p.deletedAt)?.id ?? null, 30000, title).catch(() => null);
+    if (!id) return { id: null, text: '' };
+    return { id, text: JSON.stringify((await call(s, 'page_get', { id })).doc ?? {}) };
+  };
+  const starter = async (inst, want) =>
+    waitFor(async () => {
+      const ins = await call(s, 'lifeapp_insights', { instanceId: inst.id });
+      const ef = ins.find((i) => i.ruleId === 'ef-below-starter');
+      return ef && (!want || ef.body === want) ? ef : null;
+    }, 15000, 'the starter-fund insight').catch(async () => (await call(s, 'lifeapp_insights', { instanceId: inst.id })).find((i) => i.ruleId === 'ef-below-starter') ?? null);
+  const pages = ['Financial order of operations', 'Your emergency fund'];
+  const gbp = { currency: { code: 'GBP', numberFormat: 'en-GB', monthStartDay: 1 } };
+  const m = await setUp('money-hq', gbp, ch0);
+  if (!m) return;
+  for (const title of pages) {
+    const { text } = await pageText(m, title);
+    check(text.includes('£1,000') && !text.includes('$'), `${tag}: "${title}" is not in pounds: ${text.slice(0, 300)}`);
+  }
+  const ef = await starter(m, '£0 saved of a £1,000 starter fund.');
+  check(ef?.body === '£0 saved of a £1,000 starter fund.', `${tag}: the starter-fund insight says ${JSON.stringify(ef?.body)}`);
+  check(!(ef?.math ?? []).some((l) => l.value.includes('$')), `${tag}: an insight figure is in dollars: ${JSON.stringify(ef?.math)}`);
+
+  // A currency-only tune-up rewrites the pages in euros, each keeping a "Before tune-up" version.
+  const eur = { currency: { code: 'EUR', numberFormat: 'de-DE', monthStartDay: 1 } };
+  const pv = await call(s, 'lifeapp_tuneup_preview', { instanceId: m.id, answers: eur });
+  const upd = (pv.update ?? []).map((x) => x.key);
+  check(upd.includes('order') && upd.includes('ef_guide'), `${tag}: the euro tune-up lists ${JSON.stringify(upd)}`);
+  const j = await ipc(s, 'lifeapp_tuneup_apply', { instanceId: m.id, answers: eur, acceptConflicts: [], onEvent: `__CHANNEL__:${ch0 + 1}` });
+  check(!j.err, `${tag}: the euro tune-up failed: ${JSON.stringify(j.err)}`);
+  await waitFor(async () => ((await call(s, 'job_list', {})).some((x) => x.jobId === j?.ok?.jobId) ? null : true), 30000, 'the tune-up').catch(() => false);
+  let efId = null;
+  for (const title of pages) {
+    const { id, text } = await pageText(m, title);
+    if (title === 'Your emergency fund') efId = id;
+    check(text.includes('€1,000') && !text.includes('£'), `${tag}: "${title}" was not rewritten in euros: ${text.slice(0, 300)}`);
+    const versions = id ? await call(s, 'version_list', { targetId: id, targetKind: 'page_doc' }) : [];
+    check(versions.some((v) => v.reason === 'pre_lifeapp'), `${tag}: "${title}" kept no Before tune-up version: ${JSON.stringify(versions.map((v) => v.reason))}`);
+  }
+  const ef2 = await starter(m, '€0 saved of a €1,000 starter fund.');
+  check(ef2?.body === '€0 saved of a €1,000 starter fund.', `${tag}: after the tune-up the starter-fund insight says ${JSON.stringify(ef2?.body)}`);
+  const again = await call(s, 'lifeapp_tuneup_preview', { instanceId: m.id, answers: eur });
+  check(!(again.update ?? []).length, `${tag}: a second euro tune-up lists ${JSON.stringify((again.update ?? []).map((x) => x.key))}`);
+  if (efId) {
+    await u.route(`#/page/${efId}`);
+    const shown = await waitFor(async () => ((await s.exec(`return document.querySelector('.ProseMirror')?.innerText ?? ''`)).includes('€1,000') ? true : null), 15000, 'the page in euros').catch(async () => s.exec(`return (document.querySelector('.ProseMirror')?.innerText ?? '').slice(0,300)`));
+    check(shown === true, `${tag}: the emergency-fund page shows ${JSON.stringify(shown)}`);
+    await u.shot(`r5-currency-${tag}`);
+  }
+
+  // An app without a currency answer writes in the workspace's base currency.
+  const base0 = (await call(s, 'settings_get', {}))?.vault?.baseCurrency ?? 'USD';
+  await call(s, 'settings_set_vault', { patch: { baseCurrency: 'EUR' } });
+  const p = await setUp('portfolio', {}, ch0 + 2);
+  if (p) {
+    const { text } = await pageText(p, 'Rebalance planner');
+    check(text.includes('€50') && !text.includes('$'), `${tag}: "Rebalance planner" is not in the base currency: ${text.slice(0, 300)}`);
+  }
+  await call(s, 'settings_set_vault', { patch: { baseCurrency: base0 } });
+}
+
+// Apps round 5 review (r5-apps-currency D1, D2): Money set up in pounds with sample data has its whole ledger in pounds
+// (every money column and amount, Home's glance, the Overview's figures), never dollars; a currency-only tune-up to
+// euros lists each money database by its schema without a conflict, moves every money column and amount to euros, and
+// leaves nothing to do; a money column whose currency you set yourself is a conflict that is kept when declined and
+// moved when taken. With `inUi` the Home glance, the Overview and the Accounts table are read on screen too (the
+// workspace must be the window's current one).
+async function ledgerCurrencyChecks(s, u, check, tag, ch0, wsId, inUi) {
+  const cur = (code, numberFormat) => ({ code, numberFormat, monthStartDay: 1 });
+  const settle = async (job) => waitFor(async () => ((await call(s, 'job_list', {})).some((x) => x.jobId === job?.ok?.jobId) ? null : true), 60000, 'the job').catch(() => false);
+  const j = await ipc(s, 'lifeapp_install', { appId: 'money-hq', answers: { currency: cur('GBP', 'en-GB') }, mode: 'quick', disabledKeys: [], workspaceId: wsId, sampleData: true, onEvent: `__CHANNEL__:${ch0}` });
+  if (!check(!j.err, `${tag} ledger: Money failed to set up: ${JSON.stringify(j.err)}`)) return;
+  await settle(j);
+  const m = await waitFor(async () => (await call(s, 'lifeapp_instances', { workspaceId: wsId })).find((i) => i.appId === 'money-hq') ?? null, 60000, 'Money').catch(() => null);
+  if (!check(!!m, `${tag} ledger: Money was not set up`)) return;
+  const dbIdOf = async (title) => (await call(s, 'workspace_open', { id: wsId })).pages.find((p) => p.appInstanceId === m.id && p.kind === 'database' && p.title === title && !p.deletedAt)?.id ?? null;
+  const titles = ['Accounts', 'Transactions', 'Budgets', 'Goals'];
+  const amountsIn = async (code, when, list = titles) => {
+    for (const title of list) {
+      const id = await dbIdOf(title);
+      if (!check(!!id, `${tag} ledger ${when}: no ${title} database`)) continue;
+      const sc = await call(s, 'db_get_schema', { id });
+      const money = sc.properties.filter((p) => p.type === 'money');
+      check(money.length > 0, `${tag} ledger ${when}: ${title} has no money column`);
+      const off = money.filter((p) => p.config?.currency !== code).map((p) => `${p.name}=${p.config?.currency}`);
+      check(!off.length, `${tag} ledger ${when}: ${title} money columns not in ${code}: ${off.join(', ')}`);
+      const rows = (await call(s, 'db_query', { databaseId: id, window: { offset: 0, limit: 1000 }, reqId: 31 })).rows;
+      const bad = [];
+      for (const r of rows) for (const p of money) if (r.values[p.id]?.t === 'money' && r.values[p.id].cur !== code) bad.push(`${p.name}:${r.values[p.id].v} ${r.values[p.id].cur}`);
+      check(!bad.length, `${tag} ledger ${when}: ${bad.length} amounts in ${title} not in ${code}: ${bad.slice(0, 3).join(', ')}`);
+    }
+  };
+  const figuresIn = async (code, when) => {
+    const g = await call(s, 'finance_glance', { instanceId: m.id, fresh: true });
+    check(g?.currency === code, `${tag} ledger ${when}: Home's glance is in ${g?.currency}`);
+    const o = await call(s, 'finance_overview', { instanceId: m.id, month: g.month });
+    const off = Object.entries({ netWorth: o.netWorth, assets: o.assets, liabilities: o.liabilities, netWorthDelta30d: o.netWorthDelta30d }).filter(([, v]) => v?.currency !== code).map(([k, v]) => `${k}=${v?.currency}`);
+    check(!off.length, `${tag} ledger ${when}: Overview figures not in ${code}: ${off.join(', ')}`);
+    const ins = await call(s, 'lifeapp_insights', { instanceId: m.id });
+    const wrong = ins.flatMap((i) => [i.body ?? '', ...(i.math ?? []).map((l) => l.value)]).filter((t) => (code === 'EUR' ? /[$£]/ : /[$€]/).test(t));
+    check(!wrong.length, `${tag} ledger ${when}: insights in another currency: ${wrong.slice(0, 3).join(' | ')}`);
+  };
+  const onScreen = async (sym, other, when) => {
+    if (!inUi) return;
+    // Money was set up over IPC: the Apps gallery reads what is set up, so Home and the app see it afterwards.
+    await u.route('#/lifeapps');
+    await sleep(600);
+    await u.route('#/home');
+    const glance = await waitFor(async () => {
+      const t = await s.exec(`return document.querySelector('.hm-money')?.innerText ?? ''`);
+      return t && !/^\s*$/.test(t) ? t : null;
+    }, 20000, 'the Money glance').catch(() => '');
+    check(!!glance && !other.test(glance) && (!/\d/.test(glance) || glance.includes(sym)), `${tag} ledger ${when}: Home's Money line reads ${JSON.stringify(glance)}`);
+    await u.route(`#/app/${m.id}`);
+    const ov = await waitFor(async () => {
+      const t = await s.exec(`return document.querySelector('main')?.innerText ?? ''`);
+      return t.includes(sym) ? t : null;
+    }, 20000, 'the Overview').catch(async () => s.exec(`return document.querySelector('main')?.innerText ?? ''`));
+    check(ov.includes(sym) && !other.test(ov), `${tag} ledger ${when}: the Money Overview shows ${JSON.stringify((ov.match(/.{0,40}[$£€].{0,20}/g) ?? []).slice(0, 4))}`);
+    await u.shot(`r5-ledger-${tag}-${when.replace(/\W+/g, '-')}`);
+    const acc = await dbIdOf('Accounts');
+    if (acc) {
+      await u.route(`#/page/${acc}`);
+      const t = await waitFor(async () => {
+        const x = await s.exec(`return document.querySelector('main')?.innerText ?? ''`);
+        return x.includes(sym) ? x : null;
+      }, 20000, 'the Accounts table').catch(async () => s.exec(`return document.querySelector('main')?.innerText ?? ''`));
+      check(t.includes(sym) && !other.test(t), `${tag} ledger ${when}: the Accounts table shows ${JSON.stringify((t.match(/.{0,30}[$£€][\d,.]+/g) ?? []).slice(0, 4))}`);
+    }
+  };
+  await amountsIn('GBP', 'set up in pounds');
+  await figuresIn('GBP', 'set up in pounds');
+  await onScreen('£', /[$€]/, 'pounds');
+
+  const listed = (d) => [...(d.update ?? []).map((x) => `${x.key}[${x.fields.join('+')}]${x.conflict ? ' (conflict)' : ''}`), ...(d.add ?? []).map((x) => `add ${x.key}`), ...(d.remove ?? []).map((x) => `remove ${x.key}`)];
+  const eur = { currency: cur('EUR', 'de-DE') };
+  const pv = await call(s, 'lifeapp_tuneup_preview', { instanceId: m.id, answers: eur });
+  const lines = listed(pv);
+  check(lines.includes('accounts[schema]') && lines.includes('transactions[schema]'), `${tag} ledger: the euro tune-up lists ${JSON.stringify(lines)}`);
+  check(!lines.some((l) => l.includes('(conflict)') || l.startsWith('add ') || l.startsWith('remove ') || (l.includes('.row:') && !l.startsWith('accounts.row:'))), `${tag} ledger: a currency-only tune-up lists ${JSON.stringify(lines)}`);
+  const a1 = await ipc(s, 'lifeapp_tuneup_apply', { instanceId: m.id, answers: eur, acceptConflicts: [], onEvent: `__CHANNEL__:${ch0 + 1}` });
+  check(!a1.err, `${tag} ledger: the euro tune-up failed: ${JSON.stringify(a1.err)}`);
+  await settle(a1);
+  await amountsIn('EUR', 'after the tune-up to euros');
+  await figuresIn('EUR', 'after the tune-up to euros');
+  const again = listed(await call(s, 'lifeapp_tuneup_preview', { instanceId: m.id, answers: eur }));
+  check(!again.length, `${tag} ledger: a second euro tune-up lists ${JSON.stringify(again)}`);
+  await onScreen('€', /[$£]/, 'euros');
+
+  // A money column whose currency you set yourself: a conflict, kept when declined, moved when taken.
+  const goals = await dbIdOf('Goals');
+  if (goals) {
+    const target = (await call(s, 'db_get_schema', { id: goals })).properties.find((p) => p.type === 'money');
+    await call(s, 'db_property_update', { id: target.id, patch: { config: { currency: 'JPY' } } });
+    const gbp = { currency: cur('GBP', 'en-GB') };
+    const conflicts = (d) => (d.update ?? []).filter((x) => x.conflict).map((x) => x.key);
+    const c1 = conflicts(await call(s, 'lifeapp_tuneup_preview', { instanceId: m.id, answers: gbp }));
+    check(JSON.stringify(c1) === '["goals"]', `${tag} ledger: your Goals currency makes conflicts ${JSON.stringify(c1)}`);
+    const a2 = await ipc(s, 'lifeapp_tuneup_apply', { instanceId: m.id, answers: gbp, acceptConflicts: [], onEvent: `__CHANNEL__:${ch0 + 2}` });
+    await settle(a2);
+    await amountsIn('GBP', 'with the Goals change declined', ['Accounts', 'Transactions', 'Budgets']);
+    const kept = (await call(s, 'db_get_schema', { id: goals })).properties.find((p) => p.id === target.id);
+    check(kept?.config?.currency === 'JPY', `${tag} ledger: a declined change moved your Goals column to ${kept?.config?.currency}`);
+    const c2 = conflicts(await call(s, 'lifeapp_tuneup_preview', { instanceId: m.id, answers: gbp }));
+    check(JSON.stringify(c2) === '["goals"]', `${tag} ledger: the declined Goals change is offered again as ${JSON.stringify(c2)}`);
+    const a3 = await ipc(s, 'lifeapp_tuneup_apply', { instanceId: m.id, answers: gbp, acceptConflicts: ['goals'], onEvent: `__CHANNEL__:${ch0 + 3}` });
+    await settle(a3);
+    await amountsIn('GBP', "after taking the app's version");
+    const last = listed(await call(s, 'lifeapp_tuneup_preview', { instanceId: m.id, answers: gbp }));
+    check(!last.length, `${tag} ledger: after taking the app's version a tune-up lists ${JSON.stringify(last)}`);
+  }
+}
 
 export default async function run({ shots }) {
   const port = Number(process.env.E2E_PORT || 6300) + 10;
@@ -759,7 +956,7 @@ export default async function run({ shots }) {
       check(Array.isArray(left) && !left.some((t) => /Estimator|Quarterly payments|Year-end planning|Record retention|Estimated payments/.test(t)) && left.some((t) => /Deadlines/.test(t)), `after the tune-up to Canada, Taxes has: ${JSON.stringify(left)}`);
       check(!(await taxReminders()).length, `US deadline reminders left after the tune-up to Canada: ${JSON.stringify((await taxReminders()).map((r) => r.text)).slice(0, 300)}`);
       const docsAfter = await docTitles();
-      check(!docsAfter.includes('W-2') && docsAfter.includes("Last year's tax return"), `Document checklist after the tune-up to Canada: ${JSON.stringify(docsAfter)}`);
+      check(!docsAfter.includes('W-2') && docsAfter.includes("Last year’s tax return"), `Document checklist after the tune-up to Canada: ${JSON.stringify(docsAfter)}`);
       const caCats2 = await dedCats();
       check(!!caCats2 && !caCats2.some((c) => US_ONLY_CATS.includes(c)) && caCats2.length === 8, `deduction categories after the tune-up to Canada: ${JSON.stringify(caCats2)}`);
       const deadlinesId = await taxDb(/Deadlines/);
@@ -1172,6 +1369,119 @@ export default async function run({ shots }) {
       }
     }
 
+    // Apps round 5 (r5-apps-today): what the app fills with "today" (a habit's Started, a bill's or paycheck's schedule
+    // start, the reminders' first days) is the day it made it. Set up with the Settings zone on Pago Pago and tuned up
+    // with it on Kiritimati (always a later day there), the same answers list nothing, Apply changes nothing, and the
+    // Tune up review says there is nothing to change. The browser preview does the same (tuneupLaterDay.mock.test.ts).
+    {
+      const zone0 = (await call(s, 'settings_get', {}))?.vault?.timezone;
+      const dayIn = (z) => s.exec(`return new Intl.DateTimeFormat('en-CA',{timeZone:arguments[0],year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date())`, [z]);
+      await call(s, 'settings_set_vault', { patch: { timezone: 'Pacific/Pago_Pago' } });
+      const setDay = await dayIn('Pacific/Pago_Pago');
+      const lws = (await call(s, 'workspace_create', { name: 'Later day' })).id;
+      const pick = [
+        { name: 'Walk 8k steps', type: 'count', schedule: 'daily', target: 8000, unit: 'steps', twoMinute: 'Walk around the block', reminder: '07:00' },
+        { name: 'Floss', type: 'yes_no', schedule: 'daily', twoMinute: 'One tooth' },
+      ];
+      const moneyAnswers = {
+        bills: [{ name: 'Phone', amount: 40, schedule: 'FREQ=MONTHLY;BYMONTHDAY=20', autopay: false, account: '' }],
+        income: { items: [{ name: 'Salary', amount: 2000, frequency: 'biweekly', net: true }] },
+        rituals: { billDays: 3 },
+      };
+      const setUpIn = async (wsId, appId, answers, ch) => {
+        const j = await ipc(s, 'lifeapp_install', { appId, answers, mode: 'quick', disabledKeys: [], workspaceId: wsId, sampleData: false, onEvent: `__CHANNEL__:${ch}` });
+        check(!j.err, `${appId} failed to set up: ${JSON.stringify(j.err)}`);
+        return waitFor(async () => (await call(s, 'lifeapp_instances', { workspaceId: wsId })).find((i) => i.appId === appId) ?? null, 30000, appId).catch(() => null);
+      };
+      // Habits in the main workspace (removed earlier in this spec), so the gallery offers "Tune up Habits".
+      const apps = [
+        ['habits', await setUpIn(ws, 'habits', { pick }, 4272), { pick }],
+        ['money-hq', await setUpIn(lws, 'money-hq', moneyAnswers, 4273), moneyAnswers],
+        ['portfolio', await setUpIn(lws, 'portfolio', {}, 4274), {}],
+        ['life-os', await setUpIn(lws, 'life-os', {}, 4275), {}],
+      ];
+      const [hInst, mInst] = [apps[0][1], apps[1][1]];
+      check(apps.every(([, i]) => !!i), `later day: set up ${JSON.stringify(apps.map(([a, i]) => [a, !!i]))}`);
+      const column = async (wsId, inst, title, prop) => {
+        const db = await waitFor(async () => (await call(s, 'workspace_open', { id: wsId })).pages.find((p) => p.appInstanceId === inst.id && p.kind === 'database' && p.title === title && !p.deletedAt)?.id ?? null, 30000, title).catch(() => null);
+        if (!db) return [];
+        const sc = await call(s, 'db_get_schema', { id: db });
+        const pid = sc.properties.find((p) => p.name === prop)?.id;
+        const rows = (await call(s, 'db_query', { databaseId: db, window: { offset: 0, limit: 200 }, reqId: 11 })).rows;
+        return rows
+          .map((r) => {
+            const t = r.values[sc.database.primaryPropId];
+            const v = r.values[pid];
+            const cell = v?.t === 'date' ? v.v?.start ?? '' : v?.t === 'recurrence' ? `${v.v?.rrule}@${v.v?.dtstart}` : v?.t === 'number' ? String(v.v) : '';
+            return `${t?.t === 'text' ? t.v.map((x) => x.text).join('') : ''}=${cell}`;
+          })
+          .sort();
+      };
+      if (hInst && mInst) {
+        const started0 = await column(ws, hInst, 'Habits', 'Started');
+        const schedule0 = await column(lws, mInst, 'Recurring', 'Schedule');
+        check(JSON.stringify(started0) === JSON.stringify([`Floss=${setDay}`, `Walk 8k steps=${setDay}`]), `later day: Started at setup ${JSON.stringify(started0)} (day ${setDay})`);
+        check(schedule0.includes(`Phone=FREQ=MONTHLY;BYMONTHDAY=20@${setDay}`), `later day: the bill's schedule at setup ${JSON.stringify(schedule0)}`);
+        await call(s, 'settings_set_vault', { patch: { timezone: 'Pacific/Kiritimati' } });
+        const laterDay = await dayIn('Pacific/Kiritimati');
+        check(laterDay > setDay, `Kiritimati is not on a later day: ${laterDay} vs ${setDay}`);
+        const listed = (d) => [...(d.update ?? []).map((x) => `update ${x.key}${x.conflict ? ' (conflict)' : ''}`), ...(d.add ?? []).map((x) => `add ${x.key}`), ...(d.remove ?? []).map((x) => `remove ${x.key}`)];
+        const settle = async (job) => waitFor(async () => ((await call(s, 'job_list', {})).some((j) => j.jobId === job?.ok?.jobId) ? null : true), 30000, 'the tune-up').catch(() => false);
+        let ch = 4276;
+        for (const [appId, inst, answers] of apps) {
+          if (!inst) continue;
+          const pv = await call(s, 'lifeapp_tuneup_preview', { instanceId: inst.id, answers });
+          check(!listed(pv).length, `later day, ${appId} with the same answers lists ${JSON.stringify(listed(pv))}`);
+          const j = await ipc(s, 'lifeapp_tuneup_apply', { instanceId: inst.id, answers, acceptConflicts: [], onEvent: `__CHANNEL__:${ch++}` });
+          check(!j.err, `later day, ${appId} tune-up failed: ${JSON.stringify(j.err)}`);
+          await settle(j);
+          const again = await call(s, 'lifeapp_tuneup_preview', { instanceId: inst.id, answers });
+          check(!listed(again).length, `later day, ${appId} after applying lists ${JSON.stringify(listed(again))}`);
+        }
+        check(JSON.stringify(await column(ws, hInst, 'Habits', 'Started')) === JSON.stringify(started0), `later day: a tune-up re-stamped Started: ${JSON.stringify(await column(ws, hInst, 'Habits', 'Started'))}`);
+        check(JSON.stringify(await column(lws, mInst, 'Recurring', 'Schedule')) === JSON.stringify(schedule0), `later day: a tune-up re-stamped a schedule: ${JSON.stringify(await column(lws, mInst, 'Recurring', 'Schedule'))}`);
+
+        // The Tune up review in the app says so too.
+        await call(s, 'kv_set', { ns: 'ui.lifeapps', key: `answers:${hInst.id}`, value: { pick } });
+        // Habits was set up over IPC, outside the window's store: the gallery reads what is set up when it opens, so
+        // leave it first (the spec was already on #/lifeapps) and come back.
+        await u.route('#/home');
+        await u.route('#/lifeapps');
+        const tune = await waitFor(async () => ((await s.exec(`return !!document.querySelector('button[aria-label="Tune up Habits"]')`)) ? true : null), 15000, 'Tune up Habits').catch(() => false);
+        check(tune, 'later day: no "Tune up Habits" in the Apps gallery');
+        if (tune) {
+          await s.exec(`document.querySelector('button[aria-label="Tune up Habits"]').click()`);
+          let review = '';
+          for (let i = 0; i < 30 && !review; i++) {
+            await sleep(450);
+            review = (await s.exec(`return document.querySelector('.la-wiz .la-diff')?.innerText ?? ''`)).replace(/\s+/g, ' ').trim();
+            if (!review) await wizButton('Continue');
+          }
+          await sleep(900);
+          review = (await s.exec(`return document.querySelector('.la-wiz .la-diff')?.innerText ?? ''`)).replace(/\s+/g, ' ').trim();
+          check(/No changes yet/.test(review) && !/\b(Update|Add|Remove|Edited by you|To Trash)\b/.test(review.replace(/^Tune-up changes/, '')), `later day, the Habits Tune up review says: ${review.slice(0, 300)}`);
+          await u.shot('r5-later-day-review');
+          await s.keys(KEY.escape).catch(() => undefined);
+          await sleep(400);
+        }
+
+        // A later change lists only what it changes, and keeps the day the habit started.
+        const pick2 = [{ ...pick[0], target: 9000 }, pick[1]];
+        const pv = await call(s, 'lifeapp_tuneup_preview', { instanceId: hInst.id, answers: { pick: pick2 } });
+        check(JSON.stringify(listed(pv)) === JSON.stringify(['update habits.row:Walk 8k steps']), `later day, a target change lists ${JSON.stringify(listed(pv))}`);
+        const tj = await ipc(s, 'lifeapp_tuneup_apply', { instanceId: hInst.id, answers: { pick: pick2 }, acceptConflicts: [], onEvent: `__CHANNEL__:${ch++}` });
+        check(!tj.err, `later day, the target tune-up failed: ${JSON.stringify(tj.err)}`);
+        await settle(tj);
+        check(JSON.stringify(await column(ws, hInst, 'Habits', 'Started')) === JSON.stringify(started0), `later day: the target change re-stamped Started: ${JSON.stringify(await column(ws, hInst, 'Habits', 'Started'))}`);
+        check((await column(ws, hInst, 'Habits', 'Target')).includes('Walk 8k steps=9000'), `later day: the new target was not written: ${JSON.stringify(await column(ws, hInst, 'Habits', 'Target'))}`);
+        await call(s, 'kv_set', { ns: 'ui.lifeapps', key: `answers:${hInst.id}`, value: { pick: pick2 } });
+      }
+      await call(s, 'settings_set_vault', { patch: { timezone: zone0 ?? 'UTC' } });
+    }
+
+    await currencyChecks(s, u, check, 'plain', 4300);
+    await ledgerCurrencyChecks(s, u, check, 'plain', 4320, (await call(s, 'workspace_create', { name: 'Ledger currency plain' })).id, false);
+
     const errs = (await u.errors()).filter((e) => !/ResizeObserver/.test(e));
     check(!errs.length, `console errors: ${errs.join(' | ').slice(0, 500)}`);
   } catch (e) {
@@ -1179,6 +1489,24 @@ export default async function run({ shots }) {
     await u.shot('fail').catch(() => undefined);
   } finally {
     await endSession(s);
+  }
+
+  // r5-apps-currency in an encrypted workspace.
+  const s2 = await desktopSession({ app, port, nativePort: port + 1 });
+  const u2 = ui(s2, { shotsDir: shots, prefix: 'crosslane-apps-enc' });
+  try {
+    await waitBoot(s2, u2);
+    await onboardEncrypted(s2, u2, { name: 'Kim', apps: [], tasks: false });
+    await currencyChecks(s2, u2, check, 'encrypted', 4310);
+    // In the window's own workspace (it has no apps yet), so Home and the Overview are read on screen.
+    await ledgerCurrencyChecks(s2, u2, check, 'encrypted', 4330, (await call(s2, 'workspace_list', {})).find((w) => !/^Currency /.test(w.name)).id, true);
+    const errs = (await u2.errors()).filter((e) => !/ResizeObserver/.test(e));
+    check(!errs.length, `encrypted: console errors: ${errs.join(' | ').slice(0, 500)}`);
+  } catch (e) {
+    problems.push(`encrypted threw: ${e.stack || e.message}`);
+    await u2.shot('fail').catch(() => undefined);
+  } finally {
+    await endSession(s2);
   }
   return problems;
 }

@@ -124,7 +124,14 @@ function projImport(md: string): Json {
   const unresolved: { title: string; ref: string }[] = [];
   const parsed = parseMarkdown(
     md,
-    { tags, unresolved, resolvePage: (t) => (t === 'Known' ? 'pgknown' : undefined), resolveAsset: (s) => (s === 'img.png' ? 'asset1' : undefined) },
+    {
+      tags,
+      unresolved,
+      resolvePage: (t) => (t === 'Known' ? 'pgknown' : undefined),
+      resolveAsset: (s) => (s === 'img.png' ? 'asset1' : undefined),
+      // As Rust's `ParityResolve::page_by_id`: two live pages of the workspace, one of them with no title (fix round 5).
+      resolvePageId: (id) => (id === 'pgknown' ? 'Known page' : id === 'pgblank' ? '' : undefined),
+    },
     { takeTitle: true },
   );
   const blocks = parsed.blocks.length ? parsed.blocks.map(projBlock) : [{ type: 'paragraph' }];
@@ -259,7 +266,10 @@ describe('marks round trip (fix round 3)', () => {
             if (!back || JSON.stringify(charMarks(back)) !== JSON.stringify(charMarks(nodes))) failures.push(`${a}${JSON.stringify(ma)} + ${b}${JSON.stringify(mb)} → ${JSON.stringify(md)}`);
           }
     expect(failures.slice(0, 10)).toEqual([]);
-  });
+    // 19,600 export and import round trips: about 3 s on an idle machine, and several times that when a full run has
+    // every worker busy (fix round 5 r5-test-flakes). The default 5 s timed out under load; the three-piece test below
+    // (64,000 round trips) has had 60 s since round 2B without a flake, so this one gets the same.
+  }, 60_000);
 
   test('three pieces in a row: marks that go on, end and start again', () => {
     const pieces = ['x', '"q"', ' s ', '日本'];
@@ -276,4 +286,107 @@ describe('marks round trip (fix round 3)', () => {
               }
     expect(failures.slice(0, 10)).toEqual([]);
   }, 60_000);
+});
+
+describe('containers with no text of their own (fix round 5, r5-md-emptypara)', () => {
+  const t = (text: string): TipTapNode => ({ type: 'text', text });
+  let n = 0;
+  const box = (content: TipTapNode, kids?: TipTapNode[]): TipTapNode => ({
+    type: 'blockContainer',
+    attrs: { id: `b5x${String(++n).padStart(6, '0')}` },
+    content: kids ? [content, { type: 'blockGroup', content: kids }] : [content],
+  });
+  const para = (nodes: TipTapNode[]) => box({ type: 'paragraph', content: nodes });
+  const docOf = (blocks: TipTapNode[]): TipTapDoc => ({ type: 'doc', attrs: { schemaVersion: 1 }, content: [{ type: 'blockGroup', content: blocks }] });
+  /** As Rust's `shape`: `kind:text` for a block, `kind:[children]` for one with nested blocks. */
+  const shape = (b: TipTapNode): string => {
+    const [content, ...parts] = b.content ?? [];
+    const kids = parts.filter((p) => p.type === 'blockGroup').flatMap((g) => g.content ?? []);
+    const text = (content?.content ?? []).map((x) => (x.type === 'text' ? (x.text ?? '') : '')).join('');
+    return kids.length ? `${content?.type}:[${kids.map(shape).join(', ')}]` : `${content?.type}:${text}`;
+  };
+
+  test('an empty, line-break-only or text first block and what follows it stay under bullet, numbered, task, quote and callout', () => {
+    const heads: [string, TipTapNode][] = [
+      ['bulletItem', { type: 'bulletItem' }],
+      ['numberedItem', { type: 'numberedItem', attrs: { start: 1 } }],
+      ['todoItem', { type: 'todoItem', attrs: { checked: false } }],
+      ['todoItem', { type: 'todoItem', attrs: { checked: true } }],
+      ['bulletItem', { type: 'toggle' }],
+      ['quote', { type: 'quote' }],
+      ['callout', { type: 'callout', attrs: { icon: { t: 'lucide', v: 'info' }, color: 'blue' } }],
+      ['callout', { type: 'callout', attrs: { icon: { t: 'emoji', v: '🔥' }, color: 'orange' } }],
+    ];
+    const firsts: [string, () => TipTapNode[]][] = [
+      ['', () => []],
+      ['', () => [{ type: 'hardBreak' }]],
+      ['First child', () => [t('First child')]],
+    ];
+    const seconds: ([string, () => TipTapNode] | null)[] = [
+      null,
+      ['paragraph:Second child', () => para([t('Second child')])],
+      ['bulletItem:Item', () => box({ type: 'bulletItem', content: [t('Item')] })],
+    ];
+    const failures: string[] = [];
+    let cases = 0;
+    for (const [kind, head] of heads)
+      for (const [firstText, first] of firsts)
+        for (const second of seconds) {
+          const kids = [para(first())];
+          const want = [`paragraph:${firstText}`];
+          if (second) {
+            kids.push(second[1]());
+            want.push(second[0]);
+          }
+          const md = docToMarkdown(docOf([para([t('Before')]), box(head, kids), para([t('After')])]));
+          const back = parseMarkdown(md).blocks;
+          const got = back.map(shape);
+          const expected = ['paragraph:Before', `${kind}:[${want.join(', ')}]`, 'paragraph:After'];
+          if (JSON.stringify(got) !== JSON.stringify(expected)) failures.push(`${head.type} ${JSON.stringify(first())} ${second?.[0] ?? '-'}: ${JSON.stringify(got)} from ${JSON.stringify(md)}`);
+          else if (docToMarkdown(docOf(back)) !== md) failures.push(`${head.type} written again differs: ${JSON.stringify(md)}`);
+          cases++;
+        }
+    expect(cases).toBe(8 * 3 * 3);
+    expect(failures).toEqual([]);
+    // How it reads: `<br>` stands for the item's empty text and for an empty paragraph.
+    expect(docToMarkdown(docOf([box({ type: 'bulletItem' }, [para([]), para([t('Second child')])])]))).toBe('- \n  <br>\n\n  <br>\n\n  Second child\n');
+    // Hand-written: an HTML block that is only `<br>` is an empty line, so a bare item's first `<br>` is its text.
+    expect(parseMarkdown('- \n  <br>\n\n  Kid\n\n<br>\n\nText\n').blocks.map(shape)).toEqual(['bulletItem:[paragraph:Kid]', 'paragraph:', 'paragraph:Text']);
+  });
+});
+
+describe('links to pages of the workspace (fix round 5, r5-md-pagelinks)', () => {
+  const pages: Record<string, string> = { pg_live: 'Live page', pg_blank: '' };
+  const read = (md: string) => {
+    const unresolved: { title: string; ref: string }[] = [];
+    const blocks = parseMarkdown(md, { unresolved, resolvePageId: (id) => pages[id] }).blocks;
+    return { inline: blocks.map((b) => b.content?.[0]?.content ?? []), unresolved };
+  };
+
+  test('a link named as the page is a mention again; another label keeps a link to the page', () => {
+    const { inline, unresolved } = read('[Live page](emp://page/pg_live)\n\n[Untitled](emp://page/pg_blank)\n\n[Linked page](emp://page/pg_live)\n\n[see here](emp://page/pg_live)\n\n[Live page](emp://page/pg_live#blk9)\n');
+    expect(inline[0]).toEqual([{ type: 'mention', attrs: { kind: 'page', pageId: 'pg_live' } }]);
+    expect(inline[1]).toEqual([{ type: 'mention', attrs: { kind: 'page', pageId: 'pg_blank' } }]);
+    expect(inline[2]).toEqual([{ type: 'mention', attrs: { kind: 'page', pageId: 'pg_live' } }]);
+    expect(inline[3]).toEqual([{ type: 'text', text: 'see here', marks: [{ type: 'link', attrs: { href: 'emp://page/pg_live' } }] }]);
+    expect(inline[4]).toEqual([{ type: 'text', text: 'Live page', marks: [{ type: 'link', attrs: { href: 'emp://page/pg_live#blk9' } }] }]);
+    expect(unresolved).toEqual([]);
+  });
+
+  test('a link to a page that is not there (or trashed, or elsewhere) keeps only its text', () => {
+    const { inline, unresolved } = read('Go [Gone page](emp://page/pg_gone) now\n\n[Upper](emp://page/PG_LIVE)\n');
+    // Text only: no link mark and no mention (the label's text runs as written).
+    expect(projInline(inline[0])).toEqual(['Go Gone page now']);
+    expect(projInline(inline[1])).toEqual(['Upper']);
+    expect(unresolved).toEqual([]);
+    // Without a workspace to look in (a paste, a test), nothing resolves.
+    expect(parseMarkdown('[Live page](emp://page/pg_live)\n').blocks[0].content?.[0]?.content).toEqual([{ type: 'text', text: 'Live page' }]);
+  });
+
+  test('an escaped character joins the text around it, so “Hi!” before a mention stays one text node', () => {
+    // The export escapes a “!” before a link so it is no image; desktop joins the parser's pieces the same way.
+    const { inline } = read('Hi\\![Live page](emp://page/pg_live)\n\nA\\*b\\*c **bold**\n');
+    expect(inline[0]).toEqual([{ type: 'text', text: 'Hi!' }, { type: 'mention', attrs: { kind: 'page', pageId: 'pg_live' } }]);
+    expect(inline[1]).toEqual([{ type: 'text', text: 'A*b*c ' }, { type: 'text', text: 'bold', marks: [{ type: 'bold' }] }]);
+  });
 });

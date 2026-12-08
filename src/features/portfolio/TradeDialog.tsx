@@ -108,7 +108,7 @@ export default function TradeDialog({ instanceId, book, onClose, onDone, initial
       onDone();
       onClose();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Couldn't record the trade");
+      setError(e instanceof Error ? e.message : "Couldn’t record the trade");
     } finally {
       setBusy(false);
     }
@@ -158,7 +158,7 @@ export default function TradeDialog({ instanceId, book, onClose, onDone, initial
         </div>
         {!isCash && sym && !known ? (
           kind === "sell" ? (
-            <p className="text-caption text-warning-text">You don't hold {sym} yet.</p>
+            <p className="text-caption text-warning-text">You don’t hold {sym} yet.</p>
           ) : (
             <div className="grid grid-cols-2 gap-3">
               <Input label="Name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Optional" />
@@ -183,7 +183,7 @@ export default function TradeDialog({ instanceId, book, onClose, onDone, initial
             {total !== null ? (
               <p className="text-body-sm text-secondary tabular">
                 {kind === "buy" ? "Total cost" : "Proceeds after fees"} {fmtMoney(total)}
-                {kind === "buy" ? " · paid from the account's cash first; any more counts as new money added" : " · stays in the account as cash"}
+                {kind === "buy" ? " · paid from the account’s cash first; any more counts as new money added" : " · stays in the account as cash"}
               </p>
             ) : null}
           </>

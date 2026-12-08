@@ -58,7 +58,7 @@ export const useSchemas = create<SchemaState>()((set, get) => ({
       if (cur) get().set({ ...cur, views: cur.views.map((v) => (v.id === viewId ? view : v)) });
     } catch (e) {
       get().set(before);
-      notify.fromError(e, "Couldn't update the view");
+      notify.fromError(e, "Couldn’t update the view");
     }
   },
   patchProp(dbId, propId, patch) {

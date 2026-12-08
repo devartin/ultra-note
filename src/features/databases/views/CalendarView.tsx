@@ -81,7 +81,7 @@ export function CalendarView() {
       const r = await api.db.queryRange({ databaseId, viewId: view.id, dateProp: dateProp.id, from: isoDayOf(days[0].getTime()), to: isoDayOf(days[41].getTime()) });
       setRows(r);
     } catch (e) {
-      notify.fromError(e, "Couldn't load the calendar");
+      notify.fromError(e, "Couldn’t load the calendar");
     } finally {
       setLoading(false);
     }
@@ -176,7 +176,7 @@ export function CalendarView() {
       const next: CellValue = { t: 'date', v: shiftDate(cur.v, delta) };
       setRows((rs) => rs.map((r) => (r.id === ev.row.id ? { ...r, values: { ...r.values, [dateProp.id]: next } } : r)));
       api.db.rowsUpdate({ updates: [{ id: ev.row.id, values: { [dateProp.id]: next } }] }).catch((err) => {
-        notify.fromError(err, "Couldn't reschedule");
+        notify.fromError(err, "Couldn’t reschedule");
         void load();
       });
     };
@@ -195,7 +195,7 @@ export function CalendarView() {
         patchView({ calendar: { dateProp: p.id, showWeekends: true } });
         await reloadSchema(schema.database.id);
       } catch (e) {
-        notify.fromError(e, "Couldn't add the date property");
+        notify.fromError(e, "Couldn’t add the date property");
       }
     };
     return (

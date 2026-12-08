@@ -126,8 +126,19 @@ fn render_group(
             let inner = format!("{indent}> ");
             if groups.iter().any(|g| !g.children().is_empty()) {
                 blank(out, &inner);
+                // A quote or callout with no text of its own: its first nested block is read like an item's under a
+                // bare marker (a paragraph there would come back as its text) (fix round 5).
+                let mut lead = if bare_marker(content, r) {
+                    Lead::Marker
+                } else {
+                    Lead::Free
+                };
                 for g in &groups {
-                    render_group(g, r, &inner, Lead::Free, out);
+                    let before = out.len();
+                    render_group(g, r, &inner, lead, out);
+                    if out.len() > before {
+                        lead = Lead::Free;
+                    }
                 }
                 let tail = format!("\n{}\n", inner.trim_end());
                 if out.ends_with(&tail) {
@@ -286,7 +297,23 @@ fn render_block(
     let inline = || escape_line_starts(&render_inline(content, r));
     match content.kind.as_str() {
         "paragraph" => {
-            push_lines(out, indent, "", &inline());
+            let text = inline();
+            if lead == Lead::Marker {
+                // The first block under an item (quote, callout) with nothing on its own line: a paragraph there would
+                // come back as the item's text, and an empty one would end the item, taking the blocks after it out
+                // of it. `<br>` stands for the item's empty text and for an empty paragraph, which the importer reads
+                // back as an empty line (fix round 5).
+                push_lines(out, indent, "", "<br>");
+                blank(out, indent);
+                push_lines(
+                    out,
+                    indent,
+                    "",
+                    if text.is_empty() { "<br>" } else { &text },
+                );
+            } else {
+                push_lines(out, indent, "", &text);
+            }
             blank(out, indent);
         }
         "heading" => {
@@ -1973,6 +2000,123 @@ mod tests {
         assert_eq!(
             to_markdown(&back.doc, &NoResolver),
             md.replace("Hi\\![Linked page](emp://page/p1)", "Hi!Linked page")
+        );
+    }
+    /// Every container with nothing on its own line (a bullet, numbered or to-do item, a toggle, a quote, a callout,
+    /// each with or without a look of its own) keeps every block under it when the first is an empty paragraph, a
+    /// paragraph holding only a line break, or a paragraph of text, whatever follows it; the Markdown written again
+    /// from the import is the same (fix round 5, r5-md-emptypara).
+    #[test]
+    fn a_container_with_no_text_keeps_an_empty_or_text_first_block_and_the_blocks_after_it() {
+        use crate::import::markdown::{MdOptions, NoResolve, convert};
+        let para = |nodes: Vec<TipTapNode>| {
+            container(TipTapNode::new("paragraph").with_content(nodes), None).unwrap()
+        };
+        let heads: Vec<(&str, TipTapNode)> = vec![
+            ("bulletItem", TipTapNode::new("bulletItem")),
+            (
+                "numberedItem",
+                TipTapNode::new("numberedItem").with_attr("start", json!(1)),
+            ),
+            (
+                "todoItem",
+                TipTapNode::new("todoItem").with_attr("checked", json!(false)),
+            ),
+            (
+                "todoItem",
+                TipTapNode::new("todoItem").with_attr("checked", json!(true)),
+            ),
+            ("bulletItem", TipTapNode::new("toggle")),
+            ("quote", TipTapNode::new("quote")),
+            (
+                "callout",
+                TipTapNode::new("callout")
+                    .with_attr("icon", json!({ "t": "lucide", "v": "info" }))
+                    .with_attr("color", json!("blue")),
+            ),
+            (
+                "callout",
+                TipTapNode::new("callout")
+                    .with_attr("icon", json!({ "t": "emoji", "v": "🔥" }))
+                    .with_attr("color", json!("orange")),
+            ),
+        ];
+        // The first block: an empty paragraph, a paragraph holding only a line break (written as an empty line, so it
+        // comes back empty), a paragraph of text.
+        let firsts: Vec<(&str, Vec<TipTapNode>)> = vec![
+            ("", vec![]),
+            ("", vec![TipTapNode::new("hardBreak")]),
+            ("First child", vec![t("First child")]),
+        ];
+        let seconds: Vec<Option<(&str, TipTapNode)>> = vec![
+            None,
+            Some(("paragraph:Second child", para(vec![t("Second child")]))),
+            Some((
+                "bulletItem:Item",
+                container(
+                    TipTapNode::new("bulletItem").with_content(vec![t("Item")]),
+                    None,
+                )
+                .unwrap(),
+            )),
+        ];
+        let mut cases = 0;
+        for (kind, head) in &heads {
+            for (first_text, first) in &firsts {
+                for second in &seconds {
+                    let mut kids = vec![para(first.clone())];
+                    let mut want_kids = vec![format!("paragraph:{first_text}")];
+                    if let Some((w, b)) = second {
+                        kids.push(b.clone());
+                        want_kids.push((*w).to_owned());
+                    }
+                    // Between other blocks, so a block after the container stays after it.
+                    let blocks = vec![
+                        para(vec![t("Before")]),
+                        container(head.clone(), Some(kids)).unwrap(),
+                        para(vec![t("After")]),
+                    ];
+                    let md = to_markdown(&TipTapDoc::from_blocks(blocks), &NoResolver);
+                    let back = convert(&md, MdOptions::default(), &mut NoResolve).unwrap();
+                    assert_eq!(
+                        shape(&back.doc.content[0]),
+                        vec![
+                            "paragraph:Before".to_owned(),
+                            format!("{kind}:[{}]", want_kids.join(", ")),
+                            "paragraph:After".to_owned(),
+                        ],
+                        "{} with {first:?} then {:?}:\n{md}",
+                        head.kind,
+                        second.as_ref().map(|s| s.0)
+                    );
+                    assert_eq!(to_markdown(&back.doc, &NoResolver), md, "written again");
+                    cases += 1;
+                }
+            }
+        }
+        assert_eq!(cases, 8 * 3 * 3);
+        // How it reads: `<br>` stands for the item's empty text and for an empty paragraph.
+        let one = TipTapDoc::from_blocks(vec![
+            container(
+                TipTapNode::new("bulletItem"),
+                Some(vec![para(vec![]), para(vec![t("Second child")])]),
+            )
+            .unwrap(),
+        ]);
+        assert_eq!(
+            to_markdown(&one, &NoResolver),
+            "- \n  <br>\n\n  <br>\n\n  Second child\n"
+        );
+        // Hand-written: an HTML block that is only `<br>` is an empty line, so a bare item's first `<br>` is its text.
+        let hand = convert(
+            "- \n  <br>\n\n  Kid\n\n<br>\n\nText\n",
+            MdOptions::default(),
+            &mut NoResolve,
+        )
+        .unwrap();
+        assert_eq!(
+            shape(&hand.doc.content[0]),
+            vec!["bulletItem:[paragraph:Kid]", "paragraph:", "paragraph:Text"]
         );
     }
 }

@@ -412,10 +412,19 @@ pub fn payment_year(
 /// `tax_records` (testable body).
 pub fn records(store: &Store, instance_id: &str, year: i32) -> ApiResult<TaxRecordsDto> {
     let (ws, dbs) = load_instance(store, instance_id)?;
-    let currency = store
-        .vault_settings()
-        .map(|v| v.base_currency)
-        .unwrap_or_else(|_| "USD".into());
+    // The currency the amounts are kept in: the Deductions database's Amount column (fixed when the organizer was
+    // made), so the hub labels them as the database shows them after the base currency changes. Else the base one.
+    let currency = dbs
+        .get("deductions")
+        .and_then(|d| d.col("taxded.amount", &["Amount"]))
+        .and_then(|p| p.money().currency)
+        .filter(|c| !c.trim().is_empty())
+        .unwrap_or_else(|| {
+            store
+                .vault_settings()
+                .map(|v| v.base_currency)
+                .unwrap_or_else(|_| "USD".into())
+        });
     let get = |r: &RowDto, c: &Option<String>| c.as_ref().and_then(|c| r.values.get(c)).cloned();
     let mut docs = Vec::new();
     if let Some(d) = dbs.get("documents") {
@@ -1080,6 +1089,32 @@ mod tests {
             records(&store, &inst, 2025).unwrap().paid_estimated,
             "900.00"
         );
+    }
+
+    /// r5-fin-taxother: the hub labels amounts in the currency the Deductions database keeps them in, which the
+    /// organizer fixed when it was made, not in a base currency chosen afterwards.
+    #[test]
+    fn records_currency_is_the_deductions_columns() {
+        let (_dir, store) = super::super::finance::test_support::temp_store();
+        store
+            .settings_set_vault(&json!({ "baseCurrency": "EUR" }))
+            .unwrap();
+        let inst = install(&store, "tax-organizer");
+        assert_eq!(records(&store, &inst, 2026).unwrap().currency, "EUR");
+        store
+            .settings_set_vault(&json!({ "baseCurrency": "GBP" }))
+            .unwrap();
+        deduction_add(
+            &store,
+            &serde_json::from_value(json!({ "instanceId": inst, "desc": "Food bank", "date": "2026-05-01", "category": "charity", "amount": "250", "year": 2026 })).unwrap(),
+        )
+        .unwrap();
+        let r = records(&store, &inst, 2026).unwrap();
+        assert_eq!(
+            r.currency, "EUR",
+            "still the database's currency after the base one changed"
+        );
+        assert_eq!(r.deductions[0].amount, "250.00");
     }
 
     #[test]

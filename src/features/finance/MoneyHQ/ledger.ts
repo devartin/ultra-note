@@ -241,7 +241,7 @@ export function useLedger(instanceId: Id): Ledger {
         await api.finance.txnsUpdate({ instanceId, updates: updates.map(({ id, ...p }) => wirePatch(id, p)) });
         return true;
       } catch (e) {
-        notify.fromError(e, "Couldn't update the transaction");
+        notify.fromError(e, "Couldn’t update the transaction");
         state.reload();
         return false;
       }
@@ -256,7 +256,7 @@ export function useLedger(instanceId: Id): Ledger {
         await api.finance.txnSplit({ instanceId, parentId: parent.id, parts: parts.map((p) => ({ categoryId: p.categoryId, amount: amountStr(p.amount) })) });
         notify.success(parts.length ? `Split into ${parts.length} categories` : "Split removed");
       } catch (e) {
-        notify.fromError(e, "Couldn't split the transaction");
+        notify.fromError(e, "Couldn’t split the transaction");
       }
       state.reload();
     },
@@ -270,7 +270,7 @@ export function useLedger(instanceId: Id): Ledger {
         state.reload();
         return true;
       } catch (e) {
-        notify.fromError(e, "Couldn't add the transaction");
+        notify.fromError(e, "Couldn’t add the transaction");
         return false;
       }
     },
@@ -288,7 +288,7 @@ export function useLedger(instanceId: Id): Ledger {
           state.reload();
         });
       } catch (e) {
-        notify.fromError(e, "Couldn't delete");
+        notify.fromError(e, "Couldn’t delete");
       }
     },
     [instanceId, state],

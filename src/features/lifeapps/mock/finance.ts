@@ -5,7 +5,7 @@
  */
 import type { CellValue, Id } from '@/backend/types';
 import type { MockCtx } from '@/backend/mock/ctx';
-import type { DbApi, RowRecord } from '@/backend/mock/commands/db';
+import type { DbApi, PropRecord, RowRecord } from '@/backend/mock/commands/db';
 import { FINANCE_DISCLAIMER, MONEY_METHODS } from '../engine/manifests';
 import { nextOccurrence } from '../engine/recurrence';
 import { localDay, taxPack } from '../engine/reminderPlan';
@@ -14,6 +14,9 @@ import { finSets } from '@/backend/mock/seed/finance';
 import { md } from './content';
 import { ritualReminders, ritualsFor, templateReminders } from './rituals';
 import { adoptSampleRows, c, DAY, F, isoDay, keepRowKeys, lucide, P, prng, sel, setAsideSampleRows, type DbHandle, type Env } from './env';
+import { interpolate, test as whenHolds } from '../engine/expr';
+import { templates as moneyJsonTemplates } from '../../../../crates/emp-store/lifeapps/money-hq.json';
+import { templates as portfolioJsonTemplates } from '../../../../crates/emp-store/lifeapps/portfolio.json';
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const listOf = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter(isObj) : isObj(v) && Array.isArray(v.items) ? (v.items as unknown[]).filter(isObj) : []);
@@ -46,6 +49,208 @@ function provisioned(env: Env, service: string, keys: Record<string, string>, ex
   return true;
 }
 
+// ───────────────────────────────────────────────────────────────────────────── rows from the desktop templates
+
+/** A database template's row as the desktop manifest writes it (crates/emp-store/lifeapps/*.json `spec.rows`). */
+interface JsonRow {
+  key: string;
+  when?: string;
+  forEach?: string;
+  values: Record<string, unknown>;
+}
+
+/** The rows of database template `key` in a manifest's `templates`. */
+function jsonRowsOf(templates: unknown, key: string): JsonRow[] {
+  const t = (templates as { key: string; spec?: { rows?: JsonRow[] } }[]).find((x) => x.key === key);
+  return t?.spec?.rows ?? [];
+}
+
+/**
+ * The databases (manifest keys, in manifest order) whose money columns are written in the currency the person chose:
+ * the desktop templates whose `money` properties read `answers.currency`. A currency-only tune-up rewrites their
+ * schema (Rust lists each as `<db>[schema]`); only Money HQ asks for a currency.
+ */
+export function answerCurrencyDbs(appId: string): string[] {
+  if (appId !== 'money-hq') return [];
+  const out: string[] = [];
+  for (const t of moneyJsonTemplates as unknown as { key: string; kind: string; spec?: { properties?: { type?: string; currency?: unknown }[] } }[]) {
+    if (t.kind !== 'database') continue;
+    if ((t.spec?.properties ?? []).some((p) => p.type === 'money' && typeof p.currency === 'string' && p.currency.includes('answers.currency'))) out.push(t.key);
+  }
+  return out;
+}
+
+/** `path` (`answers.rebalance.bandAbs`, `item.class`) read from `root`, as Rust's `${…}` substitution reads it. */
+function pathValue(root: Record<string, unknown>, path: string): unknown {
+  let cur: unknown = root;
+  for (const part of path.trim().split('.')) cur = isObj(cur) ? cur[part] : undefined;
+  return cur;
+}
+
+/** A template value with the answers filled in: `${path}` alone keeps the answer's type, `{{expr}}` is evaluated. */
+function fillJson(v: unknown, scope: Record<string, unknown>): unknown {
+  if (typeof v !== 'string') return v;
+  const whole = /^\$\{([^}]+)\}$/.exec(v);
+  if (whole) return pathValue(scope, whole[1]);
+  const text = v.replace(/\$\{([^}]+)\}/g, (_, p: string) => String(pathValue(scope, p) ?? ''));
+  if (!text.includes('{{')) return text;
+  const out = interpolate(text, scope as Parameters<typeof interpolate>[1]);
+  return out.trim() !== '' && Number.isFinite(Number(out)) && /^\{\{[^}]*\}\}$/.test(v.trim()) ? Number(out) : out;
+}
+
+/**
+ * The rows `answers` make in a database template, as Rust's build makes them (`when`, `forEach` over an answer list,
+ * `${…}` and `{{…}}` filled in): each keyed as the manifest keys it.
+ */
+export function templateRows(templates: unknown, dbKey: string, answers: Record<string, unknown>): { key: string; values: Record<string, unknown> }[] {
+  const out: { key: string; values: Record<string, unknown> }[] = [];
+  for (const r of jsonRowsOf(templates, dbKey)) {
+    if (r.when && !whenHolds(r.when, { answers })) continue;
+    const items: (Record<string, unknown> | undefined)[] = r.forEach ? listOf(pathValue({ answers }, r.forEach)) : [undefined];
+    for (const item of items) {
+      const scope: Record<string, unknown> = { answers, ...(item ? { item } : {}) };
+      const key = String(fillJson(r.key, scope) ?? '');
+      if (!key) continue;
+      out.push({ key, values: Object.fromEntries(Object.entries(r.values).map(([k, v]) => [k, fillJson(v, scope)])) });
+    }
+  }
+  return out;
+}
+
+// ───────────────────────────────────────────────────────────────────────────── Investments answer rows
+
+/**
+ * The rows portfolio.json makes from the answers (r5-apps-mockparity #3): an investment account per `accounts` item
+ * (`<name>`) and the target classes of the chosen preset (`<preset>:<class>`, `age:…`, `custom:<class>`) with your
+ * bands, so a tune-up adds, removes and updates them as desktop does.
+ */
+export function portfolioAnswerRows(answers: Record<string, unknown>): AnswerRow[] {
+  const out: AnswerRow[] = [];
+  for (const a of listOf(answers.accounts)) {
+    const name = nameOf(a);
+    if (name) out.push({ db: 'inv_accounts', key: name, title: name, item: a });
+  }
+  for (const r of templateRows(portfolioJsonTemplates, 'targets', answers)) out.push({ db: 'targets', key: r.key, title: String(r.values.name ?? r.key), item: r.values });
+  return out;
+}
+
+const numOr = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : d);
+
+/**
+ * What the answers write to a portfolio answer row: a target class's name, target and bands (the preview's Target
+ * allocation keeps its relative band as a fraction, as its rebalance engine reads it), an account's name, broker,
+ * type, tax treatment and currency.
+ */
+export function portfolioRowValues(ctx: MockCtx, db: DbApi, keyMap: Record<string, Id>, r: AnswerRow): { values: Record<Id, CellValue> } | null {
+  const dbId = keyMap[r.db];
+  const page = dbId ? ctx.pages.get(dbId) : undefined;
+  if (!dbId || !page || page.deletedAt || !r.item) return null;
+  const schema = db.schema(ctx, dbId);
+  const role = (x: string) => schema.properties.find((p) => p.role === x)?.id;
+  const title = schema.properties.find((p) => p.type === 'title')?.id;
+  const values: Record<Id, CellValue> = {};
+  const put = (id: Id | undefined, v: CellValue) => {
+    if (id) values[id] = v;
+  };
+  const text = (s: unknown): CellValue => ({ t: 'text', v: [{ text: String(s ?? '') }] }) as CellValue;
+  if (r.db === 'targets') {
+    put(title, text(r.title));
+    put(role('alloc.target'), { t: 'number', v: numOr(r.item.target, 0) } as CellValue);
+    put(role('alloc.band_abs'), { t: 'number', v: numOr(r.item.band_abs, 5) } as CellValue);
+    put(role('alloc.band_rel'), { t: 'number', v: numOr(r.item.band_rel, 25) / 100 } as CellValue);
+    return { values };
+  }
+  if (r.db === 'inv_accounts') {
+    const str = (v: unknown, d: string) => (typeof v === 'string' && v.trim() ? v.trim() : d);
+    put(title, text(r.title));
+    put(role('iacct.broker'), text(str(r.item.broker, '')));
+    put(role('iacct.type'), { t: 'select', v: str(r.item.type, 'taxable') } as CellValue);
+    put(role('iacct.tax'), { t: 'select', v: str(r.item.taxTreatment, 'taxable') } as CellValue);
+    put(role('iacct.currency'), text(str(r.item.currency, 'USD')));
+    return { values };
+  }
+  return null;
+}
+
+/** Writes portfolio answer rows (a tune-up's adds, setup's target classes); the made rows by their spec. */
+export function addPortfolioRows(ctx: MockCtx, db: DbApi, keyMap: Record<string, Id>, rows: AnswerRow[]): [AnswerRow, Id][] {
+  const made: [AnswerRow, Id][] = [];
+  for (const r of rows) {
+    const v = portfolioRowValues(ctx, db, keyMap, r);
+    if (v) made.push([r, db.createRow(ctx, keyMap[r.db], { values: v.values, silent: true }).id]);
+  }
+  for (const k of new Set(made.map(([r]) => r.db))) if (keyMap[k] && !ctx.seeding) db.emitChanged(ctx, keyMap[k]);
+  return made;
+}
+
+/** The demo's sample target rows that stand for its answers' classes (by the class each answer row names). */
+function adoptSampleTargets(ctx: MockCtx, env: Env, rows: AnswerRow[]): [AnswerRow, Id][] {
+  const dbId = env.inst.keyMap.targets;
+  if (!dbId) return [];
+  const title = env.db.schema(ctx, dbId).properties.find((p) => p.type === 'title')?.id;
+  const live = ctx.db.table<RowRecord>('db_rows').filter((r) => r.databaseId === dbId && !r.deletedAt);
+  const textOf = (r: RowRecord) => {
+    const v = title ? r.values[title] : undefined;
+    return v?.t === 'text' ? v.v.map((x) => x.text).join('') : '';
+  };
+  const out: [AnswerRow, Id][] = [];
+  for (const r of rows) {
+    const want = SAMPLE_CLASS[String(r.item?.class ?? '')] ?? r.title;
+    const hit = live.find((x) => textOf(x) === want && !out.some(([, id]) => id === x.id));
+    if (hit) out.push([r, hit.id]);
+  }
+  return out;
+}
+
+/**
+ * The Investment accounts rows that stand for your answers' accounts: the row of the same name (a sample account of
+ * that name included, as the finance mock makes no second one); in the demo, else the sample account of the same
+ * account type (its brokerage stands for "Brokerage"). Outside the demo a sample account of your account's name
+ * becomes yours, as desktop adds no sample account named like one you set up and puts its sample trades on yours
+ * (r5-apps-sample): your name as you typed it and your details, no longer sample, so "Remove sample data" keeps it.
+ */
+function adoptAccounts(ctx: MockCtx, env: Env, rows: AnswerRow[]): [AnswerRow, Id][] {
+  const dbId = env.inst.keyMap.inv_accounts;
+  if (!dbId) return [];
+  const props = env.db.schema(ctx, dbId).properties;
+  const title = props.find((p) => p.type === 'title')?.id;
+  const type = props.find((p) => p.role === 'iacct.type')?.id;
+  const keyed = new Set(Object.keys(env.inst.rowKeys ?? {}));
+  const live = ctx.db.table<RowRecord>('db_rows').filter((r) => r.databaseId === dbId && !r.deletedAt && !keyed.has(r.id));
+  const textOf = (r: RowRecord) => {
+    const v = title ? r.values[title] : undefined;
+    return v?.t === 'text' ? v.v.map((x) => x.text).join('').trim() : '';
+  };
+  const out: [AnswerRow, Id][] = [];
+  const free = (x: RowRecord) => !out.some(([, id]) => id === x.id);
+  for (const r of rows) {
+    const hit = live.find((x) => free(x) && textOf(x).toLowerCase() === r.title.trim().toLowerCase());
+    if (!hit) continue;
+    out.push([r, hit.id]);
+    if (hit.sample && !ctx.seeding) {
+      const yours = portfolioRowValues(ctx, env.db, env.inst.keyMap, r);
+      ctx.db.table<RowRecord>('db_rows').update(hit.id, (x) => {
+        delete x.sample;
+        if (yours) x.values = { ...x.values, ...yours.values };
+      });
+    }
+  }
+  if (!ctx.seeding) return out;
+  for (const r of rows) {
+    if (out.some(([a]) => a === r)) continue;
+    const want = typeof r.item?.type === 'string' ? r.item.type : '';
+    const hit = live.find((x) => {
+      const v = type ? x.values[type] : undefined;
+      return free(x) && !!x.sample && v?.t === 'select' && v.v === want;
+    });
+    if (hit) out.push([r, hit.id]);
+  }
+  return out;
+}
+
+/** The Target allocation title a preview sample row has for a class (the demo's targets stand for its answers). */
+const SAMPLE_CLASS: Record<string, string> = { us_equity: 'US equity', intl_developed: 'Intl developed', emerging: 'Emerging', bonds: 'Bonds', reit: 'REIT', cash: 'Cash', crypto: 'Crypto' };
+
 // ───────────────────────────────────────────────────────────────────────────── Money HQ
 
 /** A row an app makes from its answers: its database key, its key as the manifest keys it, its title, its answer. */
@@ -72,6 +277,10 @@ export function moneyAnswerRows(answers: Record<string, unknown>): AnswerRow[] {
   for (const i of income) if (nameOf(i) && Number(i.amount ?? 0) > 0) out.push({ db: 'recurring', key: `income:${nameOf(i)}`, title: nameOf(i), item: i });
   out.push({ db: 'goals', key: 'emergency', title: 'Emergency fund' });
   for (const g of listOf(answers.goals)) if (nameOf(g)) out.push({ db: 'goals', key: nameOf(g), title: nameOf(g), item: g });
+  // The categories money-hq.json makes only for some answers (a Shared category for partners who share money,
+  // Childcare with dependents), as desktop adds them (r5-apps-mockparity #2); the standing set is the finance seed's.
+  const conditional = new Set(jsonRowsOf(moneyJsonTemplates, 'categories').filter((r) => r.when).map((r) => r.key));
+  for (const r of templateRows(moneyJsonTemplates, 'categories', answers)) if (conditional.has(r.key)) out.push({ db: 'categories', key: r.key, title: String(r.values.name ?? r.key), item: r.values });
   return out;
 }
 
@@ -84,6 +293,45 @@ function moneyCurrency(answers: Record<string, unknown>): string {
 /** A paycheck's schedule as money-hq.json writes it (weekly, every two weeks, twice a month or monthly). */
 function payRule(frequency: unknown): string {
   return frequency === 'weekly' ? 'FREQ=WEEKLY' : frequency === 'biweekly' ? 'FREQ=WEEKLY;INTERVAL=2' : frequency === 'semimonthly' ? 'FREQ=MONTHLY;BYMONTHDAY=1,15' : 'FREQ=MONTHLY';
+}
+
+/**
+ * The money columns of an app database that follow the currency chosen in its setup: the ones the app made (each
+ * carries a role; a column you add has none), as every money property of desktop's Money templates reads
+ * `answers.currency` (r5-apps-currency).
+ */
+export function appMoneyProps(ctx: MockCtx, db: DbApi, dbId: Id): { id: Id; currency: string }[] {
+  return db
+    .schema(ctx, dbId)
+    .properties.filter((p) => p.type === 'money' && !!p.role)
+    .map((p) => ({ id: p.id, currency: String((p.config as { currency?: unknown }).currency ?? '') }));
+}
+
+/**
+ * Moves money columns to `currency`, and every cell of a column that moves along with it (a cell keeps its own
+ * currency, which is how it reads) unless each row picks its own, as desktop's tune-up does (`apply_setting_moves`).
+ * Whether any row changed.
+ */
+export function moveMoneyColumns(ctx: MockCtx, dbId: Id, propIds: readonly Id[], currency: string): boolean {
+  const props = ctx.db.table<PropRecord>('db_properties');
+  const follow: Id[] = [];
+  for (const id of propIds) {
+    const p = props.get(id);
+    if (!p || (p.config as { currency?: unknown }).currency === currency) continue;
+    props.update(id, (x) => void (x.config = { ...x.config, currency }));
+    if (!(p.config as { perRowCurrency?: unknown }).perRowCurrency) follow.push(id);
+  }
+  const rows = ctx.db.table<RowRecord>('db_rows');
+  const stale = rows.filter((r) => r.databaseId === dbId && !r.deletedAt && follow.some((id) => { const v = r.values[id]; return v?.t === 'money' && v.cur !== currency; }));
+  for (const r of stale) {
+    rows.update(r.id, (x) => {
+      for (const id of follow) {
+        const v = x.values[id];
+        if (v?.t === 'money' && v.cur !== currency) x.values[id] = { ...v, cur: currency };
+      }
+    });
+  }
+  return stale.length > 0;
 }
 
 /** The values an answer row is written with: by property id, and the row's icon (a lucide name) when it has one. */
@@ -129,6 +377,22 @@ export function moneyRowValues(ctx: MockCtx, db: DbApi, keyMap: Record<string, I
   if (!title) return null;
   const role = (rl: string) => props.find((p) => p.role === rl);
   const optId = (rl: string, key: string) => ((role(rl)?.config.options as { id: string; name: string }[] | undefined) ?? []).find((x) => x.id === key || x.name.toLowerCase() === key.toLowerCase())?.id;
+  if (r.db === 'categories') {
+    // A category from money-hq.json's rows: its name, the group its method gives it and its flags.
+    const it = r.item ?? {};
+    const values: Record<Id, CellValue> = { [title.id]: { t: 'text', v: [{ text: r.title }] } as CellValue };
+    const group = role('cat.group');
+    const g = optId('cat.group', String(it.group ?? ''));
+    if (group && g) values[group.id] = { t: 'select', v: g } as CellValue;
+    for (const [rl, k] of [['cat.essential', 'essential'], ['cat.rollover', 'rollover']] as const) {
+      const p = role(rl);
+      if (p) values[p.id] = { t: 'check', v: it[k] === true };
+    }
+    const tt = role('cat.target_type');
+    const none = optId('cat.target_type', 'none');
+    if (tt && none) values[tt.id] = { t: 'select', v: none } as CellValue;
+    return { values };
+  }
   const category = (name: string) => {
     const rows = rowsTitled(ctx, db, keyMap.categories, name);
     return (rows.find((x) => !x.sample) ?? rows[0])?.id;
@@ -356,6 +620,13 @@ ${disclaimer}`),
     const fs = finSets(ctx).find((f) => f.instanceId === env.inst.id);
     const method = typeof answers.method === 'string' ? answers.method : null;
     if (fs && method && fs.method !== method) finSets(ctx).update(fs.id, (f) => void (f.method = method as typeof f.method));
+    // Its figures and money columns are in the currency chosen here, as desktop's ledger and templates are
+    // (r5-apps-currency): the ledger the finance mock laid down in dollars, its rows included, moves to it.
+    if (fs && fs.baseCurrency !== currency) finSets(ctx).update(fs.id, (f) => void (f.baseCurrency = currency));
+    for (const key of answerCurrencyDbs('money-hq')) {
+      const dbId = env.inst.keyMap[key];
+      if (dbId) moveMoneyColumns(ctx, dbId, appMoneyProps(ctx, env.db, dbId).map((p) => p.id), currency);
+    }
     await env.step('Setting up accounts, categories and transactions');
     await env.step('Adding recurring bills and goals');
     // The finance mock lays down the ledger; the rest of money-hq.json's databases go next to it, as on desktop.
@@ -374,14 +645,11 @@ ${disclaimer}`),
     if (catId && env.on('rules')) made.push(rulesDb(env, catId));
     // money-hq.json's rows from the answers (the accounts, bills, paychecks and goals you entered, and the emergency
     // fund), with your values, as desktop makes them with or without sample data (r3-apps#2: a tune-up compares with
-    // these). With sample data from the wizard the ledger's accounts are the sample set's ("Remove sample data" takes
-    // them away, as on desktop) and a sample row of an answer row's name steps aside (r4-apps#1); the demo's answers
-    // are its own ledger's rows (adoptSampleRows).
+    // these). With sample data from the wizard the ledger's accounts are the sample set's (flagged sample by the
+    // finance seed, so "Remove sample data" takes them away, as on desktop, r5-fin-seed) and a sample row of an answer
+    // row's name steps aside (r4-apps#1); the demo's answers are its own ledger's rows (adoptSampleRows).
     const answerRows = moneyAnswerRows(answers);
-    if (env.sample && !ctx.seeding) {
-      markSample(ctx, env.db, env.inst.keyMap.accounts);
-      setAsideSampleRows(ctx, env.db, env.inst.keyMap, answerRows);
-    }
+    if (env.sample && !ctx.seeding) setAsideSampleRows(ctx, env.db, env.inst.keyMap, answerRows);
     const rows = env.sample && ctx.seeding ? adoptSampleRows(ctx, env.db, env.inst.keyMap, answerRows) : answerRows;
     keepRowKeys(env.inst, addMoneyRows(ctx, env.db, env.inst.keyMap, answers, rows));
     templateReminders(env, 'bill_reminders', env.inst.keyMap.recurring);
@@ -755,6 +1023,14 @@ export async function installPortfolio(env: Env): Promise<void> {
     if (secId && acctId) made.push(...lotsAndHoldings(env, secId, acctId));
     if (env.on('watchlist')) made.push(watchlistDb(env));
     if (secId && acctId) made.push(dividendsDb(env, secId, acctId));
+    // portfolio.json's target classes for your preset and bands, as desktop makes them with or without sample data
+    // (the accounts are the finance mock's setup accounts); the demo's sample classes stand for its answers.
+    const answerRows = portfolioAnswerRows(answers);
+    const targets = answerRows.filter((r) => r.db === 'targets');
+    if (ctx.seeding) keepRowKeys(env.inst, adoptSampleTargets(ctx, env, targets));
+    else keepRowKeys(env.inst, addPortfolioRows(ctx, env.db, env.inst.keyMap, targets));
+    // Your accounts are the finance mock's setup accounts; a sample account stands for the one it replaces.
+    keepRowKeys(env.inst, adoptAccounts(ctx, env, answerRows.filter((r) => r.db === 'inv_accounts')));
     reviewRitual(env);
     for (const h of made) if (!ctx.seeding) env.db.emitChanged(ctx, h.id);
     return;
@@ -926,7 +1202,9 @@ export async function installTax(env: Env): Promise<void> {
 
   // The country decides US or Generic tables (r3-x-taxseed: outside the US no Estimated payments, US forms or titles).
   const country = String((isObj(j) ? j.country : undefined) ?? 'US').toUpperCase();
-  const delegated = provisioned(env, 'tax.provision', { documents: 'documents', deductions: 'deductions', payments: 'estimates' }, { country });
+  // The tax year the answers name, as desktop builds the tables for `answers.jurisdiction_year`.
+  const answeredYear = Number.isInteger(j.year) && (j.year as number) > 1900 ? (j.year as number) : undefined;
+  const delegated = provisioned(env, 'tax.provision', { documents: 'documents', deductions: 'deductions', payments: 'estimates' }, { country, ...(answeredYear ? { year: answeredYear } : {}) });
   if (delegated) {
     await env.step('Building your document checklist');
     // The forms the pack selects and last year's return, with or without sample data, as Rust makes the template rows
@@ -1053,18 +1331,9 @@ function writeTitled<R extends { db: string; key: string; title: string }>(env: 
   return out;
 }
 
-/** Flags every row of database `id` as sample data (what the sample set laid down before the answer rows). */
-function markSample(ctx: MockCtx, db: DbApi, id: Id | undefined): void {
-  if (!id) return;
-  const table = ctx.db.table<RowRecord>('db_rows');
-  const rows = table.filter((r) => r.databaseId === id && !r.deletedAt && !r.sample);
-  for (const r of rows) table.update(r.id, (x) => void (x.sample = true));
-  if (rows.length && !ctx.seeding) db.emitChanged(ctx, id);
-}
-
 /** The documents the pack selects for the answers, then last year's return (tax-organizer.json `documents` rows). */
 function packDocumentList(answers: Record<string, unknown>): { name: string; expectedBy?: string; notes?: string }[] {
-  return [...taxPack(answers).selectedDocuments, { name: "Last year's tax return", notes: 'Handy for comparing years and for anything carried over.' }];
+  return [...taxPack(answers).selectedDocuments, { name: "Last year’s tax return", notes: 'Handy for comparing years and for anything carried over.' }];
 }
 
 /** Adds the pack's documents to a Document checklist (`only`: just these titles, for a tune-up that makes them again). */

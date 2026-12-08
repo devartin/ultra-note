@@ -149,7 +149,7 @@ export default async function run({ shots }) {
       const debts = (t.match(/Debts\s*\$([\d,]+)/) || [])[1];
       const over = (t.match(/Overdrawn\s*\$([\d,]+)/) || [])[1];
       expect(debts === '43' && over === '43', `Debts ($${debts}) and Overdrawn ($${over}) should both read $43`);
-      expect(t.includes("Your trend appears once there's a second month to compare"), 'the net-worth chart should ask for a second month');
+      expect(t.includes("Your trend appears once there's a second month to compare") /* main() folds ’ to ' */, 'the net-worth chart should ask for a second month');
       expect(!/Add 2\+ transactions/.test(t), 'the old "Add 2+ transactions" copy is back');
       expect(!/\(0\.0%\) since/.test(t), 'a "(0.0%) since" change is claimed from one month');
       const ef = await s.exec(`const e=[...document.querySelectorAll('main .fh-metric-sub')].find(x=>/essential/.test(x.textContent));if(!e)return null;return{text:e.textContent,clipped:e.scrollHeight>e.clientHeight+1||e.scrollWidth>e.clientWidth+1}`);
@@ -384,7 +384,7 @@ export default async function run({ shots }) {
       const t = await main();
       if (/No prices yet/.test(t)) {
         expect(!/\(0\.00%\) today/.test(t), `an unpriced portfolio claims a change today: ${(t.match(/.{60}today/) || [''])[0]}`);
-        expect(t.includes("Today's change appears once prices arrive"), 'the hero should say today\'s change waits for prices');
+        expect(t.includes("Today's change appears once prices arrive") /* main() folds ’ to ' */, 'the hero should say today\'s change waits for prices');
       }
     });
 

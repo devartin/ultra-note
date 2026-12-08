@@ -82,7 +82,7 @@ export default function Budget() {
       reloadOverview();
       if (Number(amount) > 0) checklistEvent("budget.assigned");
     } catch (e) {
-      notify.fromError(e, "Couldn't assign");
+      notify.fromError(e, "Couldn’t assign");
       bm.reload();
     }
   };
@@ -98,7 +98,7 @@ export default function Budget() {
       notify.success(`Assigned ${todo.length} ${todo.length === 1 ? "category" : "categories"} to target`);
       checklistEvent("budget.assigned");
     } catch (e) {
-      notify.fromError(e, "Couldn't assign");
+      notify.fromError(e, "Couldn’t assign");
     }
     bm.reload();
     reloadOverview();
@@ -111,7 +111,7 @@ export default function Budget() {
       await api.finance.budgetAssignMany({ instanceId, month, items: over.map((c) => ({ categoryId: c.id, amount: (Math.round(c.assigned * 100) - Math.round(c.available * 100)) / 100 + "" })) });
       notify.success(`Covered ${over.length} overspent ${over.length === 1 ? "category" : "categories"}`);
     } catch (e) {
-      notify.fromError(e, "Couldn't assign");
+      notify.fromError(e, "Couldn’t assign");
     }
     bm.reload();
     reloadOverview();
@@ -304,11 +304,11 @@ function leftCaption(b: BudgetMonth | undefined): string {
   const f = (v?: string) => fmtWhole(num(v), { currency: b.currency });
   switch (b.method) {
     case "fifty_thirty_twenty":
-      return `Needs and wants get 80% of this month's income (${f(b.income)}), less what they have spent (${f(b.leftSpent)}).`;
+      return `Needs and wants get 80% of this month’s income (${f(b.income)}), less what they have spent (${f(b.leftSpent)}).`;
     case "pay_yourself_first":
-      return `This month's income (${f(b.income)}) less your ${Math.round((b.savingsShare ?? 0.2) * 100)}% savings target, less spending other than saving (${f(b.leftSpent)}).`;
+      return `This month’s income (${f(b.income)}) less your ${Math.round((b.savingsShare ?? 0.2) * 100)}% savings target, less spending other than saving (${f(b.leftSpent)}).`;
     case "track_only":
-      return `This month's income (${f(b.income)}) less everything spent (${f(b.leftSpent)}).`;
+      return `This month’s income (${f(b.income)}) less everything spent (${f(b.leftSpent)}).`;
     default:
       return "";
   }

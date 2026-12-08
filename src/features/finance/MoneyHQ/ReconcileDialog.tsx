@@ -71,7 +71,7 @@ export default function ReconcileDialog({ account, onClose, onDone }: { account:
       notify.success(`${account.name} reconciled`, { description: `${res.count} cleared ${res.count === 1 ? "transaction" : "transactions"} locked to ${dayLabel(asOf, true)}.` });
       setDone(true);
     } catch (e) {
-      notify.fromError(e, "Couldn't reconcile");
+      notify.fromError(e, "Couldn’t reconcile");
     } finally {
       setBusy(false);
     }

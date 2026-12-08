@@ -171,7 +171,7 @@ function Activity({ instanceId, book }: { instanceId: Id; book: ReturnType<typeo
       notify.success("Trade deleted");
       book.reload();
     } catch (e) {
-      notify.fromError(e, "Couldn't delete the trade");
+      notify.fromError(e, "Couldn’t delete the trade");
     }
   };
   return (

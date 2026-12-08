@@ -1361,16 +1361,53 @@ impl Holding {
     }
 }
 
+/// Whether a stored cost-basis choice names average cost (`Some(true)`) or FIFO (`Some(false)`): Portfolio's setup
+/// answer and "Basis method" option keys or labels, as `emp_finance::portfolio::CostMethod::from_choice` reads them.
+fn average_method(s: &str) -> Option<bool> {
+    let k: String = s
+        .trim()
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    match k.as_str() {
+        "fifo" | "firstinfirstout" => Some(false),
+        "average" | "averagecost" | "avg" | "avgcost" => Some(true),
+        _ => None,
+    }
+}
+
 fn holdings(d: &MetricData) -> Vec<Holding> {
     let (Some(sec), Some(tx)) = (db(d, "securities"), db(d, "inv_txns")) else {
         return Vec::new();
     };
     let accts = db(d, "inv_accounts");
+    // Each account's cost-basis method: its "Basis method", else the one chosen in setup (FIFO by default), as the
+    // Lots book works it out, so the cost basis is right whichever method an account uses (r5-apps-copy).
+    let default_average = d
+        .answers
+        .get("basis")
+        .and_then(Value::as_str)
+        .and_then(average_method)
+        .unwrap_or(false);
+    let average_for = |acc: &str| -> bool {
+        accts
+            .and_then(|a| {
+                a.rows
+                    .iter()
+                    .find(|x| x.id == acc)
+                    .map(|ar| a.opt(ar, "iacct.basis"))
+            })
+            .and_then(|m| average_method(&m))
+            .unwrap_or(default_average)
+    };
     let mut out = Vec::new();
     for s in &sec.rows {
         let mut qty = 0.0;
-        let mut cost = 0.0;
         let mut taxable = false;
+        // Open lots per account: (quantity, cost), oldest first; an average-cost account pools them into one.
+        let mut lots: BTreeMap<String, (bool, std::collections::VecDeque<(f64, f64)>)> =
+            BTreeMap::new();
         let mut rows: Vec<&RowData> = tx
             .rows
             .iter()
@@ -1382,23 +1419,48 @@ fn holdings(d: &MetricData) -> Vec<Holding> {
             let q = tx.num(r, "inv.qty").unwrap_or(0.0);
             let price = tx.num(r, "inv.price").unwrap_or(0.0);
             let amount = tx.num(r, "inv.amount").unwrap_or(q * price);
+            let acc = tx
+                .rel(r, "inv.account")
+                .first()
+                .cloned()
+                .unwrap_or_default();
+            let (average, book) = lots
+                .entry(acc.clone())
+                .or_insert_with(|| (average_for(&acc), std::collections::VecDeque::new()));
             match tx.opt(r, "inv.type").as_str() {
                 "buy" | "reinvest" | "transfer_in" => {
                     qty += q;
-                    cost += amount.abs() + tx.num(r, "inv.fees").unwrap_or(0.0);
+                    let c = amount.abs() + tx.num(r, "inv.fees").unwrap_or(0.0);
+                    match book.back_mut() {
+                        Some(pool) if *average => {
+                            pool.0 += q;
+                            pool.1 += c;
+                        }
+                        _ => book.push_back((q, c)),
+                    }
                 }
                 "sell" | "transfer_out" => {
-                    if qty > 0.0 {
-                        let avg = cost / qty;
-                        cost -= avg * q.min(qty);
+                    let mut left = q;
+                    while left > 1e-12 {
+                        let Some(lot) = book.front_mut() else {
+                            break;
+                        };
+                        let take = left.min(lot.0);
+                        if lot.0 > 0.0 {
+                            lot.1 -= lot.1 * take / lot.0;
+                        }
+                        lot.0 -= take;
+                        left -= take;
+                        if lot.0 <= 1e-12 {
+                            book.pop_front();
+                        }
                     }
                     qty -= q;
                 }
                 _ => {}
             }
             if let Some(a) = accts
-                && let Some(acc) = tx.rel(r, "inv.account").first()
-                && let Some(ar) = a.rows.iter().find(|x| &x.id == acc)
+                && let Some(ar) = a.rows.iter().find(|x| x.id == acc)
             {
                 taxable |= a.opt(ar, "tax_treatment") == "taxable";
             }
@@ -1406,6 +1468,7 @@ fn holdings(d: &MetricData) -> Vec<Holding> {
         if qty.abs() < 1e-9 {
             continue;
         }
+        let cost: f64 = lots.values().flat_map(|(_, b)| b.iter().map(|l| l.1)).sum();
         // No price yet: value at average cost (like `portfolio_summary`), so cash drag, drift bands, concentration and
         // tax-loss figures don't fire on a holding that only lacks a quote (offline).
         let last = sec
@@ -1569,7 +1632,7 @@ fn port_fn(id: &str, d: &MetricData) -> Option<Out> {
                 vec![
                     line("Market value", money(total, cur), None),
                     line(
-                        "Cost basis (average cost)",
+                        "Cost basis",
                         money(cost, cur),
                         Some("Investment transactions"),
                     ),
@@ -2608,7 +2671,7 @@ pub fn context(d: &MetricData, values: &BTreeMap<String, MetricValue>) -> Answer
             .entry("installed_on".to_owned())
             .or_insert(Value::String(i));
     }
-    AnswerContext {
+    let mut ctx = AnswerContext {
         answers: flatten(&answers),
         metrics: values
             .iter()
@@ -2616,7 +2679,9 @@ pub fn context(d: &MetricData, values: &BTreeMap<String, MetricValue>) -> Answer
             .collect(),
         pack: d.pack.clone(),
         today: d.today,
-    }
+    };
+    ctx.set_currency(&answers, &d.currency);
+    ctx
 }
 
 fn expr_value(v: &RowValue) -> (Value, String) {

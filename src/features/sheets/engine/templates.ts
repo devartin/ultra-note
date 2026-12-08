@@ -478,7 +478,7 @@ export function buildSavings(b: BookBuilder): void {
     sh.set(`A${5 + i}`, l);
     sh.set(`B${5 + i}`, v, { ...S.input, numFmt: f, align: { h: 'right' } });
   });
-  sh.row('A11', ['Year', 'Balance', 'Contributions', 'Growth', "In today's money"], { ...S.header, align: { h: 'right' } });
+  sh.row('A11', ['Year', 'Balance', 'Contributions', 'Growth', "In today’s money"], { ...S.header, align: { h: 'right' } });
   for (let y = 1; y <= 40; y++) {
     const r = 11 + y;
     sh.set(`A${r}`, `=IF(${y}>Horizon, "", ${y})`);

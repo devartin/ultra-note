@@ -107,7 +107,7 @@
     {
       "id": "identity",
       "kind": "text",
-      "title": "I'm becoming someone who…",
+      "title": "I’m becoming someone who…",
       "quick": false,
       "skippable": true,
       "default": ""
@@ -206,7 +206,7 @@
             "t": "callout",
             "icon": "lucide:sprout",
             "color": "green",
-            "md": "I'm becoming someone who {{if(answers.identity == \"\", \"shows up a little every day\", answers.identity)}}."
+            "md": "I’m becoming someone who {{if(answers.identity == \"\", \"shows up a little every day\", answers.identity)}}."
           },
           {
             "t": "md",
