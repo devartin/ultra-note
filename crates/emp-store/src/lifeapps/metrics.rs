@@ -13,6 +13,7 @@
 //! Every value carries "Show math" lines.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 use chrono::{Datelike, Duration, NaiveDate};
 use emp_sheets::dialect::RowValue;
@@ -25,7 +26,9 @@ use crate::life::recurrence::{Rule, next_after};
 use crate::lifeapps::answers::{AnswerContext, flatten, to_row_value};
 use crate::lifeapps::manifest::{LifeAppManifest, MetricKind};
 use crate::query::config::HasConfig;
-use crate::query::model::{CellValue, ComputedKind, Property, RecurrenceMode, rich_plain};
+use crate::query::model::{
+    CellValue, ComputedKind, DateValue, Property, RecurrenceMode, SelectOption, rich_plain,
+};
 
 /// One "Show math" line.
 #[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
@@ -64,16 +67,8 @@ impl MetricValue {
     }
 }
 
-/// One loaded row.
-#[derive(Clone, Debug, PartialEq)]
-pub struct RowData {
-    /// Id.
-    pub id: String,
-    /// Values by property id.
-    pub values: BTreeMap<String, CellValue>,
-    /// Created (unix ms).
-    pub created_at: i64,
-}
+/// One loaded row: the decoded row of the database cache (shared, never copied; values are `payload.values`).
+pub use crate::query::compute::RowRec as RowData;
 
 /// One loaded database.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -86,8 +81,12 @@ pub struct DbData {
     pub by_key: BTreeMap<String, String>,
     /// Role → id.
     pub roles: BTreeMap<String, String>,
-    /// Live rows.
-    pub rows: Vec<RowData>,
+    /// Live rows (shared with the database cache: building a [`MetricData`] never copies a row).
+    pub rows: Vec<Arc<RowData>>,
+    /// `data_rev` the cache signature read for this database (the rows are at least this recent).
+    pub data_rev: i64,
+    /// The Settings time zone: a timed date counts on its day in it ([`DbData::date`]).
+    pub tz: chrono_tz::Tz,
 }
 
 /// Everything metric functions can read.
@@ -101,6 +100,8 @@ pub struct MetricData {
     pub answers: Map<String, Value>,
     /// Local today.
     pub today: NaiveDate,
+    /// The Settings time zone (the day a timed value falls on is read in it).
+    pub tz: chrono_tz::Tz,
     /// Now (unix ms).
     pub now_ms: i64,
     /// Install time (unix ms).
@@ -115,6 +116,11 @@ pub struct MetricData {
     pub others: BTreeMap<String, BTreeMap<String, DbData>>,
     /// Spreadsheet lint counts by rule (Spreadsheet Studio).
     pub lint: BTreeMap<String, u32>,
+    /// Live spreadsheets in the instance's workspace (Spreadsheet Studio's `workbook_count`).
+    pub workbook_count: u32,
+    /// Spreadsheet Studio spreadsheets whose first sheet (the inputs) was edited after it was made
+    /// (`inputs_filled_count`).
+    pub inputs_filled: u32,
 }
 
 /// Replaces built-in metric functions (registered by the app, e.g. with `emp-finance` implementations).
@@ -123,6 +129,14 @@ pub trait MetricProvider: Send + Sync {
     /// `money.net_worth`). Called once per pass with the store `data` was read from; an empty map keeps every
     /// built-in. A value with a `null` `value` deliberately reports "no value" (it still wins over the built-in).
     fn overrides(&self, store: &crate::Store, data: &MetricData) -> BTreeMap<String, MetricValue>;
+
+    /// A cheap key of everything [`MetricProvider::overrides`] reads beyond `data`'s own databases (those are in the
+    /// cache signature already): e.g. a ledger revision, the linked Portfolio's revisions and the market prices'
+    /// revision. `Some` lets a warm pass serve cached values without calling `overrides` at all (it is called again
+    /// only when the key or `data` changes); `None`, the default, calls `overrides` on every pass.
+    fn cache_key(&self, _store: &crate::Store, _data: &MetricData) -> Option<String> {
+        None
+    }
 }
 
 // ───────────────────────────────────────────────────────────────────────────── cell access
@@ -161,7 +175,7 @@ impl DbData {
     }
 
     fn val<'a>(&self, r: &'a RowData, name: &str) -> Option<&'a CellValue> {
-        r.values.get(self.col(name)?)
+        r.payload.values.get(self.col(name)?)
     }
 
     /// Number (money, number, rating, progress, numeric computed).
@@ -186,13 +200,12 @@ impl DbData {
         }
     }
 
-    /// Date (start).
+    /// Date (start): the day of a timed value in the Settings time zone (`2026-12-01T07:00:00Z` is Nov 30 in Los
+    /// Angeles), an all-day value's own date.
     #[must_use]
     pub fn date(&self, r: &RowData, name: &str) -> Option<NaiveDate> {
         match self.val(r, name)? {
-            CellValue::Date { v: Some(d) } => {
-                NaiveDate::parse_from_str(d.start.get(..10)?, "%Y-%m-%d").ok()
-            }
+            CellValue::Date { v: Some(d) } => crate::lifeapps::views::day_in(d, self.tz),
             CellValue::Computed { v } => v
                 .value
                 .as_str()
@@ -222,6 +235,53 @@ impl DbData {
             .find(|o| &o.id == id)
             .map(|o| norm(&o.name))
             .unwrap_or_default()
+    }
+
+    /// The date value itself (start, end, whether it has a time).
+    #[must_use]
+    pub fn date_value<'a>(&self, r: &'a RowData, name: &str) -> Option<&'a DateValue> {
+        match self.val(r, name)? {
+            CellValue::Date { v: Some(d) } => Some(d),
+            _ => None,
+        }
+    }
+
+    /// The options of a select / status property by id, decoded once (for loops over many rows).
+    #[must_use]
+    pub fn options_by_id(&self, name: &str) -> HashMap<String, SelectOption> {
+        self.prop(name)
+            .map(|p| {
+                p.select_options()
+                    .into_iter()
+                    .map(|o| (o.id.clone(), o))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The option id of a select / status value.
+    #[must_use]
+    pub fn opt_id<'a>(&self, r: &'a RowData, name: &str) -> Option<&'a str> {
+        match self.val(r, name)? {
+            CellValue::Select { v: Some(id) } | CellValue::Status { v: Some(id) } => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Related row ids, without copying them.
+    #[must_use]
+    pub fn rel_ids<'a>(&self, r: &'a RowData, name: &str) -> &'a [String] {
+        match self.val(r, name) {
+            Some(CellValue::Relation { v }) => v,
+            _ => &[],
+        }
+    }
+
+    /// Whether a cell holds a value (any non-empty cell; a recurrence rule, a relation, text …).
+    #[must_use]
+    pub fn has(&self, r: &RowData, name: &str) -> bool {
+        self.val(r, name)
+            .is_some_and(|v| !crate::query::cells::is_empty(Some(v)))
     }
 
     /// Related row ids.
@@ -412,6 +472,8 @@ pub const FUNCTIONS: &[&str] = &[
     "tax.taxes_fund",
     // Spreadsheet Studio
     "sheets.lint",
+    "sheets.workbook_count",
+    "sheets.inputs_filled_count",
     // Life OS
     "life.inbox_count",
     "life.overdue_count",
@@ -561,7 +623,7 @@ fn txn_rows(d: &MetricData) -> Vec<Txn<'_>> {
                 t.rel(r, "txn.category"),
                 !t.rel(r, "txn.transfer").is_empty(),
                 t.text(r, "txn.raw"),
-                r,
+                &**r,
             ))
         })
         .collect()
@@ -1288,6 +1350,9 @@ struct Holding {
     er: f64,
     price_as_of: Option<NaiveDate>,
     taxable: bool,
+    /// Has a last price. Without one (offline, or never quoted) `price` is the average cost, as `portfolio_summary`
+    /// values it, so an unpriced holding counts at what it cost, not at zero.
+    priced: bool,
 }
 
 impl Holding {
@@ -1296,43 +1361,106 @@ impl Holding {
     }
 }
 
+/// Whether a stored cost-basis choice names average cost (`Some(true)`) or FIFO (`Some(false)`): Portfolio's setup
+/// answer and "Basis method" option keys or labels, as `emp_finance::portfolio::CostMethod::from_choice` reads them.
+fn average_method(s: &str) -> Option<bool> {
+    let k: String = s
+        .trim()
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    match k.as_str() {
+        "fifo" | "firstinfirstout" => Some(false),
+        "average" | "averagecost" | "avg" | "avgcost" => Some(true),
+        _ => None,
+    }
+}
+
 fn holdings(d: &MetricData) -> Vec<Holding> {
     let (Some(sec), Some(tx)) = (db(d, "securities"), db(d, "inv_txns")) else {
         return Vec::new();
     };
     let accts = db(d, "inv_accounts");
+    // Each account's cost-basis method: its "Basis method", else the one chosen in setup (FIFO by default), as the
+    // Lots book works it out, so the cost basis is right whichever method an account uses (r5-apps-copy).
+    let default_average = d
+        .answers
+        .get("basis")
+        .and_then(Value::as_str)
+        .and_then(average_method)
+        .unwrap_or(false);
+    let average_for = |acc: &str| -> bool {
+        accts
+            .and_then(|a| {
+                a.rows
+                    .iter()
+                    .find(|x| x.id == acc)
+                    .map(|ar| a.opt(ar, "iacct.basis"))
+            })
+            .and_then(|m| average_method(&m))
+            .unwrap_or(default_average)
+    };
     let mut out = Vec::new();
     for s in &sec.rows {
         let mut qty = 0.0;
-        let mut cost = 0.0;
         let mut taxable = false;
+        // Open lots per account: (quantity, cost), oldest first; an average-cost account pools them into one.
+        let mut lots: BTreeMap<String, (bool, std::collections::VecDeque<(f64, f64)>)> =
+            BTreeMap::new();
         let mut rows: Vec<&RowData> = tx
             .rows
             .iter()
             .filter(|r| tx.rel(r, "inv.security").contains(&s.id))
+            .map(|r| &**r)
             .collect();
         rows.sort_by_key(|r| tx.date(r, "inv.date"));
         for r in rows {
             let q = tx.num(r, "inv.qty").unwrap_or(0.0);
             let price = tx.num(r, "inv.price").unwrap_or(0.0);
             let amount = tx.num(r, "inv.amount").unwrap_or(q * price);
+            let acc = tx
+                .rel(r, "inv.account")
+                .first()
+                .cloned()
+                .unwrap_or_default();
+            let (average, book) = lots
+                .entry(acc.clone())
+                .or_insert_with(|| (average_for(&acc), std::collections::VecDeque::new()));
             match tx.opt(r, "inv.type").as_str() {
                 "buy" | "reinvest" | "transfer_in" => {
                     qty += q;
-                    cost += amount.abs() + tx.num(r, "inv.fees").unwrap_or(0.0);
+                    let c = amount.abs() + tx.num(r, "inv.fees").unwrap_or(0.0);
+                    match book.back_mut() {
+                        Some(pool) if *average => {
+                            pool.0 += q;
+                            pool.1 += c;
+                        }
+                        _ => book.push_back((q, c)),
+                    }
                 }
                 "sell" | "transfer_out" => {
-                    if qty > 0.0 {
-                        let avg = cost / qty;
-                        cost -= avg * q.min(qty);
+                    let mut left = q;
+                    while left > 1e-12 {
+                        let Some(lot) = book.front_mut() else {
+                            break;
+                        };
+                        let take = left.min(lot.0);
+                        if lot.0 > 0.0 {
+                            lot.1 -= lot.1 * take / lot.0;
+                        }
+                        lot.0 -= take;
+                        left -= take;
+                        if lot.0 <= 1e-12 {
+                            book.pop_front();
+                        }
                     }
                     qty -= q;
                 }
                 _ => {}
             }
             if let Some(a) = accts
-                && let Some(acc) = tx.rel(r, "inv.account").first()
-                && let Some(ar) = a.rows.iter().find(|x| &x.id == acc)
+                && let Some(ar) = a.rows.iter().find(|x| x.id == acc)
             {
                 taxable |= a.opt(ar, "tax_treatment") == "taxable";
             }
@@ -1340,12 +1468,20 @@ fn holdings(d: &MetricData) -> Vec<Holding> {
         if qty.abs() < 1e-9 {
             continue;
         }
+        let cost: f64 = lots.values().flat_map(|(_, b)| b.iter().map(|l| l.1)).sum();
+        // No price yet: value at average cost (like `portfolio_summary`), so cash drag, drift bands, concentration and
+        // tax-loss figures don't fire on a holding that only lacks a quote (offline).
+        let last = sec
+            .num(s, "last_price")
+            .filter(|p| p.is_finite() && *p > 0.0);
+        let avg = if qty > 0.0 { cost / qty } else { 0.0 };
         out.push(Holding {
             name: sec.text(s, "sec.ticker"),
             class: sec.opt(s, "sec.class"),
             qty,
             cost,
-            price: sec.num(s, "last_price").unwrap_or(0.0),
+            priced: last.is_some(),
+            price: last.unwrap_or(avg),
             day_pct: sec.num(s, "day_pct").unwrap_or(0.0),
             er: sec.num(s, "sec.expense_ratio").unwrap_or(0.0),
             price_as_of: sec.date(s, "price_as_of"),
@@ -1438,7 +1574,14 @@ fn port_fn(id: &str, d: &MetricData) -> Option<Out> {
                 total,
                 money(total, cur),
                 hs.iter()
-                    .map(|h| line(&h.name, money(h.value(), cur), Some("qty × last price")))
+                    .map(|h| {
+                        let how = if h.priced {
+                            "qty × last price"
+                        } else {
+                            "qty × average cost (no price yet)"
+                        };
+                        line(&h.name, money(h.value(), cur), Some(how))
+                    })
                     .collect(),
             )
         }
@@ -1489,7 +1632,7 @@ fn port_fn(id: &str, d: &MetricData) -> Option<Out> {
                 vec![
                     line("Market value", money(total, cur), None),
                     line(
-                        "Cost basis (average cost)",
+                        "Cost basis",
                         money(cost, cur),
                         Some("Investment transactions"),
                     ),
@@ -1721,6 +1864,7 @@ fn tax_fn(id: &str, d: &MetricData) -> Option<Out> {
                 .rows
                 .iter()
                 .filter(|r| docs.opt(r, "status") != "n_a")
+                .map(|r| &**r)
                 .collect();
             if id == "tax.docs_expected_count" {
                 return count_out(live.len(), "Documents expected");
@@ -1967,9 +2111,9 @@ fn tax_fn(id: &str, d: &MetricData) -> Option<Out> {
                 s,
                 money(s, cur),
                 vec![line(
-                    "Money HQ \"Taxes\" sinking fund",
+                    "Money \"Taxes\" sinking fund",
                     money(s, cur),
-                    Some("from Money HQ"),
+                    Some("from Money"),
                 )],
             )
         }
@@ -1978,6 +2122,15 @@ fn tax_fn(id: &str, d: &MetricData) -> Option<Out> {
 }
 
 fn sheets_fn(id: &str, d: &MetricData) -> Option<Out> {
+    if id == "sheets.workbook_count" {
+        return count_out(d.workbook_count as usize, "Spreadsheets");
+    }
+    if id == "sheets.inputs_filled_count" {
+        return count_out(
+            d.inputs_filled as usize,
+            "Spreadsheets with their inputs filled in",
+        );
+    }
     match id.strip_prefix("sheets.lint") {
         Some("") => {
             let n: u32 = d.lint.values().sum();
@@ -2208,7 +2361,7 @@ fn schedule_of(h: &DbData, r: &RowData, today: NaiveDate) -> Schedule {
 
 fn habit_data(d: &MetricData) -> Option<Vec<HabitData>> {
     let h = db(d, "habits")?;
-    let log = db(d, "log");
+    let logs = habit_logs(d);
     Some(
         h.rows
             .iter()
@@ -2216,20 +2369,15 @@ fn habit_data(d: &MetricData) -> Option<Vec<HabitData>> {
             .map(|r| {
                 let mut done = BTreeSet::new();
                 let mut frozen = BTreeSet::new();
-                if let Some(l) = log {
-                    for e in l.rows.iter().filter(|e| l.rel(e, "habit").contains(&r.id)) {
-                        let Some(date) = l.date(e, "date") else {
-                            continue;
-                        };
-                        match l.opt(e, "status").as_str() {
-                            "done" | "partial" => {
-                                done.insert(date);
-                            }
-                            "frozen" | "skipped" => {
-                                frozen.insert(date);
-                            }
-                            _ => {}
+                for (date, status, _) in logs.get(r.id.as_str()).map_or(&[][..], Vec::as_slice) {
+                    match status.as_str() {
+                        "done" | "partial" => {
+                            done.insert(*date);
                         }
+                        "frozen" | "skipped" => {
+                            frozen.insert(*date);
+                        }
+                        _ => {}
                     }
                 }
                 HabitData {
@@ -2242,6 +2390,135 @@ fn habit_data(d: &MetricData) -> Option<Vec<HabitData>> {
             })
             .collect(),
     )
+}
+
+/// The calculated columns of one habit row (Habits' `Current streak`, `Best streak` and `30-day rate`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HabitColumns {
+    /// Habit row id.
+    pub row_id: String,
+    /// Current streak (scheduled periods).
+    pub current: u32,
+    /// Best streak.
+    pub best: u32,
+    /// Completion rate over the last 30 days (0–1).
+    pub rate_30d: f64,
+}
+
+/// Streak and rate columns for every habit row (active or not), the same definitions as the Habits metrics.
+#[must_use]
+pub fn habit_columns(d: &MetricData) -> Vec<HabitColumns> {
+    let Some(h) = db(d, "habits") else {
+        return Vec::new();
+    };
+    let logs = habit_logs(d);
+    h.rows
+        .iter()
+        .map(|r| {
+            habit_column(
+                d,
+                h,
+                r,
+                logs.get(r.id.as_str()).map_or(&[][..], Vec::as_slice),
+            )
+        })
+        .collect()
+}
+
+/// One habit log entry: (date, status as a normalised option name — `""` without a status —, row).
+pub type HabitLogEntry<'a> = (NaiveDate, String, &'a RowData);
+
+/// The habit log grouped by habit id in one pass (each status option is decoded once, not once per row).
+#[must_use]
+pub fn habit_logs(d: &MetricData) -> HashMap<&str, Vec<HabitLogEntry<'_>>> {
+    let mut out: HashMap<&str, Vec<HabitLogEntry<'_>>> = HashMap::new();
+    let Some(l) = db(d, "log") else {
+        return out;
+    };
+    let names: HashMap<String, String> = l
+        .options_by_id("status")
+        .into_iter()
+        .map(|(id, o)| (id, norm(&o.name)))
+        .collect();
+    for e in &l.rows {
+        let Some(date) = l.date(e, "date") else {
+            continue;
+        };
+        let status = l
+            .opt_id(e, "status")
+            .and_then(|id| names.get(id).cloned())
+            .unwrap_or_default();
+        for h in l.rel_ids(e, "habit") {
+            out.entry(h.as_str())
+                .or_default()
+                .push((date, status.clone(), &**e));
+        }
+    }
+    out
+}
+
+/// The streak columns of one habit from its log entries: the one definition the `Current streak`, `Best streak`
+/// and `30-day rate` columns, the Habits screen and Home use.
+#[must_use]
+pub fn habit_column(
+    d: &MetricData,
+    h: &DbData,
+    r: &RowData,
+    log: &[HabitLogEntry<'_>],
+) -> HabitColumns {
+    habit_column_at(d, h, r, log, d.today)
+}
+
+/// [`habit_column`] as of `today` (a view asked for a day other than the data's own today keeps one "today" for
+/// every figure it returns).
+#[must_use]
+pub fn habit_column_at(
+    d: &MetricData,
+    h: &DbData,
+    r: &RowData,
+    log: &[HabitLogEntry<'_>],
+    today: NaiveDate,
+) -> HabitColumns {
+    let mut done = BTreeSet::new();
+    let mut frozen = BTreeSet::new();
+    for (date, status, _) in log {
+        match status.as_str() {
+            "done" | "partial" | "" => {
+                done.insert(*date);
+            }
+            "frozen" | "skipped" => {
+                frozen.insert(*date);
+            }
+            _ => {}
+        }
+    }
+    let schedule = schedule_of(h, r, today);
+    let s = habits::streak(&done, &schedule, &grace_of(d, &frozen), today);
+    // The rate counts from the start date, or from the first check-in when the log goes back further (a streak
+    // the log shows is never "0% in the last 30 days").
+    let start = habit_started(h, r, log)
+        .unwrap_or(today - Duration::days(29))
+        .max(today - Duration::days(29));
+    HabitColumns {
+        row_id: r.id.clone(),
+        current: s.current,
+        best: s.best,
+        rate_30d: habits::completion_rate(&done, &schedule, start, today),
+    }
+}
+
+/// When a habit started: its `Started` date, moved back to its first check-in when the log goes back further
+/// (`None` without a `Started` date).
+#[must_use]
+pub fn habit_started(h: &DbData, r: &RowData, log: &[HabitLogEntry<'_>]) -> Option<NaiveDate> {
+    let started = h.date(r, "started")?;
+    Some(log.iter().map(|(d, _, _)| *d).fold(started, NaiveDate::min))
+}
+
+/// A habit's schedule (the anchor of "every N days" is its start date, else `today`).
+#[must_use]
+pub fn habit_schedule(h: &DbData, r: &RowData, today: NaiveDate) -> Schedule {
+    schedule_of(h, r, today)
 }
 
 fn grace_of(d: &MetricData, frozen: &BTreeSet<NaiveDate>) -> Grace {
@@ -2394,7 +2671,7 @@ pub fn context(d: &MetricData, values: &BTreeMap<String, MetricValue>) -> Answer
             .entry("installed_on".to_owned())
             .or_insert(Value::String(i));
     }
-    AnswerContext {
+    let mut ctx = AnswerContext {
         answers: flatten(&answers),
         metrics: values
             .iter()
@@ -2402,7 +2679,9 @@ pub fn context(d: &MetricData, values: &BTreeMap<String, MetricValue>) -> Answer
             .collect(),
         pack: d.pack.clone(),
         today: d.today,
-    }
+    };
+    ctx.set_currency(&answers, &d.currency);
+    ctx
 }
 
 fn expr_value(v: &RowValue) -> (Value, String) {

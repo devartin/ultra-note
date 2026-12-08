@@ -1,14 +1,13 @@
 /**
- * Data hooks shared by the finance hubs. Server state lives in component state fed by commands and refreshed by
- * `db:changed` events (§13.1 — no TanStack Query). Life-app databases are located by semantic role (§15.0), so the
- * hubs never depend on database titles.
+ * Data hooks shared by the finance hubs. Server state lives in component state fed by commands (the backend's
+ * compact views: `finance_ledger`, `portfolio_book`, `tax_records`, …) and refreshed by `db:changed` events
+ * (§13.1 — no TanStack Query). The hubs never read whole databases or generated option ids.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { api, errorMessage, listen } from "@/backend";
-import type { CellValue, DbSchema, Id, RowDTO } from "@/backend/types";
+import { errorMessage, listen } from "@/backend";
+import type { Id } from "@/backend/types";
 import { useTree } from "@/stores/tree";
 import { isReducedMotion } from "@/ui/motion/useReducedEffects";
-import { baseCurrency } from "./currency";
 
 export interface AsyncState<T> {
   data: T | undefined;
@@ -19,31 +18,201 @@ export interface AsyncState<T> {
   set: (fn: (prev: T | undefined) => T | undefined) => void;
 }
 
-/** Run `fn` when `deps` change; keep the previous data while reloading (no flashes on refresh). */
-export function useAsync<T>(fn: () => Promise<T>, deps: unknown[], opts: { enabled?: boolean } = {}): AsyncState<T> {
-  const [data, setData] = useState<T | undefined>(undefined);
+// ───────────────────────────────────────────────────────────────────────────── read cache
+
+/**
+ * Finance reads remembered for the next visit (stale-while-revalidate, 3c perf: Money Overview took three or four
+ * renders as its eight reads came back). A screen that opens again shows them on its first frame and still asks
+ * again, replacing them only when the answer differs. A change to an app's database (or to one the page tree does
+ * not know yet) empties the cache: finance figures are read from app databases only, so an edit in an ordinary
+ * table or document keeps them (3c perf: it used to send Money's next visit back to eight cold reads). An entry
+ * lives at most READ_TTL_MS, and never past the day it was read on (figures relative to today). Memory only:
+ * locking reloads the page.
+ */
+const reads = new Map<string, { at: number; v: unknown }>();
+/** Reads under way (a prefetch), joined by a screen that asks the same while they run instead of asking twice. */
+const inflight = new Map<string, { gen: number; p: Promise<unknown> }>();
+const READ_TTL_MS = 30 * 60_000;
+/** A screen shown from remembered reads asks again this long after it mounted. */
+const REVALIDATE_AFTER_MS = 300;
+/**
+ * A read answered this recently is not asked again by a screen that shows it: anything that moves a finance figure in
+ * the meantime empties the cache (a change to an app's database) or reloads the screen itself (`useDbChanged`). Home
+ * asks the Overview's first-frame reads moments before a visit right after it; asking them again 300 ms into that visit
+ * only repeated them (3d M1 review: no duplicate reads).
+ */
+const FRESH_READ_MS = 5_000;
+/**
+ * A screen shown from a just-read answer checks this long after mounting whether a change emptied the cache meanwhile
+ * (after its own `useDbChanged` debounce, which reloads it when its listener was already in place).
+ */
+const SETTLE_CHECK_MS = 700;
+let readGen = 0;
+let readsWired = false;
+
+function wireReads(): void {
+  if (readsWired) return;
+  readsWired = true;
+  listen("db:changed", (e) => {
+    if (e.dependent || !movesFinance(e.databaseId)) return;
+    reads.clear();
+    inflight.clear();
+    readGen += 1;
+  });
+}
+
+/** Whether a change to `databaseId` can move a finance read: it belongs to an app, or the tree does not know it. */
+export function movesFinance(databaseId: Id): boolean {
+  const node = useTree.getState().byId.get(databaseId);
+  return !node || !!node.appInstanceId;
+}
+
+/** The remembered answer of `key`, if fresh. */
+export function cachedRead<T>(key: string): T | undefined {
+  const e = reads.get(key);
+  if (!e) return undefined;
+  if (Date.now() - e.at > READ_TTL_MS || new Date(e.at).toDateString() !== new Date().toDateString()) {
+    reads.delete(key);
+    return undefined;
+  }
+  return e.v as T;
+}
+
+/** Whether the remembered answer of `key` was read moments ago (`FRESH_READ_MS`): a screen shows it without asking again. */
+export function justRead(key: string): boolean {
+  const e = reads.get(key);
+  return !!e && Date.now() - e.at < FRESH_READ_MS && cachedRead(key) !== undefined;
+}
+
+function rememberRead(key: string, v: unknown, gen: number): void {
+  wireReads();
+  // Asked before a change that emptied the cache: the answer may already be out of date.
+  if (gen !== readGen) return;
+  if (reads.size > 200) reads.clear();
+  reads.set(key, { at: Date.now(), v });
+}
+
+/** Prefetches timed so far (see `timeRead`). */
+let timedReads = 0;
+/** At most this many are timed per page load: the first visits' reads, without an ever-growing timeline. */
+const MAX_TIMED_READS = 64;
+
+/**
+ * Records a prefetched read as an `emp:read` user-timing entry (`detail.key`, from the ask to the answer): the perf
+ * spec reads Rust's part of Money's first frame from these, since Home asks those reads before the visit starts.
+ */
+function timeRead(key: string, start: number): void {
+  if (timedReads >= MAX_TIMED_READS || typeof performance === "undefined") return;
+  timedReads += 1;
+  try {
+    performance.measure("emp:read", { start, end: performance.now(), detail: { key } });
+  } catch {
+    /* no user timing here */
+  }
+}
+
+/** Asks `fn` now and remembers its answer under `key` (a screen prefetched so it opens with its figures). */
+export async function prefetchRead<T>(key: string, fn: () => Promise<T>): Promise<void> {
+  wireReads();
+  if (cachedRead(key) !== undefined || inflight.has(key)) return;
+  const gen = readGen;
+  const start = typeof performance === "undefined" ? 0 : performance.now();
+  const p = fn();
+  inflight.set(key, { gen, p });
+  try {
+    const v = await p;
+    timeRead(key, start);
+    rememberRead(key, v, gen);
+  } catch {
+    /* the screen asks again itself */
+  } finally {
+    if (inflight.get(key)?.p === p) inflight.delete(key);
+  }
+}
+
+/**
+ * `fn()`, or the same read already under way in this generation (a prefetch, or another screen's first ask); a read
+ * started here is registered too, so a prefetch that comes later joins it instead of asking again.
+ */
+function joinOrRun<T>(key: string | undefined, fn: () => Promise<T>): Promise<T> {
+  const running = key ? inflight.get(key) : undefined;
+  if (running && running.gen === readGen) return running.p as Promise<T>;
+  const p = fn();
+  if (key) {
+    wireReads();
+    inflight.set(key, { gen: readGen, p });
+    const drop = () => {
+      if (inflight.get(key)?.p === p) inflight.delete(key);
+    };
+    p.then(drop, drop);
+  }
+  return p;
+}
+
+/** The cache key of a read: its command and request. */
+export const readKey = (command: string, req: unknown): string => `${command}:${JSON.stringify(req)}`;
+
+const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * Run `fn` when `deps` change; keep the previous data while reloading (no flashes on refresh). With `cacheKey`, the
+ * read is remembered (see `cachedRead`): a remembered answer is shown at once and replaced only when the new one
+ * differs (`same`, JSON equality by default — pass it when `T` is not plain JSON).
+ */
+export function useAsync<T>(
+  fn: () => Promise<T>,
+  deps: unknown[],
+  opts: { enabled?: boolean; cacheKey?: string; same?: (a: T, b: T) => boolean } = {},
+): AsyncState<T> {
+  const key = opts.cacheKey;
+  const [data, setData] = useState<T | undefined>(() => (key ? cachedRead<T>(key) : undefined));
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !(key && cachedRead(key) !== undefined));
   const [tick, setTick] = useState(0);
   const seq = useRef(0);
   const enabled = opts.enabled ?? true;
+  const same = opts.same ?? sameJson;
   useEffect(() => {
     if (!enabled) return;
     const id = ++seq.current;
-    setLoading(true);
-    fn()
-      .then((v) => {
-        if (id !== seq.current) return;
-        setData(v);
-        setError(null);
-      })
-      .catch((e) => {
-        if (id !== seq.current) return;
-        setError(errorMessage(e) || "Something went wrong");
-      })
-      .finally(() => {
-        if (id === seq.current) setLoading(false);
-      });
+    const hit = key ? cachedRead<T>(key) : undefined;
+    // A remembered answer shows at once; the fresh one replaces it below only if it differs.
+    if (hit !== undefined) setData((prev) => (prev !== undefined && same(prev, hit) ? prev : hit));
+    else setLoading(true);
+    const gen = readGen;
+    // The first ask joins a prefetch of the same read still under way (Money opened while Home's warm-up runs).
+    const run = (first: boolean) =>
+      (first ? joinOrRun(key, fn) : fn())
+        .then((v) => {
+          if (id !== seq.current) return;
+          if (key) rememberRead(key, v, gen);
+          setData((prev) => (key && prev !== undefined && same(prev, v) ? prev : v));
+          setError(null);
+        })
+        .catch((e) => {
+          if (id !== seq.current) return;
+          setError(errorMessage(e) || "Something went wrong");
+        })
+        .finally(() => {
+          if (id === seq.current) setLoading(false);
+        });
+    // Shown from memory: ask again once the screen has painted, not while its first frames are being laid out.
+    if (hit === undefined || tick > 0) {
+      void run(tick === 0);
+      return;
+    }
+    // Read moments ago (Home's prefetch for a visit right after it): the answer on screen is the current one, unless
+    // a change lands while the screen is still subscribing (`useDbChanged` listens asynchronously, so a write made just
+    // before the visit empties the cache without reaching it): ask again once if the cache moved on since this effect.
+    if (key && justRead(key)) {
+      setLoading(false);
+      const t = window.setTimeout(() => {
+        if (readGen !== gen) void run(false);
+      }, SETTLE_CHECK_MS);
+      return () => window.clearTimeout(t);
+    }
+    const t = window.setTimeout(() => void run(false), REVALIDATE_AFTER_MS);
+    return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, tick, enabled]);
   const reload = useCallback(() => setTick((t) => t + 1), []);
@@ -70,137 +239,6 @@ export function useDbChanged(dbIds: (Id | undefined)[], onChange: () => void, de
       if (t) clearTimeout(t);
     };
   }, [key, delay]);
-}
-
-const schemaCache = new Map<Id, Promise<DbSchema>>();
-
-export function getSchema(id: Id, fresh = false): Promise<DbSchema> {
-  if (fresh || !schemaCache.has(id)) {
-    const p = api.db.getSchema({ id });
-    p.catch(() => schemaCache.delete(id));
-    schemaCache.set(id, p);
-  }
-  return schemaCache.get(id)!;
-}
-
-/**
- * Find the instance's databases by role: `{ txns: 'txn.amount', accounts: 'acct.type' }` → schemas.
- * Prefers databases linked to the instance; falls back to any database carrying the role.
- */
-export function useRoleDbs<K extends string>(instanceId: Id, roles: Record<K, string>): { schemas: Partial<Record<K, DbSchema>>; ready: boolean; error: string | null } {
-  const dbPages = useTree(
-    useCallback(
-      (s: ReturnType<typeof useTree.getState>) => {
-        const out: string[] = [];
-        for (const p of s.byId.values()) if (p.kind === "database" && !p.deletedAt) out.push(`${p.id}:${p.appInstanceId ?? ""}`);
-        return out.sort().join("|");
-      },
-      [],
-    ),
-  );
-  const rolesKey = JSON.stringify(roles);
-  const [state, setState] = useState<{ schemas: Partial<Record<K, DbSchema>>; ready: boolean; error: string | null }>({ schemas: {}, ready: false, error: null });
-  useEffect(() => {
-    let live = true;
-    const entries = dbPages ? dbPages.split("|").map((x) => x.split(":") as [Id, string]) : [];
-    const ranked = [...entries.filter(([, inst]) => inst === instanceId), ...entries.filter(([, inst]) => inst !== instanceId)];
-    const want = Object.entries(roles) as [K, string][];
-    (async () => {
-      const out: Partial<Record<K, DbSchema>> = {};
-      const score: Partial<Record<K, number>> = {};
-      for (const [id, inst] of ranked) {
-        const missing = want.filter(([k]) => !out[k]);
-        if (!missing.length) break;
-        let sch: DbSchema;
-        try {
-          sch = await getSchema(id);
-        } catch {
-          continue;
-        }
-        for (const [k, role] of missing) {
-          if (!sch.database.roles[role]) continue;
-          const sc = (inst === instanceId ? 1000 : 0) + Object.keys(sch.database.roles).length;
-          if (score[k] === undefined || sc > (score[k] as number)) {
-            out[k] = sch;
-            score[k] = sc;
-          }
-        }
-      }
-      if (live) setState({ schemas: out, ready: true, error: want.some(([k]) => !out[k]) ? "Some of this app's databases are missing." : null });
-    })();
-    return () => {
-      live = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dbPages, instanceId, rolesKey]);
-  return state;
-}
-
-/** Every row of a database (paged by 500, §11.1 query windows). */
-export async function queryAll(databaseId: Id, override?: Parameters<typeof api.db.query>[0]["override"]): Promise<RowDTO[]> {
-  const out: RowDTO[] = [];
-  for (let offset = 0; offset < 20_000; offset += 500) {
-    const res = await api.db.query({ databaseId, override, window: { offset, limit: 500 }, reqId: Date.now() + offset });
-    if ("notModified" in res) break;
-    out.push(...res.rows);
-    if (out.length >= res.total || !res.rows.length) break;
-  }
-  return out;
-}
-
-// ── cell readers
-
-export const cell = {
-  text(v: CellValue | undefined): string {
-    if (!v) return "";
-    if (v.t === "text") return v.v.map((x) => x.text).join("");
-    if (v.t === "url" || v.t === "email" || v.t === "phone") return v.v ?? "";
-    if (v.t === "computed") return v.v.display;
-    return "";
-  },
-  money(v: CellValue | undefined): string | null {
-    return v && v.t === "money" ? v.v : null;
-  },
-  num(v: CellValue | undefined): number | null {
-    return v && v.t === "number" ? v.v : null;
-  },
-  date(v: CellValue | undefined): string | null {
-    return v && v.t === "date" && v.v ? v.v.start.slice(0, 10) : null;
-  },
-  rel(v: CellValue | undefined): Id | null {
-    return v && v.t === "relation" ? (v.v[0] ?? null) : null;
-  },
-  sel(v: CellValue | undefined): string | null {
-    return v && (v.t === "select" || v.t === "status") ? v.v : null;
-  },
-  multi(v: CellValue | undefined): string[] {
-    return v && v.t === "multi" ? v.v : [];
-  },
-  check(v: CellValue | undefined): boolean {
-    return !!(v && v.t === "check" && v.v);
-  },
-  ticker(v: CellValue | undefined): string | null {
-    return v && v.t === "ticker" ? v.v : null;
-  },
-};
-
-export const V = {
-  text: (s: string): CellValue => ({ t: "text", v: s ? [{ text: s }] : [] }),
-  money: (amount: string, cur = baseCurrency()): CellValue => ({ t: "money", v: amount, cur }),
-  num: (n: number | null): CellValue => ({ t: "number", v: n }),
-  date: (d: string): CellValue => ({ t: "date", v: { start: d, time: false } }),
-  rel: (ids: Id[]): CellValue => ({ t: "relation", v: ids }),
-  sel: (id: string | null): CellValue => ({ t: "select", v: id }),
-  status: (id: string | null): CellValue => ({ t: "status", v: id }),
-  check: (b: boolean): CellValue => ({ t: "check", v: b }),
-};
-
-/** Select option label/colour for a property. */
-export function optionOf(schema: DbSchema | undefined, propId: Id | undefined, optId: string | null): { name: string; color: string } | null {
-  if (!schema || !propId || !optId) return null;
-  const p = schema.properties.find((x) => x.id === propId);
-  const o = ((p?.config.options as { id: string; name: string; color: string }[] | undefined) ?? []).find((x) => x.id === optId);
-  return o ? { name: o.name, color: o.color } : null;
 }
 
 /** Re-render every `ms` (relative times, countdowns). */

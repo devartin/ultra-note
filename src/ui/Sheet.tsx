@@ -1,13 +1,13 @@
 import * as RD from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
-import { useEffect, useRef, type PointerEvent as RPointerEvent, type ReactNode } from "react";
+import { useRef, type PointerEvent as RPointerEvent, type ReactNode } from "react";
 import { cn } from "@/lib/cn";
-import { pauseFrameMonitor } from "@/lib/perf";
 import { OriginPanel } from "./Dialog";
 import { IconButton } from "./IconButton";
-import { OverlayLayer } from "./layer";
+import { inTopLayer, keepOpenForTopLayer, OverlayLayer } from "./layer";
 import { presets } from "./motion/presets";
+import { motionMs } from "./motion/register";
 import { css } from "./motion/tokens";
 import { isReducedMotion } from "./motion/useReducedEffects";
 
@@ -26,19 +26,22 @@ export interface SheetProps {
   /** Show the dimming scrim (side peek can opt out). */
   scrim?: boolean;
   dismissible?: boolean;
+  /**
+   * A pointer press or focus move outside the sheet (Radix `onInteractOutside`); `preventDefault()` keeps it open.
+   * Escape, the close button and a header drag are not outside interactions and always close. Presses and focus in a
+   * toast or an editor menu are never outside (they keep the sheet open before this runs).
+   */
+  onInteractOutside?: (e: Event) => void;
 }
 
 /**
- * Sheet / side peek (docs/DESIGN.md §6.3): glass-2 from the right, inset 8, radius 14; x 100% → 0 on `settle`, exit
- * 180ms ease-in; content rows rise at 16ms after 120ms. Drag the header right to dismiss (released on `drag`).
+ * Sheet / side peek (docs/DESIGN.md §6.3; register sheet): an opaque layer from the right, inset 8, radius 14; slides in
+ * over 200ms, out over 140ms ease-in. Content is present at once. Drag the header right to dismiss; released short of
+ * the threshold it snaps back over 200ms.
  */
-export function Sheet({ open, onOpenChange, title, description, size = "default", header, footer, children, className, bodyClassName, scrim = true, dismissible = true }: SheetProps) {
+export function Sheet({ open, onOpenChange, title, description, size = "default", header, footer, children, className, bodyClassName, scrim = true, dismissible = true, onInteractOutside }: SheetProps) {
   const panel = useRef<HTMLDivElement | null>(null);
   const drag = useRef<{ x0: number; t0: number; dx: number } | null>(null);
-  useEffect(() => {
-    if (open) pauseFrameMonitor();
-  }, [open]);
-
   const onDown = (e: RPointerEvent<HTMLDivElement>) => {
     if (!dismissible || e.button !== 0 || isReducedMotion() || (e.target as HTMLElement).closest("button, a, input, textarea, [role='button']")) return;
     drag.current = { x0: e.clientX, t0: performance.now(), dx: 0 };
@@ -60,7 +63,8 @@ export function Sheet({ open, onOpenChange, title, description, size = "default"
       onOpenChange(false);
       return;
     }
-    el.animate([{ transform: `translateX(${d.dx}px)` }, { transform: "translateX(0)" }], { duration: 420, easing: css.easeOutExpo });
+    // Snap back (register sheet, 200ms ease-out).
+    if (!isReducedMotion()) el.animate([{ transform: `translateX(${d.dx}px)` }, { transform: "translateX(0)" }], { duration: motionMs("sheet"), easing: css.easeOut });
     el.style.transform = "";
   };
 
@@ -77,8 +81,14 @@ export function Sheet({ open, onOpenChange, title, description, size = "default"
             <RD.Content
               asChild
               forceMount
-              onEscapeKeyDown={(e) => !dismissible && e.preventDefault()}
-              onPointerDownOutside={(e) => (!dismissible || !scrim) && e.preventDefault()}
+              // A toast or an editor menu floats over the sheet without belonging to it: pressing, focusing or Escape
+              // there is for that layer (ui/layer.ts), never a dismissal of the sheet.
+              onEscapeKeyDown={(e) => (!dismissible || inTopLayer(e.target)) && e.preventDefault()}
+              onPointerDownOutside={(e) => (!dismissible || !scrim || inTopLayer(e.target)) && e.preventDefault()}
+              onInteractOutside={(e) => {
+                keepOpenForTopLayer(e);
+                onInteractOutside?.(e);
+              }}
             >
               <OriginPanel kind="sheet" ref={panel} className={cn("emp-sheet", className)} data-size={size === "wizard" ? "wizard" : undefined}>
                 <OverlayLayer.Provider value>

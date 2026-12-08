@@ -14,28 +14,17 @@ import { api, runJob } from '@/backend';
 import type { DbSchema, Id, Property, PropType, View } from '@/backend/types';
 import { cn } from '@/lib/cn';
 import { notify } from '@/stores/toasts';
+import { useUndo } from '@/stores/undo';
 import { AlertDialog } from '@/ui/AlertDialog';
+import { keepOpenForTopLayer } from '@/ui/layer';
 import { Button } from '@/ui/Button';
 import { transitions } from '@/ui/motion/presets';
+import { conversionTargets, keepsValues } from '../engine/convert';
 import { CREATE_ORDER, defaultConfig, isGroupable, TYPE_META } from '../engine/schema';
 import { reloadSchema, useSchemas } from '../store';
+import { useToastPressKeepsFocus } from './keepOpen';
 import { needsSetup, PropertyConfig, savePropConfig } from './PropertyConfig';
 import { TypeIcon } from './meta';
-
-/** §8.2 conversions that are supported in place (anything else rebuilds the column empty). */
-const CONVERTIBLE: Partial<Record<PropType, PropType[]>> = {
-  text: ['select', 'multi_select', 'number', 'status', 'url', 'email', 'phone', 'date', 'checkbox'],
-  select: ['text', 'multi_select', 'status'],
-  multi_select: ['text', 'select'],
-  status: ['select', 'text'],
-  number: ['text', 'money'],
-  money: ['number', 'text'],
-  date: ['text'],
-  checkbox: ['text'],
-  url: ['text'],
-  email: ['text'],
-  phone: ['text'],
-};
 
 function MenuBtn({ icon, children, onClick, destructive, trailing, disabled }: { icon?: ReactNode; children: ReactNode; onClick?: () => void; destructive?: boolean; trailing?: ReactNode; disabled?: boolean }) {
   return (
@@ -64,6 +53,10 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
   const prop = schema.properties.find((p) => p.id === propIn.id) ?? propIn;
   const [page, setPage] = useState<'menu' | 'edit' | 'type'>(startPage);
   const [name, setName] = useState(prop.name);
+  // The name last sent: closing the menu and the field's blur can both save it.
+  const sentName = useRef<string | null>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  useToastPressKeepsFocus(contentRef, open);
   const [confirm, setConfirm] = useState<null | 'delete' | { to: PropType }>(null);
   const [busy, setBusy] = useState(false);
   const dbId = schema.database.id;
@@ -72,20 +65,23 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
     if (open) {
       setPage(startPage);
       setName(prop.name);
+      sentName.current = null;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, prop.id]);
 
   const rename = async () => {
     const n = name.trim();
-    if (!n || n === prop.name) return;
+    if (!n || n === prop.name || n === sentName.current) return;
+    sentName.current = n;
     useSchemas.getState().patchProp(dbId, prop.id, { name: n });
     try {
       await api.db.propertyUpdate({ id: prop.id, patch: { name: n } });
     } catch (e) {
       useSchemas.getState().patchProp(dbId, prop.id, { name: prop.name });
       setName(prop.name);
-      notify.fromError(e, "Couldn't rename");
+      sentName.current = null;
+      notify.fromError(e, "Couldn’t rename");
     }
   };
   const sort = (dir: 'asc' | 'desc') => {
@@ -109,7 +105,7 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
       patchView({ visibleProps: vis });
       await reloadSchema(dbId);
     } catch (e) {
-      notify.fromError(e, "Couldn't add the property");
+      notify.fromError(e, "Couldn’t add the property");
     }
   };
   const duplicate = async () => {
@@ -123,7 +119,7 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
       patchView({ visibleProps: vis });
       await reloadSchema(dbId);
     } catch (e) {
-      notify.fromError(e, "Couldn't duplicate the property");
+      notify.fromError(e, "Couldn’t duplicate the property");
     }
   };
   const remove = async () => {
@@ -134,7 +130,7 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
       notify.success(`Deleted “${prop.name}”`);
       onOpenChange(false);
     } catch (e) {
-      notify.fromError(e, "Couldn't delete the property");
+      notify.fromError(e, "Couldn’t delete the property");
     } finally {
       setBusy(false);
       setConfirm(null);
@@ -145,10 +141,13 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
     try {
       await runJob(api.db.propertyConvert(to === 'select' || to === 'multi_select' || to === 'status' ? { id: prop.id, to } : { id: prop.id, to, config: defaultConfig(to) }));
       await reloadSchema(dbId);
+      // Earlier cell edits can't be undone across a type change (their values were converted): Ctrl+Z must not
+      // silently revert one of them. The previous schema is kept as a version.
+      useUndo.getState().clear();
       notify.success(`Changed “${prop.name}” to ${TYPE_META[to].label}`);
       setPage('edit');
     } catch (e) {
-      notify.fromError(e, "Couldn't change the type");
+      notify.fromError(e, "Couldn’t change the type");
     } finally {
       setBusy(false);
       setConfirm(null);
@@ -161,15 +160,26 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
     return { current: { getBoundingClientRect: get } };
   }, [anchor]);
   const sorted = view.sorts.find((s) => s.prop === prop.id);
-  const types = CREATE_ORDER.filter((t) => t !== prop.type);
-  const lossless = CONVERTIBLE[prop.type] ?? [];
+  // Only the conversions Rust makes in place (engine/convert.ts, fix round 5): a type with none can't change.
+  const targets = conversionTargets(prop.type);
+  const types = CREATE_ORDER.filter((t) => targets.includes(t));
+  const keeps = (to: PropType) => keepsValues(prop.type, to);
 
   return (
     <>
-      <RP.Root open={open} onOpenChange={onOpenChange}>
+      {/* While a confirmation is open the menu steps aside; its focus-outside dismissal must not unmount the dialog. */}
+      {/* Closing saves a typed name: WebKit fires no blur when Escape unmounts the focused field (ed-db#7, DB-16). */}
+      <RP.Root
+        open={open && !confirm}
+        onOpenChange={(o) => {
+          if (!o) void rename();
+          if (o || !confirm) onOpenChange(o);
+        }}
+      >
         {anchorRef ? <RP.Anchor virtualRef={anchorRef as never} /> : null}
         <RP.Portal>
-          <RP.Content side="bottom" align="start" sideOffset={4} collisionPadding={8} className="emp-popover emp-pop edb-prop-menu" style={{ zIndex: 70 }} onOpenAutoFocus={(e) => e.preventDefault()}>
+          {/* A toast floats over the menu without belonging to it: pressing it leaves the menu open (r5-db-popovers). */}
+          <RP.Content ref={contentRef} side="bottom" align="start" sideOffset={4} collisionPadding={8} className="emp-popover emp-pop edb-prop-menu" style={{ zIndex: 70 }} onOpenAutoFocus={(e) => e.preventDefault()} onInteractOutside={keepOpenForTopLayer} onEscapeKeyDown={keepOpenForTopLayer}>
             <AnimatePresence mode="wait" initial={false}>
               {page === 'menu' ? (
                 <m.div key="menu" initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0, transition: transitions.menuIn }} exit={{ opacity: 0, x: -8, transition: transitions.menuOut }}>
@@ -182,6 +192,7 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
                       value={name}
                       autoFocus
                       disabled={readOnly}
+                      onFocus={(e) => e.currentTarget.select()}
                       onChange={(e) => setName(e.target.value)}
                       onBlur={() => void rename()}
                       onKeyDown={(e) => {
@@ -200,7 +211,7 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
                         Edit property
                       </MenuBtn>
                       {!isTitle ? (
-                        <MenuBtn icon={<TypeIcon type={prop.type} size={16} />} onClick={() => setPage('type')} trailing={<><span>{TYPE_META[prop.type].label}</span><ChevronRight size={14} /></>}>
+                        <MenuBtn icon={<TypeIcon type={prop.type} size={16} />} disabled={!types.length} onClick={() => setPage('type')} trailing={<><span>{TYPE_META[prop.type].label}</span>{types.length ? <ChevronRight size={14} /> : null}</>}>
                           Type
                         </MenuBtn>
                       ) : null}
@@ -294,7 +305,7 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
                     onKeyDown={(e) => e.stopPropagation()}
                     onBlur={(e) => {
                       const d = e.target.value.trim();
-                      if (d !== (prop.description ?? '')) void api.db.propertyUpdate({ id: prop.id, patch: { description: d } }).then((p) => useSchemas.getState().patchProp(dbId, prop.id, p)).catch((err) => notify.fromError(err, "Couldn't save"));
+                      if (d !== (prop.description ?? '')) void api.db.propertyUpdate({ id: prop.id, patch: { description: d } }).then((p) => useSchemas.getState().patchProp(dbId, prop.id, p)).catch((err) => notify.fromError(err, "Couldn’t save"));
                     }}
                     aria-label="Description"
                   />
@@ -312,7 +323,7 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
                   </div>
                   <div className="edb-type-list">
                     {types.map((t) => (
-                      <MenuBtn key={t} icon={<TypeIcon type={t} size={16} />} onClick={() => setConfirm({ to: t })} trailing={lossless.includes(t) ? <span className="text-tertiary">keeps values</span> : undefined}>
+                      <MenuBtn key={t} icon={<TypeIcon type={t} size={16} />} onClick={() => setConfirm({ to: t })} trailing={keeps(t) ? <span className="text-tertiary">keeps values</span> : undefined}>
                         {TYPE_META[t].label}
                       </MenuBtn>
                     ))}
@@ -325,19 +336,31 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
       </RP.Root>
       <AlertDialog
         open={confirm === 'delete'}
-        onOpenChange={(o) => !o && setConfirm(null)}
+        onOpenChange={(o) => {
+          if (o) return;
+          setConfirm(null);
+          if (!busy) onOpenChange(false);
+        }}
         title={`Delete “${prop.name}”?`}
-        description="The property and its values are removed from every view. You can restore it from Trash."
+        description="The property and its values are removed from every row and view. This can’t be undone."
         tone="danger"
         confirmLabel={busy ? 'Deleting…' : 'Delete property'}
         onConfirm={() => remove()}
       />
       <AlertDialog
         open={!!confirm && confirm !== 'delete'}
-        onOpenChange={(o) => !o && setConfirm(null)}
+        onOpenChange={(o) => {
+          if (o) return;
+          setConfirm(null);
+          if (!busy) onOpenChange(false);
+        }}
         title={confirm && confirm !== 'delete' ? `Change to ${TYPE_META[confirm.to].label}?` : ''}
-        description="This may lose data. A schema version is saved first, so you can restore it from history."
-        tone="warning"
+        description={
+          confirm && confirm !== 'delete' && keeps(confirm.to)
+            ? 'Every value is kept. A version of the database is saved first, so you can go back from its history.'
+            : 'Values that don’t fit the new type are cleared. A version of the database is saved first, so you can go back from its history.'
+        }
+        tone={confirm && confirm !== 'delete' && keeps(confirm.to) ? undefined : 'warning'}
         confirmLabel={busy ? 'Converting…' : 'Change type'}
         onConfirm={() => confirm && confirm !== 'delete' && convert(confirm.to)}
       />
@@ -363,6 +386,8 @@ export function AddPropertyMenu({ schema, view, patchView, anchor, open, onOpenC
   const [busy, setBusy] = useState(false);
   const [hi, setHi] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  useToastPressKeepsFocus(contentRef, open);
   useEffect(() => {
     if (open) {
       setQ('');
@@ -380,7 +405,7 @@ export function AddPropertyMenu({ schema, view, patchView, anchor, open, onOpenC
       onOpenChange(false);
       onCreated?.(p);
     } catch (e) {
-      notify.fromError(e, "Couldn't add the property");
+      notify.fromError(e, "Couldn’t add the property");
     } finally {
       setBusy(false);
     }
@@ -396,7 +421,7 @@ export function AddPropertyMenu({ schema, view, patchView, anchor, open, onOpenC
     <RP.Root open={open} onOpenChange={onOpenChange}>
       {anchorRef ? <RP.Anchor virtualRef={anchorRef as never} /> : null}
       <RP.Portal>
-        <RP.Content side="bottom" align="end" sideOffset={4} collisionPadding={8} className="emp-popover emp-pop edb-prop-menu" style={{ zIndex: 70 }} onOpenAutoFocus={(e) => (e.preventDefault(), inputRef.current?.focus())}>
+        <RP.Content ref={contentRef} side="bottom" align="end" sideOffset={4} collisionPadding={8} className="emp-popover emp-pop edb-prop-menu" style={{ zIndex: 70 }} onOpenAutoFocus={(e) => (e.preventDefault(), inputRef.current?.focus())} onInteractOutside={keepOpenForTopLayer} onEscapeKeyDown={keepOpenForTopLayer}>
           {draft ? (
             <div className="edb-prop-edit">
               <div className="edb-prop-back">
@@ -409,7 +434,23 @@ export function AddPropertyMenu({ schema, view, patchView, anchor, open, onOpenC
                 <span className="edb-prop-head-icon">
                   <TypeIcon type={draft.type} size={16} />
                 </span>
-                <input className="edb-input flex-1" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} aria-label="Property name" onKeyDown={(e) => e.stopPropagation()} />
+                {/* The type list (and its focused item) is gone: the name takes the focus, as it does for a text or
+                    select property, so what is typed names the property (ed-db#7). */}
+                <input
+                  className="edb-input flex-1"
+                  value={draft.name}
+                  autoFocus
+                  onFocus={(e) => e.currentTarget.select()}
+                  onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                  aria-label="Property name"
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (e.key === 'Enter' && ready && !busy) {
+                      e.preventDefault();
+                      void create(draft.type, draft.config, draft.name.trim() || TYPE_META[draft.type].label);
+                    }
+                  }}
+                />
               </div>
               <div className="edb-cfg">
                 <PropertyConfig schema={schema} prop={draft} draft onConfig={(patch) => setDraft((d) => (d ? { ...d, config: { ...d.config, ...patch } } : d))} />

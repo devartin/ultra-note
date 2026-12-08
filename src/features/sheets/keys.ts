@@ -8,6 +8,8 @@ import type { GridController } from './GridController';
 export interface GridKeyUi {
   openFind(replace?: boolean): void;
   openFormatMenu?(): void;
+  /** Opens the cell menu at the active cell (Shift+F10, the Menu key). */
+  openContextMenu?(): void;
 }
 
 const mod = (e: KeyboardEvent | React.KeyboardEvent) => (isMac ? e.metaKey : e.ctrlKey);
@@ -28,6 +30,15 @@ export function handleGridKey(e: React.KeyboardEvent, ctrl: GridController, ui: 
     case 'ArrowDown':
     case 'ArrowLeft':
     case 'ArrowRight': {
+      // Alt+↓ on a filter heading opens its menu (Excel).
+      if (k === 'ArrowDown' && e.altKey && !m && !shift) {
+        const f = ctrl.filter;
+        const a = ctrl.active;
+        if (f && a.r === f.rect.r0 && a.c >= f.rect.c0 && a.c <= f.rect.c1 && ctrl.openFilterMenu) {
+          ctrl.openFilterMenu(a.c);
+          return true;
+        }
+      }
       const dr = k === 'ArrowUp' ? -1 : k === 'ArrowDown' ? 1 : 0;
       const dc = k === 'ArrowLeft' ? -1 : k === 'ArrowRight' ? 1 : 0;
       if (m) ctrl.jump(dr, dc, shift);
@@ -42,7 +53,7 @@ export function handleGridKey(e: React.KeyboardEvent, ctrl: GridController, ui: 
       ctrl.advance(shift ? 'up' : 'down');
       return true;
     case 'Tab':
-      ctrl.advance(shift ? 'left' : 'right');
+      ctrl.advance(shift ? 'left' : 'right', { tab: true });
       return true;
     case 'Home':
       if (m) ctrl.select({ r: 0, c: 0 });
@@ -53,13 +64,29 @@ export function handleGridKey(e: React.KeyboardEvent, ctrl: GridController, ui: 
       else ctrl.jump(0, 1, shift);
       return true;
     case 'PageDown':
-      ctrl.pageMove(1, shift);
+    case 'PageUp': {
+      const dir = k === 'PageDown' ? 1 : -1;
+      // Ctrl+PageDown / Ctrl+PageUp switch sheets (visible tabs, wrapping), as in Excel and Sheets.
+      if (e.ctrlKey && !e.metaKey) {
+        const tabs = ctrl.sheets.filter((t) => !t.hidden);
+        const i = tabs.findIndex((t) => t.id === ctrl.sheetId);
+        const next = tabs[(i + dir + tabs.length) % tabs.length];
+        if (next && next.id !== ctrl.sheetId) void ctrl.setSheet(next.id);
+        return true;
+      }
+      ctrl.pageMove(dir, shift);
       return true;
-    case 'PageUp':
-      ctrl.pageMove(-1, shift);
-      return true;
+    }
     case 'F2':
       ctrl.beginEdit({ mode: 'edit' });
+      return true;
+    case 'F10':
+      if (!shift || m || !ui.openContextMenu) return false;
+      ui.openContextMenu();
+      return true;
+    case 'ContextMenu':
+      if (!ui.openContextMenu) return false;
+      ui.openContextMenu();
       return true;
     case 'Delete':
       void ctrl.clear('contents');
@@ -91,8 +118,12 @@ export function handleGridKey(e: React.KeyboardEvent, ctrl: GridController, ui: 
     default:
       break;
   }
-  if (!m) return false;
+  // ⌘⌥ / Ctrl+Alt combinations are the app's (⌘⌥D, Today's note): none is a grid key.
+  if (!m || e.altKey) return false;
   const key = k.length === 1 ? k.toLowerCase() : k;
+  // With Shift, only the grid keys that mean something with it (⌘⇧Z, ⌘⇧F, ⌘⇧;, ⌘⇧1/4/5): the rest are the app's
+  // (⌘⇧D theme, ⌘⇧H hide numbers, ⌘⇧U parent page …) and must reach it instead of changing cells.
+  if (shift && (key === 'a' || key === 'b' || key === 'i' || key === 'u' || key === 'y' || key === 'd' || key === 'r' || key === 'h')) return false;
   switch (key) {
     case 'a':
       ctrl.selectAll();
@@ -120,7 +151,11 @@ export function handleGridKey(e: React.KeyboardEvent, ctrl: GridController, ui: 
       void ctrl.fillRight();
       return true;
     case 'f':
-      if (shift) return false;
+      // ⌘⇧F / Ctrl+Shift+F: the filter on or off (the table around the selection).
+      if (shift) {
+        void ctrl.toggleFilter();
+        return true;
+      }
       ui.openFind(false);
       return true;
     case 'h':
@@ -128,9 +163,11 @@ export function handleGridKey(e: React.KeyboardEvent, ctrl: GridController, ui: 
       ui.openFind(true);
       return true;
     case ';':
+    case ':':
       ctrl.beginEdit({ mode: 'enter', text: shift ? new Date().toTimeString().slice(0, 5) : today() });
       return true;
     case '1':
+    case '!':
       if (!shift) return false;
       void ctrl.setNumFmt('#,##0.00');
       return true;

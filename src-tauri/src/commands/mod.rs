@@ -46,6 +46,7 @@ pub const ALL_COMMANDS: &[&str] = &[
     "app_info",
     "app_ready",
     "app_reveal_data_dir",
+    "app_reveal_logs",
     "app_quit",
     "app_check_update",
     "app_install_update",
@@ -77,6 +78,7 @@ pub const ALL_COMMANDS: &[&str] = &[
     "security_log",
     "password_strength",
     "password_generate",
+    "vault_recovery_save_file",
     // ── Secrets
     "secret_list",
     "secret_set",
@@ -88,6 +90,7 @@ pub const ALL_COMMANDS: &[&str] = &[
     "kv_get",
     "kv_set",
     "kv_get_many",
+    "settings_detect_region",
     // ── Backup, import, export
     "backup_create",
     "backup_restore",
@@ -95,6 +98,13 @@ pub const ALL_COMMANDS: &[&str] = &[
     "snapshot_now",
     "snapshot_set_folder",
     "snapshot_verify",
+    "snapshot_status",
+    "snapshot_set_backup_password",
+    "snapshot_choose_folder",
+    "snapshot_reveal",
+    "snapshot_grant",
+    "backup_vaults",
+    "backup_vault_open",
     "import_detect",
     "import_markdown",
     "import_notion",
@@ -128,6 +138,7 @@ pub const ALL_COMMANDS: &[&str] = &[
     "template_apply",
     "page_set_template",
     "daily_note_open",
+    "page_print",
     // ── Versions
     "version_list",
     "version_get",
@@ -150,6 +161,7 @@ pub const ALL_COMMANDS: &[&str] = &[
     "db_query_range",
     "db_chart_data",
     "db_row_get",
+    "db_rows_preview",
     "db_row_create",
     "db_rows_update",
     "db_rows_delete",
@@ -195,6 +207,7 @@ pub const ALL_COMMANDS: &[&str] = &[
     "sheet_undo",
     "sheet_redo",
     "sheet_eval",
+    "sheet_selection_stats",
     "sheet_functions",
     "sheet_lint",
     "sheet_import_file",
@@ -227,6 +240,11 @@ pub const ALL_COMMANDS: &[&str] = &[
     "lifeapp_insight_mute",
     "lifeapp_sample_data",
     "lifeapp_checklist_tick",
+    "lifeapp_event",
+    "lifeapp_add_workbook",
+    "lifeos_today",
+    "lifeos_lists",
+    "habits_view",
     // ── Finance
     "finance_overview",
     "finance_networth_series",
@@ -247,6 +265,16 @@ pub const ALL_COMMANDS: &[&str] = &[
     "finance_forecast",
     "finance_amortization",
     "finance_goal_plan",
+    "finance_ledger",
+    "finance_txns_query",
+    "finance_txns_update",
+    "finance_txn_create",
+    "finance_txn_split",
+    "finance_reconcile",
+    "finance_goal_upsert",
+    "finance_budget_assign_many",
+    "finance_account_create",
+    "finance_txns_delete",
     // ── Portfolio and tax
     "portfolio_rebuild",
     "portfolio_summary",
@@ -254,9 +282,17 @@ pub const ALL_COMMANDS: &[&str] = &[
     "portfolio_rebalance_plan",
     "portfolio_dividends",
     "portfolio_realized",
+    "portfolio_book",
+    "portfolio_trade",
+    "portfolio_trade_delete",
+    "portfolio_account_create",
     "tax_packs",
     "tax_estimate",
     "tax_quarterly_plan",
+    "tax_records",
+    "tax_doc_status",
+    "tax_payment_record",
+    "tax_deduction_add",
     // ── Markets
     "market_providers",
     "market_provider_configure",
@@ -284,6 +320,9 @@ pub const ALL_COMMANDS: &[&str] = &[
     "gsheets_import",
     "gsheets_export",
     "ics_export",
+    "ics_calendar_list",
+    "ics_calendar_rename",
+    "ics_calendar_remove",
     // ── Reminders and jobs
     "reminder_list",
     "reminder_upsert",
@@ -291,6 +330,21 @@ pub const ALL_COMMANDS: &[&str] = &[
     "reminder_snooze",
     "job_list",
     "job_cancel",
+    // ── Performance (3c)
+    "finance_glance",
+    "app_settled",
+    // ── Markets, batched (3d)
+    "market_symbols",
+    "market_bars_batch",
+    // ── Recent pages (fix1)
+    "workspace_touch_recent",
+    // ── Sheet charts and filter (fix2)
+    "sheet_chart_data",
+    "sheet_chart_suggest",
+    "sheet_filter_set",
+    "sheet_filter_values",
+    // ── Sheet charts moved together (fix2b)
+    "sheet_chart_move",
 ];
 
 /// The request of commands that take `{}`.
@@ -319,7 +373,7 @@ mod tests {
                 "{c}"
             );
         }
-        assert_eq!(ALL_COMMANDS.len(), 231);
+        assert_eq!(ALL_COMMANDS.len(), 280);
     }
 
     /// The command names in SPEC §11.3 code blocks (`name(` at the start of a line).

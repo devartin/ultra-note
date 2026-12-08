@@ -84,6 +84,13 @@ pub struct PlanDiff {
     pub update: Vec<PlanUpdate>,
     /// Records left as they are.
     pub keep: Vec<String>,
+    /// Records the app made that the new answers no longer make, and that the tune-up takes away: pending reminders
+    /// are deleted, rows deleted, pages, databases and spreadsheets moved to the Trash (`kind` says which; rows carry
+    /// their database's key in `parentKey`, reminders their template's key, titled as the template).
+    pub remove: Vec<PlanItem>,
+    /// Records the new answers no longer make that stay as they are: the user changed them or added to them, or
+    /// other items use them.
+    pub stay: Vec<PlanItem>,
 }
 
 /// The selection of templates for a set of answers.
@@ -200,6 +207,10 @@ pub fn preview(sel: &Selection, b: &Build) -> GenerationPlan {
             it.count = Some(n);
         }
     }
+    // "What gets created" lists what is made: a reminder template that makes no reminder (nothing to remind of, or
+    // every date already past) is left out instead of being shown with its switch on (fix2c-apps r2). A switched-off
+    // one stays listed, so it can be switched back on.
+    items.retain(|it| !(it.enabled && it.kind == "reminder" && it.count.is_none()));
     let mut counts: BTreeMap<String, u32> = BTreeMap::new();
     for it in items.iter().filter(|i| i.enabled) {
         let add = match it.kind.as_str() {

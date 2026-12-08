@@ -1,19 +1,22 @@
 /** Performance: time-weighted return vs benchmark, XIRR, and realised gains for the year (short vs long term). */
 import { useMemo, useState } from "react";
 import { api } from "@/backend";
+import { backendMode } from "@/backend/runtime";
 import type { Id, PerfRange, PortfolioSummary } from "@/backend/types";
 import { LineChart } from "@/charts/Line";
 import { Badge } from "@/ui/Badge";
 import { Segmented } from "@/ui/Segmented";
 import { Sensitive } from "@/ui/Sensitive";
-import { dayLabel, fmtPct, fmtPp, fmtQty, num, fmtWhole } from "../finance/shared/format";
+import { dayLabel, fmtPct, fmtPp, fmtQty, num, fmtWhole, plural } from "../finance/shared/format";
 import { Figure } from "../finance/shared/Figure";
 import { figureLabel, periodReturn, rangeYears, twrFigures, vsBenchmarkPts } from "../finance/shared/definitions";
 import { useAsync } from "../finance/shared/hooks";
 import { Quiet, Section, Signed, Stat } from "../finance/shared/ui";
 import { ticker } from "../markets/data";
+import { basisLabel, unpriced } from "./data";
 
-const BENCHMARK = "EMP500:INDEX";
+/** The benchmark: the S&P 500 ETF on desktop (real market data), the demo index in the browser preview. */
+const BENCHMARK = backendMode === "tauri" ? "SPY:ARCX" : "EMP500:INDEX";
 const PERF_RANGES: { value: PerfRange; label: string }[] = [
   { value: "3m", label: "3M" },
   { value: "ytd", label: "YTD" },
@@ -42,7 +45,7 @@ export default function Performance({ instanceId, summary: s }: { instanceId: Id
         title={`Time-weighted return vs ${benchLabel}`}
         actions={<Segmented size="sm" value={range} onValueChange={setRange} aria-label="Range" options={PERF_RANGES} />}
       >
-        <div className="flex gap-8 mb-4">
+        <div className="flex flex-wrap gap-x-8 gap-y-4 mb-4">
           <Stat
             label={figureLabel("pf.twr", rangeLabel)}
             value={twr ? <Signed value={twr.cumulative}><Figure id="pf.twr" range={rangeLabel} inputs={twr.annual !== null ? [{ label: "A year", value: fmtPct(twr.annual, 1, true), sensitive: false }] : undefined}>{fmtPct(twr.cumulative, 1, true)}</Figure></Signed> : "—"}
@@ -74,47 +77,50 @@ export default function Performance({ instanceId, summary: s }: { instanceId: Id
           xFormat={(v) => new Date(Number(v)).toLocaleDateString(undefined, long ? { month: "short", year: "2-digit" } : { month: "short", day: "numeric" })}
           xTooltipFormat={(v) => new Date(Number(v)).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}
           loading={perf.loading && !perf.data}
+          empty={perf.data && perf.data.t.length < 2 ? "No price history for this range yet. It fills in when market data can be reached." : undefined}
           summaryLabel="Cumulative time-weighted return versus benchmark"
         />
       </Section>
       <div className="fh-grid">
-        <Section className="fh-span-4" title={`Realised in ${year}`} subtitle="Taxable and sheltered accounts">
+        <Section className="fh-span-4" title={`Realised in ${year}`} subtitle={realized.data?.methods?.length ? `Taxable and sheltered accounts · by ${basisLabel(realized.data.methods)}` : "Taxable and sheltered accounts"}>
           <div className="flex flex-col gap-4">
             <Stat label="Short-term (held ≤ 1 year)" value={realized.data ? <Signed value={num(realized.data.totals.short)}><Sensitive>{fmtWhole(realized.data.totals.short, { signed: true })}</Sensitive></Signed> : "—"} />
             <Stat label="Long-term" value={realized.data ? <Signed value={num(realized.data.totals.long)}><Sensitive>{fmtWhole(realized.data.totals.long, { signed: true })}</Sensitive></Signed> : "—"} />
-            <Stat label="Unrealised today" value={s ? <Signed value={num(s.unrealized.amount)}><Sensitive>{fmtWhole(s.unrealized.amount, { signed: true, currency: s.unrealized.currency })}</Sensitive></Signed> : "—"} />
+            <Stat label="Unrealised today" value={s && !unpriced(s).all ? <Signed value={num(s.unrealized.amount)}><Sensitive>{fmtWhole(s.unrealized.amount, { signed: true, currency: s.unrealized.currency })}</Sensitive></Signed> : "—"} {...(s && unpriced(s).count ? { sub: unpriced(s).all ? "No prices yet" : `${plural(unpriced(s).count, "holding")} without a price counted at cost` } : {})} />
           </div>
         </Section>
         <Section className="fh-span-8" title="Sales this year" pad={false}>
           {realized.data?.lots.length ? (
-            <table className="fh-table">
-              <thead>
-                <tr>
-                  <th>Symbol</th>
-                  <th>Acquired</th>
-                  <th>Sold</th>
-                  <th className="num">Qty</th>
-                  <th className="num">Proceeds</th>
-                  <th className="num">Basis</th>
-                  <th className="num">Gain</th>
-                  <th>Term</th>
-                </tr>
-              </thead>
-              <tbody>
-                {realized.data.lots.map((l, i) => (
-                  <tr key={i}>
-                    <td className="font-medium">{ticker(l.symbol)}</td>
-                    <td className="text-secondary">{dayLabel(l.acquired, true)}</td>
-                    <td className="text-secondary">{dayLabel(l.sold, true)}</td>
-                    <td className="num"><Sensitive align="end">{fmtQty(l.qty)}</Sensitive></td>
-                    <td className="num"><Sensitive align="end">{fmtWhole(l.proceeds)}</Sensitive></td>
-                    <td className="num text-secondary"><Sensitive align="end">{fmtWhole(l.basis)}</Sensitive></td>
-                    <td className="num"><Signed value={num(l.gain)}><Sensitive align="end">{fmtWhole(l.gain, { signed: true })}</Sensitive></Signed></td>
-                    <td><Badge tone={l.term === "long" ? "neutral" : "warning"}>{l.term === "long" ? "Long" : "Short"}</Badge></td>
+            <div className="fh-table-scroll">
+              <table className="fh-table">
+                <thead>
+                  <tr>
+                    <th>Symbol</th>
+                    <th>Acquired</th>
+                    <th>Sold</th>
+                    <th className="num">Qty</th>
+                    <th className="num">Proceeds</th>
+                    <th className="num">Basis</th>
+                    <th className="num">Gain</th>
+                    <th>Term</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {realized.data.lots.map((l, i) => (
+                    <tr key={i}>
+                      <td className="font-medium">{ticker(l.symbol)}</td>
+                      <td className="text-secondary">{dayLabel(l.acquired, true)}</td>
+                      <td className="text-secondary">{dayLabel(l.sold, true)}</td>
+                      <td className="num"><Sensitive align="end">{fmtQty(l.qty)}</Sensitive></td>
+                      <td className="num"><Sensitive align="end">{fmtWhole(l.proceeds)}</Sensitive></td>
+                      <td className="num text-secondary"><Sensitive align="end">{fmtWhole(l.basis)}</Sensitive></td>
+                      <td className="num"><Signed value={num(l.gain)}><Sensitive align="end">{fmtWhole(l.gain, { signed: true })}</Sensitive></Signed></td>
+                      <td><Badge tone={l.term === "long" ? "neutral" : "warning"}>{l.term === "long" ? "Long" : "Short"}</Badge></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           ) : (
             <Quiet title="No sales this year" body="Realised gains and losses appear here when you sell." />
           )}

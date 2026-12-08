@@ -25,6 +25,7 @@ import { RowProperties } from './properties/RowProperties';
 import { peekNeighbours, useSchema } from './store';
 import './databases.css';
 import { PageGlyph } from '@/ui/icons/Icon';
+import { stopTypeAhead, takeTypeAhead, typingAhead } from './typeAhead';
 
 export interface RowPageProps {
   rowId: Id;
@@ -48,7 +49,7 @@ export default function RowPage({ rowId }: RowPageProps) {
       setMissing(false);
     } catch (e) {
       if (hasCode(e, 'NOT_FOUND')) setMissing(true);
-      else notify.fromError(e, "Couldn't open the row");
+      else notify.fromError(e, "Couldn’t open the row");
     }
   }, [rowId]);
   useEffect(() => {
@@ -84,7 +85,7 @@ export default function RowPage({ rowId }: RowPageProps) {
       try {
         await undoable({ label, do: () => apply(values), undo: () => apply(prev) });
       } catch (e) {
-        notify.fromError(e, "Couldn't save");
+        notify.fromError(e, "Couldn’t save");
         void load();
       }
     },
@@ -110,11 +111,67 @@ export default function RowPage({ rowId }: RowPageProps) {
     return () => window.removeEventListener('keydown', onKey);
   });
 
+  // A new row opens with its title focused, so what the user types names it. A row made from a template with a title
+  // ("Review @today") is new too: the caret goes to the end of that title (ed-db#6), where the plain "New" puts it.
+  const focusedFor = useRef<Id | null>(null);
+  const primaryId = schema?.database.primaryPropId;
+  const untitled = !!data && !!primaryId && (() => {
+    const c = data.row.values[primaryId];
+    return !(c?.t === 'text' && plainText(c.v));
+  })();
+  // The peek's sheet focuses its first button when it opens, and a closing menu ("New") hands focus back to its
+  // trigger; both race the row's load. So the title holds the focus for the first moments, frame by frame, unless the
+  // user clicks or tabs somewhere themselves.
+  const holdFocus = useRef<(() => void) | null>(null);
+  useEffect(() => () => holdFocus.current?.(), []);
+  useEffect(() => {
+    if (!data || !schema || data.row.id !== rowId || focusedFor.current === rowId) return;
+    focusedFor.current = rowId;
+    holdFocus.current?.();
+    const fresh = untitled || typingAhead();
+    if (!fresh) return stopTypeAhead();
+    const until = performance.now() + 1200;
+    let raf = 0;
+    const stop = () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('pointerdown', stop, true);
+      window.removeEventListener('keydown', onKey, true);
+      if (holdFocus.current === stop) holdFocus.current = null;
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Tab' || e.key === 'Escape') stop();
+    };
+    let typed = false;
+    const tick = () => {
+      const el = titleRef.current;
+      if (el && el.isConnected && !el.contains(document.activeElement)) {
+        el.focus({ preventScroll: true });
+        // A titled row keeps its title: typing carries on after it.
+        if (!untitled) el.setSelectionRange(el.value.length, el.value.length);
+      }
+      if (el && !typed && document.activeElement === el) {
+        // Keys typed while the row was being created (typeAhead.ts) go into the title as if typed here.
+        typed = true;
+        const ahead = takeTypeAhead();
+        if (ahead) {
+          const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+          set?.call(el, el.value + ahead);
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      }
+      if (performance.now() < until) raf = requestAnimationFrame(tick);
+      else stop();
+    };
+    window.addEventListener('pointerdown', stop, true);
+    window.addEventListener('keydown', onKey, true);
+    holdFocus.current = stop;
+    raf = requestAnimationFrame(tick);
+  }, [data, schema, rowId, untitled]);
 
   if (missing) {
     return (
       <div className="flex h-full min-h-[360px] items-center justify-center p-8">
-        <EmptyState icon={Database} title="This row doesn't exist" body="It may have been deleted. Rows deleted from a database can be restored with Undo." actions={<Button variant="secondary" onClick={() => (useUi.getState().closePeek(), navigate({ t: 'home' }))}>Open Home</Button>} />
+        <EmptyState icon={Database} title="This row doesn’t exist" body="It may have been deleted. Rows deleted from a database can be restored with Undo." actions={<Button variant="secondary" onClick={() => (useUi.getState().closePeek(), navigate({ t: 'home' }))}>Open Home</Button>} />
       </div>
     );
   }
@@ -178,6 +235,16 @@ function TitleArea({ value, onSave, ref }: { value: string; onSave: (t: string) 
   const [v, setV] = useState(value);
   const inner = useRef<HTMLTextAreaElement | null>(null);
   useEffect(() => setV(value), [value]);
+  // A title typed just before the peek closes (Esc, click outside) is saved too: the field unmounts without a blur.
+  const latest = useRef({ v, value, onSave });
+  latest.current = { v, value, onSave };
+  useEffect(
+    () => () => {
+      const { v: typed, value: saved, onSave: save } = latest.current;
+      if (typed.trim() !== saved) save(typed.trim());
+    },
+    [],
+  );
   useEffect(() => {
     const el = inner.current;
     if (!el) return;

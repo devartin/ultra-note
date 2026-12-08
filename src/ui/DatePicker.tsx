@@ -5,10 +5,11 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNod
 import { cn } from "@/lib/cn";
 import { formatDateValue, getWeekStart, isoDay, monthGrid, toDate } from "@/lib/dates";
 import { parseNatural } from "@/lib/nlp";
+import { regionDayFirst } from "@/features/search/dayOrder";
 import { Button } from "./Button";
 import { Field } from "./Field";
 import { IconButton } from "./IconButton";
-import { floatingZ, useInOverlay } from "./layer";
+import { floatingZ, keepOpenForTopLayer, useInOverlay } from "./layer";
 
 export interface CalendarProps {
   value: Date | null;
@@ -144,7 +145,8 @@ export function DatePicker({ value, onChange, placeholder = "Pick a date", label
   const [text, setText] = useState("");
   const z = floatingZ(useInOverlay());
   const date = value ? toDate(value) : null;
-  const parsed = text.trim() ? parseNatural(text) : null;
+  // "3/12" is 3 December where the day comes first (the date format setting, else the region).
+  const parsed = text.trim() ? parseNatural(text, new Date(), { dayFirst: regionDayFirst() }) : null;
   const preview = parsed?.start ?? null;
 
   const commit = (d: Date | null) => {
@@ -175,7 +177,17 @@ export function DatePicker({ value, onChange, placeholder = "Pick a date", label
         )}
       </RP.Trigger>
       <RP.Portal>
-        <RP.Content className="emp-popover emp-pop" data-opaque={z ? "" : undefined} align="start" sideOffset={6} collisionPadding={8} style={{ ...z, padding: 10 }}>
+        <RP.Content
+          className="emp-popover emp-pop"
+          data-opaque={z ? "" : undefined}
+          align="start"
+          sideOffset={6}
+          collisionPadding={8}
+          style={{ ...z, padding: 10 }}
+          // A press, focus or Escape in a toast is not outside the picker (ui/layer.ts, r4-sh-focus d).
+          onInteractOutside={keepOpenForTopLayer}
+          onEscapeKeyDown={keepOpenForTopLayer}
+        >
           <div className="emp-input" data-size="sm" style={{ marginBottom: 10 }}>
             <input
               autoFocus

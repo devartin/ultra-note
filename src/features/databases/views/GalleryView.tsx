@@ -9,6 +9,7 @@ import { spring } from '@/ui/motion/tokens';
 import { useDbView } from '../context';
 import { useController } from '../ViewController';
 import { Card } from './Card';
+import { EmptyRows } from './EmptyRows';
 
 const MIN: Record<string, number> = { s: 168, m: 232, l: 312 };
 const MIN_INLINE: Record<string, number> = { s: 132, m: 172, l: 240 };
@@ -39,34 +40,38 @@ export function GalleryView() {
     return () => io.disconnect();
   }, [controller, loaded.length]);
 
+  // An empty gallery shows the kit empty state centred in the view, as the other views do (VIS-07), not a lone "New" card.
+  const empty = snap.ready && snap.total === 0;
   return (
     <div className={cn('edb-gallery-wrap', inline && 'is-inline')}>
-      <div className="edb-gallery" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${(inline ? MIN_INLINE : MIN)[card.size]}px, 1fr))` }}>
-        {loaded.map((row, i) =>
-          row ? (
-            <m.div key={row.id} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.gentle, delay: Math.min(i, 12) * 0.02 }}>
-              <Card row={row} titleProp={titleProp} props={props} allProps={schema.properties} card={card} variant="gallery" onOpen={() => openRow(row.id)} />
-            </m.div>
-          ) : (
-            <div key={'sk' + i} className="edb-card is-gallery is-skeleton">
-              <div className="edb-card-preview">
-                <Skeleton height="100%" radius={0} />
+      {empty ? null : (
+        <div className="edb-gallery" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${(inline ? MIN_INLINE : MIN)[card.size]}px, 1fr))` }}>
+          {loaded.map((row, i) =>
+            row ? (
+              <m.div key={row.id} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={spring.gentle}>
+                <Card row={row} titleProp={titleProp} props={props} allProps={schema.properties} card={card} variant="gallery" onOpen={() => openRow(row.id)} onToggle={readOnly ? undefined : (values) => void controller.updateCells(row.id, values)} />
+              </m.div>
+            ) : (
+              <div key={'sk' + i} className="edb-card is-gallery is-skeleton">
+                <div className="edb-card-preview">
+                  <Skeleton height="100%" radius={0} />
+                </div>
+                <div className="edb-card-body">
+                  <Skeleton width="70%" height={10} />
+                </div>
               </div>
-              <div className="edb-card-body">
-                <Skeleton width="70%" height={10} />
-              </div>
-            </div>
-          ),
-        )}
-        {!readOnly ? (
-          <button type="button" className="edb-card is-gallery edb-card-new" onClick={() => void newRow(undefined, { open: true })}>
-            <Plus size={18} aria-hidden />
-            <span>New</span>
-          </button>
-        ) : null}
-      </div>
+            ),
+          )}
+          {!readOnly ? (
+            <button type="button" className="edb-card is-gallery edb-card-new" onClick={() => void newRow(undefined, { open: true })}>
+              <Plus size={18} aria-hidden />
+              <span>New</span>
+            </button>
+          ) : null}
+        </div>
+      )}
       {loaded.length < snap.total ? <div ref={sentinel} className="edb-col-more">Loading more…</div> : null}
-      {snap.ready && snap.total === 0 && view.filter ? <div className="edb-table-empty">No rows match these filters.</div> : null}
+      {empty ? <EmptyRows filtered={!!view.filter || controller.hasSearch()} what="cards" /> : null}
     </div>
   );
 }

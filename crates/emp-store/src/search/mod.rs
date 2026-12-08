@@ -1,4 +1,5 @@
-//! In-memory search index (SPEC §0.1: built after unlock, never persisted).
+//! In-memory search index (SPEC §0.1: built after unlock; between sessions kept as a sealed snapshot, see
+//! `service.rs`).
 //!
 //! * [`tokenize`]: UAX #29 words, case and diacritic folding.
 //! * [`inverted`]: term → postings with prefix expansion.
@@ -7,7 +8,8 @@
 //! * [`snippet`]: highlighted snippets (UTF-16 ranges).
 //!
 //! The index holds [`SearchDoc`]s (pages now; rows, databases, sheets and assets can be added by other
-//! repositories through [`crate::Store::search_upsert_doc`]). Queries understand `in:<pageId>`,
+//! repositories through [`crate::Store::search_upsert_doc`]; calendar events through
+//! [`crate::Store::search_set_events`]). Queries understand `in:<pageId>`,
 //! `type:<kind>[,<kind>]`, `db:<databaseId>` and `edited:<today|yesterday|week|month|Nd|YYYY-MM-DD>` operators.
 
 pub mod inverted;
@@ -31,7 +33,7 @@ pub const MAX_PREFIX_EXPANSIONS: usize = 64;
 pub const MAX_PATH_DEPTH: usize = 32;
 
 /// A document in the index.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SearchDoc {
     /// Page / row / asset id.
     pub id: String,
@@ -53,15 +55,15 @@ pub struct SearchDoc {
     pub hidden: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Entry {
     doc: SearchDoc,
     terms: Vec<String>,
     field_lens: Vec<u32>,
 }
 
-/// The index.
-#[derive(Debug, Default, Clone)]
+/// The index. Serializable for the sealed snapshot kept in the vault between sessions (3c perf P1-5).
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SearchIndex {
     entries: Vec<Option<Entry>>,
     by_id: HashMap<String, u32>,
@@ -69,6 +71,23 @@ pub struct SearchIndex {
     inv: Inverted,
     total_field_len: u64,
     total_fields: u64,
+    /// Event document id → when it starts (returned as `SearchHit.start`).
+    starts: HashMap<String, String>,
+    /// Calendar events were added since this index was built (see [`SearchIndex::replace_events`]).
+    events_indexed: bool,
+    /// Bumped by every change (the vault saves a snapshot at lock only when this moved since it was loaded or
+    /// saved).
+    #[serde(skip)]
+    generation: u64,
+}
+
+/// A calendar event for the index: the document (kind [`SearchHitKind::Event`]) and when it starts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EventDoc {
+    /// The document. Its `parent_id` names a hidden calendar document, so the hit's path is the calendar's name.
+    pub doc: SearchDoc,
+    /// Start (`YYYY-MM-DD` or RFC 3339).
+    pub start: String,
 }
 
 /// A parsed query.
@@ -195,8 +214,25 @@ impl SearchIndex {
         self.entries.get(n as usize)?.as_ref().map(|e| &e.doc)
     }
 
+    /// Changes since the index was created (see `generation`).
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Every document (pages, rows, events), for checking a loaded snapshot against the vault.
+    pub fn docs(&self) -> impl Iterator<Item = &SearchDoc> {
+        self.entries.iter().flatten().map(|e| &e.doc)
+    }
+
+    /// Marks calendar events as not supplied yet (a snapshot from an earlier session: the app sends them again).
+    pub fn forget_events_supplied(&mut self) {
+        self.events_indexed = false;
+    }
+
     /// Adds or replaces a document.
     pub fn upsert(&mut self, doc: SearchDoc) {
+        self.generation += 1;
         self.remove(&doc.id);
         let n = match self.free.pop() {
             Some(n) => n,
@@ -247,6 +283,8 @@ impl SearchIndex {
         let Some(n) = self.by_id.remove(id) else {
             return;
         };
+        self.generation += 1;
+        self.starts.remove(id);
         if let Some(e) = self.entries.get_mut(n as usize).and_then(Option::take) {
             self.inv.remove_doc(n, &e.terms);
             self.total_field_len -= e.field_lens.iter().map(|l| u64::from(*l)).sum::<u64>();
@@ -268,6 +306,7 @@ impl SearchIndex {
         let Some(doc) = self.get(id).cloned() else {
             return;
         };
+        self.generation += 1;
         if doc.title != title {
             self.upsert(SearchDoc {
                 title: title.to_owned(),
@@ -292,6 +331,7 @@ impl SearchIndex {
 
     /// Hides / shows a document (trash / restore).
     pub fn set_hidden(&mut self, id: &str, hidden: bool) {
+        self.generation += 1;
         if let Some(Some(e)) = self
             .by_id
             .get(id)
@@ -300,6 +340,43 @@ impl SearchIndex {
         {
             e.doc.hidden = hidden;
         }
+    }
+
+    /// Whether calendar events were added since the index was built.
+    #[must_use]
+    pub fn events_indexed(&self) -> bool {
+        self.events_indexed
+    }
+
+    /// Replaces every calendar event (and hidden calendar) document with `events` and `calendars`.
+    pub fn replace_events(&mut self, calendars: Vec<SearchDoc>, events: Vec<EventDoc>) {
+        let old: Vec<String> = self
+            .entries
+            .iter()
+            .flatten()
+            .filter(|e| e.doc.kind == SearchHitKind::Event)
+            .map(|e| e.doc.id.clone())
+            .collect();
+        for id in old {
+            self.remove(&id);
+        }
+        for c in calendars {
+            self.upsert(SearchDoc {
+                kind: SearchHitKind::Event,
+                hidden: true,
+                blocks: Vec::new(),
+                ..c
+            });
+        }
+        for e in events {
+            let id = e.doc.id.clone();
+            self.upsert(SearchDoc {
+                kind: SearchHitKind::Event,
+                ..e.doc
+            });
+            self.starts.insert(id, e.start);
+        }
+        self.events_indexed = true;
     }
 
     /// Ancestor titles of a document, root first.
@@ -442,6 +519,10 @@ impl SearchIndex {
             }
             let n = u32::try_from(n).unwrap_or(u32::MAX);
             let full = acc.get(&n).filter(|a| a.matched == all_mask && n_terms > 0);
+            // Events (there can be thousands) match by their words only: no fuzzy pass over every title.
+            if e.doc.kind == SearchHitKind::Event && full.is_none() {
+                continue;
+            }
             let fz = fuzzy.score(&e.doc.title);
             if n_terms > 0 && full.is_none() && fz.is_none() {
                 continue;
@@ -474,6 +555,7 @@ impl SearchIndex {
                     block_id: block.map(|(id, _)| id.clone()).filter(|s| !s.is_empty()),
                     score: (score * 1000.0).round() / 1000.0,
                     updated_at: e.doc.updated_at,
+                    start: self.starts.get(&e.doc.id).cloned(),
                 })
             })
             .collect()
@@ -592,6 +674,46 @@ mod tests {
         );
         assert_eq!(parsed.edited_from, Some(1_767_312_000_000));
         assert_eq!(parsed.text, "x");
+    }
+
+    #[test]
+    fn events_are_found_by_words_with_their_calendar_and_start() {
+        let mut i = index();
+        let cal = doc("cal:team", "Team calendar", None, &[], 0);
+        let mut ev = doc(
+            "ev:team|u1",
+            "Dentist",
+            Some("cal:team"),
+            &[("", "Main St 5"), ("", "Bring card")],
+            50,
+        );
+        ev.kind = SearchHitKind::Event;
+        i.replace_events(
+            vec![cal],
+            vec![EventDoc {
+                doc: ev,
+                start: "2026-11-27T14:00:00Z".into(),
+            }],
+        );
+        assert!(i.events_indexed());
+        let hits = i.query(&q("dentist"), 10, 100);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].kind, SearchHitKind::Event);
+        assert_eq!(hits[0].path, vec!["Team calendar".to_string()]);
+        assert_eq!(hits[0].start.as_deref(), Some("2026-11-27T14:00:00Z"));
+        // Body words give a snippet; the hidden calendar document never shows.
+        let hits = i.query(&q("card "), 10, 100);
+        assert_eq!(hits[0].id, "ev:team|u1");
+        assert!(hits[0].snippet.as_ref().unwrap().text.contains("card"));
+        assert!(i.query(&q("team calendar "), 10, 100).is_empty());
+        // Fuzzy-only matches skip events; pages still match fuzzily.
+        assert!(i.query(&q("dntst"), 10, 100).is_empty());
+        // Replacing drops the old events.
+        i.replace_events(Vec::new(), Vec::new());
+        assert!(i.query(&q("dentist"), 10, 100).is_empty());
+        assert_eq!(i.len(), 4);
+        let parsed = parse_query("x type:event", None, 0);
+        assert_eq!(parsed.kinds, Some(vec![SearchHitKind::Event]));
     }
 
     #[test]

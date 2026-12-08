@@ -13,8 +13,8 @@
 .tx-result { padding-left: 0; padding-right: 0; }
 .tx-status { font-size: calc(12rem / 14); line-height: 16px; font-weight: 500; color: var(--warning-text); transition: color 200ms var(--ease-out); }
 .tx-status[data-refund] { color: var(--gain-text); }
-.tx-reset { color: var(--text-secondary); font-weight: 500; border-radius: 4px; padding: 0 4px; transition: color 120ms var(--ease-out), background-color 120ms var(--ease-out); }
-.tx-reset:hover { color: var(--text-primary); background: var(--ghost-hover); }
+.tx-reset { color: var(--text-secondary); font-weight: 500; border-radius: 4px; padding: 0 4px; transition: color var(--dur-hover-out) var(--ease-out), background-color var(--dur-hover-out) var(--ease-out); }
+.tx-reset:hover { color: var(--text-primary); background: var(--ghost-hover); transition-duration: var(--dur-hover); }
 .tx-reset:focus-visible { outline: 2px solid var(--ring); }
 .tx-big { margin-top: 6px; display: flex; align-items: baseline; font-size: calc(40rem / 14); line-height: 48px; font-weight: 600; letter-spacing: -0.02em; color: var(--text-primary); }
 .tx-approx { font-size: 0.6em; color: var(--text-tertiary); margin-right: 6px; font-weight: 500; }
@@ -32,31 +32,45 @@
 
 /* Next payment: a plain block beside the inputs. */
 .tx-next { display: flex; flex-direction: column; gap: 2px; padding-left: 12px; border-left: 1px solid var(--border); }
+.tx-q-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+/* A narrow page: last year's figures and the next payment one under another. */
+@container fh-page (max-width: 480px) {
+  .tx-q-grid { grid-template-columns: minmax(0, 1fr); }
+  .tx-q-grid .tx-next { padding: 10px 0 0; border-left: 0; border-top: 1px solid var(--border); }
+}
 
 /* Overview "Next up": 36px ruled rows (label left, fact right). */
 .tx-rows { display: flex; flex-direction: column; }
-.tx-row { position: relative; display: flex; align-items: center; gap: 12px; min-height: var(--row-list, 36px); padding: 6px 8px; margin: 0 -8px; border-radius: 6px; text-align: left; transition: background-color 120ms var(--ease-out); }
+.tx-row { position: relative; display: flex; align-items: center; gap: 12px; min-height: var(--row-list, 36px); padding: 6px 8px; margin: 0 -8px; border-radius: 6px; text-align: left; transition: background-color var(--dur-hover-out) var(--ease-out); }
 /* the hairline spans the section's width, not the row's hover inset */
 .tx-row + .tx-row::before { content: ""; position: absolute; left: 8px; right: 8px; top: 0; height: 1px; background: var(--border); }
-.tx-row:hover { background: var(--ghost-hover); }
+.tx-row:hover { background: var(--ghost-hover); transition-duration: var(--dur-hover); }
 .tx-row:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 
 /* Documents: ruled rows, a plain status glyph (no tile). */
-.tx-doc { display: flex; align-items: center; gap: 14px; padding: 10px 0; border-top: 1px solid var(--border); transition: background-color 120ms var(--ease-out); }
-.tx-doc:hover { background: var(--ghost-hover); }
+.tx-doc { display: flex; align-items: center; gap: 14px; padding: 10px 0; border-top: 1px solid var(--border); transition: background-color var(--dur-hover-out) var(--ease-out); }
+.tx-doc:hover { background: var(--ghost-hover); transition-duration: var(--dur-hover); }
 .tx-doc:first-child { border-top: 0; }
 .tx-doc-icon { flex: none; display: inline-flex; color: var(--text-tertiary); }
 .tx-doc-icon[data-status="received"], .tx-doc-icon[data-status="reviewed"] { color: var(--accent-text); }
-.tx-doc-icon[data-status="sent"] { color: var(--text-primary); }
+.tx-doc-icon[data-status="sent_to_preparer"] { color: var(--text-primary); }
 .tx-steps { display: flex; align-items: center; gap: 4px; }
-.tx-step { width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; transition: background-color 120ms var(--ease-out); }
-.tx-step:hover { background: var(--ghost-hover); }
+.tx-step { width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; transition: background-color var(--dur-hover-out) var(--ease-out); }
+.tx-step:hover { background: var(--ghost-hover); transition-duration: var(--dur-hover); }
 /* steps: hollow until reached, then filled with ink; the current step is a touch larger */
 .tx-step span { box-sizing: border-box; width: 10px; height: 10px; border-radius: 9999px; border: 1px solid var(--border-strong); }
 .tx-step.is-done span { background: var(--text-primary); border-color: var(--text-primary); }
 .tx-step.is-current span { width: 12px; height: 12px; }
 .tx-step:focus-visible { outline: 2px solid var(--ring); }
 .tx-step-label { width: 118px; margin-left: 6px; font-size: calc(12rem / 14); color: var(--text-secondary); }
+.tx-doc-main { flex: 1 1 0; min-width: 0; }
+/* A narrow page: the form on its own line, its status steps and "Not needed" under it. */
+@container fh-page (max-width: 480px) {
+  .tx-doc { flex-wrap: wrap; row-gap: 4px; }
+  .tx-doc-main { flex-basis: calc(100% - 30px); }
+  .tx-doc .tx-steps { margin-left: 26px; }
+  .tx-doc .tx-step-label { width: auto; }
+}
 
 /* Deductions vs standard: 4px bars on one shared scale; ink for what itemising has to beat, a lighter ink for itemised. */
 .tx-ded-meter > i { background: color-mix(in oklab, var(--text-primary) 35%, transparent); }

@@ -44,3 +44,17 @@ export function summarizeParts(label: string, parts: readonly { name: string; va
   const pct = (n: number) => (total ? `${Math.round((n / total) * 100)}%` : "0%");
   return `${label}: total ${fmt(total)}. Largest: ${top.map((p) => `${p.name} ${fmt(p.value)} (${pct(p.value)})`).join(", ")}.`;
 }
+
+/** Readable names for the usual x keys (r1-fin-r4#3): a chart table never heads its first column with a raw key. */
+const X_NAMES: Record<string, string> = { t: "Date", d: "Date", date: "Date", day: "Date", ts: "Date", m: "Month", month: "Month", w: "Week", week: "Week", y: "Year", year: "Year" };
+
+/**
+ * The header of a chart table's first column: the caller's `xLabel`, else a name for a usual x key ("t" → "Date",
+ * "m" → "Month"), else the key itself, capitalised ("habit" → "Habit"), when it is longer than one letter, else "Label".
+ */
+export function xColumnLabel(x: string, xLabel?: string): string {
+  if (xLabel !== undefined) return xLabel;
+  const named = X_NAMES[x.toLowerCase()];
+  if (named) return named;
+  return x.trim().length > 1 ? x.trim()[0].toUpperCase() + x.trim().slice(1) : "Label";
+}

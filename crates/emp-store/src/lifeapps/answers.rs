@@ -16,7 +16,7 @@ use emp_sheets::dialect::metric::{self, MetricContext};
 use emp_sheets::dialect::{DateVal, RowValue};
 use serde_json::{Map, Value};
 
-use crate::lifeapps::manifest::LifeAppManifest;
+use crate::lifeapps::manifest::{LifeAppManifest, Step, StepKind};
 use crate::lifeapps::recommend::{self, Recommendation};
 use crate::{Result, StoreError};
 
@@ -108,7 +108,8 @@ pub fn resolve(
                 .map(|r| merge_recommendation(step.default.clone(), r.value))
                 .or_else(|| step.default.clone()),
         };
-        if let Some(v) = value {
+        if let Some(mut v) = value {
+            normalize_schedules(step, &mut v);
             out.insert(step.id.clone(), v);
         }
     }
@@ -120,6 +121,52 @@ pub fn resolve(
         answers: out,
         recommendations: recs,
     })
+}
+
+/// A list item's schedule (a bill's "How often", item schema type `recurrence`) is a bare rule string: the manifests
+/// read it as `"rrule": "${item.schedule}"`. An item that carries the ritual shape `{ "rrule", "time" }` instead (an
+/// answer saved by an older wizard, or pasted in) reads as its rule, so it still makes its reminders rather than a
+/// rule that cannot be parsed.
+fn normalize_schedules(step: &Step, v: &mut Value) {
+    if step.kind != StepKind::ListBuilder {
+        return;
+    }
+    let Some(schema) = &step.item_schema else {
+        return;
+    };
+    let fields: Vec<&str> = schema
+        .iter()
+        .filter(|(_, t)| t.as_str() == "recurrence")
+        .map(|(k, _)| k.as_str())
+        .collect();
+    if fields.is_empty() {
+        return;
+    }
+    let items = match v {
+        Value::Array(a) => a,
+        Value::Object(o) => match o.get_mut("items") {
+            Some(Value::Array(a)) => a,
+            _ => return,
+        },
+        _ => return,
+    };
+    for item in items.iter_mut() {
+        let Value::Object(obj) = item else {
+            continue;
+        };
+        for f in &fields {
+            let rule = match obj.get(*f) {
+                Some(Value::Object(r)) => r
+                    .get("rrule")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned(),
+                _ => continue,
+            };
+            obj.insert((*f).to_owned(), Value::String(rule));
+        }
+    }
 }
 
 /// A recommendation for an object-valued step only fills the recommended field.
@@ -254,6 +301,32 @@ impl AnswerContext {
             pack: None,
             today,
         }
+    }
+
+    /// Sets `answers.currency` (what a one-argument `fmt_money` prints in) to the currency the person chose in
+    /// `answers`, else the workspace's `base` currency.
+    pub fn set_currency(&mut self, answers: &Map<String, Value>, base: &str) {
+        let code = chosen_currency(answers).or_else(|| currency_code(base));
+        if let Some(code) = code {
+            self.answers
+                .insert("currency".to_owned(), RowValue::Text(code));
+        }
+    }
+}
+
+/// A three-letter currency code, upper-cased.
+fn currency_code(s: &str) -> Option<String> {
+    let c = s.trim();
+    (c.len() == 3 && c.chars().all(|ch| ch.is_ascii_alphabetic())).then(|| c.to_ascii_uppercase())
+}
+
+/// The currency the person chose in an app's answers: `currency.code` (Money's currency step) or a bare code.
+#[must_use]
+pub fn chosen_currency(answers: &Map<String, Value>) -> Option<String> {
+    match answers.get("currency")? {
+        Value::Object(o) => currency_code(o.get("code")?.as_str()?),
+        Value::String(s) => currency_code(s),
+        _ => None,
     }
 }
 

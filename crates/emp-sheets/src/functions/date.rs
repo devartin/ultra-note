@@ -22,7 +22,7 @@ pub static SPECS: &[FnSpec] = &[
             [],
             today,
             "TODAY()",
-            "Today's date.",
+            "Today’s date.",
             "=TODAY()"
         )
     },

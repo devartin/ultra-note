@@ -2,7 +2,7 @@ import * as RDM from "@radix-ui/react-dropdown-menu";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/cn";
 import { GlideHighlight } from "./GlideHighlight";
-import { floatingZ, useInOverlay } from "./layer";
+import { floatingZ, keepOpenForTopLayer, useInOverlay } from "./layer";
 import { makeMenuParts } from "./menuParts";
 
 const parts = makeMenuParts(RDM);
@@ -52,6 +52,9 @@ export function MenuContent({ children, align = "start", side = "bottom", sideOf
         loop
         style={{ ...z, ...(width ? { width } : null) }}
         onCloseAutoFocus={noReturnFocus ? (e) => e.preventDefault() : undefined}
+        // A press, focus or Escape in a toast is not outside the menu (ui/layer.ts, r4-sh-focus d).
+        onInteractOutside={keepOpenForTopLayer}
+        onEscapeKeyDown={keepOpenForTopLayer}
       >
         <GlideHighlight />
         {children}

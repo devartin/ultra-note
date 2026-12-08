@@ -46,6 +46,7 @@ export function RightPanel() {
           className="h-full flex-none"
           initial={{ opacity: 0, x: 16 }}
           animate={{ opacity: 1, x: 0, transition: spring.ui }}
+          // motion: sidePeek
           exit={{ opacity: 0, x: 16, transition: { duration: 0.12 } }}
         >
           <Resizable side="left" width={live} min={280} max={480} defaultWidth={320} onWidthChange={setLive} onResizeEnd={(w) => useUi.getState().setRightPanelWidth(w)} className="h-full" aria-label="Resize panel">
@@ -98,7 +99,7 @@ function OutlineTab({ meta }: { meta: PageMeta }) {
   }, [meta.id, bump]);
   if (!items) return <PanelSkeleton />;
   if (!items.length) {
-    return <EmptyState icon={ListTree} title="No headings yet" body="Add headings to this page and they'll appear here as an outline." className="!py-8" />;
+    return <EmptyState icon={ListTree} title="No headings yet" body="Add headings to this page and they’ll appear here as an outline." className="!py-8" />;
   }
   return (
     <nav aria-label="Outline" className="flex flex-col gap-px">
@@ -131,7 +132,7 @@ function InfoTab({ meta }: { meta: PageMeta }) {
       live = false;
     };
   }, [meta.id, bump]);
-  const kind = { doc: "Page", database: "Database", sheet: "Workbook", app: "Life app", dashboard: "Dashboard" }[meta.kind];
+  const kind = meta.kind === "doc" && meta.flags.project ? "Project" : { doc: "Document", database: "Database", sheet: "Spreadsheet", app: "App", dashboard: "Dashboard" }[meta.kind];
   return (
     <div className="flex flex-col gap-6">
       <dl>
@@ -197,11 +198,11 @@ function GuideTab({ instance }: { instance?: LifeAppInstance }) {
     return (
       <EmptyState
         icon={LayoutGrid}
-        title="Guides live in life apps"
-        body="Install a life app and its setup checklist will show up here."
+        title="Guides live in apps"
+        body="Add an app and its setup checklist will show up here."
         actions={
           <button type="button" className="emp-link text-body-sm" onClick={() => navigate({ t: "lifeapps" })}>
-            Browse life apps
+            Browse apps
           </button>
         }
         className="!py-8"
@@ -228,7 +229,7 @@ function Checklist({ inst }: { inst: LifeAppInstance }) {
     try {
       await api.lifeapp.checklistTick({ instanceId: inst.id, itemId });
     } catch (e) {
-      notify.fromError(e, "Couldn't update the checklist");
+      notify.fromError(e, "Couldn’t update the checklist");
       void useWorkspace.getState().refreshLifeapps();
     }
   };

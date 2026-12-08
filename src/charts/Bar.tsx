@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { Bar, BarChart as RBarChart, Rectangle, ReferenceLine, Tooltip, XAxis, YAxis } from "recharts";
-import { summarizeParts } from "./a11y";
-import { MARGIN, X_AXIS_HEIGHT, niceDomain, tickFormatter, tickStyle, valueFormatter, type ValueFormat } from "./axis";
+import { summarizeParts, xColumnLabel } from "./a11y";
+import { MARGIN, X_AXIS_HEIGHT, niceDomain, tableFormatter, tickFormatter, tickStyle, valueFormatter, type ValueFormat } from "./axis";
 import { ChartFrame } from "./ChartFrame";
 import { defaultSeriesColor, resolveColor, useChartTheme } from "./theme";
 import { ChartTooltip } from "./Tooltip";
@@ -26,10 +26,14 @@ export interface BarChartProps<T extends Datum> {
   format?: ValueFormat;
   currency?: string;
   xFormat?: (v: unknown) => string;
+  /** The x column's name in "View as table" (default: a name for the key, see `xColumnLabel`). */
+  xLabel?: string;
   yAxis?: "left" | "right" | "none";
   /** Colour each bar by its sign (gain/loss) — single series only. */
   colorBySign?: boolean;
   summaryLabel?: string;
+  /** The accessible summary, when the caller describes its numbers better than the default one does. */
+  summary?: string;
   loading?: boolean;
   empty?: boolean | string;
   cached?: boolean | string;
@@ -52,9 +56,11 @@ export function BarChart<T extends Datum>({
   format = "money",
   currency = "USD",
   xFormat = (v) => String(v),
+  xLabel,
   yAxis = "left",
   colorBySign,
   summaryLabel = "Bar chart",
+  summary: summaryOverride,
   loading,
   empty,
   cached,
@@ -65,18 +71,19 @@ export function BarChart<T extends Datum>({
   const t = useChartTheme();
   const [hover, setHover] = useState<number | null>(null);
   const fmt = valueFormatter(format, currency);
+  const tableFmt = tableFormatter(format, currency);
   const colorOf = (s: BarSeries, i: number) => (s.kind === "expense" ? t.textSecondary : (resolveColor(s.color) ?? defaultSeriesColor(t, i, series.length)));
   const opacityOf = (s: BarSeries) => (s.kind === "expense" ? 0.5 : 1);
 
   const summary = useMemo(
-    () => summarizeParts(summaryLabel, data.map((d) => ({ name: xFormat(d[x]), value: series.reduce((sum, s) => sum + (Number(d[s.key]) || 0), 0) })), fmt),
+    () => summaryOverride ?? summarizeParts(summaryLabel, data.map((d) => ({ name: xFormat(d[x]), value: series.reduce((sum, s) => sum + (Number(d[s.key]) || 0), 0) })), fmt),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [data, series, summaryLabel],
+    [data, series, summaryLabel, summaryOverride],
   );
   const table = useMemo(
-    () => () => ({ columns: [String(x), ...series.map((s) => s.label)], rows: data.map((d) => [xFormat(d[x]), ...series.map((s) => fmt(Number(d[s.key])))]), sensitiveCols: series.map((_, i) => i + 1) }),
+    () => () => ({ columns: [xColumnLabel(String(x), xLabel), ...series.map((s) => s.label)], rows: data.map((d) => [xFormat(d[x]), ...series.map((s) => (d[s.key] == null ? "" : tableFmt(Number(d[s.key]))))]), sensitiveCols: series.map((_, i) => i + 1) }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [data, series],
+    [data, series, xLabel],
   );
 
   return (

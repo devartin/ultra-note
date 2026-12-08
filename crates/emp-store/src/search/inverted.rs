@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 pub const TITLE_FIELD: u32 = 0;
 
 /// One posting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Posting {
     /// Internal document number.
     pub doc: u32,
@@ -18,7 +18,7 @@ pub struct Posting {
 }
 
 /// Term dictionary with postings lists.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Inverted {
     terms: BTreeMap<String, Vec<Posting>>,
 }

@@ -4,8 +4,9 @@
 
 use emp_sheets::workbook::sheet::CondFormatRule;
 use emp_sheets::{
-    Axis, CellEdit, CellError, CellInfo, ClearWhat, CopyResult, EditOutcome, FillMode, PackedCells,
-    PasteMode, RangeData, Rect, SheetId, StylePatch,
+    AutoFilter, Axis, CellEdit, CellError, CellInfo, ChartData, ClearWhat, CopyResult, EditOutcome,
+    FillMode, FilterColumn, FilterValue, PackedCells, PasteMode, RangeData, Rect, SheetChartSpec,
+    SheetId, StylePatch,
 };
 use serde::{Deserialize, Serialize};
 
@@ -16,6 +17,49 @@ use crate::{Result, Store, StoreError};
 pub const MAX_EDITS: usize = 100_000;
 /// Maximum area of one range read.
 pub const MAX_RANGE_AREA: u64 = 1_000_000;
+
+/// `sheet_chart_set` upsert input. `update`: change a chart that is there, refused with `NOT_FOUND` when it is gone
+/// (deleted in another window) instead of bringing it back (docs-sheets r3: the chart settings popover).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ChartUpsert {
+    #[serde(default)]
+    id: Option<String>,
+    spec: SheetChartSpec,
+    anchor: Rect,
+    #[serde(default)]
+    update: bool,
+}
+
+/// One chart's new cells in `sheet_chart_move`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChartMove {
+    /// The chart.
+    pub id: String,
+    /// The cells it covers now (inclusive).
+    pub anchor: Rect,
+}
+
+/// `sheet_filter_set` input.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FilterInput {
+    /// The table (a single cell grows to its table when `cols` is left out).
+    pub rect: Rect,
+    /// Conditions; left out when turning the filter on.
+    #[serde(default)]
+    pub cols: Option<Vec<FilterColumn>>,
+}
+
+/// `sheet_filter_values` result.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct FilterValues {
+    /// Distinct values (numbers in order, then text, then empty cells).
+    pub values: Vec<FilterValue>,
+    /// More values than listed.
+    pub truncated: bool,
+}
 
 /// A rectangle of a sheet that changed outside the visible window.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -35,6 +79,9 @@ pub struct RangeResult {
     /// Cells and layout of the window.
     #[serde(flatten)]
     pub data: RangeData,
+    /// The sheet's conditional-format rules (so the rule editor lists them after a reload; the browser backend
+    /// sends the same).
+    pub rules: Vec<CondFormatRule>,
 }
 
 /// Result of edits (`sheet_set_cells`, `sheet_paste`, `sheet_clear`, …).
@@ -86,6 +133,41 @@ pub struct SheetPatch {
     /// Hidden.
     #[serde(default)]
     pub hidden: Option<bool>,
+}
+
+/// `sheet_selection_stats` result: the status bar's figures for a selection, computed in one pass.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelectionStats {
+    /// Sum of the numbers.
+    pub sum: f64,
+    /// Count of numbers.
+    pub count: usize,
+    /// Count of non-empty cells.
+    pub count_a: usize,
+    /// Average of the numbers (`None` without numbers).
+    pub average: Option<f64>,
+    /// Smallest number.
+    pub min: Option<f64>,
+    /// Largest number.
+    pub max: Option<f64>,
+}
+
+impl SelectionStats {
+    fn add(&mut self, v: &emp_sheets::Value) {
+        match v {
+            emp_sheets::Value::Empty => {}
+            emp_sheets::Value::Number(n) if n.is_finite() => {
+                self.count_a += 1;
+                self.count += 1;
+                self.sum += n;
+                self.min = Some(self.min.map_or(*n, |m| m.min(*n)));
+                self.max = Some(self.max.map_or(*n, |m| m.max(*n)));
+            }
+            emp_sheets::Value::Text(t) if t.is_empty() => {}
+            _ => self.count_a += 1,
+        }
+    }
 }
 
 fn check_rect(r: &Rect) -> Result<()> {
@@ -200,14 +282,54 @@ impl Store {
     /// `sheet_get_range`: one tile of cells (display strings, kinds, styles) plus layout and conditional formats.
     pub fn sheet_get_range(&self, sheet_id: &str, rect: Rect) -> Result<RangeResult> {
         check_rect(&rect)?;
-        if rect.area() > MAX_RANGE_AREA {
+        // A one-row or one-column strip (the axis sizes of a whole sheet) only reads what exists in it.
+        let strip = rect.r0 == rect.r1 || rect.c0 == rect.c1;
+        if rect.area() > MAX_RANGE_AREA && !strip {
             return Err(StoreError::TooLarge("range"));
         }
         self.sheet_view(sheet_id, |e, sid| {
             Ok(RangeResult {
                 rev: e.rev(),
                 data: e.wb.range_data(sid, &rect),
+                rules: e
+                    .wb
+                    .sheet(sid)
+                    .map(|s| s.cond_formats.clone())
+                    .unwrap_or_default(),
             })
+        })
+    }
+
+    /// `sheet_selection_stats`: sum, counts, average, min and max of the cells in `rects` (overlaps counted once;
+    /// spilled values included). At most 64 rectangles.
+    pub fn sheet_selection_stats(&self, sheet_id: &str, rects: &[Rect]) -> Result<SelectionStats> {
+        if rects.is_empty() || rects.len() > 64 {
+            return Err(StoreError::invalid_field(
+                "rects",
+                "invalid number of ranges",
+            ));
+        }
+        for r in rects {
+            check_rect(r)?;
+        }
+        self.sheet_view(sheet_id, |e, sid| {
+            let mut st = SelectionStats::default();
+            let Some(sheet) = e.wb.sheet(sid) else {
+                return Ok(st);
+            };
+            for (i, rect) in rects.iter().enumerate() {
+                for (r, c, v) in sheet.values_in(rect) {
+                    // A cell inside an earlier rectangle was counted there.
+                    if rects[..i].iter().any(|p| p.contains(r, c)) {
+                        continue;
+                    }
+                    st.add(&v);
+                }
+            }
+            if st.count > 0 {
+                st.average = Some(st.sum / st.count as f64);
+            }
+            Ok(st)
         })
     }
 
@@ -497,38 +619,106 @@ impl Store {
         Ok(())
     }
 
-    /// `sheet_chart_set`: upserts (`chart` with optional `id`) or deletes (`{id, delete:true}`) a chart.
+    /// `sheet_chart_set`: upserts (`{id?, spec, anchor}`), changes (`{id, spec, anchor, update:true}`: only a chart
+    /// that is there, else `NOT_FOUND`) or deletes (`{id, delete:true}`) a chart. A chart without an id gets a new one.
+    /// One undo step.
     pub fn sheet_chart_set(&self, sheet_id: &str, chart: serde_json::Value) -> Result<()> {
         if serde_json::to_vec(&chart)?.len() > 256 * 1024 {
             return Err(StoreError::TooLarge("chart"));
         }
-        self.sheet_edit(sheet_id, None, move |e, sid| {
-            let mut charts =
-                e.wb.sheet(sid)
-                    .map(|s| s.charts.clone())
-                    .unwrap_or_default();
+        let delete = chart.get("delete").and_then(serde_json::Value::as_bool) == Some(true);
+        if delete {
             let id = chart
                 .get("id")
                 .and_then(serde_json::Value::as_str)
-                .map(str::to_owned);
-            if chart.get("delete").and_then(serde_json::Value::as_bool) == Some(true) {
-                charts.retain(|c| c.get("id").and_then(serde_json::Value::as_str) != id.as_deref());
-            } else {
-                let mut c = chart.clone();
-                let id = id.unwrap_or_else(crate::model::ids::new_id);
-                if let Some(o) = c.as_object_mut() {
-                    o.insert("id".into(), serde_json::json!(id));
-                }
-                match charts
-                    .iter_mut()
-                    .find(|x| x.get("id").and_then(serde_json::Value::as_str) == Some(id.as_str()))
-                {
-                    Some(slot) => *slot = c,
-                    None => charts.push(c),
-                }
-            }
-            e.wb.set_charts(sid, charts)
+                .ok_or_else(|| StoreError::invalid("a chart to delete needs its id"))?
+                .to_owned();
+            self.sheet_edit(sheet_id, None, move |e, sid| e.wb.delete_chart(sid, &id))?;
+            return Ok(());
+        }
+        let input: ChartUpsert = serde_json::from_value(chart)
+            .map_err(|e| StoreError::invalid(format!("invalid chart: {e}")))?;
+        if input.update {
+            let id = input
+                .id
+                .ok_or_else(|| StoreError::invalid("a chart to change needs its id"))?;
+            self.sheet_edit(sheet_id, None, move |e, sid| {
+                e.wb.update_chart(sid, &id, input.spec, input.anchor)
+            })?;
+            return Ok(());
+        }
+        let id = input.id.unwrap_or_else(crate::model::ids::new_id);
+        self.sheet_edit(sheet_id, None, move |e, sid| {
+            e.wb.upsert_chart(sid, &id, input.spec, input.anchor)
         })?;
         Ok(())
+    }
+
+    /// `sheet_chart_move`: new cells for one or more charts, one undo step (a chart moved or resized in the webview).
+    /// Refused as a whole when a chart is unknown (deleted in another window: it is not brought back) or named twice,
+    /// or an anchor doesn't fit the sheet.
+    pub fn sheet_chart_move(&self, sheet_id: &str, moves: Vec<ChartMove>) -> Result<()> {
+        if moves.len() > emp_sheets::workbook::objects::MAX_CHARTS {
+            return Err(StoreError::TooLarge("moves"));
+        }
+        for m in &moves {
+            check_rect(&m.anchor)?;
+        }
+        let moves: Vec<(String, Rect)> = moves.into_iter().map(|m| (m.id, m.anchor)).collect();
+        self.sheet_edit(sheet_id, None, move |e, sid| e.wb.move_charts(sid, &moves))?;
+        Ok(())
+    }
+
+    /// `sheet_chart_data`: the numbers a chart (saved or not) draws from the sheet's current values.
+    pub fn sheet_chart_data(&self, sheet_id: &str, spec: &SheetChartSpec) -> Result<ChartData> {
+        self.sheet_view(sheet_id, |e, sid| {
+            e.wb.chart_data(sid, spec).map_err(sheet_err)
+        })
+    }
+
+    /// `sheet_chart_suggest`: a chart for a selection (a single cell grows to its table).
+    pub fn sheet_chart_suggest(&self, sheet_id: &str, rect: Rect) -> Result<SheetChartSpec> {
+        check_rect(&rect)?;
+        self.sheet_view(sheet_id, |e, sid| {
+            e.wb.suggest_chart(sid, rect).map_err(sheet_err)
+        })
+    }
+
+    /// `sheet_filter_set`: turns the filter on (`cols` left out: a single cell grows to its table), changes its
+    /// conditions, or (`None`) turns it off. One undo step.
+    pub fn sheet_filter_set(
+        &self,
+        sheet_id: &str,
+        filter: Option<FilterInput>,
+    ) -> Result<SheetMeta> {
+        if let Some(f) = &filter {
+            check_rect(&f.rect)?;
+            if f.cols.as_ref().is_some_and(|c| c.len() > 1_000) {
+                return Err(StoreError::TooLarge("filter"));
+            }
+        }
+        self.sheet_edit(sheet_id, None, move |e, sid| {
+            let filter = match filter {
+                None => None,
+                Some(FilterInput { rect, cols: None }) => Some(AutoFilter {
+                    rect: e.wb.filter_region(sid, rect)?,
+                    cols: Vec::new(),
+                }),
+                Some(FilterInput {
+                    rect,
+                    cols: Some(cols),
+                }) => Some(AutoFilter { rect, cols }),
+            };
+            e.wb.set_filter(sid, filter)
+        })?;
+        self.sheet_meta(sheet_id)
+    }
+
+    /// `sheet_filter_values`: the values a filter column lists, with how many rows show each.
+    pub fn sheet_filter_values(&self, sheet_id: &str, col: u32) -> Result<FilterValues> {
+        self.sheet_view(sheet_id, |e, sid| {
+            let (values, truncated) = e.wb.filter_values(sid, col).map_err(sheet_err)?;
+            Ok(FilterValues { values, truncated })
+        })
     }
 }

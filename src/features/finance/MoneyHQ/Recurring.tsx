@@ -2,39 +2,49 @@
  * Recurring & subscriptions (§15.4, §16.2): a 30-day cash calendar, bills and income on a schedule, subscriptions
  * with annual cost and price-rise flags, and detected recurring payments to accept with one click.
  */
-import { ArrowUpRight, CalendarClock, Check, ExternalLink, Plus, Radar, Repeat } from "lucide-react";
+import { ArrowUpRight, CalendarClock, Check, ExternalLink, Plus, Radar, Repeat, X } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useMemo, useState } from "react";
 import { api } from "@/backend";
-import type { RecurringCandidate } from "@/backend/types";
+import type { RecurringCadence, RecurringCandidate } from "@/backend/types";
 import { notify } from "@/stores/toasts";
 import { Amount } from "@/ui/Amount";
 import { Badge } from "@/ui/Badge";
 import { Button } from "@/ui/Button";
+import { IconButton } from "@/ui/IconButton";
 import { Sensitive } from "@/ui/Sensitive";
 import { Skeleton } from "@/ui/Skeleton";
 import { Delta } from "@/ui/Delta";
 import { Tooltip } from "@/ui/Tooltip";
-import { dayLabel, fmtMoney, relDays, toMoney, todayIso, fmtWhole } from "../shared/format";
+import { dayLabel, fmtMoney, num, relDays, toMoney, todayIso, fmtWhole } from "../shared/format";
 import { useAsync, useDbChanged } from "../shared/hooks";
 import { Glyph, Quiet, Section } from "../shared/ui";
 import { useLedgerCtx, type RecurringRow } from "./ledger";
 import { useMoney } from "./MoneyHQ";
 import { cadenceLabel, nextDue, occurrences, perMonth } from "./recurrence";
+import { checklistEvent } from "../shared/checklist";
+import { baseCurrency } from "../shared/currency";
+import { Dialog } from "@/ui/Dialog";
+import { Input } from "@/ui/Input";
+import { MoneyField } from "@/ui/MoneyField";
+import { Segmented } from "@/ui/Segmented";
+import { Select } from "@/ui/Select";
 
 export default function Recurring() {
   const l = useLedgerCtx();
   const { instanceId } = useMoney();
   const today = todayIso();
+  const [adding, setAdding] = useState<"bill" | "subscription" | "income" | null>(null);
   const detected = useAsync(() => api.finance.recurringDetect({ instanceId }), [instanceId]);
-  useDbChanged([l.schemas.recurring?.database.id, l.schemas.txns?.database.id], detected.reload, 400);
+  useDbChanged(l.dbIds, detected.reload, 400);
   const items = useMemo(() => l.recurring.map((r) => ({ r, next: nextDue(r.rrule, r.dtstart, today) })).sort((a, b) => (a.next ?? "9") < (b.next ?? "9") ? -1 : 1), [l.recurring, today]);
   const subs = items.filter((x) => x.r.kind === "subscription");
   const bills = items.filter((x) => x.r.kind === "bill");
   const income = items.filter((x) => x.r.kind === "income");
-  const monthlyOut = [...bills, ...subs].reduce((s, x) => s + Math.abs(x.r.amount) * perMonth(x.r.rrule), 0);
-  const monthlyIn = income.reduce((s, x) => s + Math.abs(x.r.amount) * perMonth(x.r.rrule), 0);
-  const subsYear = subs.reduce((s, x) => s + Math.abs(x.r.amount) * perMonth(x.r.rrule) * 12, 0);
+  // Summed in Rust in decimals (3c perf P2-13).
+  const monthlyOut = num(l.totals?.monthlyOut);
+  const monthlyIn = num(l.totals?.monthlyIn);
+  const subsYear = num(l.totals?.subscriptionsYear);
   return (
     <div className="flex flex-col gap-4">
       <div className="fh-kpis">
@@ -42,6 +52,11 @@ export default function Recurring() {
         <Tile label="Bills & transfers" value={fmtWhole(monthlyOut - subsYear / 12)} sub="per month" />
         <Tile label="Subscriptions" value={fmtWhole(subsYear)} sub={`a year · ${subs.length} active`} />
         <Tile label="Left after schedule" value={fmtWhole(monthlyIn - monthlyOut)} sub="per month, before everyday spending" />
+      </div>
+      <div className="flex items-center justify-end">
+        <Button size="sm" variant="secondary" icon={Plus} onClick={() => setAdding("bill")}>
+          Add recurring
+        </Button>
       </div>
       <CashCalendar items={l.recurring} />
       {detected.data?.length ? <Detected list={detected.data} onAccepted={() => { detected.reload(); l.reload(); }} /> : null}
@@ -63,12 +78,117 @@ export default function Recurring() {
                 ))}
               </div>
             ) : (
-              <Quiet icon={Repeat} title="No subscriptions yet" body="Accept a detected subscription or add one to the Recurring database." />
+              <Quiet
+                icon={Repeat}
+                title="No subscriptions yet"
+                body="Accept one found in your transactions, or add one yourself."
+                action={
+                  <Button size="sm" variant="secondary" icon={Plus} onClick={() => setAdding("subscription")}>
+                    Add a subscription
+                  </Button>
+                }
+              />
             )}
           </Section>
         </div>
       </div>
+      {adding ? (
+        <AddRecurring
+          initialKind={adding}
+          currency={l.currency}
+          onClose={() => setAdding(null)}
+          onAdded={() => {
+            l.reload();
+            detected.reload();
+          }}
+        />
+      ) : null}
     </div>
+  );
+}
+
+const CADENCES: { value: RecurringCadence; label: string }[] = [
+  { value: "weekly", label: "Every week" },
+  { value: "biweekly", label: "Every 2 weeks" },
+  { value: "monthly", label: "Every month" },
+  { value: "quarterly", label: "Every 3 months" },
+  { value: "yearly", label: "Every year" },
+];
+
+/** Add a bill, subscription or income by hand (the same rows a detected payment becomes when accepted). */
+function AddRecurring({ initialKind, currency, onClose, onAdded }: { initialKind: "bill" | "subscription" | "income"; currency: string; onClose: () => void; onAdded: () => void }) {
+  const { instanceId } = useMoney();
+  const [kind, setKind] = useState(initialKind);
+  const [name, setName] = useState("");
+  const [amount, setAmount] = useState<string | null>(null);
+  const [cadence, setCadence] = useState<RecurringCadence>("monthly");
+  const [next, setNext] = useState(todayIso());
+  const [busy, setBusy] = useState(false);
+  const valid = !!name.trim() && num(amount ?? "0") > 0 && /^\d{4}-\d{2}-\d{2}$/.test(next);
+  const save = async () => {
+    if (!valid || busy) return;
+    setBusy(true);
+    try {
+      const value = (amount ?? "0").trim().replace(/^[-+]/, "");
+      await api.finance.recurringAccept({
+        instanceId,
+        items: [{ payee: name.trim(), cadence, amount: { amount: kind === "income" ? value : `-${value}`, currency: currency || baseCurrency() }, nextDue: next, kind }],
+      });
+      notify.success(`${name.trim()} added to Recurring`);
+      if (kind === "subscription") checklistEvent("subscriptions.reviewed");
+      onAdded();
+      onClose();
+    } catch (e) {
+      notify.fromError(e, "Couldn’t add it");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title="Add recurring"
+      description="A bill, subscription or income that repeats. It shows in the 30-day calendar, the forecast and Upcoming bills."
+      size="sm"
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" disabled={!valid} loading={busy} onClick={save} kbd="↵">
+            Add
+          </Button>
+        </>
+      }
+    >
+      <form
+        className="flex flex-col gap-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save();
+        }}
+      >
+        <Segmented
+          block
+          value={kind}
+          onValueChange={setKind}
+          aria-label="Kind"
+          options={[
+            { value: "bill", label: "Bill" },
+            { value: "subscription", label: "Subscription" },
+            { value: "income", label: "Income" },
+          ]}
+        />
+        <Input label="Name" value={name} onChange={(e) => setName(e.target.value)} placeholder={kind === "income" ? "e.g. Salary" : kind === "subscription" ? "e.g. Netflix" : "e.g. Rent"} autoFocus />
+        <div className="grid grid-cols-2 gap-3">
+          <MoneyField label={kind === "income" ? "Amount you get" : "Amount you pay"} value={amount} onChange={setAmount} />
+          <Select label="How often" value={cadence} onValueChange={setCadence} options={CADENCES} />
+        </div>
+        <Input label="Next date" type="date" value={next} onChange={(e) => setNext(e.target.value)} />
+        <button type="submit" hidden />
+      </form>
+    </Dialog>
   );
 }
 
@@ -225,15 +345,27 @@ function Detected({ list, onAccepted }: { list: RecurringCandidate[]; onAccepted
       await api.finance.recurringAccept({ instanceId, items: [{ payee: c.payee, cadence: c.cadence, amount: c.amount, nextDue: c.nextDue, kind }] });
       setGone((s) => new Set(s).add(c.payee));
       notify.success(`${c.payee} added to Recurring`);
+      if (kind === "subscription") checklistEvent("subscriptions.reviewed");
       onAccepted();
     } catch (e) {
-      notify.fromError(e, "Couldn't add it");
+      notify.fromError(e, "Couldn’t add it");
     } finally {
       setBusy(null);
     }
   };
-  const visible = list.filter((c) => !gone.has(c.payee));
-  if (!visible.length) return null;
+  // "Not recurring" hides a payee for good (groceries every week are regular but not a bill).
+  const kvKey = `recurring.dismissed:${instanceId}`;
+  const dismissed = useAsync(async () => {
+    const v = await api.kv.get({ ns: "ui.money", key: kvKey }).catch(() => null);
+    return Array.isArray(v) ? (v as unknown[]).filter((x): x is string => typeof x === "string") : [];
+  }, [kvKey]);
+  const dismiss = (c: RecurringCandidate) => {
+    const next = [...new Set([...(dismissed.data ?? []), c.payee])].slice(-500);
+    setGone((s) => new Set(s).add(c.payee));
+    void api.kv.set({ ns: "ui.money", key: kvKey, value: next }).catch((e) => notify.fromError(e, "Couldn’t save that"));
+  };
+  const visible = list.filter((c) => !gone.has(c.payee) && !(dismissed.data ?? []).includes(c.payee));
+  if (!dismissed.data || !visible.length) return null;
   return (
     <Section title={<span className="inline-flex items-center gap-2"><Radar size={15} className="text-accent-text" />{visible.length} recurring {visible.length === 1 ? "payment" : "payments"} found in your transactions</span>} subtitle="Add them to include them in the forecast and reminders.">
       <div className="flex flex-col gap-2">
@@ -268,6 +400,7 @@ function Detected({ list, onAccepted }: { list: RecurringCandidate[]; onAccepted
                   </Button>
                 </>
               )}
+              <IconButton size="xs" icon={X} label="Not recurring, don’t suggest it again" onClick={() => dismiss(c)} />
             </m.div>
           ))}
         </AnimatePresence>

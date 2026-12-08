@@ -202,6 +202,46 @@ pub fn looks_like_notion(head: &[u8]) -> bool {
     has_notion_id(&name) || name.to_ascii_lowercase().contains("export-")
 }
 
+/// Whether the zip at `path` looks like a Notion export anywhere in its entry list (Notion ids in names, or an
+/// `Export-…` part), reading only the central directory. [`looks_like_notion`] sees only the first entry, which can
+/// be a plain folder.
+#[must_use]
+pub fn path_looks_like_notion(path: &std::path::Path) -> bool {
+    let Ok(f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(mut z) = zip::ZipArchive::new(std::io::BufReader::new(f)) else {
+        return false;
+    };
+    (0..z.len().min(5_000)).any(|i| {
+        z.by_index_raw(i).ok().is_some_and(|e| {
+            let name = e.name().map(|n| n.into_owned()).unwrap_or_default();
+            has_notion_id(&name) || name.to_ascii_lowercase().contains("export-")
+        })
+    })
+}
+
+/// The file entries of the zip at `path` (at most `max`, folders left out), read from the central directory without
+/// decompressing anything; `None` when it is not a readable zip.
+#[must_use]
+pub fn path_file_names(path: &std::path::Path, max: usize) -> Option<Vec<String>> {
+    let f = std::fs::File::open(path).ok()?;
+    let mut z = zip::ZipArchive::new(std::io::BufReader::new(f)).ok()?;
+    let mut out = Vec::new();
+    for i in 0..z.len().min(max) {
+        let Ok(e) = z.by_index_raw(i) else {
+            continue;
+        };
+        if e.is_dir() {
+            continue;
+        }
+        if let Ok(name) = e.name() {
+            out.push(name.into_owned());
+        }
+    }
+    Some(out)
+}
+
 /// `true` if some path component ends with ` <32 hex>`.
 #[must_use]
 pub fn has_notion_id(path: &str) -> bool {
@@ -231,6 +271,50 @@ pub fn split_notion_id(stem: &str) -> (&str, Option<&str>) {
         return ("", Some(stem));
     }
     (stem, None)
+}
+
+/// Writes every regular file under `dir` (relative paths, `/` separators, symlinks skipped) into a new deflated zip
+/// at `out`. Exports use it for "Save as .zip". Returns the number of files written.
+pub fn zip_dir(dir: &std::path::Path, out: &std::path::Path) -> Result<usize> {
+    use std::io::Write;
+    let mut files: Vec<(String, std::path::PathBuf)> = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d)? {
+            let e = e?;
+            let p = e.path();
+            let m = p.symlink_metadata()?;
+            if m.is_dir() {
+                stack.push(p);
+            } else if m.is_file() {
+                let rel = p
+                    .strip_prefix(dir)
+                    .map_err(|_| StoreError::Internal("zip path".into()))?
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                files.push((rel, p));
+            }
+        }
+    }
+    files.sort();
+    let f = std::fs::File::create(out)?;
+    let mut z = zip::ZipWriter::new(std::io::BufWriter::new(f));
+    let opts: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .large_file(true);
+    for (rel, p) in &files {
+        z.start_file(rel.as_str(), opts)
+            .map_err(|e| StoreError::Internal(format!("zip: {e}")))?;
+        let mut r = std::fs::File::open(p)?;
+        std::io::copy(&mut r, &mut z)?;
+    }
+    let mut w = z
+        .finish()
+        .map_err(|e| StoreError::Internal(format!("zip: {e}")))?;
+    w.flush()?;
+    Ok(files.len())
 }
 
 #[cfg(test)]

@@ -25,7 +25,7 @@ import { DebtRace } from "./DebtRace";
 import { StackedAreaChart } from "./shared/charts";
 import { addMonths, monthLabel, num, fmtWhole } from "./shared/format";
 import { Quiet, Section } from "./shared/ui";
-import { debtInputs, debtPlanStart, useLedgerCtx } from "./MoneyHQ/ledger";
+import { debtInputs, debtPlanStart, sumCents, useLedgerCtx } from "./MoneyHQ/ledger";
 import { useMoney } from "./MoneyHQ/MoneyHQ";
 import { Figure } from "./shared/Figure";
 import { choiceToSave, DEFAULT_DEBT_PLAN, loadDebtPlanChoice, saveDebtPlanChoice, useDebtPlanChoice } from "./shared/debtPlanChoice";
@@ -62,10 +62,22 @@ export default function DebtPlanner() {
   const [plans, setPlans] = useState<Record<string, DebtPlan> | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // The plan follows the ledger's loan and card accounts — one added, paid off or changed while this tab is open shows
+  // at once (fix1 K3) — until the list is edited here as a what-if, which then stays as edited.
+  const ledgerList = useMemo(() => debtInputs(l.accounts), [l.accounts]);
+  const ledgerDebts = useMemo(() => JSON.stringify(ledgerList.map((d) => [d.name, d.balance, d.aprPct, d.minPayment])), [ledgerList]);
+  const whatIf = useRef(false);
+  const editDebts = (f: (ds: DebtRow[] | null) => DebtRow[] | null) =>
+    setDebts((ds) => {
+      const next = f(ds);
+      // A blur that commits the value already shown is not an edit.
+      if (JSON.stringify(next) !== JSON.stringify(ds)) whatIf.current = true;
+      return next;
+    });
   useEffect(() => {
-    if (debts || l.loading) return;
-    setDebts(debtInputs(l.accounts));
-  }, [l.loading, l.accounts, debts]);
+    if (l.loading || whatIf.current) return;
+    setDebts((prev) => (prev && JSON.stringify(prev) === JSON.stringify(ledgerList) ? prev : ledgerList));
+  }, [l.loading, ledgerDebts, ledgerList]);
 
   const startMonth = debtPlanStart();
   const reqKey = JSON.stringify({ debts, extra });
@@ -82,7 +94,7 @@ export default function DebtPlanner() {
           setError(null);
         }
       } catch (e) {
-        if (live) setError(e instanceof Error ? e.message : "Couldn't compute the plan");
+        if (live) setError(e instanceof Error ? e.message : "Couldn’t compute the plan");
       }
     }, 120);
     return () => {
@@ -95,7 +107,6 @@ export default function DebtPlanner() {
   // "Your plan" (definitions.ts `debtFree.plan`) is what the user chose here — saved only by a user action (picking a
   // strategy, releasing the slider), never by opening the planner, and only while the debts are the ledger's, not an
   // edited what-if. Until then the Overview keeps `debtFree.minimum`.
-  const ledgerDebts = useMemo(() => JSON.stringify(debtInputs(l.accounts).map((d) => [d.name, d.balance, d.aprPct, d.minPayment])), [l.accounts]);
   const isLedger = !!debts && JSON.stringify(debts.map((d) => [d.name, d.balance, d.aprPct, d.minPayment])) === ledgerDebts;
   const choose = (next: { strategy?: DebtStrategy; extra?: number }) => {
     interacted.current = true;
@@ -113,17 +124,18 @@ export default function DebtPlanner() {
   const byId = Object.fromEntries(summary.map((s) => [s.strategy, s]));
   const best = summary.filter((s) => s.strategy !== "minimum").sort((a, b) => num(a.totalInterest) - num(b.totalInterest))[0]?.strategy;
   const minimum = byId.minimum;
+  // The simulation stops at 600 months: minimums that never pay the debts off.
+  const minNever = !!minimum && minimum.months >= 600;
   const sel = byId[strategy];
   const plan = plans?.[strategy];
 
   const comparison = useMemo(() => {
     if (!plans) return [];
     const len = Math.max(...STRATS.map((s) => plans[s.id].schedule.length));
-    const total = (p: DebtPlan, i: number) => {
-      const row = p.schedule[Math.min(i, p.schedule.length - 1)];
-      return i >= p.schedule.length ? 0 : Object.values(row?.balances ?? {}).reduce((a, v) => a + num(v), 0);
-    };
-    const start = debts?.reduce((a, d) => a + num(d.balance), 0) ?? 0;
+    // Each month's total comes summed from Rust (`PlanRow::total`, 3c perf P2-13).
+    const total = (p: DebtPlan, i: number) => (i >= p.schedule.length ? 0 : num(p.schedule[i]?.total));
+    // The what-if inputs are edited here: summed in whole cents (exact), not floats.
+    const start = sumCents((debts ?? []).map((d) => num(d.balance)));
     const pts = [{ m: addMonths(startMonth, -1), avalanche: start, snowball: start, hybrid: start }];
     for (let i = 0; i < len; i++) pts.push({ m: addMonths(startMonth, i), avalanche: total(plans.avalanche, i), snowball: total(plans.snowball, i), hybrid: total(plans.hybrid, i) });
     return pts;
@@ -154,12 +166,13 @@ export default function DebtPlanner() {
   if (!debts.length)
     return (
       <Section>
-        <Quiet icon={Trophy} title="No debts to plan" body="None of your accounts carries a balance owed. If that changes, the planner will compare payoff strategies for you." action={<Button icon={Plus} onClick={() => setDebts([{ key: "new", name: "New debt", balance: "1000", aprPct: "18", minPayment: "35" }])}>Try a what-if</Button>} />
+        <Quiet icon={Trophy} title="No debts to plan" body="None of your accounts carries a balance owed. If that changes, the planner will compare payoff strategies for you." action={<Button icon={Plus} onClick={() => editDebts(() => [{ key: "new", name: "New debt", balance: "1000", aprPct: "18", minPayment: "35" }])}>Try a what-if</Button>} />
       </Section>
     );
 
-  const totalDebt = debts.reduce((a, d) => a + num(d.balance), 0);
-  const totalMin = debts.reduce((a, d) => a + num(d.minPayment), 0);
+  // The what-if inputs are edited on this screen (no round trip per keystroke): whole cents, exact.
+  const totalDebt = sumCents(debts.map((d) => num(d.balance)));
+  const totalMin = sumCents(debts.map((d) => num(d.minPayment)));
   return (
     <div className="flex flex-col gap-4">
       <div className="fh-grid">
@@ -194,7 +207,7 @@ export default function DebtPlanner() {
                     <I size={15} />
                   </span>
                   <span className="flex-1 min-w-0 text-left">
-                    <span className="flex items-center gap-1.5 text-body-sm font-semibold">
+                    <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-body-sm font-semibold">
                       {s.title}
                       {best === s.id ? <Badge tone="neutral">Least interest</Badge> : null}
                     </span>
@@ -227,8 +240,18 @@ export default function DebtPlanner() {
               value={sel ? isYourPlan ? <Figure id="debtFree.plan" inputs={[{ label: "Strategy", value: STRATS.find((x) => x.id === strategy)?.title ?? strategy, sensitive: false }, { label: "Extra a month", value: fmtWhole(extra) }, { label: "Months", value: String(sel.months), sensitive: false }]}><SlideText text={monthLabel(sel.payoffDate)} order={sel.months} /></Figure> : <SlideText text={monthLabel(sel.payoffDate)} order={sel.months} /> : "—"}
               sub={sel ? `${STRATS.find((x) => x.id === strategy)?.title ?? ""} · ${extra > 0 ? `${fmtWhole(extra)}/mo extra` : "no extra"} · ${sel.months} months` : ""}
             />
-            <BigFact label="Interest saved" value={sel ? <RollingNumber value={num(sel.interestSavedVsMin)} format={(n) => fmtWhole(Math.round(n))} countUp={false} sensitive /> : "—"} sub="vs minimums only" sensitive />
-            <BigFact label="Months sooner" value={sel && minimum ? <RollingNumber value={Math.max(0, minimum.months - sel.months)} format={(n) => String(Math.round(n))} countUp={false} /> : "—"} sub={minimum ? `Debt-free at minimum payments: ${minimum.months >= 600 ? "never" : monthLabel(minimum.payoffDate)}` : ""} />
+            {minNever ? (
+              // Minimums that never clear a balance have no finish line to compare with: say that, not a 50-year sum.
+              <>
+                <BigFact label="At minimum payments" value="Never" sub="The minimums don’t cover the interest, so the balance never reaches zero" />
+                <BigFact label="This plan" value={sel ? `${sel.months} months` : "—"} sub="Paying extra is what clears it" />
+              </>
+            ) : (
+              <>
+                <BigFact label="Interest saved" value={sel ? <RollingNumber value={num(sel.interestSavedVsMin)} format={(n) => fmtWhole(Math.round(n))} countUp={false} sensitive /> : "—"} sub="vs minimums only" sensitive />
+                <BigFact label="Months sooner" value={sel && minimum ? <RollingNumber value={Math.max(0, minimum.months - sel.months)} format={(n) => String(Math.round(n))} countUp={false} /> : "—"} sub={minimum ? `Debt-free at minimum payments: ${monthLabel(minimum.payoffDate)}` : ""} />
+              </>
+            )}
           </dl>
           {error ? <div className="text-body-sm text-loss-text">{error}</div> : null}
           <LineChart
@@ -287,15 +310,15 @@ export default function DebtPlanner() {
         </div>
         {debts.map((d, i) => (
           <div key={d.key} className="fh-debt-row">
-            <Input size="sm" value={d.name} onChange={(e) => setDebts((ds) => ds!.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} wrapperClassName="flex-1" aria-label="Debt name" />
-            <MoneyField size="sm" value={d.balance} onChange={noop} onCommit={(v) => setDebts((ds) => ds!.map((x, j) => (j === i ? { ...x, balance: v ?? "0" } : x)))} wrapperClassName="w-[150px]" aria-label="Balance" />
-            <NumberField size="sm" value={num(d.aprPct)} onChange={noop} onCommit={(v) => setDebts((ds) => ds!.map((x, j) => (j === i ? { ...x, aprPct: String(v ?? 0) } : x)))} step={0.1} min={0} max={99} suffix="%" wrapperClassName="w-[110px]" aria-label="APR" />
-            <MoneyField size="sm" value={d.minPayment} onChange={noop} onCommit={(v) => setDebts((ds) => ds!.map((x, j) => (j === i ? { ...x, minPayment: v ?? "0" } : x)))} wrapperClassName="w-[140px]" aria-label="Minimum payment" />
-            <IconButton icon={X} size="sm" label="Remove from plan" disabled={debts.length <= 1} onClick={() => setDebts((ds) => ds!.filter((_, j) => j !== i))} />
+            <Input size="sm" value={d.name} onChange={(e) => editDebts((ds) => ds!.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} wrapperClassName="flex-1" aria-label="Debt name" />
+            <MoneyField size="sm" value={d.balance} onChange={noop} onCommit={(v) => editDebts((ds) => ds!.map((x, j) => (j === i ? { ...x, balance: v ?? "0" } : x)))} wrapperClassName="w-[150px]" aria-label="Balance" />
+            <NumberField size="sm" value={num(d.aprPct)} onChange={noop} onCommit={(v) => editDebts((ds) => ds!.map((x, j) => (j === i ? { ...x, aprPct: String(v ?? 0) } : x)))} step={0.1} min={0} max={99} suffix="%" wrapperClassName="w-[110px]" aria-label="APR" />
+            <MoneyField size="sm" value={d.minPayment} onChange={noop} onCommit={(v) => editDebts((ds) => ds!.map((x, j) => (j === i ? { ...x, minPayment: v ?? "0" } : x)))} wrapperClassName="w-[140px]" aria-label="Minimum payment" />
+            <IconButton icon={X} size="sm" label="Remove from plan" disabled={debts.length <= 1} onClick={() => editDebts((ds) => ds!.filter((_, j) => j !== i))} />
           </div>
         ))}
         <div className="px-4 py-3">
-          <Button size="sm" variant="ghost" icon={Plus} onClick={() => setDebts((ds) => [...ds!, { key: `w${Date.now()}`, name: "What-if debt", balance: "2500", aprPct: "19.9", minPayment: "50" }])}>
+          <Button size="sm" variant="ghost" icon={Plus} onClick={() => editDebts((ds) => [...ds!, { key: `w${Date.now()}`, name: "What-if debt", balance: "2500", aprPct: "19.9", minPayment: "50" }])}>
             Add a what-if debt
           </Button>
         </div>

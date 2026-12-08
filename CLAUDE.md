@@ -1,6 +1,6 @@
-# Ultra Note — build conventions (read before changing anything)
+# Ultranote — build conventions (read before changing anything)
 
-Ultra Note (codename EMP; internal identifiers keep the emp prefix) is a local-first, optionally-encrypted productivity super app (Notion-class editor + databases, Excel-grade sheets,
+Ultranote (codename EMP; internal identifiers keep the emp prefix) is a local-first, optionally-encrypted productivity super app (Notion-class editor + databases, Excel-grade sheets,
 personal finance, portfolio/markets, taxes, guided "life apps", Google integrations). Tauri 2 + Rust workspace +
 React 19/TypeScript frontend.
 
@@ -18,6 +18,11 @@ React 19/TypeScript frontend.
 5. **Visual design v2.** Once `docs/DESIGN.md` exists it supersedes SPEC §3–§5 for materials, depth, colour usage and motion
    (tactile/3D controls, choreography, signature animations). Token *names* and component APIs stay compatible; reduced
    motion, contrast and tabular-number rules still apply. IPC/data contracts remain SPEC §11.
+6. **Ultranote 1.0 brief.** `docs/design/ULTRANOTE-1.0.md` is binding and wins over SPEC, DESIGN and KIT where they
+   disagree: naming, the sidebar (Projects / Documents / Spreadsheets / Apps, hideable), projects, settings as a
+   dialog with five sections, two-screen first run, the 1.0 motion rules and performance targets. **The desktop app is
+   the product:** verify every change against the real Rust backend (`target/devurl/debug/emp-app` or a
+   `tauri build --debug` binary, driven by `scripts/e2e`), not only the browser mock.
 
 ## Ownership
 Every task names the files/directories it owns. Only edit what you own. If you need a change in a file you don't

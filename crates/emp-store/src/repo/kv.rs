@@ -133,12 +133,16 @@ pub(crate) fn get_internal<T: serde::de::DeserializeOwned>(
 
 /// Internal: deletes a value.
 pub(crate) fn delete_internal(store: &Store, ns: &str, key: &str) -> Result<()> {
+    delete_internal_counted(store, ns, key).map(|_| ())
+}
+
+/// Internal: deletes a value; returns whether there was one (0 or 1).
+pub(crate) fn delete_internal_counted(store: &Store, ns: &str, key: &str) -> Result<usize> {
     let s = store.session()?;
     let sk = stored_key(&s, ns, key)?;
     let ns = ns.to_owned();
     store.write(move |tx| {
-        tx.execute("DELETE FROM kv WHERE ns = ?1 AND key = ?2", params![ns, sk])?;
-        Ok(())
+        Ok(tx.execute("DELETE FROM kv WHERE ns = ?1 AND key = ?2", params![ns, sk])?)
     })
 }
 

@@ -1,66 +1,22 @@
 /**
- * Re-auth ("sudo mode", §9.10): sensitive actions ask for the password once and stay confirmed for 5 minutes.
- *
- *   if (!(await ensureReauth("view your recovery key"))) return;
- *   await withReauth("export unencrypted data", () => api.export.everything(...));
- *
- * `withReauth` also recovers when the backend answers REAUTH_REQUIRED (window expired mid-flow). Unencrypted vaults
- * need no re-auth. <ReauthHost/> renders the dialog (mounted by the settings page and its dialogs).
+ * The re-auth dialog ("Confirm it’s you", §9.10). The flow itself (`ensureReauth`, `withReauth`, …) lives in
+ * `reauthStore.ts` and is re-exported here; any number of hosts may be mounted (the shell's, the settings dialog's)
+ * and only the most recently mounted one shows the dialog.
  */
 import { LockKeyhole } from "lucide-react";
 import { m, useAnimationControls } from "motion/react";
 import { useEffect, useState } from "react";
-import { create } from "zustand";
 import { errorMessage, hasCode } from "@/backend";
 import { PasswordField } from "@/features/vault/PasswordField";
 import { useVault } from "@/stores/vault";
 import { Button } from "@/ui/Button";
 import { Dialog } from "@/ui/Dialog";
 import { shake } from "@/ui/motion/presets";
+import { useReauthStore } from "./reauthStore";
 
-interface ReauthState {
-  pending: { reason: string; resolve: (ok: boolean) => void } | null;
-  ask(reason: string): Promise<boolean>;
-  settle(ok: boolean): void;
-}
+export { ensureReauth, reauthActive, reauthWith, useReauthStore, withReauth } from "./reauthStore";
 
-const useReauthStore = create<ReauthState>()((set, get) => ({
-  pending: null,
-  ask(reason) {
-    get().pending?.resolve(false);
-    return new Promise<boolean>((resolve) => set({ pending: { reason, resolve } }));
-  },
-  settle(ok) {
-    const p = get().pending;
-    set({ pending: null });
-    p?.resolve(ok);
-  },
-}));
-
-export function reauthActive(): boolean {
-  return useVault.getState().reauthValid();
-}
-
-/** Resolves true when the vault is unencrypted or re-auth is (now) valid. */
-export async function ensureReauth(reason: string): Promise<boolean> {
-  if (!useVault.getState().status?.encrypted) return true;
-  if (useVault.getState().reauthValid()) return true;
-  return useReauthStore.getState().ask(reason);
-}
-
-/** Runs `fn` with re-auth, asking again once if the backend says the window expired. */
-export async function withReauth<T>(reason: string, fn: () => Promise<T>): Promise<T | null> {
-  if (!(await ensureReauth(reason))) return null;
-  try {
-    return await fn();
-  } catch (e) {
-    if (!hasCode(e, "REAUTH_REQUIRED")) throw e;
-    const s = useVault.getState().status;
-    if (s) useVault.getState().setStatus({ ...s, reauthValidUntil: undefined });
-    if (!(await useReauthStore.getState().ask(reason))) return null;
-    return await fn();
-  }
-}
+let hostSeq = 0;
 
 /** Live "confirmed for m:ss" countdown, or null when not in sudo mode. */
 export function useReauthRemaining(): number | null {
@@ -76,7 +32,13 @@ export function useReauthRemaining(): number | null {
 }
 
 export function ReauthHost() {
-  const pending = useReauthStore((s) => s.pending);
+  const [hostId] = useState(() => ++hostSeq);
+  useEffect(() => {
+    useReauthStore.getState().addHost(hostId);
+    return () => useReauthStore.getState().removeHost(hostId);
+  }, [hostId]);
+  const top = useReauthStore((s) => s.hosts[s.hosts.length - 1] === hostId);
+  const pending = useReauthStore((s) => (top ? s.pending : null));
   const settle = useReauthStore((s) => s.settle);
   const [pw, setPw] = useState("");
   const [error, setError] = useState<string | null>(null);

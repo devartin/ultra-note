@@ -2,11 +2,13 @@
  * Shell UI state (§5.8, §5.9, §6.1): sidebar, command palette, side peek, right panel, sheets/dialogs the app opens
  * from anywhere, zoom, and pending backend prompts (open-external confirmation, dropped files).
  */
+import { useSyncExternalStore } from 'react';
 import { create } from 'zustand';
 import { api } from '@/backend';
 import type { FileGrant, Id } from '@/backend/types';
 import type { AppRoute } from '@/app/router';
 import { markTried } from './checklist';
+import { useNav } from './nav';
 
 export type PaletteMode = 'all' | 'pages' | 'commands' | 'shortcuts';
 export type RightPanelTab = 'outline' | 'info' | 'guide';
@@ -21,7 +23,8 @@ export interface OpenExternalPrompt {
   requestId: Id;
   url: string;
   host: string;
-  punycode: boolean;
+  /** The host in punycode (SPEC §11 `open-external:confirm`). */
+  punycode: string;
 }
 
 interface ShellPrefs {
@@ -39,6 +42,11 @@ interface UiState extends ShellPrefs {
   paletteQuery: string;
   /** Side peek target (rows, pages opened with ⇧↵). */
   peek: AppRoute | null;
+  /**
+   * Set when a peek was asked for the document the main view already shows (and so not opened): the side peek answers
+   * with visible feedback (r4-sh-focus e). `at` makes each refusal a new value.
+   */
+  peekHere: { at: number; route: AppRoute } | null;
   shortcutsOpen: boolean;
   templatesOpen: boolean;
   importOpen: boolean;
@@ -91,8 +99,87 @@ function applyZoom(z: number) {
   else root.style.setProperty('zoom', String(z));
 }
 
+/**
+ * The sidebar's open/hidden state and width are remembered per device (brief §2.1): this localStorage mirror is read
+ * synchronously, so the very first frame (and the loading skeleton) already has the right layout. The vault kv copy
+ * below is the fallback when this device has nothing stored yet (or storage is unavailable).
+ */
+const DEVICE_SIDEBAR_KEY = 'emp.shell.sidebar';
+
+interface DeviceSidebar {
+  collapsed: boolean;
+  width: number;
+}
+
+function readDeviceSidebar(): DeviceSidebar | null {
+  try {
+    const raw = JSON.parse(localStorage.getItem(DEVICE_SIDEBAR_KEY) ?? 'null') as Partial<DeviceSidebar> | null;
+    if (!raw || typeof raw !== 'object' || typeof raw.collapsed !== 'boolean') return null;
+    const width = typeof raw.width === 'number' && Number.isFinite(raw.width) ? clamp(Math.round(raw.width), SIDEBAR_MIN, SIDEBAR_MAX) : SIDEBAR_DEFAULT;
+    return { collapsed: raw.collapsed, width };
+  } catch {
+    return null;
+  }
+}
+
+function writeDeviceSidebar(v: DeviceSidebar) {
+  try {
+    localStorage.setItem(DEVICE_SIDEBAR_KEY, JSON.stringify(v));
+  } catch {
+    /* storage unavailable: the vault kv copy still remembers it */
+  }
+}
+
+/** The sidebar layout this device remembers (the shell skeleton reads it before the shell chunk loads). */
+export function deviceSidebar(): DeviceSidebar {
+  return readDeviceSidebar() ?? { collapsed: false, width: SIDEBAR_DEFAULT };
+}
+
+/**
+ * Compact window (< 900px, brief §2.1): the sidebar can only be an overlay. One live source for the shell's render
+ * and for the commands, so they can never disagree.
+ *
+ * The answer is read fresh on every render (a new MediaQueryList evaluates the current viewport) and re-read whenever
+ * anything could have changed it. A launch shows the window only after the first render, and WebKitGTK runs no
+ * rendering steps for a hidden window, so the breakpoint can be crossed before anything listens and without a
+ * `change` event; `useSyncExternalStore` re-reads after it subscribes, and resize / visibility / focus re-read too.
+ * (A stale value once left the docked sidebar hidden after a relaunch, with Show only floating a peek.)
+ */
+export const COMPACT_QUERY = '(max-width: 899px)';
+
+export function isCompactWindow(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  try {
+    return window.matchMedia(COMPACT_QUERY).matches;
+  } catch {
+    return false;
+  }
+}
+
+/** Calls `onChange` whenever the answer may have changed (exported for tests). */
+export function subscribeCompact(onChange: () => void): () => void {
+  if (typeof window === 'undefined') return () => undefined;
+  const mq = typeof window.matchMedia === 'function' ? window.matchMedia(COMPACT_QUERY) : null;
+  mq?.addEventListener?.('change', onChange);
+  window.addEventListener('resize', onChange);
+  window.addEventListener('focus', onChange);
+  document.addEventListener('visibilitychange', onChange);
+  return () => {
+    mq?.removeEventListener?.('change', onChange);
+    window.removeEventListener('resize', onChange);
+    window.removeEventListener('focus', onChange);
+    document.removeEventListener('visibilitychange', onChange);
+  };
+}
+
+/** Whether the window is compact, kept in step with the viewport (see `isCompactWindow`). */
+export function useCompactWindow(): boolean {
+  return useSyncExternalStore(subscribeCompact, isCompactWindow, () => false);
+}
+
 let prefsTimer: ReturnType<typeof setTimeout> | null = null;
 function savePrefs(s: ShellPrefs) {
+  writeDeviceSidebar({ collapsed: s.sidebarCollapsed, width: s.sidebarWidth });
   if (prefsTimer) clearTimeout(prefsTimer);
   prefsTimer = setTimeout(() => {
     prefsTimer = null;
@@ -102,6 +189,9 @@ function savePrefs(s: ShellPrefs) {
       .catch(() => undefined);
   }, 300);
 }
+
+/** The document a route shows (pages, databases, spreadsheets and rows share one id space), if any. */
+export const docOf = (r: AppRoute): Id | null => (r.t === 'page' || r.t === 'db' || r.t === 'sheet' || r.t === 'row' ? r.id : null);
 
 export const useUi = create<UiState>()((set, get) => {
   const setPrefs = (p: Partial<ShellPrefs>) => {
@@ -116,9 +206,10 @@ export const useUi = create<UiState>()((set, get) => {
     setPrefs({ zoom: next });
   };
 
+  const device = readDeviceSidebar();
   return {
-    sidebarCollapsed: false,
-    sidebarWidth: SIDEBAR_DEFAULT,
+    sidebarCollapsed: device?.collapsed ?? false,
+    sidebarWidth: device?.width ?? SIDEBAR_DEFAULT,
     rightPanelOpen: false,
     rightPanelTab: 'outline',
     rightPanelWidth: RIGHT_PANEL_DEFAULT,
@@ -127,6 +218,7 @@ export const useUi = create<UiState>()((set, get) => {
     paletteMode: 'all',
     paletteQuery: '',
     peek: null,
+    peekHere: null,
     shortcutsOpen: false,
     templatesOpen: false,
     importOpen: false,
@@ -152,7 +244,16 @@ export const useUi = create<UiState>()((set, get) => {
     setSidebarWidth: (px) => setPrefs({ sidebarWidth: clamp(Math.round(px), SIDEBAR_MIN, SIDEBAR_MAX) }),
     setSidebarPeeking: (sidebarPeeking) => set({ sidebarPeeking }),
 
-    openPeek: (peek) => set({ peek }),
+    // The document already open in the main view is not opened again beside itself: both would share its one pooled
+    // editor, and the main view would show an empty page while the peek is open. The side peek says so instead.
+    openPeek: (peek) => {
+      const open = docOf(useNav.getState().route);
+      if (open && open === docOf(peek)) {
+        set({ peekHere: { at: Date.now(), route: peek } });
+        return;
+      }
+      set({ peek });
+    },
     closePeek: () => set({ peek: null }),
 
     toggleRightPanel(tab) {
@@ -187,8 +288,15 @@ export const useUi = create<UiState>()((set, get) => {
         const v = (await api.kv.get({ ns: 'ui.shell', key: 'prefs' })) as Partial<ShellPrefs> | null;
         if (!v || typeof v !== 'object') return;
         const next: Partial<ShellPrefs> = {};
-        if (typeof v.sidebarCollapsed === 'boolean') next.sidebarCollapsed = v.sidebarCollapsed;
-        if (typeof v.sidebarWidth === 'number') next.sidebarWidth = clamp(v.sidebarWidth, SIDEBAR_MIN, SIDEBAR_MAX);
+        // This device's own sidebar layout wins over the vault's copy (per-device preference).
+        const device = readDeviceSidebar();
+        if (device) {
+          next.sidebarCollapsed = device.collapsed;
+          next.sidebarWidth = device.width;
+        } else {
+          if (typeof v.sidebarCollapsed === 'boolean') next.sidebarCollapsed = v.sidebarCollapsed;
+          if (typeof v.sidebarWidth === 'number') next.sidebarWidth = clamp(v.sidebarWidth, SIDEBAR_MIN, SIDEBAR_MAX);
+        }
         if (typeof v.rightPanelOpen === 'boolean') next.rightPanelOpen = v.rightPanelOpen;
         if (v.rightPanelTab === 'outline' || v.rightPanelTab === 'info' || v.rightPanelTab === 'guide') next.rightPanelTab = v.rightPanelTab;
         if (typeof v.rightPanelWidth === 'number') next.rightPanelWidth = clamp(v.rightPanelWidth, 280, 480);

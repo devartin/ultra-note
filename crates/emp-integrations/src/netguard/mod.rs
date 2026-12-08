@@ -45,7 +45,7 @@ use crate::error::{IntegrationError, Result};
 use crate::netlog::{NET_LOG_CAPACITY, NetLog, NetLogEntry};
 
 /// User agent sent on every request (SPEC §9.18).
-pub const USER_AGENT: &str = concat!("UltraNote/", env!("CARGO_PKG_VERSION"));
+pub const USER_AGENT: &str = concat!("Ultranote/", env!("CARGO_PKG_VERSION"));
 
 /// Cap applied when reading non-2xx bodies (they are truncated, not rejected).
 const ERROR_BODY_CAP: u64 = 64 * 1024;
@@ -79,10 +79,10 @@ pub struct NetGuardConfig {
     /// pre-resolved and vetted locally, because a proxy would otherwise resolve them.
     pub use_system_proxy: bool,
     /// Test-only routing of allowlisted hosts to local plain-HTTP servers.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) test_routes: HashMap<String, std::net::SocketAddr>,
     /// Test-only explicit HTTP proxy for the proxied client.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) test_proxy: Option<std::net::SocketAddr>,
 }
 
@@ -101,9 +101,9 @@ impl Default for NetGuardConfig {
             quotas: HashMap::new(),
             log_capacity: NET_LOG_CAPACITY,
             use_system_proxy: true,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             test_routes: HashMap::new(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             test_proxy: None,
         }
     }
@@ -148,9 +148,9 @@ impl std::fmt::Debug for NetGuard {
 impl NetGuard {
     /// Build the guard and its single HTTP client.
     pub fn new(config: NetGuardConfig) -> Result<Self> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         let test_mode = !config.test_routes.is_empty();
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "testing")))]
         let test_mode = false;
 
         let tls = tls::client_config()?;
@@ -175,7 +175,7 @@ impl NetGuard {
             if !proxied || !config.use_system_proxy || test_mode {
                 builder = builder.no_proxy();
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             if proxied && let Some(p) = config.test_proxy {
                 let proxy = reqwest::Proxy::all(format!("http://{p}"))
                     .map_err(|e| IntegrationError::Internal(e.to_string()))?;
@@ -340,11 +340,11 @@ impl NetGuard {
     }
 
     fn test_mode(&self) -> bool {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         {
             !self.inner.config.test_routes.is_empty()
         }
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "testing")))]
         {
             false
         }
@@ -556,7 +556,7 @@ impl NetGuard {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     fn wire_url(&self, url: &Url, host: &str) -> Url {
         match self.inner.config.test_routes.get(host) {
             Some(addr) => {
@@ -570,7 +570,7 @@ impl NetGuard {
         }
     }
 
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "testing")))]
     fn wire_url(&self, url: &Url, _host: &str) -> Url {
         url.clone()
     }
@@ -678,17 +678,18 @@ fn reqwest_error_text(e: &reqwest::Error) -> String {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod testing {
+#[cfg(any(test, feature = "testing"))]
+pub mod testing {
     //! Helpers to build a NetGuard that routes allowlisted hosts to local test servers.
     use super::*;
 
     /// A guard whose `hosts` are routed to `addr` over plain HTTP, with fast retries.
-    pub(crate) fn guard_for(hosts: &[&str], addr: std::net::SocketAddr) -> NetGuard {
+    pub fn guard_for(hosts: &[&str], addr: std::net::SocketAddr) -> NetGuard {
         guard_with(hosts, addr, |_| {})
     }
 
-    pub(crate) fn guard_with(
+    /// [`guard_for`] with a configuration tweak.
+    pub fn guard_with(
         hosts: &[&str],
         addr: std::net::SocketAddr,
         tweak: impl FnOnce(&mut NetGuardConfig),
@@ -743,7 +744,7 @@ mod tests {
             seen[0]
                 .header("user-agent")
                 .unwrap()
-                .starts_with("UltraNote/")
+                .starts_with("Ultranote/")
         );
     }
 

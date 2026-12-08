@@ -4,6 +4,7 @@ mod common;
 
 use common::{PASSWORD, contains, env, pw};
 use emp_sheets::{Axis, CellEdit, ClearWhat, Rect};
+use emp_store::StoreError;
 
 fn edit(row: u32, col: u32, input: &str) -> CellEdit {
     CellEdit {
@@ -206,4 +207,221 @@ fn sheets_structure_and_exports() {
     let info = e.store.sheet_workbook_get(&id).unwrap();
     assert_eq!(info.sheets.len(), 1);
     assert_eq!(e.store.sheet_get_cell(&s1, 0, 0).unwrap().display, "#REF!");
+}
+
+/// Round 2A-2 x1: purging a workbook drops its cached engine, so the workbook reads as gone everywhere (before, the
+/// engine kept answering `sheet_workbook_get` while `sheet_get_range` found no sheet). Trash keeps it readable.
+#[test]
+fn purging_a_workbook_drops_its_cached_engine() {
+    let e = env(false);
+    let ws = e.workspace();
+    let wb = e
+        .store
+        .sheet_workbook_create(&ws, None, "Purged", None)
+        .unwrap();
+    let id = wb.page.id.clone();
+    let sheet = wb.sheets[0].id.clone();
+    e.store
+        .sheet_set_cells(&sheet, vec![edit(0, 0, "7")], rect(0, 0, 10, 10), None)
+        .unwrap();
+    // A second workbook stays cached and readable throughout.
+    let other = e
+        .store
+        .sheet_workbook_create(&ws, None, "Kept", None)
+        .unwrap();
+    assert!(e.store.sheet_workbook_get(&other.page.id).is_ok());
+    // In Trash: still readable (Trash previews it; restoring brings it back unchanged).
+    e.store.page_delete(std::slice::from_ref(&id)).unwrap();
+    assert_eq!(e.store.sheet_workbook_get(&id).unwrap().sheets.len(), 1);
+    assert_eq!(e.store.sheet_get_cell(&sheet, 0, 0).unwrap().display, "7");
+    // Purged: gone for every command, not served from memory.
+    e.store.page_purge(std::slice::from_ref(&id)).unwrap();
+    assert!(e.store.sheet_workbook_get(&id).is_err());
+    assert!(e.store.sheet_get_range(&sheet, rect(0, 0, 5, 5)).is_err());
+    assert!(
+        e.store
+            .sheet_set_cells(&sheet, vec![edit(1, 0, "8")], rect(0, 0, 10, 10), None)
+            .is_err()
+    );
+    assert!(e.store.sheet_undo(&id).is_err());
+    assert_eq!(
+        e.store
+            .sheet_workbook_get(&other.page.id)
+            .unwrap()
+            .sheets
+            .len(),
+        1
+    );
+}
+
+/// `sheet_chart_move` writes new cells for one or more charts in one undo step, kept across a lock, and refuses a
+/// chart that is gone (fix round 2B: every move in the webview goes through it, so a move never brings back a chart
+/// deleted in another window).
+#[test]
+fn charts_move_together_in_one_undo_step() {
+    let e = env(true);
+    let ws = e.workspace();
+    let wb = e
+        .store
+        .sheet_workbook_create(&ws, None, "Stacked", None)
+        .unwrap();
+    let id = wb.page.id.clone();
+    let sheet = wb.sheets[0].id.clone();
+    e.store
+        .sheet_set_cells(
+            &sheet,
+            vec![
+                edit(0, 0, "Region"),
+                edit(0, 1, "Amount"),
+                edit(1, 0, "North"),
+                edit(1, 1, "5"),
+            ],
+            rect(0, 0, 10, 10),
+            None,
+        )
+        .unwrap();
+    for (cid, r0) in [("top", 1), ("under", 14)] {
+        e.store
+            .sheet_chart_set(
+                &sheet,
+                serde_json::json!({ "id": cid, "spec": { "type": "bar", "range": "A1:B2" }, "anchor": { "r0": r0, "c0": 3, "r1": r0 + 11, "c1": 7 } }),
+            )
+            .unwrap();
+    }
+    let anchors = |e: &common::Env| -> Vec<Rect> {
+        let info = e.store.sheet_workbook_get(&id).unwrap();
+        info.sheets[0].charts.iter().map(|c| c.anchor).collect()
+    };
+    let moves = || -> Vec<emp_store::repo::sheets::ChartMove> {
+        serde_json::from_value(serde_json::json!([
+            { "id": "top", "anchor": { "r0": 11, "c0": 3, "r1": 22, "c1": 7 } },
+            { "id": "under", "anchor": { "r0": 23, "c0": 3, "r1": 34, "c1": 7 } },
+        ]))
+        .unwrap()
+    };
+    let moved = vec![rect(11, 3, 22, 7), rect(23, 3, 34, 7)];
+    let placed = vec![rect(1, 3, 12, 7), rect(14, 3, 25, 7)];
+    e.store.sheet_chart_move(&sheet, moves()).unwrap();
+    assert_eq!(anchors(&e), moved);
+    e.store.sheet_undo(&id).unwrap();
+    assert_eq!(anchors(&e), placed, "one undo puts both back");
+    e.store.sheet_chart_move(&sheet, moves()).unwrap();
+    e.store.lock().unwrap();
+    e.store.unlock(&pw(PASSWORD)).unwrap();
+    assert_eq!(anchors(&e), moved, "kept across a lock");
+    e.store
+        .sheet_chart_move(
+            &sheet,
+            serde_json::from_value(serde_json::json!([
+                { "id": "top", "anchor": { "r0": 1, "c0": 3, "r1": 12, "c1": 7 } },
+                { "id": "under", "anchor": { "r0": 14, "c0": 3, "r1": 25, "c1": 7 } },
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(anchors(&e), placed);
+    // Refused as a whole: an unknown chart, or one named twice.
+    for bad in [
+        serde_json::json!([{ "id": "top", "anchor": { "r0": 40, "c0": 3, "r1": 51, "c1": 7 } }, { "id": "nope", "anchor": { "r0": 1, "c0": 1, "r1": 5, "c1": 3 } }]),
+        serde_json::json!([{ "id": "top", "anchor": { "r0": 40, "c0": 3, "r1": 51, "c1": 7 } }, { "id": "top", "anchor": { "r0": 1, "c0": 1, "r1": 5, "c1": 3 } }]),
+    ] {
+        let moves = serde_json::from_value(bad).unwrap();
+        assert!(e.store.sheet_chart_move(&sheet, moves).is_err());
+        assert_eq!(anchors(&e), placed);
+    }
+    // A chart that is gone (deleted in another window) is named as such, not as a missing sheet (as the mock says).
+    let gone = serde_json::from_value(
+        serde_json::json!([{ "id": "nope", "anchor": { "r0": 1, "c0": 1, "r1": 5, "c1": 3 } }]),
+    )
+    .unwrap();
+    let err = e.store.sheet_chart_move(&sheet, gone).unwrap_err();
+    assert!(matches!(err, StoreError::NotFound("chart")), "{err:?}");
+    assert_eq!(err.to_string(), "chart not found");
+    // No filter on the sheet: the filter is what is missing.
+    let err = e.store.sheet_filter_values(&sheet, 0).unwrap_err();
+    assert!(matches!(err, StoreError::NotFound("filter")), "{err:?}");
+    // An unknown sheet is still a missing sheet.
+    let err = e.store.sheet_chart_move("sh_nope", moves()).unwrap_err();
+    assert!(matches!(err, StoreError::NotFound(_)), "{err:?}");
+}
+
+/// `sheet_chart_set` with `update: true` (the chart settings popover) changes a chart that is there and refuses one
+/// that is gone with `NOT_FOUND` "chart not found", as moves do, instead of bringing it back (docs-sheets r3).
+#[test]
+fn a_chart_changed_after_it_was_deleted_elsewhere_stays_deleted() {
+    let e = env(false);
+    let ws = e.workspace();
+    let wb = e
+        .store
+        .sheet_workbook_create(&ws, None, "Popover", None)
+        .unwrap();
+    let id = wb.page.id.clone();
+    let sheet = wb.sheets[0].id.clone();
+    e.store
+        .sheet_set_cells(
+            &sheet,
+            vec![
+                edit(0, 0, "Region"),
+                edit(0, 1, "Amount"),
+                edit(1, 0, "North"),
+                edit(1, 1, "5"),
+            ],
+            rect(0, 0, 10, 10),
+            None,
+        )
+        .unwrap();
+    let chart = |kind: &str, update: bool| {
+        let mut v = serde_json::json!({ "id": "c1", "spec": { "type": kind, "range": "A1:B2" }, "anchor": { "r0": 1, "c0": 3, "r1": 12, "c1": 7 } });
+        if update {
+            v["update"] = serde_json::json!(true);
+        }
+        v
+    };
+    let kinds = |e: &common::Env| -> Vec<String> {
+        let info = e.store.sheet_workbook_get(&id).unwrap();
+        info.sheets[0]
+            .charts
+            .iter()
+            .map(|c| {
+                serde_json::to_value(&c.spec).unwrap()["type"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned()
+            })
+            .collect()
+    };
+    // Changing a chart that is not there is refused, and nothing is added.
+    let err = e
+        .store
+        .sheet_chart_set(&sheet, chart("bar", true))
+        .unwrap_err();
+    assert!(matches!(err, StoreError::NotFound("chart")), "{err:?}");
+    assert_eq!(err.to_string(), "chart not found");
+    assert!(kinds(&e).is_empty());
+    e.store
+        .sheet_chart_set(&sheet, chart("bar", false))
+        .unwrap();
+    e.store
+        .sheet_chart_set(&sheet, chart("line", true))
+        .unwrap();
+    assert_eq!(kinds(&e), vec!["line"]);
+    // Deleted in another window, then changed in this one: it stays deleted.
+    e.store
+        .sheet_chart_set(&sheet, serde_json::json!({ "id": "c1", "delete": true }))
+        .unwrap();
+    let err = e
+        .store
+        .sheet_chart_set(&sheet, chart("pie", true))
+        .unwrap_err();
+    assert!(matches!(err, StoreError::NotFound("chart")), "{err:?}");
+    assert!(kinds(&e).is_empty(), "not brought back");
+    // A change needs the chart's id.
+    let err = e
+        .store
+        .sheet_chart_set(
+            &sheet,
+            serde_json::json!({ "spec": { "type": "bar", "range": "A1:B2" }, "anchor": { "r0": 1, "c0": 3, "r1": 12, "c1": 7 }, "update": true }),
+        )
+        .unwrap_err();
+    assert!(matches!(err, StoreError::Invalid { .. }), "{err:?}");
 }

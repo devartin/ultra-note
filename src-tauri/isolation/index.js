@@ -14,6 +14,7 @@
     'app_info',
     'app_ready',
     'app_reveal_data_dir',
+    'app_reveal_logs',
     'app_quit',
     'app_check_update',
     'app_install_update',
@@ -44,6 +45,7 @@
     'security_log',
     'password_strength',
     'password_generate',
+    'vault_recovery_save_file',
     'secret_list',
     'secret_set',
     'secret_delete',
@@ -53,12 +55,20 @@
     'kv_get',
     'kv_set',
     'kv_get_many',
+    'settings_detect_region',
     'backup_create',
     'backup_restore',
     'snapshot_list',
     'snapshot_now',
     'snapshot_set_folder',
     'snapshot_verify',
+    'snapshot_status',
+    'snapshot_set_backup_password',
+    'snapshot_choose_folder',
+    'snapshot_reveal',
+    'snapshot_grant',
+    'backup_vaults',
+    'backup_vault_open',
     'import_detect',
     'import_markdown',
     'import_notion',
@@ -90,6 +100,7 @@
     'template_apply',
     'page_set_template',
     'daily_note_open',
+    'page_print',
     'version_list',
     'version_get',
     'version_create',
@@ -110,6 +121,7 @@
     'db_query_range',
     'db_chart_data',
     'db_row_get',
+    'db_rows_preview',
     'db_row_create',
     'db_rows_update',
     'db_rows_delete',
@@ -154,6 +166,7 @@
     'sheet_undo',
     'sheet_redo',
     'sheet_eval',
+    'sheet_selection_stats',
     'sheet_functions',
     'sheet_lint',
     'sheet_import_file',
@@ -183,6 +196,11 @@
     'lifeapp_insight_mute',
     'lifeapp_sample_data',
     'lifeapp_checklist_tick',
+    'lifeapp_event',
+    'lifeapp_add_workbook',
+    'lifeos_today',
+    'lifeos_lists',
+    'habits_view',
     'finance_overview',
     'finance_networth_series',
     'finance_spending_breakdown',
@@ -202,15 +220,33 @@
     'finance_forecast',
     'finance_amortization',
     'finance_goal_plan',
+    'finance_ledger',
+    'finance_txns_query',
+    'finance_txns_update',
+    'finance_txn_create',
+    'finance_txn_split',
+    'finance_reconcile',
+    'finance_goal_upsert',
+    'finance_budget_assign_many',
+    'finance_account_create',
+    'finance_txns_delete',
     'portfolio_rebuild',
     'portfolio_summary',
     'portfolio_performance',
     'portfolio_rebalance_plan',
     'portfolio_dividends',
     'portfolio_realized',
+    'portfolio_book',
+    'portfolio_trade',
+    'portfolio_trade_delete',
+    'portfolio_account_create',
     'tax_packs',
     'tax_estimate',
     'tax_quarterly_plan',
+    'tax_records',
+    'tax_doc_status',
+    'tax_payment_record',
+    'tax_deduction_add',
     'market_providers',
     'market_provider_configure',
     'market_provider_test',
@@ -236,17 +272,35 @@
     'gsheets_import',
     'gsheets_export',
     'ics_export',
+    'ics_calendar_list',
+    'ics_calendar_rename',
+    'ics_calendar_remove',
     'reminder_list',
     'reminder_upsert',
     'reminder_delete',
     'reminder_snooze',
     'job_list',
     'job_cancel',
+    'finance_glance',
+    'app_settled',
+    'market_symbols',
+    'market_bars_batch',
+    'workspace_touch_recent',
+    'sheet_chart_data',
+    'sheet_chart_suggest',
+    'sheet_filter_set',
+    'sheet_filter_values',
+    'sheet_chart_move',
   ];
   /* END ALL_COMMANDS */
 
   const ALLOWED = new Set(ALL_COMMANDS);
   const PLUGIN_PREFIXES = ['plugin:event|', 'plugin:window|', 'plugin:app|', 'plugin:process|', 'plugin:__TAURI_CHANNEL__|'];
+  // Single read-only plugin calls that Tauri's own injected scripts make on every page load. The notification plugin's
+  // init script asks whether notifications are allowed (to fill in `window.Notification.permission`) and does not
+  // catch a refusal, so rejecting it raised an unhandled rejection on every load and reload. Sending notifications
+  // stays with Rust; `notify` and `request_permission` remain refused here and are not granted in capabilities.
+  const READ_ONLY_PLUGIN_CALLS = new Set(['plugin:notification|is_permission_granted']);
   const MAX_PAYLOAD_BYTES = 8 * 1024 * 1024;
   const REJECTED = '__emp_isolation_rejected__';
   // Rejects a second vault_unlock sent within this window (double submits); Rust serialises unlocks too.
@@ -343,6 +397,7 @@
     // payload, so a payload approved under one name can be replayed under another.
     if (payloadSize(message.payload) > MAX_PAYLOAD_BYTES) return reject(message);
     if (PLUGIN_PREFIXES.some((p) => cmd.indexOf(p) === 0)) return message;
+    if (READ_ONLY_PLUGIN_CALLS.has(cmd)) return message;
     if (!ALLOWED.has(cmd)) return reject(message);
     const req = cmd === 'asset_import_bytes' ? message.payload : message.payload && message.payload.req;
     if (!shapeOk(cmd, req)) return reject(message);

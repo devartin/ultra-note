@@ -1,6 +1,6 @@
 /**
  * Navigation state (§13.1): the current route and back/forward stacks (⌘[ / ⌘]). `lastRoute` is remembered in kv
- * `ui.nav`/`lastRoute` so "start page: last" and reloads land where you were.
+ * `ui.nav`/`lastRoute` so "start page: last" and reloads land where you were (never on Settings, a dialog).
  */
 import { create } from 'zustand';
 import { api } from '@/backend';
@@ -31,9 +31,15 @@ interface NavState {
   reset(route: AppRoute): void;
 }
 
+/**
+ * Settings is a dialog over the page you were on, so it is never the place to come back to: "start page: where I left
+ * off" and reloads reopen the page underneath it.
+ */
+const persistable = (r: AppRoute) => remember(r) && r.t !== 'settings';
+
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 function persistLast(route: AppRoute) {
-  if (!remember(route)) return;
+  if (!persistable(route)) return;
   if (persistTimer) clearTimeout(persistTimer);
   persistTimer = setTimeout(() => {
     persistTimer = null;

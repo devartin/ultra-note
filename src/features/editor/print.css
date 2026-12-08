@@ -1,0 +1,49 @@
+/*
+ * Printing a page (Export → "Print or save as PDF…"): only the page view prints, flowing across sheets of paper.
+ * PageActions marks the main route's view `[data-print-root]` when printing starts. Everything outside it (sidebar,
+ * top bar, status bar, toasts, peeks) is left out, and the elements around it stop clipping and scrolling so a long
+ * page prints in full rather than one window's height. Nothing applies on screen, and nothing applies to printing
+ * that does not mark a root (another feature's own `window.print()`).
+ */
+@media print {
+  html:has([data-print-root]) body *:not([data-print-root]):not([data-print-root] *):not(:has([data-print-root])) {
+    display: none !important;
+  }
+
+  html:has([data-print-root]),
+  html:has([data-print-root]) body,
+  html:has([data-print-root]) body *:has([data-print-root]) {
+    display: block !important;
+    position: static !important;
+    inset: auto !important;
+    width: auto !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+    transform: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    background: var(--bg-canvas) !important;
+  }
+
+  [data-print-root],
+  [data-print-root] .emp-page,
+  [data-print-root] .emp-page-body {
+    position: static !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    transform: none !important;
+  }
+
+  /* Editing affordances never print. */
+  [data-print-root] .emp-drop-overlay,
+  [data-print-root] .emp-find-anchor,
+  [data-print-root] [data-drag-handle],
+  [data-print-root] .emp-block-handle {
+    display: none !important;
+  }
+}

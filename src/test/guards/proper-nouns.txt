@@ -1,6 +1,6 @@
 # Words and phrases that keep their capitals inside sentence-case labels (copy lint, title_case rule).
 # One per line; a line with a space is a phrase. Acronyms (CSV, OFX, …) and camel-case brands (iCloud) pass on their own.
-Ultra Note
+Ultranote
 Money HQ
 Life OS
 Spreadsheet Studio
@@ -34,6 +34,13 @@ Projects
 Portfolio
 Markets
 Backups
+# The 1.0 app names (brief §1): a label that names an app keeps its capital ("Open Money", "Add Habits")
+Tasks
+Lists
+Money
+Investments
+Taxes
+Habits
 Notion
 Google
 Gmail

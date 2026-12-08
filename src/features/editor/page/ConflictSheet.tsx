@@ -31,7 +31,7 @@ export function ConflictSheet({ open, pageId, draft, onResolved, onOpenChange }:
       onResolved({ doc: null, rev });
       notify.success('Kept your version', { description: 'The other version is in page history.' });
     } catch (e) {
-      notify.fromError(e, "Couldn't save your version");
+      notify.fromError(e, "Couldn’t save your version");
     } finally {
       setBusy(null);
     }
@@ -49,7 +49,7 @@ export function ConflictSheet({ open, pageId, draft, onResolved, onOpenChange }:
       onResolved({ doc: normaliseDocJson(page.doc), rev });
       notify.success('Loaded the other version', { description: 'Your draft is saved in page history.' });
     } catch (e) {
-      notify.fromError(e, "Couldn't load the other version");
+      notify.fromError(e, "Couldn’t load the other version");
     } finally {
       setBusy(null);
     }
@@ -76,7 +76,7 @@ export function ConflictSheet({ open, pageId, draft, onResolved, onOpenChange }:
         <span className="emp-conflict-icon">
           <GitCompareArrows size={22} />
         </span>
-        <p>Nothing is lost either way: Ultra Note keeps both versions, and you can restore the other one later from Page history.</p>
+        <p>Nothing is lost either way: Ultranote keeps both versions, and you can restore the other one later from Page history.</p>
       </div>
     </Sheet>
   );

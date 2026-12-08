@@ -53,7 +53,7 @@ export function TemplatesDialog({ open, onOpenChange }: { open: boolean; onOpenC
       notify.success('Templates saved');
       onOpenChange(false);
     } catch (e) {
-      notify.fromError(e, "Couldn't save templates");
+      notify.fromError(e, "Couldn’t save templates");
     } finally {
       setSaving(false);
     }

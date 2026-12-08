@@ -214,35 +214,43 @@ function lookup(path: string, scope: Scope): Scalar {
   return cur as Scalar;
 }
 
-/** Flatten answers the same way the Rust side does (answers.rs): objects → `<id>_<field>`, lists → `<id>_count` … */
+/** A name part as Rust's `answers::key_part` writes it: ASCII letters and digits lowercased, anything else `_`. */
+const keyPart = (s: string): string => s.replace(/[^A-Za-z0-9]/g, '_').toLowerCase();
+
+/**
+ * Flatten answers exactly as Rust's `answers::flatten` (crates/emp-store/src/lifeapps/answers.rs): objects give
+ * `<id>_<field>` (three levels deep at most); lists give `<id>_count`, the list itself when it holds only scalars,
+ * `<id>_<value> = true` for each string, and for lists of objects `<id>_<field>_<value> = true` per string field,
+ * `<id>_<field>_sum` per numeric field and `<id>_<field>_true` per true flag. Field names and values are written with
+ * `keyPart` (`payments.expectEstimated` is `payments_expectestimated`).
+ */
 export function flattenAnswers(answers: Record<string, unknown>): Record<string, Scalar> {
   const out: Record<string, Scalar> = {};
-  const put = (k: string, v: unknown) => {
-    if (v === null || v === undefined) {
-      out[k] = null;
-      return;
-    }
+  const put = (k: string, v: unknown, depth: number) => {
     if (Array.isArray(v)) {
-      out[k] = v as unknown[];
       out[`${k}_count`] = v.length;
+      if (v.every((x) => !(x && typeof x === 'object'))) out[k] = v as unknown[];
+      const sums: Record<string, number> = {};
       for (const el of v) {
-        if (typeof el === 'string') out[`${k}_${el}`] = true;
-        else if (el && typeof el === 'object') {
+        if (typeof el === 'string') out[`${k}_${keyPart(el)}`] = true;
+        else if (el && typeof el === 'object' && !Array.isArray(el)) {
           for (const [f, fv] of Object.entries(el as Record<string, unknown>)) {
-            if (typeof fv === 'string') out[`${k}_${f}_${fv}`] = true;
-            else if (typeof fv === 'number') out[`${k}_${f}_sum`] = ((out[`${k}_${f}_sum`] as number) ?? 0) + fv;
+            if (typeof fv === 'string') out[`${k}_${keyPart(f)}_${keyPart(fv)}`] = true;
+            else if (typeof fv === 'number' && Number.isFinite(fv)) sums[keyPart(f)] = (sums[keyPart(f)] ?? 0) + fv;
+            else if (fv === true) out[`${k}_${keyPart(f)}_true`] = true;
           }
         }
       }
+      for (const [f, n] of Object.entries(sums)) out[`${k}_${f}_sum`] = n;
       return;
     }
-    if (typeof v === 'object') {
-      for (const [f, fv] of Object.entries(v as Record<string, unknown>)) put(`${k}_${f}`, fv);
+    if (v && typeof v === 'object' && depth < 3) {
+      for (const [f, fv] of Object.entries(v as Record<string, unknown>)) put(`${k}_${keyPart(f)}`, fv, depth + 1);
       return;
     }
-    out[k] = v as Scalar;
+    out[k] = v === undefined || (v !== null && typeof v === 'object') ? null : (v as Scalar);
   };
-  for (const [k, v] of Object.entries(answers)) put(k, v);
+  for (const [k, v] of Object.entries(answers)) put(k, v, 0);
   return out;
 }
 
@@ -272,12 +280,47 @@ const dayMs = (s: Scalar): number | null => {
   return Number.isFinite(t) ? t : null;
 };
 
-function fmtMoney(v: number, currency = 'USD'): string {
-  try {
-    return new Intl.NumberFormat('en-US', { style: 'currency', currency, maximumFractionDigits: Math.abs(v) >= 1000 ? 0 : 2 }).format(v).replace('-', '−');
-  } catch {
-    return `$${v.toFixed(2)}`;
-  }
+/** Currency symbols Rust's `fmt_money` writes before the amount (emp-sheets `dialect/eval.rs` `currency_symbol`). */
+/** The currency money reads in when neither the person nor the workspace names one (Rust's `fmt_money` default). */
+export const DEFAULT_CURRENCY = 'USD';
+const SYMBOLS: Record<string, string> = { USD: '$', CAD: '$', AUD: '$', NZD: '$', EUR: '€', GBP: '£', JPY: '¥', CNY: '¥', INR: '₹', CHF: 'CHF ' };
+
+/**
+ * Rust's `fmt_money`: `$1,234` for whole amounts (whole once rounded to cents, at any size), `$1,234.56`
+ * otherwise, negatives as `-$12.50`; a currency without a symbol as `1,234 SEK`.
+ */
+export function fmtMoney(v: number, currency = DEFAULT_CURRENCY): string {
+  const x = Number.isFinite(v) ? v : 0;
+  const whole = Math.round(Math.abs(x) * 100) % 100 === 0;
+  const digits = whole ? 0 : 2;
+  const body = Math.abs(x).toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  const sign = x < 0 && /[1-9]/.test(body) ? '-' : '';
+  const code = currency.trim().toUpperCase();
+  const sym = SYMBOLS[code];
+  return sym !== undefined ? `${sign}${sym}${body}` : `${sign}${body} ${code}`;
+}
+
+/** Rust's `fmt_pct(x, digits = 1)`: `0.123` → `12.3%`, trailing zeros dropped. */
+export function fmtPct(x: number, digits = 1): string {
+  let s = ((Number.isFinite(x) ? x : 0) * 100).toFixed(Math.max(0, Math.min(6, Math.trunc(digits))));
+  if (s.includes('.')) s = s.replace(/0+$/, '').replace(/\.$/, '');
+  if (s === '-0') s = '0';
+  return `${s}%`;
+}
+
+/** Rust's `fmt_months`: `1 month`, `3 months`, `2.5 months`. */
+export function fmtMonths(x: number): string {
+  const r = Math.round((Number.isFinite(x) ? x : 0) * 10) / 10;
+  const s = Number.isInteger(r) ? String(r) : r.toFixed(1);
+  return `${s} ${Math.abs(r - 1) < Number.EPSILON ? 'month' : 'months'}`;
+}
+
+/** The currency a person chose in an app's answers (`currency.code`, or a bare three-letter code), upper-cased. */
+export function chosenCurrency(answers: Record<string, unknown> | undefined): string | undefined {
+  const c = answers?.currency;
+  const raw = c && typeof c === 'object' && !Array.isArray(c) ? (c as { code?: unknown }).code : c;
+  const code = typeof raw === 'string' ? raw.trim() : '';
+  return /^[A-Za-z]{3}$/.test(code) ? code.toUpperCase() : undefined;
 }
 
 function run(n: Node, scope: Scope): Scalar {
@@ -356,14 +399,17 @@ function run(n: Node, scope: Scope): Scalar {
           const [a, b] = args().map(dayMs);
           return a === null || b === null ? null : Math.round(((b - a) / 86_400_000 / 30.4375) * 10) / 10;
         }
-        case 'fmt_money':
-          return fmtMoney(num(args()[0]), scope.currency);
-        case 'fmt_pct':
-          return `${(num(args()[0]) * 100).toFixed(Math.abs(num(args()[0])) < 0.1 ? 1 : 0)}%`;
-        case 'fmt_months': {
-          const v = num(args()[0]);
-          return `${v.toFixed(v < 10 ? 1 : 0)} months`;
+        case 'fmt_money': {
+          // One argument: the scope's currency (the person's choice, else the workspace's), as Rust reads `answers.currency`.
+          const [v, cur] = args();
+          return fmtMoney(num(v), cur !== undefined && cur !== null ? String(cur) : (scope.currency ?? DEFAULT_CURRENCY));
         }
+        case 'fmt_pct': {
+          const [v, d] = args();
+          return fmtPct(num(v), d === undefined || d === null ? 1 : num(d));
+        }
+        case 'fmt_months':
+          return fmtMonths(num(args()[0]));
         default:
           return null;
       }

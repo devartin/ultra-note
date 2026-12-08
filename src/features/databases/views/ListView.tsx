@@ -1,20 +1,20 @@
 /** List view (§8.3): title plus chosen properties, with grouping; virtualised when flat. */
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { m } from 'motion/react';
-import { ChevronRight, Plus } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import { useEffect, useMemo, useRef } from 'react';
 import type { Id, Property, RowDTO } from '@/backend/types';
 import { cn } from '@/lib/cn';
 import { IconButton } from '@/ui/IconButton';
 import { Skeleton } from '@/ui/Skeleton';
 import { Tag } from '@/ui/Tag';
-import { spring } from '@/ui/motion/tokens';
+import { Caret, Collapse } from '@/ui/Disclosure';
 import { useDbView } from '../context';
 import { cellFor } from '../engine/filter';
 import { NO_VALUE } from '../engine/group';
 import { isEmptyCell, plainText } from '../engine/values';
 import { CellView, RowIcon } from '../properties/CellView';
 import { useController } from '../ViewController';
+import { EmptyRows } from './EmptyRows';
 import { groupCellValue } from './TableView';
 
 const ROW_H = 40;
@@ -74,22 +74,21 @@ export function ListView() {
             <section key={g.key} className="edb-list-group">
               <div className="edb-group-head">
                 <button type="button" className="edb-group-toggle" aria-expanded={!isC} onClick={() => patchView({ collapsedGroups: isC ? view.collapsedGroups.filter((k) => k !== g.key) : [...view.collapsedGroups, g.key] })}>
-                  <m.span animate={{ rotate: isC ? 0 : 90 }} transition={spring.release} className="flex">
-                    <ChevronRight size={14} aria-hidden />
-                  </m.span>
+                  <Caret open={!isC} />
                   {g.color ? <Tag color={g.color}>{g.label}</Tag> : <span className={cn('font-medium', g.key === NO_VALUE && 'text-tertiary')}>{g.label}</span>}
                   <span className="edb-group-count tabular-nums">{g.count}</span>
                 </button>
                 {!readOnly && value !== undefined ? <IconButton size="xs" icon={Plus} label={`New in ${g.label}`} onClick={() => void newRow(value && gp ? { [gp.id]: value } : undefined, { group: g.key, open: true })} /> : null}
               </div>
-              {!isC
-                ? g.ids.map((id) => <ListRow key={id} row={snap.rows.get(id)} titleProp={titleProp} props={props} onOpen={(rid) => openRow(rid)} />)
-                : null}
-              {!isC && g.ids.length < g.count ? (
-                <button type="button" className="edb-tnew" onClick={() => void controller.loadGroup(g.key)}>
-                  Load more
-                </button>
-              ) : null}
+              {/* brief §4: the group folds in 160ms (height + opacity); the caret turns in 120ms */}
+              <Collapse open={!isC}>
+                {!isC ? g.ids.map((id) => <ListRow key={id} row={snap.rows.get(id)} titleProp={titleProp} props={props} onOpen={(rid) => openRow(rid)} />) : null}
+                {!isC && g.ids.length < g.count ? (
+                  <button type="button" className="edb-tnew" onClick={() => void controller.loadGroup(g.key)}>
+                    Load more
+                  </button>
+                ) : null}
+              </Collapse>
             </section>
           );
         })
@@ -107,7 +106,7 @@ export function ListView() {
           <Plus size={14} aria-hidden /> New
         </button>
       ) : null}
-      {snap.ready && snap.total === 0 && !grouped ? <div className="edb-table-empty">{view.filter ? 'No rows match these filters.' : 'Nothing here yet.'}</div> : null}
+      {snap.ready && snap.total === 0 && !grouped ? <EmptyRows filtered={!!view.filter || controller.hasSearch()} /> : null}
     </div>
   );
 }

@@ -6,6 +6,7 @@ import { KeyRound } from "lucide-react";
 import { useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
 import { errorMessage, hasCode, isApiError } from "@/backend";
 import type { PasswordStrength } from "@/backend/types";
+import { notify } from "@/stores/toasts";
 import { useVault } from "@/stores/vault";
 import { Banner } from "@/ui/Banner";
 import { Button } from "@/ui/Button";
@@ -73,14 +74,22 @@ export function RecoveryUnlock({ lockoutUntil, onLockout }: { lockoutUntil: numb
     setError(null);
     try {
       await useVault.getState().unlockWithRecovery(words.map((w) => w.trim()), pw);
+      // The password changed with the unlock: say so, or the next lock screen is the first sign of it (walk-enc#20e).
+      notify.success("Password changed", { description: "Unlock with your new password from now on. Your recovery key still works." });
     } catch (e) {
       const retry = isApiError(e) ? e.details?.retryAfterMs : undefined;
       if (retry) onLockout(retry);
-      if (hasCode(e, "CRYPTO")) {
+      const field = isApiError(e) ? e.details?.field : undefined;
+      if (hasCode(e, "CRYPTO", "BAD_PASSWORD") || (hasCode(e, "INVALID") && field !== "newPassword")) {
+        // Wrong words, or the words of a key that was replaced since ("stale" words): the same plain answer.
         setWordsError(true);
-        setError("Those words don't match this workspace's recovery key. Check the order and spelling.");
-      } else if (hasCode(e, "RATE_LIMITED")) setError("Too many attempts. Wait a moment, then try again.");
-      else setError(errorMessage(e) || "Couldn't unlock with the recovery key");
+        setError("Those words don’t match this workspace’s current recovery key. Check the order and spelling. If you made a new key, use the newest one.");
+      } else if (hasCode(e, "RATE_LIMITED")) setError("Too many tries. Wait a moment, then try again.");
+      else if (hasCode(e, "INVALID")) setError(errorMessage(e) || "Choose a stronger new password");
+      else {
+        const msg = errorMessage(e);
+        setError(msg ? msg.charAt(0).toUpperCase() + msg.slice(1) : "Couldn’t unlock with the recovery key");
+      }
     }
   };
 
@@ -140,7 +149,7 @@ export function RecoveryUnlock({ lockoutUntil, onLockout }: { lockoutUntil: numb
           label="Confirm new password"
           value={confirm}
           onChange={setConfirm}
-          error={confirm && pw !== confirm ? "Passwords don't match" : undefined}
+          error={confirm && pw !== confirm ? "Passwords don’t match" : undefined}
           onEnter={() => void submit()}
         />
       </div>

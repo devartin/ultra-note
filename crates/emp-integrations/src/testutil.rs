@@ -10,7 +10,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 /// A scripted response.
 #[derive(Clone, Debug)]
-pub(crate) struct Reply {
+pub struct Reply {
     status: u16,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
@@ -18,7 +18,8 @@ pub(crate) struct Reply {
 }
 
 impl Reply {
-    pub(crate) fn new(status: u16, content_type: &str, body: impl Into<Vec<u8>>) -> Self {
+    /// A reply with a status, content type and body.
+    pub fn new(status: u16, content_type: &str, body: impl Into<Vec<u8>>) -> Self {
         Reply {
             status,
             headers: vec![("content-type".into(), content_type.into())],
@@ -27,11 +28,13 @@ impl Reply {
         }
     }
 
-    pub(crate) fn json(status: u16, body: &str) -> Self {
+    /// A JSON reply.
+    pub fn json(status: u16, body: &str) -> Self {
         Reply::new(status, "application/json; charset=utf-8", body)
     }
 
-    pub(crate) fn redirect(status: u16, location: &str) -> Self {
+    /// A redirect to `location`.
+    pub fn redirect(status: u16, location: &str) -> Self {
         Reply {
             status,
             headers: vec![("location".into(), location.into())],
@@ -40,12 +43,14 @@ impl Reply {
         }
     }
 
-    pub(crate) fn header(mut self, name: &str, value: &str) -> Self {
+    /// Adds a header.
+    pub fn header(mut self, name: &str, value: &str) -> Self {
         self.headers.push((name.into(), value.into()));
         self
     }
 
-    pub(crate) fn chunked(mut self) -> Self {
+    /// Sends the body with chunked transfer encoding.
+    pub fn chunked(mut self) -> Self {
         self.chunked = true;
         self
     }
@@ -53,35 +58,42 @@ impl Reply {
 
 /// A request the server received.
 #[derive(Clone, Debug)]
-pub(crate) struct Recorded {
-    pub(crate) method: String,
-    pub(crate) path: String,
-    pub(crate) headers: Vec<(String, String)>,
-    pub(crate) body: Vec<u8>,
+pub struct Recorded {
+    /// HTTP method.
+    pub method: String,
+    /// Path and query.
+    pub path: String,
+    /// Headers (lowercase names).
+    pub headers: Vec<(String, String)>,
+    /// Body bytes.
+    pub body: Vec<u8>,
 }
 
 impl Recorded {
-    pub(crate) fn header(&self, name: &str) -> Option<&str> {
+    /// The first header named `name` (any case).
+    pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
     }
 
-    pub(crate) fn body_str(&self) -> String {
+    /// The body as (lossy) UTF-8.
+    pub fn body_str(&self) -> String {
         String::from_utf8_lossy(&self.body).into_owned()
     }
 }
 
 /// Serves `replies` in order (one per connection, `Connection: close`); 500 when exhausted.
-pub(crate) struct TestServer {
+pub struct TestServer {
     addr: SocketAddr,
     recorded: Arc<Mutex<Vec<Recorded>>>,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl TestServer {
-    pub(crate) async fn start(replies: Vec<Reply>) -> Self {
+    /// Starts serving `replies` on a random loopback port.
+    pub async fn start(replies: Vec<Reply>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
         let queue = Arc::new(Mutex::new(VecDeque::from(replies)));
@@ -106,11 +118,13 @@ impl TestServer {
         }
     }
 
-    pub(crate) fn addr(&self) -> SocketAddr {
+    /// The server address.
+    pub fn addr(&self) -> SocketAddr {
         self.addr
     }
 
-    pub(crate) fn requests(&self) -> Vec<Recorded> {
+    /// Every request received so far.
+    pub fn requests(&self) -> Vec<Recorded> {
         self.recorded.lock().clone()
     }
 }

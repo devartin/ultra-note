@@ -74,18 +74,32 @@ function evalNum(src: string): number | null {
 
 let fxCache: { base: string; at: number; rates: Record<string, number>; date: string; source: string; stale: boolean } | null = null;
 
-async function rate(from: string, to: string): Promise<{ r: number; date: string; source: string; stale: boolean } | null> {
+type Rate = { r: number; date: string; source: string; stale: boolean };
+
+/** A rate, or why there is none: `offline` (offline mode, or no connection) or `missing` (no rate for the pair). */
+async function rate(from: string, to: string): Promise<Rate | "offline" | "missing"> {
   if (from === to) return { r: 1, date: "", source: "", stale: false };
   if (!fxCache || fxCache.base !== from || Date.now() - fxCache.at > 5 * 60_000) {
     try {
       const res = await api.fx.rates({ base: from });
       fxCache = { base: res.base, at: Date.now(), rates: res.rates, date: res.date, source: res.source, stale: res.stale };
-    } catch {
-      return null;
+    } catch (e) {
+      const code = (e as { code?: string } | null)?.code;
+      return code === "INVALID" || code === "NOT_FOUND" ? "missing" : "offline";
     }
   }
   const r = fxCache.rates[to];
-  return r ? { r, date: fxCache.date, source: fxCache.source, stale: fxCache.stale } : null;
+  return r ? { r, date: fxCache.date, source: fxCache.source, stale: fxCache.stale } : "missing";
+}
+
+/** Whether a query is a currency conversion (`120 usd in eur`, `$40 to gbp`): it needs a rate from the network. */
+export function isCurrencyQuery(input: string): { from: string; to: string } | null {
+  const q = input.trim().replace(/^=\s*/, "");
+  const m = /^([$€£¥₹₩₣])?\s*(.+?)\s*([a-z]{3})?\s+(?:in|to|as|→|->)\s+([a-z]{3})$/i.exec(q);
+  if (!m) return null;
+  const from = (m[3] ?? (m[1] ? SYMBOLS[m[1]] : "")).toUpperCase();
+  const to = m[4].toUpperCase();
+  return CURRENCY.test(from) && CURRENCY.test(to) ? { from, to } : null;
 }
 
 /** Synchronous part: arithmetic and units. Returns null when the query needs FX or is not a calculation. */
@@ -160,7 +174,8 @@ export async function calc(input: string): Promise<CalcResult | null> {
   const v = evalNum(m[2]);
   if (v === null) return null;
   const fx = await rate(from, to);
-  if (!fx) return { copy: "", display: `${from} → ${to}`, detail: "No rate cached for this pair yet. Connect a market data provider or go online." };
+  if (fx === "offline") return { copy: "", display: `${from} → ${to}`, detail: "Exchange rates aren’t available offline. Connect to the internet (or turn off Offline mode) and try again." };
+  if (fx === "missing") return { copy: "", display: `${from} → ${to}`, detail: `No exchange rate for ${from} to ${to} yet.` };
   const out = v * fx.r;
   const display = `${formatNumber(out, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${to}`;
   return {

@@ -17,8 +17,12 @@
  *     `'auto'` carry no entries, so neither the cash-gift deduction nor `itemizedWouldBe` applies.
  *   - Itemised charitable gifts count only above 0.5% of AGI from 2026 (same source).
  */
-import type { TaxEstimate, TaxInput, TaxPackInfo } from '../../types';
+import type { CellValue, Id, TaxDocStatus, TaxEstimate, TaxInput, TaxPackInfo, TaxRecords } from '../../types';
 import type { MockCtx, MockHandlers } from '../ctx';
+import { TAX_DEDUCTION_CATEGORIES, taxDeductionCategory } from '../../taxDeductions';
+import { taxSets } from '../seed/finance';
+import { liveRows, type DbApi, type DbRecord, type PropRecord } from './db';
+import { vaultSettings } from '../lib/settings';
 import usFederal2026 from '../../../../crates/emp-finance/packs/tax/us-federal-2026.json';
 import genericPack from '../../../../crates/emp-finance/packs/tax/generic.json';
 
@@ -46,7 +50,7 @@ interface PackJson {
   socialSecurity?: { base1: StatusMap<Dec>; base2: StatusMap<Dec> };
   itemizedRules?: { kind: string; cap?: StatusMap<Dec>; capPhasedown?: { start: StatusMap<Dec>; rate: Dec; floor: StatusMap<Dec> }; agiFloorPct?: Dec }[];
   nonItemizerCharity?: { kinds: string[]; cap: StatusMap<Dec> };
-  estimated?: { periods: { id: string; due: string }[]; safeHarbor: { priorYearPct: Dec; highIncomePct: Dec; highIncomeAgi: StatusMap<Dec>; currentYearPct: Dec } };
+  estimated?: { periods: { id: string; due: string }[]; safeHarbor: { priorYearPct: Dec; highIncomePct: Dec; highIncomeAgi: StatusMap<Dec>; currentYearPct: Dec }; minimumBalance?: Dec };
   rounding: 'whole_dollar_half_up' | 'cents_half_up';
 }
 
@@ -329,9 +333,9 @@ export function estimate(input: TaxInput, today: string): TaxEstimate {
   const withheld = n(input.withheld);
   const estimatedPaid = n(input.estimatedPaid);
   const balance = c.totalTax - c.refundable - withheld - estimatedPaid;
-  const unsure = (input.custom as { unsure?: boolean } | undefined)?.unsure;
+  // Rust `estimate`: `incomplete` (some answers are guesses) adds the ±10% income range (fix round 2C, MO-31).
   let range: TaxEstimate['range'];
-  if (unsure) {
+  if (input.incomplete === true) {
     const b = (x: Core) => x.totalTax - x.refundable - withheld - estimatedPaid;
     const lo = b(compute(p, input, 0.9));
     const hi = b(compute(p, input, 1.1));
@@ -371,12 +375,247 @@ export function estimate(input: TaxInput, today: string): TaxEstimate {
     packVersion: p.version,
     verifiedOn: p.verifiedOn ?? '',
     stale: isStale(p, input.year, today),
-    disclaimer: `Estimates for planning only, based on ${p.name} v${p.version} verified ${p.verifiedOn ?? 'unverified'}. Not tax advice. Verify with official sources or a qualified professional.`,
+    disclaimer: `Estimates for planning only, using the ${p.name} rules${p.verifiedOn ? `, checked on ${p.verifiedOn}` : ', not checked against official figures'}. Not tax advice: check important figures with official sources or a tax professional.`,
     ...(currencyOf(p) ? { currency: currencyOf(p) } : {}),
   };
 }
 
+// ───────────────────────────────────────────────────────────────────────────── records (Rust `tax_records` & co.)
+
+const DOC_KEYS: Record<string, string[]> = { expected: [], received: [], reviewed: [], sent_to_preparer: ['sent'], n_a: ['na'] };
+const PAY_KEYS: Record<string, string[]> = { online: ['direct_pay', 'eftps'], check: [], withholding: [] };
+const normKey = (x: string) => x.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+
+interface TaxDbs {
+  documents?: DbRecord;
+  deductions?: DbRecord;
+  payments?: DbRecord;
+}
+
+function taxDbs(ctx: MockCtx, instanceId: Id): TaxDbs {
+  const all = ctx.db.table<DbRecord>('db_databases').filter((d) => !ctx.pages.get(d.id)?.deletedAt);
+  const own = all.filter((d) => d.appInstanceId === instanceId);
+  const set = taxSets(ctx).find((s) => s.instanceId === instanceId);
+  const pick = (id: Id | undefined, role: string) => (id ? all.find((d) => d.id === id) : undefined) ?? own.find((d) => !!d.roles[role]);
+  if (!set && !own.length) ctx.fail('NOT_FOUND', 'Taxes is not set up yet');
+  return { documents: pick(set?.dbs.documents, 'taxdoc.status'), deductions: pick(set?.dbs.deductions, 'taxded.amount'), payments: pick(set?.dbs.payments, 'taxpay.due') };
+}
+
+function options(ctx: MockCtx, propId: Id | undefined): { id: string; name: string }[] {
+  if (!propId) return [];
+  return ((ctx.db.table<PropRecord>('db_properties').get(propId)?.config.options as { id: string; name: string }[] | undefined) ?? []);
+}
+
+function keyOf(ctx: MockCtx, propId: Id | undefined, id: string | null, known: Record<string, string[]>): string | null {
+  if (!id) return null;
+  if (id in known) return id;
+  for (const [k, aliases] of Object.entries(known)) if (aliases.includes(id)) return k;
+  const name = options(ctx, propId).find((o) => o.id === id)?.name ?? id;
+  return normKey(name);
+}
+
+function optionForKey(ctx: MockCtx, propId: Id | undefined, key: string, known: Record<string, string[]>): string | null {
+  return options(ctx, propId).find((o) => keyOf(ctx, propId, o.id, known) === key)?.id ?? null;
+}
+
+const cellText = (v: CellValue | undefined): string => (v && v.t === 'text' ? v.v.map((x) => x.text).join('') : '');
+const cellDate = (v: CellValue | undefined): string | null => (v && v.t === 'date' && v.v ? v.v.start.slice(0, 10) : null);
+const cellCents = (v: CellValue | undefined): number => (v && v.t === 'money' && v.v !== null ? Math.round(Number(v.v) * 100) || 0 : 0);
+const cellSel = (v: CellValue | undefined): string | null => (v && (v.t === 'select' || v.t === 'status') ? v.v : null);
+const cellNum = (v: CellValue | undefined): number | null => (v && v.t === 'number' ? v.v : null);
+const c2 = (cents: number) => {
+  const neg = cents < 0;
+  const a = Math.abs(Math.round(cents));
+  return `${neg ? '-' : ''}${Math.floor(a / 100)}.${String(a % 100).padStart(2, '0')}`;
+};
+
+/** Rust `payment_year`: the year in the period title, else the due date's (January = the previous year's Q4), else the
+ *  paid date's (a Q4 payment made in January belongs to the previous year). */
+export function paymentYear(period: string, due: string | null, paidOn: string | null): number | null {
+  const y = period.match(/\b(19[9]\d|20\d\d|2100)\b/);
+  if (y) return Number(y[1]);
+  if (due) return due.slice(5, 7) === '01' ? Number(due.slice(0, 4)) - 1 : Number(due.slice(0, 4));
+  if (paidOn) return paidOn.slice(5, 7) === '01' && /q4/i.test(period) ? Number(paidOn.slice(0, 4)) - 1 : Number(paidOn.slice(0, 4));
+  return null;
+}
+
+/** `taxded.pct` as a fraction; above 1 is a whole percentage. */
+function share(v: number | null): number {
+  if (v == null || !Number.isFinite(v) || v < 0) return 1;
+  return v > 1 ? Math.min(v / 100, 1) : v;
+}
+
+function taxRecords(ctx: MockCtx, instanceId: Id, year: number): TaxRecords {
+  const t = taxDbs(ctx, instanceId);
+  const docs: TaxRecords['docs'] = [];
+  if (t.documents) {
+    const R = t.documents.roles;
+    for (const r of liveRows(ctx, t.documents.id)) {
+      docs.push({ id: r.id, name: cellText(r.values[t.documents.primaryPropId]), issuer: cellText(r.values[R['taxdoc.issuer']]), purpose: cellText(r.values[R['taxdoc.for']]), expected: cellDate(r.values[R['taxdoc.expected']]), status: (keyOf(ctx, R['taxdoc.status'], cellSel(r.values[R['taxdoc.status']]), DOC_KEYS) ?? 'expected') as TaxDocStatus, notes: cellText(r.values[R['taxdoc.notes']]) });
+    }
+  }
+  const deductions: TaxRecords['deductions'] = [];
+  const itemized = new Map<string, number>();
+  let receiptField: TaxRecords['receiptField'] = null;
+  if (t.deductions) {
+    const R = t.deductions.roles;
+    const rp = R['taxded.receipt'] ? ctx.db.table<PropRecord>('db_properties').get(R['taxded.receipt']) : undefined;
+    receiptField = rp ? (rp.type === 'checkbox' ? 'checkbox' : 'files') : null;
+    for (const r of liveRows(ctx, t.deductions.id)) {
+      const id = cellSel(r.values[R['taxded.category']]);
+      const name = options(ctx, R['taxded.category']).find((o) => o.id === id)?.name ?? 'Other';
+      const cat = taxDeductionCategory({ id, name });
+      const key = cat?.key ?? 'other';
+      const kind = cat && 'kind' in cat ? cat.kind : null;
+      const cents = cellCents(r.values[R['taxded.amount']]);
+      const pct = share(cellNum(r.values[R['taxded.pct']]));
+      const ded = Math.round(cents * pct);
+      const date = cellDate(r.values[R['taxded.date']]);
+      const rowYear = cellNum(r.values[R['taxded.year']]);
+      const inYear = (rowYear ?? (date ? Number(date.slice(0, 4)) : year)) === year;
+      if (kind && inYear) itemized.set(kind, (itemized.get(kind) ?? 0) + ded);
+      const rv = r.values[R['taxded.receipt']];
+      deductions.push({ id: r.id, desc: cellText(r.values[t.deductions.primaryPropId]), date, key, categoryName: name, kind, amount: c2(cents), pct, deductible: c2(ded), payee: cellText(r.values[R['taxded.payee']]), receipt: !!rv && ((rv.t === 'check' && rv.v) || (rv.t === 'files' && rv.v.length > 0)), year: rowYear });
+    }
+    deductions.sort((a, b) => ((a.date ?? '') < (b.date ?? '') ? 1 : (a.date ?? '') > (b.date ?? '') ? -1 : 0));
+  }
+  const payments: TaxRecords['payments'] = [];
+  let paid = 0;
+  if (t.payments) {
+    const R = t.payments.roles;
+    for (const r of liveRows(ctx, t.payments.id)) {
+      const cents = cellCents(r.values[R['taxpay.amount']]);
+      const on = cellDate(r.values[R['taxpay.date']]);
+      // Only this tax year's payments (Rust `payment_year`).
+      const py = paymentYear(cellText(r.values[t.payments.primaryPropId]), cellDate(r.values[R['taxpay.due']]), on);
+      if (py !== null && py !== year) continue;
+      if (on) paid += cents;
+      payments.push({ id: r.id, period: cellText(r.values[t.payments.primaryPropId]), due: cellDate(r.values[R['taxpay.due']]), amount: c2(cents), paidOn: on, method: keyOf(ctx, R['taxpay.method'], cellSel(r.values[R['taxpay.method']]), PAY_KEYS) ?? '' });
+    }
+    payments.sort((a, b) => (a.period < b.period ? -1 : a.period > b.period ? 1 : 0));
+  }
+  // Portfolio's figures for the year (realised gains and dividends in taxable accounts), like Rust.
+  const pulled: TaxRecords['pulled'] = [];
+  const pf = ctx.services.get<(id: Id | null, year: number) => { stcg: number; ltcg: number; dividends: number }>('portfolio.taxYear');
+  let fig: { stcg: number; ltcg: number; dividends: number } | null = null;
+  try {
+    fig = pf ? pf(null, year) : null;
+  } catch {
+    fig = null;
+  }
+  if (fig) {
+    const realised = 'Investments · realised this year';
+    if (fig.stcg) pulled.push({ label: 'Short-term gains', kind: 'stcg', amount: c2(fig.stcg), source: realised });
+    if (fig.ltcg) pulled.push({ label: 'Long-term gains', kind: 'ltcg', amount: c2(fig.ltcg), source: realised });
+    // Rust `pulled_from_portfolio`: all dividends count as ordinary (the qualified part is on the 1099-DIV, never
+    // assumed); a qualified amount the user enters comes out of this figure in the estimator.
+    if (fig.dividends) pulled.push({ label: 'Dividends (as ordinary)', kind: 'ordinary_dividends', amount: c2(fig.dividends), source: 'Investments · taxable accounts, paid so far' });
+  }
+  // Rust `records`: the Deductions Amount column's currency (fixed when the organizer was made), else the base one.
+  const amountId = t.deductions?.roles['taxded.amount'];
+  const amountProp = amountId ? ctx.db.table<PropRecord>('db_properties').get(amountId) : undefined;
+  const currency = String(amountProp?.config.currency ?? '').trim() || vaultSettings(ctx).baseCurrency || 'USD';
+  return {
+    currency,
+    dbs: { documents: t.documents?.id ?? null, deductions: t.deductions?.id ?? null, payments: t.payments?.id ?? null },
+    receiptField,
+    docs,
+    deductions,
+    payments,
+    itemized: [...itemized.entries()].filter(([, v]) => v !== 0).sort(([a], [b]) => (a < b ? -1 : 1)).map(([kind, v]) => ({ kind, amount: c2(v) })),
+    paidEstimated: c2(paid),
+    pulled,
+    ...deductionTotals(deductions),
+  };
+}
+
+/** Rust `tax_records`' deduction totals: cents, so exact; categories largest first, ties in row order. */
+function deductionTotals(rows: TaxRecords['deductions']): Pick<TaxRecords, 'deductionsTotal' | 'deductionsItemisable' | 'deductionsByCategory'> {
+  let total = 0;
+  let itemisable = 0;
+  const cats: { key: string; name: string; cents: number; count: number }[] = [];
+  for (const d of rows) {
+    const cents = Math.round(Number(d.deductible) * 100);
+    total += cents;
+    if (d.kind !== null) itemisable += cents;
+    const e = cats.find((c) => c.key === d.key);
+    if (e) {
+      e.cents += cents;
+      e.count += 1;
+    } else cats.push({ key: d.key, name: d.categoryName, cents, count: 1 });
+  }
+  cats.sort((a, b) => b.cents - a.cents);
+  return { deductionsTotal: c2(total), deductionsItemisable: c2(itemisable), deductionsByCategory: cats.map((c) => ({ key: c.key, name: c.name, total: c2(c.cents), count: c.count })) };
+}
+
 export const handlers: MockHandlers = {
+  tax_records: (req, ctx) => taxRecords(ctx, req.instanceId, req.year),
+
+  tax_doc_status: (req, ctx) => {
+    if (!(req.status in DOC_KEYS)) ctx.fail('INVALID', 'unknown document status', { field: 'status' });
+    const t = taxDbs(ctx, req.instanceId);
+    if (!t.documents) return ctx.fail('NOT_FOUND', 'document checklist not found');
+    if (!liveRows(ctx, t.documents.id).some((r) => r.id === req.id)) ctx.fail('NOT_FOUND', 'document not found');
+    const p = t.documents.roles['taxdoc.status'];
+    const o = optionForKey(ctx, p, req.status, DOC_KEYS);
+    if (!o) ctx.fail('INVALID', 'the Status column has no option for this', { field: 'status' });
+    ctx.services.get<DbApi>('db.api')?.updateRows(ctx, [{ id: req.id, values: { [p]: { t: 'status', v: o } } }]);
+  },
+
+  tax_payment_record: (req, ctx) => {
+    const amount = Number(req.amount);
+    if (!Number.isFinite(amount) || amount <= 0) ctx.fail('INVALID', 'must be more than zero', { field: 'amount' });
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(req.date ?? '')) ctx.fail('INVALID', 'must be a date (YYYY-MM-DD)', { field: 'date' });
+    const method = req.method ?? 'online';
+    if (!(method in PAY_KEYS)) ctx.fail('INVALID', 'must be online, check or withholding', { field: 'method' });
+    const t = taxDbs(ctx, req.instanceId);
+    if (!t.payments) return ctx.fail('NOT_FOUND', 'estimated payments database not found');
+    const R = t.payments.roles;
+    const values: Record<Id, CellValue> = { [R['taxpay.amount']]: { t: 'money', v: c2(Math.round(amount * 100)), cur: 'USD' }, [R['taxpay.date']]: { t: 'date', v: { start: req.date, time: false } } };
+    const o = optionForKey(ctx, R['taxpay.method'], method, PAY_KEYS);
+    if (o && R['taxpay.method']) values[R['taxpay.method']] = { t: 'select', v: o };
+    const api = ctx.services.get<DbApi>('db.api')!;
+    const due = req.due && /^\d{4}-\d{2}-\d{2}$/.test(req.due) ? req.due : null;
+    const year = req.year ?? (due ? paymentYear('', due, null) : null);
+    // Rust `payment_record`: the period's open row of this year takes the first payment; another payment for the same
+    // period is a row of its own, so a second payment never overwrites the first.
+    const existing = liveRows(ctx, t.payments.id).find((r) => {
+      if (cellText(r.values[t.payments!.primaryPropId]).trim() !== req.period.trim()) return false;
+      if (cellCents(r.values[R['taxpay.amount']]) !== 0 || cellDate(r.values[R['taxpay.date']])) return false;
+      const ry = paymentYear(req.period, cellDate(r.values[R['taxpay.due']]), null);
+      return year === null || ry === null || ry === year;
+    });
+    if (existing) {
+      api.updateRows(ctx, [{ id: existing.id, values }]);
+      return { id: existing.id };
+    }
+    return { id: api.createRow(ctx, t.payments.id, { values: { ...values, [t.payments.primaryPropId]: { t: 'text', v: [{ text: req.period.trim() }] }, ...(due && R['taxpay.due'] ? { [R['taxpay.due']]: { t: 'date', v: { start: due, time: false } } as CellValue } : {}) } }).id };
+  },
+
+  tax_deduction_add: (req, ctx) => {
+    const amount = Number(req.amount);
+    if (!Number.isFinite(amount) || amount <= 0) ctx.fail('INVALID', 'must be more than zero', { field: 'amount' });
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(req.date ?? '')) ctx.fail('INVALID', 'must be a date (YYYY-MM-DD)', { field: 'date' });
+    if (!TAX_DEDUCTION_CATEGORIES.some((c) => c.key === req.category)) ctx.fail('INVALID', 'unknown category', { field: 'category' });
+    if (!req.desc?.trim()) ctx.fail('INVALID', 'must not be empty', { field: 'desc' });
+    const t = taxDbs(ctx, req.instanceId);
+    if (!t.deductions) return ctx.fail('NOT_FOUND', 'deductions database not found');
+    const R = t.deductions.roles;
+    const opt = options(ctx, R['taxded.category']).find((o) => taxDeductionCategory(o)?.key === req.category);
+    const rp = R['taxded.receipt'] ? ctx.db.table<PropRecord>('db_properties').get(R['taxded.receipt']) : undefined;
+    const values: Record<Id, CellValue> = {
+      [t.deductions.primaryPropId]: { t: 'text', v: [{ text: req.desc.trim() }] },
+      [R['taxded.date']]: { t: 'date', v: { start: req.date, time: false } },
+      ...(opt ? { [R['taxded.category']]: { t: 'select', v: opt.id } as CellValue } : {}),
+      [R['taxded.amount']]: { t: 'money', v: c2(Math.round(amount * 100)), cur: 'USD' },
+      [R['taxded.pct']]: { t: 'number', v: 1 },
+      ...(req.payee?.trim() ? { [R['taxded.payee']]: { t: 'text', v: [{ text: req.payee.trim() }] } as CellValue } : {}),
+      ...(rp?.type === 'checkbox' && req.receipt !== undefined ? { [R['taxded.receipt']]: { t: 'check', v: req.receipt } as CellValue } : {}),
+      ...(R['taxded.year'] ? { [R['taxded.year']]: { t: 'number', v: req.year } as CellValue } : {}),
+    };
+    return { id: ctx.services.get<DbApi>('db.api')!.createRow(ctx, t.deductions.id, { values }).id };
+  },
+
   tax_packs: (_req, ctx) => {
     const today = ctx.clock.today();
     const year = Number(today.slice(0, 4));
@@ -423,21 +662,27 @@ export const handlers: MockHandlers = {
       const high = agi > p.safeHarbor.highAgi['*'];
       const pct = high ? p.safeHarbor.high : p.safeHarbor.prior;
       required = Math.max(0, pct * n(req.priorYearTax) - withheld - already);
-      note = `Safe harbor: ${Math.round(pct * 100)}% of last year's tax (${fmt(n(req.priorYearTax))}), minus expected withholding and payments already made, spread over the remaining ${k === 1 ? 'payment' : `${k} payments`}.`;
+      note = `Safe harbor: ${Math.round(pct * 100)}% of last year’s tax, minus expected withholding and payments made.`;
     } else if (req.method === 'current_90') {
       required = Math.max(0, p.safeHarbor.current * total - withheld - already);
-      note = `90% of this year's estimated tax (${fmt(total)}), minus expected withholding and payments already made, over ${k === 1 ? 'one remaining payment' : `${k} remaining payments`}.`;
+      note = `${Math.round(p.safeHarbor.current * 100)}% of this year’s estimated tax, minus expected withholding and payments made.`;
     } else {
       required = Math.max(0, n(est.balance));
-      note = `The estimated balance due, split evenly over ${k === 1 ? 'the last payment' : `the ${k} remaining payments`}.`;
+      note = 'The estimated balance due, split evenly over the remaining periods.';
     }
+    // The same wording as Rust `estimated::plan`, the minimum balance written as money ("$1,000"). The "planning only"
+    // disclaimer is the screen's footer, not repeated here (MO-N08).
+    const minBal = est0.minimumBalance !== undefined ? n(est0.minimumBalance) : null;
+    if (minBal !== null && n(est.balance) < minBal) note += ` With an estimated balance under ${moneyWords(minBal, currencyOf(pk))}, quarterly payments may not be required.`;
     const each = Math.ceil(required / k);
     const due = periods.map((x) => {
       const paid = paidBy.get(x.id) ?? 0;
       const isRemaining = remaining.some((r) => r.id === x.id);
       const days = Math.round((new Date(`${x.due}T12:00:00`).getTime() - new Date(`${today}T12:00:00`).getTime()) / 86_400_000);
-      const status: 'upcoming' | 'due_soon' | 'paid' | 'late' = paid > 0 ? 'paid' : days < 0 ? 'late' : days <= 21 ? 'due_soon' : 'upcoming';
-      return { period: x.id, date: x.due, suggested: (isRemaining ? each : 0).toFixed(2), paid: paid.toFixed(2), status };
+      const suggested = isRemaining ? each : 0;
+      // Like Rust `plan`: nothing suggested and nothing paid is "no payment needed", never "late" or "Paid $0".
+      const status: 'upcoming' | 'due_soon' | 'paid' | 'late' = paid > 0 && paid >= suggested ? 'paid' : suggested === 0 && paid === 0 ? 'upcoming' : days < 0 ? 'late' : days <= 21 ? 'due_soon' : 'upcoming';
+      return { period: x.id, date: x.due, suggested: suggested.toFixed(2), paid: paid.toFixed(2), status };
     });
     return { due, method: req.method, note };
   },
@@ -449,8 +694,14 @@ function addDays(day: string, k: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-function fmt(x: number): string {
-  return `$${Math.round(x).toLocaleString('en-US')}`;
+/** Rust `money_words`: a whole amount with grouping and the currency's symbol or code. */
+function moneyWords(x: number, currency?: string): string {
+  const g = Math.round(Math.abs(x)).toLocaleString('en-US');
+  const sign = x < 0 ? '-' : '';
+  if (currency === 'USD' || currency === 'CAD' || currency === 'AUD' || currency === 'NZD') return `${sign}$${g}`;
+  if (currency === 'EUR') return `${sign}€${g}`;
+  if (currency === 'GBP') return `${sign}£${g}`;
+  return currency ? `${sign}${g} ${currency}` : `${sign}${g}`;
 }
 
 export function setup(_ctx: MockCtx): void {

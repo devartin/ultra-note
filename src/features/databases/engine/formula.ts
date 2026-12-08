@@ -354,7 +354,7 @@ export const FUNCTIONS: Record<string, FnSpec> = {
   toNumber: { min: 1, max: 1, group: 'Numbers', sig: 'toNumber(value)', doc: 'Converts text, dates or booleans to a number.' },
 
   now: { min: 0, max: 0, group: 'Dates', sig: 'now()', doc: 'The current date and time.' },
-  today: { min: 0, max: 0, group: 'Dates', sig: 'today()', doc: "Today's date." },
+  today: { min: 0, max: 0, group: 'Dates', sig: 'today()', doc: "Today’s date." },
   year: { min: 1, max: 1, group: 'Dates', sig: 'year(date)', doc: 'The year.' },
   month: { min: 1, max: 1, group: 'Dates', sig: 'month(date)', doc: 'The month (1–12).' },
   day: { min: 1, max: 1, group: 'Dates', sig: 'day(date)', doc: 'The day of the month (1–31).' },

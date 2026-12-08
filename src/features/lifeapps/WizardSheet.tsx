@@ -6,6 +6,10 @@
  * tile, the sheet closes and the build stage (BuildStage.tsx) builds the workspace in front of the user from the real
  * install job, then hands off to the new app page. "Undo {App} setup" is offered for 10 minutes once it lands.
  * Tune-up mode re-runs the same steps with stored answers, previews the PlanDiff and applies it in the sheet.
+ *
+ * Answers the frontend acts on after Create: Money's "Hide amounts" turns on Settings → Privacy "Hide numbers on
+ * launch" (and hides them now); Spreadsheet Studio's "Import a file" lands on the hub with the import dialog open
+ * (any other choice is made by the backend as an ordinary spreadsheet next to the hub).
  */
 import { ArrowLeft, Check } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
@@ -14,8 +18,12 @@ import { api, errorMessage } from "@/backend";
 import type { GenerationPlan, LifeAppManifest, PlanDiff, Step } from "@/backend/types";
 import { navigate } from "@/app/router";
 import { cn } from "@/lib/cn";
+import { isoDay } from "@/lib/dates";
+import { usePrivacy } from "@/stores/privacy";
 import { useSettings } from "@/stores/settings";
 import { notify } from "@/stores/toasts";
+import { useTree } from "@/stores/tree";
+import { useUi } from "@/stores/ui";
 import { useUndo } from "@/stores/undo";
 import { useVault } from "@/stores/vault";
 import { useWorkspace } from "@/stores/workspace";
@@ -28,7 +36,7 @@ import { celebrate } from "@/ui/motion/Celebrate";
 import { spring } from "@/ui/motion/tokens";
 import { useReducedMotionPref } from "@/ui/motion/useReducedEffects";
 import { loadManifest } from "./data";
-import { resolveAnswers, visibleSteps } from "./engine/plan";
+import { resolveWith, visibleStepsWith, type RecommendFor } from "./engine/plan";
 import { identity, appVars } from "./identity";
 import { AppTile } from "./AppTile";
 import { BuildStage } from "./BuildStage";
@@ -38,7 +46,6 @@ import { NumberStep, TextStep, ToggleStep } from "./steps/Basics";
 import { ChoiceCards } from "./steps/ChoiceCards";
 import { Connect } from "./steps/Connect";
 import { DateStep } from "./steps/Date";
-import { EncryptStep } from "./steps/Encrypt";
 import { FileImport } from "./steps/FileImport";
 import { Jurisdiction } from "./steps/Jurisdiction";
 import { ListBuilder } from "./steps/ListBuilder";
@@ -49,10 +56,10 @@ import { Recurrence } from "./steps/Recurrence";
 import { Review } from "./steps/Review";
 import { SliderStep } from "./steps/Slider";
 import type { Recommendation, StepProps } from "./steps/types";
+import { tuneupLines, tuneupRows, type TuneupLine } from "./tuneupSummary";
 import { useWizard } from "./wizardStore";
 import "./lifeapps.css";
 
-const ENCRYPT: Step = { id: "__encrypt", kind: "toggle", title: "Turn on encryption?", help: "This app holds money, investment or tax data.", quick: true, skippable: true };
 const UNDO_WINDOW = 10 * 60_000;
 
 type Phase = "loading" | "questions" | "installing" | "done" | "error";
@@ -94,8 +101,13 @@ function StepBody(props: StepProps) {
   }
 }
 
+/** The last setup's "… is ready" toast, which a tune-up of the same app opened right away dismisses. */
+let readyToast: { id: string; instanceId: string } | null = null;
+
 export function WizardSheet() {
-  const { open, appId, tuneup, seed, mode: initialMode, close } = useWizard();
+  const { open, appId, tuneup, seed, parentId, mode: initialMode, close } = useWizard();
+  /** Display name from the app identity map (1.0 brief §1), not the manifest. */
+  const appTitle = appId ? identity(appId).name : "App";
   const workspace = useWorkspace((s) => s.workspace);
   const encrypted = useVault((s) => s.status?.encrypted ?? true);
   const currency = useSettings((s) => s.vault?.baseCurrency ?? "USD");
@@ -112,7 +124,6 @@ export function WizardSheet() {
   const [plan, setPlan] = useState<GenerationPlan | null>(null);
   const [diff, setDiff] = useState<PlanDiff | null>(null);
   const [sample, setSample] = useState(false);
-  const [encChoice, setEncChoice] = useState<"encrypt" | "later">("encrypt");
   const [build, setBuild] = useState<BuildRow[]>([]);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -149,7 +160,12 @@ export function WizardSheet() {
     setStaged(false);
     setOrigin(null);
     setMode(initialMode);
-    setEncChoice("encrypt");
+    // A tune-up opened right after setup: the "… is ready · Undo" toast has done its job and would sit over the
+    // review (its Undo stays in the Undo history).
+    if (tuneup && readyToast?.instanceId === tuneup) {
+      notify.dismiss(readyToast.id);
+      readyToast = null;
+    }
     (async () => {
       try {
         const m = await loadManifest(appId);
@@ -173,12 +189,21 @@ export function WizardSheet() {
     };
   }, [open, appId, tuneup, seed, initialMode]);
 
-  const today = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  // Today in the Settings time zone, as the backend reads step conditions (never the UTC day).
+  const today = useMemo(() => isoDay(), []);
+  // Recommendations come from the backend's plan (Rust on desktop), so the steps shown, the values they start from
+  // and what gets created all read the same recommendation.
+  const planRecs = plan?.recommendations;
+  const recOf = useCallback<RecommendFor>((id) => planRecs?.find((r) => r.stepId === id), [planRecs]);
   const steps = useMemo(() => {
     if (!manifest) return [] as Step[];
-    const list = visibleSteps(manifest, answers, tuneup ? "guided" : mode, today);
-    return manifest.sensitivity === "high" && !encrypted && !tuneup ? [ENCRYPT, ...list] : list;
-  }, [manifest, answers, mode, tuneup, encrypted, today]);
+    let list = visibleStepsWith(manifest, answers, tuneup ? "guided" : mode, today, recOf);
+    // Studio's first spreadsheet is picked once, at setup; afterwards the hub's template cards make more.
+    if (tuneup && manifest.id === "spreadsheet-studio") list = list.filter((s) => s.id !== "intent");
+    // No encryption step: the workspace's encryption was chosen at first run (1.0 brief §2.4) and lives in Settings,
+    // Security. The review says so in plain words for apps that hold money, investment or tax details.
+    return list;
+  }, [manifest, answers, mode, tuneup, today, recOf]);
   const step = steps[Math.min(index, steps.length - 1)];
   const isReview = step?.kind === "review";
 
@@ -210,7 +235,7 @@ export function WizardSheet() {
     [answers, recFor],
   );
 
-  const resolved = useMemo(() => (manifest ? resolveAnswers(manifest, answers, mode, today).answers : answers), [manifest, answers, mode, today]);
+  const resolved = useMemo(() => (manifest ? resolveWith(manifest, answers, today, recOf).answers : answers), [manifest, answers, today, recOf]);
 
   const go = (delta: number) => {
     setDir(delta);
@@ -230,12 +255,15 @@ export function WizardSheet() {
       if (reduced) setStaged(true);
     }
     setPhase("installing");
-    setBuild([{ label: tuneup ? "Comparing with what you have" : `Preparing ${manifest.title}`, done: false }]);
+    setBuild([{ label: tuneup ? "Comparing with what you have" : `Preparing ${appTitle}`, done: false }]);
+    // A tune-up's rows say what it changed (fv-ee#8), from the changes this sheet showed: not the backends' own step
+    // names, which differ between them and repeat the first row.
+    const changes = tuneup ? tuneupRows(diff, plan) : null;
     const onEvent = (e: { kind: string; done?: number; total?: number; label?: string }) => {
       if (e.kind !== "progress" || !e.total) return;
       setProgress(e.done! / e.total);
       if (e.label) setLabel(e.label);
-      if (e.label && e.done !== e.total)
+      if (e.label && e.done !== e.total && !tuneup)
         setBuild((rows) => {
           if (rows.some((r) => r.label === e.label)) return rows;
           return [...rows.map((r) => ({ ...r, done: true })), { label: e.label!, done: e.done === e.total }];
@@ -243,8 +271,11 @@ export function WizardSheet() {
     };
     try {
       if (tuneup) {
-        const job = await api.lifeapp.tuneupApply({ instanceId: tuneup, answers, acceptConflicts: diff?.update.filter((u) => u.conflict).map((u) => u.key) ?? [], onEvent });
+        // Items you edited keep your edits, as the review says (both backends): none are passed as accepted conflicts.
+        const job = await api.lifeapp.tuneupApply({ instanceId: tuneup, answers, acceptConflicts: [], onEvent });
         await job.result;
+        // Taxes: the steps changed here reach the hub's profile; what was edited in the Estimator since stays.
+        if (manifest.id === "tax-organizer") await import("./taxProfile").then((t) => t.saveTaxProfile(tuneup, answers, t.changedSteps(stored, answers))).catch(() => undefined);
         void api.kv.set({ ns: "ui.lifeapps", key: `answers:${tuneup}`, value: { ...(stored ?? {}), ...answers } }).catch(() => undefined);
         setResult({ instanceId: tuneup, rootPageId: "" });
       } else {
@@ -252,12 +283,23 @@ export function WizardSheet() {
         void import("./AppPage").catch(() => undefined);
         const fileStep = manifest.steps.find((s) => s.kind === "file_import");
         const wantsSample = sample || (fileStep ? (valueFor(fileStep) as { source?: string } | undefined)?.source === "sample" : false);
-        const job = await api.lifeapp.install({ appId: manifest.id, answers, mode, disabledKeys: disabled, workspaceId: workspace.id, sampleData: wantsSample, onEvent });
+        const job = await api.lifeapp.install({ appId: manifest.id, answers, mode, disabledKeys: disabled, workspaceId: workspace.id, sampleData: wantsSample, ...(parentId ? { parentId } : {}), onEvent });
         const res = await job.result;
+        // Taxes: the hub opens on the filing status, household, year and payments given here (before the hand-off).
+        if (manifest.id === "tax-organizer") await import("./taxProfile").then((t) => t.saveTaxProfile(res.instanceId, resolved)).catch(() => undefined);
         setResult(res);
         void api.kv.set({ ns: "ui.lifeapps", key: `answers:${res.instanceId}`, value: resolved }).catch(() => undefined);
+        // Money → Privacy: "Hide amounts on launch" is the app-wide setting of the same name.
+        const privacy = resolved.privacy as { hideAmounts?: unknown } | undefined;
+        if (manifest.id === "money-hq" && privacy?.hideAmounts === true) {
+          await useSettings
+            .getState()
+            .setVault({ hideNumbersOnLaunch: true })
+            .then(() => usePrivacy.getState().setHidden(true))
+            .catch((e) => notify.fromError(e, "Couldn’t turn on Hide amounts"));
+        }
         // Undo for 10 minutes (§13.4): inverse is lifeapp_uninstall {keepContent:false}. The toast follows the landing.
-        const title = manifest.title;
+        const title = appTitle;
         const cmd = {
           label: `Undo ${title} setup`,
           expiresAt: Date.now() + UNDO_WINDOW,
@@ -270,15 +312,21 @@ export function WizardSheet() {
           },
         };
         useUndo.getState().push(cmd);
-        notifyRef.current = () =>
-          notify.success(`${title} is ready`, {
-            description: "Everything was created in your sidebar.",
-            duration: 10_000,
-            action: { label: `Undo ${title} setup`, onClick: () => void useUndo.getState().undoCommand(cmd) },
-          });
+        // Set up inside a project: the app lives there in the sidebar, not under Apps.
+        const project = parentId ? useTree.getState().byId.get(parentId)?.title.trim() || "Untitled" : null;
+        notifyRef.current = () => {
+          readyToast = {
+            instanceId: res.instanceId,
+            id: notify.success(`${title} is ready`, {
+              description: project ? `Find it in “${project}” in the sidebar.` : "Find it under Apps in the sidebar.",
+              duration: 10_000,
+              action: { label: "Undo", onClick: () => void useUndo.getState().undoCommand(cmd) },
+            }),
+          };
+        };
       }
       await useWorkspace.getState().refreshLifeapps();
-      setBuild((rows) => rows.map((r) => ({ ...r, done: true })));
+      setBuild((rows) => [...rows.map((r) => ({ ...r, done: true })), ...(changes ?? []).map((label) => ({ label, done: true }))]);
       setProgress(1);
       setPhase("done");
       if (tuneup) requestAnimationFrame(() => doneRef.current && celebrate(doneRef.current));
@@ -298,6 +346,8 @@ export function WizardSheet() {
     const toast = notifyRef.current;
     notifyRef.current = null;
     if (toast) window.setTimeout(toast, 700);
+    // Studio → "Import a file": the file is picked now, in the same import dialog the hub's Import button opens.
+    if (manifest.id === "spreadsheet-studio" && resolved.intent === "import") window.setTimeout(() => useUi.getState().setImportOpen(true), 900);
   };
 
   const openApp = () => {
@@ -309,7 +359,7 @@ export function WizardSheet() {
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key !== "Enter" || e.shiftKey || e.metaKey || e.ctrlKey || phase !== "questions") return;
     const t = e.target as HTMLElement;
-    if (t.closest("textarea, button, [role=combobox], [role=listbox], input[type=time]") || step?.id === ENCRYPT.id) return;
+    if (t.closest("textarea, button, [role=combobox], [role=listbox], input[type=time]")) return;
     e.preventDefault();
     if (isReview) void create();
     else go(1);
@@ -317,7 +367,7 @@ export function WizardSheet() {
 
   const busy = phase === "installing";
   const total = steps.length;
-  const title = manifest ? (tuneup ? `Tune up ${manifest.title}` : `Set up ${manifest.title}`) : "Life app";
+  const title = manifest ? (tuneup ? `Tune up ${appTitle}` : `Set up ${appTitle}`) : "App";
 
   const header = (
     <div className="la-wiz-header" style={appVars(appId ?? "")}>
@@ -365,7 +415,7 @@ export function WizardSheet() {
         <span className="text-caption text-tertiary tabular">
           Step {Math.min(index + 1, total)} of {total}
         </span>
-        {step.skippable && !isReview && step.id !== ENCRYPT.id ? (
+        {step.skippable && !isReview ? (
           <Button variant="link" size="sm" onClick={() => go(1)}>
             Set up later
           </Button>
@@ -383,13 +433,9 @@ export function WizardSheet() {
             </Button>
           ) : (
             <Button variant="primary" size="lg" onClick={create} disabled={!plan || compressing}>
-              {`Create ${manifest?.title}`}
+              {`Create ${appTitle}`}
             </Button>
           )
-        ) : step.id === ENCRYPT.id && encChoice === "encrypt" ? (
-          <Button variant="ghost" onClick={() => go(1)}>
-            Skip for now
-          </Button>
         ) : (
           <Button variant="primary" onClick={() => go(1)} kbd="↵">
             Continue
@@ -402,7 +448,7 @@ export function WizardSheet() {
           Close
         </Button>
         <Button variant="primary" onClick={openApp}>
-          Open {manifest?.title}
+          Open {appTitle}
         </Button>
       </div>
     ) : phase === "error" ? (
@@ -450,7 +496,7 @@ export function WizardSheet() {
                   key={step.id}
                   custom={dir}
                   initial={reduced ? { opacity: 0 } : { opacity: 0, x: 28 * dir }}
-                  animate={{ opacity: 1, x: 0, transition: reduced ? { duration: 0.12 } : { ...spring.settle, opacity: { duration: 0.18, ease: [0.2, 0, 0, 1] } } }}
+                  animate={{ opacity: 1, x: 0, transition: reduced ? { duration: 0.08 } : { ...spring.settle, opacity: { duration: 0.18, ease: [0.2, 0, 0, 1] } } }}
                   exit={reduced ? { opacity: 0, transition: { duration: 0.08 } } : { opacity: 0, x: -20 * dir, transition: { duration: 0.12, ease: [0.4, 0, 1, 1] } }}
                   className="flex flex-col gap-5"
                 >
@@ -462,14 +508,17 @@ export function WizardSheet() {
                       {why && !isReview ? <WhyChip text={recFor(step)?.why ?? step.why ?? ""} source={recFor(step)?.source} /> : null}
                     </div>
                     {step.help && step.kind !== "connect" ? <p className="text-body-sm text-secondary">{step.help}</p> : null}
-                    {isReview && plan ? <p className="text-body-sm text-secondary">Everything below is created on this device. You can tune it up any time.</p> : null}
+                    {isReview && plan ? (
+                      <p className="text-body-sm text-secondary">
+                        {tuneup ? "These changes are made on this device. You can tune it up again any time." : "Everything below is created on this device. You can tune it up any time."}
+                        {manifest.sensitivity === "high" && !encrypted && !tuneup ? " This workspace isn’t encrypted; you can turn encryption on any time in Settings, Privacy & security." : null}
+                      </p>
+                    ) : null}
                   </div>
-                  {step.id === ENCRYPT.id ? (
-                    <EncryptStep appTitle={manifest.title} choice={encChoice} onChoice={setEncChoice} onDone={() => go(1)} />
-                  ) : isReview ? (
+                  {isReview ? (
                     <Review
                       manifest={manifest}
-                      steps={steps.filter((s) => s.id !== ENCRYPT.id)}
+                      steps={steps}
                       answers={Object.fromEntries(steps.map((s) => [s.id, valueFor(s)]))}
                       currency={currency}
                       sample={sample}
@@ -489,7 +538,7 @@ export function WizardSheet() {
               </AnimatePresence>
             </div>
             <aside className="la-wiz-side" aria-label="Preview">
-              {tuneup && diff ? <DiffPreview diff={diff} /> : null}
+              {tuneup && diff ? <DiffPreview diff={diff} plan={plan} note={manifest.id === "spreadsheet-studio" ? "These answers shape the spreadsheets you make from now on; existing ones keep their sheets." : undefined} /> : null}
               <PlanPreview manifest={manifest} plan={plan} answers={resolved} disabled={disabled} onToggle={(key, on) => setDisabled((d) => (on ? d.filter((k) => k !== key) : [...d, key]))} currency={currency} />
             </aside>
           </m.div>
@@ -499,7 +548,7 @@ export function WizardSheet() {
     {staged && manifest && !tuneup ? (
       <BuildStage
         appId={manifest.id}
-        title={manifest.title}
+        title={appTitle}
         items={(plan?.items ?? []).filter((i) => i.enabled && !disabled.includes(i.key))}
         progress={progress}
         label={label}
@@ -535,27 +584,47 @@ function WhyChip({ text, source }: { text: string; source?: string }) {
   );
 }
 
-function DiffPreview({ diff }: { diff: PlanDiff }) {
+function DiffPreview({ diff, plan, note }: { diff: PlanDiff; plan: GenerationPlan | null; note?: string }) {
   const conflicts = diff.update.filter((u) => u.conflict);
+  // Every change by title, never by internal key: reminders once per template with a count (fix2c-apps r3 #2), a page
+  // made again under the same title as one leaving as one "Replace" line (r3 #3), and what the new answers no longer
+  // make, taken away as the app made it or left as you changed it (r2 #3).
+  const lines = tuneupLines(diff, plan);
+  const has = (tag: TuneupLine["tag"]) => lines.some((l) => l.tag === tag);
+  const TAG: Record<TuneupLine["tag"], [string, string]> = {
+    add: ["Add", "is-add"],
+    update: ["Update", "is-update"],
+    conflict: ["Edited by you", "is-conflict"],
+    replace: ["Replace", "is-update"],
+    trash: ["To Trash", "is-remove"],
+    delete: ["Remove", "is-remove"],
+    stay: ["Stays", "is-conflict"],
+  };
+  const trashes = has("trash");
+  const deletes = has("delete");
   return (
     <div className="la-diff panel" data-flat="">
-      <span className="text-micro uppercase text-tertiary">Tune-up changes</span>
+      <span className="text-caption text-tertiary">Tune-up changes</span>
       <ul className="mt-2 flex flex-col gap-1 text-body-sm">
-        {diff.add.map((a) => (
-          <li key={a.key} className="flex items-center gap-2">
-            <span className="la-diff-tag is-add">Add</span>
-            <span className="truncate">{a.title}</span>
+        {lines.map((l) => (
+          <li key={l.key} className="la-diff-line" data-diff-line={l.tag} {...(l.tag === "trash" || l.tag === "delete" || l.tag === "stay" ? { "data-diff-gone": l.tag } : {})}>
+            <span className={cn("la-diff-tag", TAG[l.tag][1])}>{TAG[l.tag][0]}</span>
+            {/* A long line (several choices of a property) wraps rather than hiding what it names. */}
+            <span className="min-w-0 [overflow-wrap:anywhere]">{l.title}</span>
           </li>
         ))}
-        {diff.update.map((u) => (
-          <li key={u.key} className="flex items-center gap-2">
-            <span className={cn("la-diff-tag", u.conflict ? "is-conflict" : "is-update")}>{u.conflict ? "Edited by you" : "Update"}</span>
-            <span className="truncate">{u.key.replace(/_db$/, "").replace(/_/g, " ")}</span>
-          </li>
-        ))}
-        {!diff.add.length && !diff.update.length ? <li className="text-tertiary">No changes yet. Change an answer to see what changes.</li> : null}
+        {!lines.length ? <li className="text-tertiary">{note ?? "No changes yet. Change an answer to see what changes."}</li> : null}
       </ul>
       {conflicts.length ? <p className="mt-2 text-caption text-warning-text">You edited {conflicts.length === 1 ? "this item" : "these items"}; applying keeps your edits and adds what’s new.</p> : null}
+      {has("replace") ? <p className="mt-2 text-caption text-tertiary">Items marked Replace are made again for your new answers. The old version goes to the Trash, where you can restore it.</p> : null}
+      {trashes || deletes ? (
+        <p className="mt-2 text-caption text-tertiary">
+          Your new answers no longer need these.
+          {trashes ? " Pages and databases go to the Trash, where you can restore them." : null}
+          {deletes ? " Rows, reminders and choices marked Remove are deleted." : null}
+        </p>
+      ) : null}
+      {has("stay") ? <p className="mt-2 text-caption text-tertiary">Items marked Stays stay as they are because you changed them or other items use them.</p> : null}
     </div>
   );
 }
@@ -574,12 +643,14 @@ function BuildView({ rows, done, appTitle, appId, tuneup, refEl }: { rows: Build
         <p className="text-body-sm text-secondary">{done ? "Everything is on this device. Nothing was sent anywhere." : "Updating pages, databases and dashboards for you."}</p>
       </div>
       <div className="la-groove la-build-groove" aria-hidden>
+        {/* motion: lifeAppBuild */}
         <i style={{ transform: `scaleX(${done ? 1 : Math.max(0.06, (doneCount + 0.5) / Math.max(rows.length + 1, 2))})`, transition: "transform 320ms var(--ease-out)" }} />
       </div>
       <ul className="la-build-list" aria-label="Progress">
         <AnimatePresence initial={false}>
-          {rows.map((r) => (
-            <m.li key={r.label} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0, transition: spring.settle }} className={cn("la-build-row", !r.done && "is-live")}>
+          {rows.map((r, i) => (
+            // Rows are only ever appended, so the place keeps each key stable even if two rows read alike (r3-apps#1).
+            <m.li key={`${i}:${r.label}`} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0, transition: spring.settle }} className={cn("la-build-row", !r.done && "is-live")}>
               <span className="la-build-ico">
                 {r.done ? (
                   <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden>

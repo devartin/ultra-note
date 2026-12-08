@@ -1,7 +1,7 @@
 {
   "id": "tax-organizer",
   "version": "1.0.0",
-  "title": "Tax Organizer",
+  "title": "Taxes",
   "tagline": "Documents, deadlines and a running estimate.",
   "icon": "receipt-text",
   "color": "amber",
@@ -16,14 +16,74 @@
       "title": "Where and for which year?",
       "quick": true,
       "skippable": false,
-      "help": "The v1 estimator covers US federal tax; other countries use the Generic organizer. State is used for the checklist only.",
+      "help": "The estimator covers US federal tax. Other countries get the Generic organizer, without an estimate.",
       "recommend": "recommend_tax_year",
       "default": {
         "country": "US",
-        "state": "",
-        "year": 2026,
-        "residency": "resident"
-      }
+        "year": 2026
+      },
+      "options": [
+        {
+          "value": "US",
+          "label": "United States",
+          "description": "Federal estimate, quarterly payments and US deadlines."
+        },
+        {
+          "value": "CA",
+          "label": "Canada",
+          "description": "Generic organizer: documents, deductions and deadlines you add. No tax estimate."
+        },
+        {
+          "value": "GB",
+          "label": "United Kingdom",
+          "description": "Generic organizer: documents, deductions and deadlines you add. No tax estimate."
+        },
+        {
+          "value": "AU",
+          "label": "Australia",
+          "description": "Generic organizer: documents, deductions and deadlines you add. No tax estimate."
+        },
+        {
+          "value": "IE",
+          "label": "Ireland",
+          "description": "Generic organizer: documents, deductions and deadlines you add. No tax estimate."
+        },
+        {
+          "value": "DE",
+          "label": "Germany",
+          "description": "Generic organizer: documents, deductions and deadlines you add. No tax estimate."
+        },
+        {
+          "value": "FR",
+          "label": "France",
+          "description": "Generic organizer: documents, deductions and deadlines you add. No tax estimate."
+        },
+        {
+          "value": "NL",
+          "label": "Netherlands",
+          "description": "Generic organizer: documents, deductions and deadlines you add. No tax estimate."
+        },
+        {
+          "value": "ES",
+          "label": "Spain",
+          "description": "Generic organizer: documents, deductions and deadlines you add. No tax estimate."
+        },
+        {
+          "value": "IT",
+          "label": "Italy",
+          "description": "Generic organizer: documents, deductions and deadlines you add. No tax estimate."
+        },
+        {
+          "value": "IN",
+          "label": "India",
+          "description": "Generic organizer: documents, deductions and deadlines you add. No tax estimate."
+        },
+        {
+          "value": "OTHER",
+          "label": "Another country",
+          "description": "Generic organizer: documents, deductions and deadlines you add. No tax estimate."
+        }
+      ]
     },
     {
       "id": "household",
@@ -62,7 +122,8 @@
         "filingStatus": "enum",
         "dependents": "number",
         "seniorOrBlind": "number"
-      }
+      },
+      "when": "answers.jurisdiction_country == \"US\""
     },
     {
       "id": "income",
@@ -127,7 +188,8 @@
           "value": "other",
           "label": "Other"
         }
-      ]
+      ],
+      "when": "answers.jurisdiction_country == \"US\""
     },
     {
       "id": "events",
@@ -193,7 +255,8 @@
           "value": "equity_comp",
           "label": "Equity compensation"
         }
-      ]
+      ],
+      "when": "answers.jurisdiction_country == \"US\""
     },
     {
       "id": "deductions",
@@ -217,7 +280,8 @@
           "value": "itemized",
           "label": "Itemized"
         }
-      ]
+      ],
+      "when": "answers.jurisdiction_country == \"US\""
     },
     {
       "id": "payments",
@@ -225,7 +289,7 @@
       "title": "Payments so far",
       "quick": false,
       "skippable": true,
-      "help": "Withholding to date, expected remaining withholding, estimated payments made, and last year's total tax and AGI.",
+      "help": "Withholding to date, expected remaining withholding, estimated payments made, and last year’s total tax and AGI.",
       "default": {
         "withholdingYtd": 0,
         "withholdingRemaining": 0,
@@ -241,7 +305,8 @@
         "priorTax": "money",
         "priorAgi": "money",
         "expectEstimated": "bool"
-      }
+      },
+      "when": "answers.jurisdiction_country == \"US\""
     },
     {
       "id": "preparer",
@@ -264,18 +329,8 @@
           "value": "not_sure",
           "label": "Not sure"
         }
-      ]
-    },
-    {
-      "id": "documents",
-      "kind": "toggle",
-      "title": "Documents",
-      "quick": false,
-      "skippable": true,
-      "default": {
-        "storeOriginals": true
-      },
-      "help": "Store originals encrypted in Ultra Note (recommended) or track status only."
+      ],
+      "when": "answers.jurisdiction_country == \"US\""
     },
     {
       "id": "reminders",
@@ -290,7 +345,15 @@
       "help": "Remind me this many days before each deadline.",
       "min": 1,
       "max": 60,
-      "step": 1
+      "step": 1,
+      "when": "answers.jurisdiction_country == \"US\""
+    },
+    {
+      "id": "finish",
+      "kind": "review",
+      "title": "Review and create",
+      "quick": true,
+      "skippable": false
     }
   ],
   "templates": [
@@ -299,7 +362,7 @@
       "kind": "dashboard",
       "optional": false,
       "spec": {
-        "title": "Tax Year {{answers.jurisdiction_year}}",
+        "title": "Taxes",
         "icon": "lucide:receipt-text",
         "subtitle": "Documents, deadlines, deductions and an estimate of what you owe.",
         "tabs": [
@@ -418,7 +481,7 @@
             "t": "callout",
             "icon": "lucide:triangle-alert",
             "color": "yellow",
-            "md": "Every number here is an estimate. Figures pulled from Money HQ or Portfolio need your confirmation and show a source chip."
+            "md": "Every number here is an estimate. Figures pulled from Money or Investments need your confirmation and show a source chip."
           },
           {
             "t": "kpi",
@@ -446,13 +509,14 @@
           },
           {
             "t": "md",
-            "md": "## How the estimate works\n1. **Total tax** starts from last year's total tax as a baseline (safe-harbor style) until income for this year is entered.\n2. **Minus** withholding so far and expected remaining withholding.\n3. **Minus** estimated payments recorded on the Estimated payments page.\n4. A positive result is an estimated balance due; a negative one an estimated refund.\n\nClick any figure to see every line of the working.\n\n## Scenarios\n- *+$5,000 self-employment income:* adds income tax at your marginal rate plus about 14.1% self-employment tax (15.3% × 92.35%).\n- *+$X retirement contribution:* a traditional (pre-tax) contribution lowers taxable income by X; a Roth contribution does not.\n\n## Standard vs itemized\nItemizing helps only when mortgage interest, state and local taxes (capped), charitable gifts and large medical costs add up to more than the standard deduction. The advisor tells you when you get within 10%."
+            "md": "## How the estimate works\n1. **Total tax** starts from last year’s total tax as a baseline (safe-harbor style) until income for this year is entered.\n2. **Minus** withholding so far and expected remaining withholding.\n3. **Minus** estimated payments recorded on the Estimated payments page.\n4. A positive result is an estimated balance due; a negative one an estimated refund.\n\nClick any figure to see every line of the working.\n\n## Scenarios\n- *+$5,000 self-employment income:* adds income tax at your marginal rate plus about 14.1% self-employment tax (15.3% × 92.35%).\n- *+$X retirement contribution:* a traditional (pre-tax) contribution lowers taxable income by X; a Roth contribution does not.\n\n## Standard vs itemized\nItemizing helps only when mortgage interest, state and local taxes (capped), charitable gifts and large medical costs add up to more than the standard deduction. The advisor tells you when you get within 10%."
           },
           {
             "t": "disclaimer"
           }
         ]
-      }
+      },
+      "when": "answers.jurisdiction_country == \"US\""
     },
     {
       "key": "quarterly",
@@ -464,7 +528,7 @@
         "blocks": [
           {
             "t": "md",
-            "md": "## Who pays estimated tax\nIf tax is not withheld from some income (self-employment, rentals, large investment gains), quarterly estimated payments cover it. In the US the penalty generally applies when you owe **$1,000 or more** at filing.\n\n## Deadlines (US federal)\n| Period | Income earned | Due |\n|---|---|---|\n| Q1 | Jan 1 – Mar 31 | April 15 |\n| Q2 | Apr 1 – May 31 | June 15 |\n| Q3 | Jun 1 – Aug 31 | September 15 |\n| Q4 | Sep 1 – Dec 31 | January 15 (next year) |\n\nDeadlines that fall on a weekend or holiday move to the next business day.\n\n## Safe harbor\nYou generally avoid the underpayment penalty if withholding plus estimates cover at least:\n- **100% of last year's total tax** (110% if last year's AGI was over $150,000), or\n- **90% of this year's tax**.\n\nThe suggested amounts below split the prior-year safe harbor, minus withholding, into four payments."
+            "md": "## Who pays estimated tax\nIf tax is not withheld from some income (self-employment, rentals, large investment gains), quarterly estimated payments cover it. In the US the penalty generally applies when you owe **$1,000 or more** at filing.\n\n## Deadlines (US federal)\n| Period | Income earned | Due |\n|---|---|---|\n| Q1 | Jan 1 – Mar 31 | April 15 |\n| Q2 | Apr 1 – May 31 | June 15 |\n| Q3 | Jun 1 – Aug 31 | September 15 |\n| Q4 | Sep 1 – Dec 31 | January 15 (next year) |\n\nDeadlines that fall on a weekend or holiday move to the next business day.\n\n## Safe harbor\nYou generally avoid the underpayment penalty if withholding plus estimates cover at least:\n- **100% of last year’s total tax** (110% if last year’s AGI was over $150,000), or\n- **90% of this year’s tax**.\n\nThe suggested amounts below split the prior-year safe harbor, minus withholding, into four payments."
           },
           {
             "t": "database",
@@ -475,7 +539,8 @@
             "t": "disclaimer"
           }
         ]
-      }
+      },
+      "when": "answers.jurisdiction_country == \"US\""
     },
     {
       "key": "packet",
@@ -516,7 +581,8 @@
             "t": "disclaimer"
           }
         ]
-      }
+      },
+      "when": "answers.jurisdiction_country == \"US\""
     },
     {
       "key": "year_end",
@@ -546,7 +612,8 @@
             "t": "disclaimer"
           }
         ]
-      }
+      },
+      "when": "answers.jurisdiction_country == \"US\""
     },
     {
       "key": "retention",
@@ -558,13 +625,14 @@
         "blocks": [
           {
             "t": "md",
-            "md": "How long to keep tax records, based on how long the tax authority can review a return (US):\n\n| Record | Keep for |\n|---|---|\n| Returns and supporting documents | **3 years** from filing (or the due date, if later) |\n| Employment tax records | **4 years** after the tax is due or paid |\n| If income was under-reported by more than 25% | **6 years** |\n| Bad debt or worthless securities | **7 years** |\n| Property and investment basis records | Until **3 years after you sell** |\n| Returns themselves | Many people keep them indefinitely |\n\nThe *Keep until* column of the document checklist applies the 3-year rule to each document. Store originals encrypted in Ultra Note and keep the paper only when you must."
+            "md": "How long to keep tax records, based on how long the tax authority can review a return (US):\n\n| Record | Keep for |\n|---|---|\n| Returns and supporting documents | **3 years** from filing (or the due date, if later) |\n| Employment tax records | **4 years** after the tax is due or paid |\n| If income was under-reported by more than 25% | **6 years** |\n| Bad debt or worthless securities | **7 years** |\n| Property and investment basis records | Until **3 years after you sell** |\n| Returns themselves | Many people keep them indefinitely |\n\nThe *Keep until* column of the document checklist applies the 3-year rule to each document. Store originals encrypted in Ultranote and keep the paper only when you must."
           },
           {
             "t": "disclaimer"
           }
         ]
-      }
+      },
+      "when": "answers.jurisdiction_country == \"US\""
     },
     {
       "key": "documents",
@@ -640,7 +708,8 @@
           {
             "key": "file",
             "name": "File",
-            "type": "files"
+            "type": "files",
+            "role": "taxdoc.file"
           },
           {
             "key": "amount_summary",
@@ -658,6 +727,7 @@
             "key": "keep_until",
             "name": "Keep until",
             "type": "formula",
+            "role": "taxdoc.keep_until",
             "formula": "dateAdd(prop(\"Expected by\"), 3, \"years\")"
           }
         ],
@@ -832,10 +902,10 @@
           {
             "key": "prior-return",
             "values": {
-              "name": "Last year's tax return",
+              "name": "Last year’s tax return",
               "status": "expected",
               "for": "self",
-              "notes": "Needed for safe-harbor and carryovers."
+              "notes": "Handy for comparing years and for anything carried over."
             }
           }
         ]
@@ -877,7 +947,8 @@
               },
               {
                 "key": "salt",
-                "name": "State & local taxes"
+                "name": "State & local taxes",
+                "when": "answers.jurisdiction_country == \"US\""
               },
               {
                 "key": "mortgage",
@@ -901,11 +972,13 @@
               },
               {
                 "key": "hsa",
-                "name": "HSA contribution"
+                "name": "HSA contribution",
+                "when": "answers.jurisdiction_country == \"US\""
               },
               {
                 "key": "ira",
-                "name": "Traditional IRA contribution"
+                "name": "Traditional IRA contribution",
+                "when": "answers.jurisdiction_country == \"US\""
               },
               {
                 "key": "other",
@@ -1017,7 +1090,8 @@
           {
             "key": "suggested",
             "name": "Suggested",
-            "type": "money"
+            "type": "money",
+            "role": "taxpay.suggested"
           },
           {
             "key": "paid",
@@ -1054,12 +1128,14 @@
           {
             "key": "confirmation",
             "name": "Confirmation #",
-            "type": "secret"
+            "type": "secret",
+            "role": "taxpay.confirmation"
           },
           {
             "key": "status",
             "name": "Status",
             "type": "formula",
+            "role": "taxpay.status",
             "formula": "if(prop(\"Paid amount\") > 0, \"Paid\", \"Due\")"
           }
         ],
@@ -1128,7 +1204,8 @@
             }
           }
         ]
-      }
+      },
+      "when": "answers.jurisdiction_country == \"US\""
     },
     {
       "key": "deadlines",
@@ -1141,17 +1218,20 @@
           {
             "key": "name",
             "name": "Deadline",
-            "type": "title"
+            "type": "title",
+            "role": "deadline.name"
           },
           {
             "key": "date",
             "name": "Date",
-            "type": "date"
+            "type": "date",
+            "role": "deadline.date"
           },
           {
             "key": "kind",
             "name": "Kind",
             "type": "select",
+            "role": "deadline.kind",
             "options": [
               {
                 "key": "federal",
@@ -1178,12 +1258,14 @@
           {
             "key": "done",
             "name": "Done",
-            "type": "checkbox"
+            "type": "checkbox",
+            "role": "deadline.done"
           },
           {
             "key": "notes",
             "name": "Notes",
-            "type": "text"
+            "type": "text",
+            "role": "deadline.notes"
           }
         ],
         "views": [
@@ -1244,37 +1326,44 @@
           {
             "key": "purpose",
             "name": "Purpose",
-            "type": "title"
+            "type": "title",
+            "role": "mileage.purpose"
           },
           {
             "key": "date",
             "name": "Date",
-            "type": "date"
+            "type": "date",
+            "role": "mileage.date"
           },
           {
             "key": "from",
             "name": "From",
-            "type": "text"
+            "type": "text",
+            "role": "mileage.from"
           },
           {
             "key": "to",
             "name": "To",
-            "type": "text"
+            "type": "text",
+            "role": "mileage.to"
           },
           {
             "key": "miles",
             "name": "Miles",
-            "type": "number"
+            "type": "number",
+            "role": "mileage.miles"
           },
           {
             "key": "rate",
             "name": "Rate per mile",
-            "type": "number"
+            "type": "number",
+            "role": "mileage.rate"
           },
           {
             "key": "deduction",
             "name": "Deduction",
             "type": "formula",
+            "role": "mileage.deduction",
             "formula": "prop(\"Miles\") * prop(\"Rate per mile\")"
           }
         ],
@@ -1302,6 +1391,7 @@
       "key": "deadline_first",
       "kind": "reminder",
       "optional": true,
+      "when": "answers.jurisdiction_country == \"US\"",
       "spec": {
         "title": "Deadline reminders",
         "text": "${item.name} in ${answers.reminders.first} days",
@@ -1316,6 +1406,7 @@
       "key": "deadline_second",
       "kind": "reminder",
       "optional": true,
+      "when": "answers.jurisdiction_country == \"US\"",
       "spec": {
         "title": "Final deadline reminders",
         "text": "${item.name} in ${answers.reminders.second} days",
@@ -1330,6 +1421,7 @@
       "key": "estimate_reminders",
       "kind": "reminder",
       "optional": true,
+      "when": "answers.jurisdiction_country == \"US\"",
       "spec": {
         "title": "Estimated payment reminders",
         "text": "Estimated tax payment ${item.id} is due in ${answers.reminders.first} days",
@@ -1568,7 +1660,7 @@
       "when": "coalesce(metrics.taxes_fund, -1) >= 0 and metrics.taxes_fund < metrics.est_balance",
       "severity": "info",
       "title": "Taxes fund is below the estimated balance due",
-      "body": "Money HQ's Taxes fund holds {{fmt_money(metrics.taxes_fund)}}; the estimate is {{fmt_money(metrics.est_balance)}}.",
+      "body": "Money’s Taxes fund holds {{fmt_money(metrics.taxes_fund)}}; the estimate is {{fmt_money(metrics.est_balance)}}.",
       "mathMetrics": [
         "taxes_fund",
         "est_balance"
@@ -1614,10 +1706,7 @@
     },
     {
       "id": "preparer",
-      "label": "Choose a preparer path",
-      "autoTick": {
-        "event": "tax.preparer_chosen"
-      }
+      "label": "Choose a preparer path"
     }
   ],
   "migrations": [],

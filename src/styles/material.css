@@ -1,5 +1,5 @@
 /*
- * Ultra Note Design Language v3 — "Paper, ink and keys" (docs/DESIGN.md §3–§4).
+ * Ultranote Design Language v3 — "Paper, ink and keys" (docs/DESIGN.md §3–§4).
  * v2's material vocabulary survives as NAMES only (features reference --panel-*, --well-*, --slab-*, --glass-* …);
  * every value now resolves to the v3 rules:
  *
@@ -12,7 +12,8 @@
  *
  *   .slab        a key (buttons, chips)              .keycap      a Kbd chip (flat outline, 1px bottom edge)
  *   .well        a flat field / bed (inputs, tracks) .panel       a quiet container: hairline, no shadow; never nested
- *   .glass-1/2/3 opaque floating layers / scrim      .groove-h/v  a 1px hairline
+ *   .layer-1/2/3 opaque floating layers / scrim      .groove-h/v  a 1px hairline
+ *                (.glass-1/2/3 are aliases until 1.1)
  *   .dome        a paper thumb                       .canvas-halo the canvas colour (no halo)
  * Imported by index.css right after tokens.css.
  */
@@ -104,7 +105,7 @@
   --switch-track: var(--bg-surface-3);
   --dome-shadow: 0 0 0 1px var(--key-paper-ring), 0 1px 1px var(--key-paper-drop);
   /* split key (.slab-split): the ink face and edge on the wrapper, so the pair reads as one key */
-  --key-ink-face: linear-gradient(180deg, var(--slab-p-face-a), var(--slab-p-face-b));
+  --key-ink-face: var(--slab-p-face-b);
   --key-ink-split-shadow: inset 0 -1.5px 0 var(--slab-p-lo), 0 1px 1px var(--slab-p-contact);
 
   /* floating layers: opaque paper with a warm ring. No backdrop blur at rest. */
@@ -161,19 +162,19 @@
 /* ════════ Motion curves: no overshoot outside the three C3 moments (register.ts). Names kept for features. ════════ */
 :root {
   --spring-release: var(--ease-out);
-  --dur-release: 120ms;
+  --dur-release: 100ms;
   --spring-thumb: var(--ease-out);
   --dur-thumb: 140ms;
   --spring-pop: var(--ease-out);
   --dur-pop: 160ms;
   --spring-glide: var(--ease-out);
-  --dur-glide: 160ms;
+  --dur-glide: 140ms;
   --spring-settle: var(--ease-out);
   --dur-settle: 200ms;
   --spring-morph: var(--ease-out);
   --dur-morph: 220ms;
   --spring-roll: var(--ease-out);
-  --dur-roll: 300ms;
+  --dur-roll: 200ms;
   --spring-magnet: var(--ease-out);
   --dur-magnet: 0ms;
 }
@@ -187,12 +188,6 @@
   --key-paper-ring: var(--border-strong);
   --groove-dark: var(--border-strong);
   --ring: var(--accent-ring);
-}
-
-/* Glass off: kept for the WebKitGTK probe (glassProbe.ts). v3 has no backdrop blur, so this only guarantees it. */
-:root[data-glass="off"] * {
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
 }
 
 /* ════════════════════════════════════════════════════════════════════════════
@@ -221,10 +216,10 @@
   color: var(--fg);
   background: var(--fa);
   box-shadow: var(--key-shadow);
-  transform: translateY(0);
+  transform: none;
   transition:
-    transform 100ms var(--ease-out),
-    box-shadow 100ms var(--ease-out),
+    transform var(--dur-release) var(--ease-out),
+    box-shadow var(--dur-release) var(--ease-out),
     background-color var(--dur-hover-out) var(--ease-out),
     color var(--dur-hover-out) var(--ease-out);
   outline: 2px solid transparent;
@@ -238,7 +233,8 @@
   --contact: var(--slab-p-contact);
   --fg: var(--slab-p-fg);
   --edge: 1.5px;
-  background: linear-gradient(180deg, var(--fa), var(--fb));
+  /* one flat ink face (brief §4: no gradients) */
+  background: var(--fb);
 }
 /* split key: a primary action plus its menu chevron are ONE ink key — one face, one bottom edge, one contact shadow,
    a hairline between the halves. Opt in with `.slab-split` on the wrapper; two abutting primary keys in one parent
@@ -250,17 +246,18 @@
   border-radius: var(--radius-sm);
   background: var(--key-ink-face);
   box-shadow: var(--key-ink-split-shadow);
-  transform: translateY(0);
+  transform: none;
   transition:
-    transform 100ms var(--ease-out),
-    box-shadow 100ms var(--ease-out);
+    transform var(--dur-release) var(--ease-out),
+    box-shadow var(--dur-release) var(--ease-out);
 }
-:is(.slab-split, :has(> .slab[data-variant="primary"] + .slab[data-variant="primary"])):has(> .slab:not(:disabled):active, > .slab[data-pressing], > .slab[data-state="open"]) {
-  transform: translateY(0.5px);
+:is(.slab-split, :has(> .slab[data-variant="primary"] + .slab[data-variant="primary"])):has(> .slab:not(:disabled):active, > .slab[data-pressing]) {
+  transform: scale(var(--press-scale));
   box-shadow: none;
-  transition-duration: 60ms;
+  transition-duration: var(--dur-press);
   transition-timing-function: var(--ease-press);
 }
+:is(.slab-split, :has(> .slab[data-variant="primary"] + .slab[data-variant="primary"])):has(> .slab[data-state="open"]) { box-shadow: none; }
 :is(.slab-split, :has(> .slab[data-variant="primary"] + .slab[data-variant="primary"])) > .slab {
   --fg: var(--slab-p-fg);
   background: transparent;
@@ -321,11 +318,11 @@
 .slab:not(:disabled):not([aria-disabled="true"]):hover,
 .slab[data-force="hover"] {
   background-color: color-mix(in oklab, var(--fa), var(--text-primary) 4%);
-  transition-duration: 100ms, 100ms, 0ms, 0ms;
+  transition-duration: var(--dur-release), var(--dur-release), var(--dur-hover), var(--dur-hover);
 }
 .slab:is([data-variant="primary"], .slab-primary):not(:disabled):not([aria-disabled="true"]):hover,
 .slab:is([data-variant="primary"], .slab-primary)[data-force="hover"] {
-  background: linear-gradient(180deg, color-mix(in oklab, var(--fa), white 6%), var(--fb));
+  background: color-mix(in oklab, var(--fb), white 6%);
 }
 .slab:is(.slab-ghost, [data-variant="ghost"], [data-variant="destructive-ghost"]):is(:not(:disabled):hover, [data-force="hover"]) {
   background-color: var(--plate);
@@ -333,26 +330,24 @@
 }
 .slab[data-variant="destructive-ghost"]:not(:disabled):hover { --fg: var(--loss-text); }
 
-/* press: 0.5px travel, the bottom edge collapses in 60ms */
+/* press: every key, ghost keys too, scales to .98 (--press-scale, brief §4) in 100ms (--dur-press) and its bottom edge
+   collapses; it comes back in 100ms */
 .slab:not(:disabled):not([aria-disabled="true"]):active,
 .slab[data-pressing] {
-  transform: translateY(0.5px);
+  transform: scale(var(--press-scale));
   box-shadow: var(--key-shadow-down);
-  transition-duration: 60ms, 60ms, 0ms, 0ms;
+  transition-duration: var(--dur-press), var(--dur-press), 0ms, 0ms;
   transition-timing-function: var(--ease-press);
 }
 .slab:is(.slab-ghost, [data-variant="ghost"], [data-variant="destructive-ghost"], .slab-soft, [data-variant="soft"]):is(:not(:disabled):active, [data-pressing]) {
-  transform: none;
   box-shadow: none;
   background-color: var(--plate-press, var(--accent-soft-press));
 }
-/* latched (toolbars, toggles): the key sits down; a ghost holds its press wash */
+/* latched (toolbars, toggles): the key sits down (its edge collapses, no transform); a ghost holds its press wash */
 .slab:is([data-active], [aria-pressed="true"], [data-state="on"], [data-state="open"], .slab-latched) {
-  transform: translateY(0.5px);
   box-shadow: var(--key-shadow-down);
 }
 .slab:is(.slab-ghost, [data-variant="ghost"], [data-variant="destructive-ghost"]):is([data-active], [aria-pressed="true"], [data-state="on"], [data-state="open"], .slab-latched) {
-  transform: none;
   box-shadow: none;
   background-color: var(--plate-press);
   --fg: var(--text-primary);
@@ -369,7 +364,7 @@
   color: var(--text-disabled);
   box-shadow: inset 0 0 0 1px var(--border);
   background: var(--bg-surface-2);
-  transform: translateY(0); /* same value as the live key: enabling it is a colour change, never a transform transition */
+  transform: none; /* same value as the live key: enabling it is a colour change, never a transform transition */
 }
 .slab:is(.slab-ghost, [data-variant="ghost"], [data-variant="destructive-ghost"]):is(:disabled, [aria-disabled="true"]) {
   background: transparent;
@@ -392,17 +387,17 @@
   /* a 1px ring with a darker 1px bottom edge, drawn as a border (no shadow layer) */
   border: 1px solid var(--border-field);
   border-bottom-color: var(--border-field-hover);
-  transform: translateY(0);
-  transition: transform 100ms var(--ease-out), border-color 100ms var(--ease-out);
+  transform: none;
+  transition: transform var(--dur-release) var(--ease-out), border-color var(--dur-release) var(--ease-out);
 }
 .keycap::before,
 .keycap::after {
   content: none;
 }
 .keycap[data-down] {
-  transform: translateY(0.5px);
+  transform: scale(var(--press-scale));
   border-bottom-color: var(--border-field);
-  transition-duration: 40ms;
+  transition-duration: var(--dur-press); /* motion: kbdPress */
 }
 
 /* ── well: a flat field / bed ── */
@@ -441,8 +436,10 @@
   content: none;
 }
 .grain { position: relative; }
-.panel[data-raise] { transition: background-color var(--dur-hover-out) var(--ease-out); }
-.panel[data-raise]:hover { background: color-mix(in oklab, var(--bg-canvas), var(--text-primary) 2%); transition-duration: 0ms; }
+.panel[data-raise] { transition: background-color var(--dur-hover-out) var(--ease-out), transform var(--dur-release) var(--ease-out); }
+.panel[data-raise]:hover { background: color-mix(in oklab, var(--bg-canvas), var(--text-primary) 2%); transition-duration: var(--dur-hover), var(--dur-release); }
+/* cards press like keys (brief §4: .98) */
+.panel[data-raise]:active { transform: scale(var(--press-scale)); transition-duration: var(--dur-hover), var(--dur-press); }
 .panel[data-raise]::after { content: none; }
 .panel[data-flat] { box-shadow: none; }
 .panel[data-latched] { border-color: var(--border-strong); }
@@ -454,24 +451,18 @@
   border-radius: 0;
 }
 
-/* ── edge light + specular: retired. The markup (<EdgeLight/>) renders nothing; old DOM stays invisible. ── */
-[data-light] > .emp-edge,
-[data-light] > .emp-specular {
-  display: none;
-}
-
-/* ── floating layers: opaque, warm ring + soft layer ── */
-.glass-1,
-.glass-2 {
+/* ── floating layers: opaque paper at two elevations, and the scrim. There is no glass any more: the v2 names
+   (.glass-1/2/3, .glass-faux) stay as aliases for one release so feature code can move over at its own pace. ── */
+:is(.layer-1, .layer-2, .glass-1, .glass-2) {
   background: var(--bg-overlay);
 }
-.glass-1 {
+:is(.layer-1, .glass-1) {
   box-shadow: var(--elev-2);
 }
-.glass-2 {
+:is(.layer-2, .glass-2) {
   box-shadow: var(--elev-3);
 }
-.glass-3 {
+:is(.layer-3, .glass-3) {
   background: var(--scrim);
 }
 .glass-faux {
@@ -492,7 +483,6 @@
   content: none;
 }
 .keycap-tile[data-latched] {
-  transform: translateY(0.5px);
   box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 .keycap-tile[data-tone="lit"] {

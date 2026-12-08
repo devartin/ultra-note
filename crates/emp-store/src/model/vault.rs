@@ -74,6 +74,33 @@ pub struct VaultStatus {
     /// Sudo-mode expiry.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reauth_valid_until: Option<Ts>,
+    /// Filled in by the app: whether this computer reports sleep and screen locks (the native signal watchers); the
+    /// store reports `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lock_triggers: Option<LockTriggers>,
+}
+
+/// Whether the app hears a lock trigger's native signal on this computer (`VaultStatus.lockTriggers`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TriggerSupport {
+    /// The watcher is still starting.
+    Checking,
+    /// The signal is watched: the trigger works.
+    Available,
+    /// No watcher could start (no system bus or login manager, no screen saver service, registration refused): the
+    /// trigger never fires on this computer.
+    Unavailable,
+}
+
+/// `VaultStatus.lockTriggers`: the auto-lock triggers that depend on the operating system.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LockTriggers {
+    /// "When your computer sleeps" (`AutoLock.onSleep`).
+    pub sleep: TriggerSupport,
+    /// "When you lock your screen or switch users" (`AutoLock.onScreenLock`).
+    pub screen_lock: TriggerSupport,
 }
 
 /// A damaged record found by an integrity check.

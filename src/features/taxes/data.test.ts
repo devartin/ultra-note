@@ -28,4 +28,8 @@ describe('tax data helpers', () => {
     expect(taxCurrency({ currency: 'CAD' } as never, { currency: 'USD' } as never)).toBe('CAD');
     expect(taxCurrency(undefined, { currency: 'USD' } as never)).toBe('USD');
   });
+  it('without an estimate or a pack currency, formats in the currency the records are kept in (r5-fin-taxother)', () => {
+    expect(taxCurrency(undefined, { id: 'generic' } as never, 'EUR')).toBe('EUR');
+    expect(taxCurrency({ currency: 'USD' } as never, { id: 'us' } as never, 'EUR')).toBe('USD');
+  });
 });

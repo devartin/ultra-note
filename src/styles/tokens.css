@@ -1,5 +1,5 @@
 /*
- * Ultra Note design tokens — Design Language v3 "Paper, ink and keys" (docs/DESIGN.md §2). Pure CSS custom properties;
+ * Ultranote design tokens — Design Language v3 "Paper, ink and keys" (docs/DESIGN.md §2). Pure CSS custom properties;
  * the Tailwind mapping lives in theme.css. Token NAMES are the SPEC §3 names (CLAUDE.md override 5); the VALUES are v3:
  *   warm paper surfaces, graphite ink as the only accent, hairlines at 7–11% ink, four weights, radii {4, 6, 10, 12},
  *   flat by default — shadows only on things that float (menus, dialogs) and on keys.
@@ -9,7 +9,10 @@
  */
 
 /* ─── Neutrals · light (default): warm paper ─────────────────────────────────── */
-:root {
+/* [data-theme-preview] scopes a theme's neutrals to one element: Settings › Appearance draws each theme card from the
+   real tokens (VIS-11) whatever theme the app is in. */
+:root,
+[data-theme-preview="light"] {
   color-scheme: light;
   --bg-window: #f7f6f4;
   --bg-canvas: #fdfdfc;
@@ -100,6 +103,9 @@
   --cat-other: #b3b0aa;
   --chart-grid: rgba(var(--text-rgb), 0.06);
   --chart-area-top: 0;
+  /* Label ink on filled chart marks (treemap tiles), every theme: the one that reads better on the fill is used. */
+  --chart-ink-light: #ffffff;
+  --chart-ink-dark: #09090b;
 
   /* ─── Elevation: E0 flat · E1 warm ring · E2 menus · E3 dialogs/palette/toasts · E4 full sheets ─── */
   --ring-warm: rgba(42, 28, 0, 0.07);
@@ -160,24 +166,40 @@
   --z-scrim: 50;
   --z-dialog: 60;
   --z-popover-dialog: 70;
-  --z-toast: 80;
   --z-tooltip: 90;
   --z-drag: 95;
   --z-lock: 100;
+  /* Above the lock and first-run stage: "Recovery key saved", the clipboard countdown and errors show there too. */
+  --z-toast: 110;
 
-  /* ─── Motion register mirrors (src/ui/motion/register.ts): C0 instant · C1 feedback · C2 continuity · C3 moment ─── */
+  /* ─── Motion register mirrors (src/ui/motion/register.ts; brief §4): C0 instant · C1 micro · C2 small · C3 signature ─── */
   --dur-micro: 60ms;
   --dur-fast: 100ms;
   --dur-base: 140ms;
   --dur-moderate: 200ms;
   --dur-slow: 240ms;
-  --dur-press: 60ms;
-  --dur-hover: 0ms;
+  --dur-press: 100ms; /* press .98 on keys and cards (brief §4 micro: 100–160ms) */
+  --dur-hover: 100ms; /* hover fade-in; :hover rules only, never selection or keyboard highlight */
   --dur-hover-out: 120ms;
   --dur-deliberate: 220ms;
-  --dur-chart: 300ms;
-  --dur-draw: 300ms;
+  --dur-chart: 220ms;
+  --dur-draw: 220ms;
   --dur-cinematic: 600ms;
+  /* Brief §4 numbers, one token each */
+  --press-scale: 0.98; /* keys and cards */
+  --dur-menu: 120ms; /* menus, popovers, tooltips: .98 → 1 + fade */
+  --dur-tab: 140ms; /* tab underline slide */
+  --dur-caret: 120ms; /* disclosure caret rotation */
+  --dur-expand: 160ms; /* expand / collapse: grid rows + opacity */
+  --dur-tick: 160ms; /* checkbox tick draw */
+  --dur-strike: 160ms; /* task strike-through */
+  --dur-row: 160ms; /* list row insert / remove: fade + 4px */
+  --dur-route: 120ms; /* route change: content crossfade */
+  --dur-skeleton: 120ms; /* skeleton → content */
+  --dur-dialog: 180ms; /* dialogs and the pointer-opened palette */
+  --dur-toast: 200ms; /* toast slide-up */
+  --dur-sidebar: 200ms; /* sidebar hide / show */
+  --dur-reduced: 80ms; /* the longest fade under reduced motion */
   --ease-press: cubic-bezier(0.3, 0, 0.6, 1);
   --ease-sheen: cubic-bezier(0.2, 0, 0, 1);
   --ease-out: cubic-bezier(0.2, 0, 0, 1);
@@ -194,7 +216,9 @@
 
 /* ─── Dark: warm graphite ─── */
 :root[data-theme="dark"],
-:root[data-theme="midnight"] {
+:root[data-theme="midnight"],
+[data-theme-preview="dark"],
+[data-theme-preview="midnight"] {
   color-scheme: dark;
   --bg-window: #1f1f1e;
   --bg-canvas: #1a1a19;
@@ -291,7 +315,8 @@
 }
 
 /* ─── Midnight: true black for OLED, same rules ─── */
-:root[data-theme="midnight"] {
+:root[data-theme="midnight"],
+[data-theme-preview="midnight"] {
   --bg-window: #000000;
   --bg-canvas: #000000;
   --bg-surface-1: #000000;
@@ -472,3 +497,24 @@
 
 /* ─── Readable font option ─── */
 :root[data-readable="on"] { --font-ui: var(--font-readable); }
+
+/* ─── Page anatomy (VIS-04): every screen shares one gutter, one title and three widths ─── */
+/* Reading: Home, documents, projects, Trash, the app gallery (a centred column of this text width).
+   Wide: the apps (Tasks, Habits, Money, Investments, Taxes, Markets), at most this wide and anchored at the left gutter
+   (never centred). Full: databases, Calendar and spreadsheets use the whole width. Every page keeps --page-gutter at
+   its sides, so wide and full pages start at the same left edge at any window width, sidebar shown or hidden. The page
+   title is the same size and weight everywhere. It sits --page-top below the top bar, or --page-top + 48 on pages with
+   an icon band (documents, rows opened as pages, databases and spreadsheets), icon or not, at any window size. */
+:root {
+  --page-reading: 720px;
+  --page-wide: 1120px;
+  --page-gutter: 48px;
+  --page-top: 48px;
+  --page-title-size: calc(30rem / 14);
+  --page-title-leading: calc(39 / 30);
+  --page-title-weight: 600;
+  --page-title-tracking: -0.01em;
+}
+@media (max-width: 899px) {
+  :root { --page-gutter: 24px; }
+}

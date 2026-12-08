@@ -10,6 +10,9 @@ description = "EMP network integrations: NetGuard egress, Google OAuth/Calendar/
 default = []
 # Unofficial Yahoo Finance provider ("Community source"). Off by default (SPEC §17.2, P1).
 yahoo = []
+# Test helpers (a NetGuard that routes hosts to a local plain-HTTP server, and a scripted server) for the app's
+# integration tests. Dev-dependency only: never enable it in a release build.
+testing = []
 
 [dependencies]
 serde.workspace = true

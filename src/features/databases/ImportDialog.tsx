@@ -4,10 +4,12 @@
  */
 import { ArrowRight, FileSpreadsheet } from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { api, errorMessage, hasCode } from '@/backend';
 import type { DbImportPreview, FileGrant, Id } from '@/backend/types';
+import { useDesktopDrop } from '@/features/shell/ImportDialog';
 import { notify } from '@/stores/toasts';
+import { Banner } from '@/ui/Banner';
 import { Button } from '@/ui/Button';
 import { Dialog } from '@/ui/Dialog';
 import { FileDropZone } from '@/ui/FileDropZone';
@@ -23,7 +25,7 @@ type Phase =
   | { t: 'reading' }
   | { t: 'map'; grant: FileGrant; preview: DbImportPreview }
   | { t: 'running'; done: number; total: number }
-  | { t: 'done'; inserted: number }
+  | { t: 'done'; inserted: number; warnings: string[] }
   | { t: 'error'; message: string };
 
 export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
@@ -33,9 +35,19 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
 
   const pick = async () => {
     try {
-      const grants = await api.file.pick({ purpose: 'import', filters: [{ name: 'Spreadsheets', extensions: ['csv', 'tsv', 'xlsx'] }], multiple: false });
-      const g = grants[0];
-      if (!g) return;
+      const grants = await api.file.pick({ purpose: 'import', filters: [{ name: 'Spreadsheets', extensions: ['csv', 'tsv', 'xlsx', 'xls', 'ods'] }], multiple: false });
+      if (grants[0]) await read(grants[0]);
+    } catch (e) {
+      setPhase({ t: 'error', message: errorMessage(e) || 'Couldn’t read that file' });
+    }
+  };
+
+  // Files dropped on the dialog from the OS (desktop).
+  const zoneRef = useRef<HTMLDivElement>(null);
+  useDesktopDrop(zoneRef, open && (phase.t === 'pick' || phase.t === 'error') ? (grants) => void read(grants[0]) : null);
+
+  const read = async (g: FileGrant) => {
+    try {
       setPhase({ t: 'reading' });
       const preview = await api.db.importPreview({ grantId: g.grantId });
       const m: Record<string, Id | 'new' | 'skip'> = {};
@@ -46,7 +58,7 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
       setMapping(m);
       setPhase({ t: 'map', grant: g, preview });
     } catch (e) {
-      setPhase({ t: 'error', message: errorMessage(e) || "Couldn't read that file" });
+      setPhase({ t: 'error', message: errorMessage(e) || 'Couldn’t read that file' });
     }
   };
 
@@ -61,7 +73,8 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
       const r = await job.result;
       await reloadSchema(databaseId);
       controller.reset();
-      setPhase({ t: 'done', inserted: r.inserted });
+      // Rust's warnings as worded ("2 values couldn’t be converted and were left empty."), r4-sh-csvwarn.
+      setPhase({ t: 'done', inserted: r.inserted, warnings: r.warnings ?? [] });
       notify.success(`Imported ${r.inserted} ${r.inserted === 1 ? 'row' : 'rows'}`);
     } catch (e) {
       if (hasCode(e, 'CANCELLED')) return setPhase({ t: 'pick' });
@@ -79,7 +92,7 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
       dismissible={!busy}
       size={phase.t === 'map' ? 'lg' : 'md'}
       title={`Import into ${schema.database.title || 'this database'}`}
-      description="CSV, TSV or Excel (.xlsx). Files are read on this device; formulas in spreadsheets are never run."
+      description="CSV, TSV, Excel or OpenDocument. Files are read on this device; formulas in spreadsheets are never run."
       footer={
         phase.t === 'map' ? (
           <>
@@ -87,7 +100,7 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
               Back
             </Button>
             <Button variant="primary" onClick={() => void run(phase.grant, phase.preview.rows)} disabled={!Object.values(mapping).some((v) => v !== 'skip')}>
-              Import {phase.preview.rows.toLocaleString()} rows
+              Import {phase.preview.rows.toLocaleString()} {phase.preview.rows === 1 ? 'row' : 'rows'}
             </Button>
           </>
         ) : phase.t === 'done' ? (
@@ -100,14 +113,16 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
       <AnimatePresence mode="wait" initial={false}>
         <m.div key={phase.t} initial={{ opacity: 0 }} animate={{ opacity: 1, transition: { duration: 0.16 } }} exit={{ opacity: 0, transition: { duration: 0.1 } }}>
           {phase.t === 'pick' || phase.t === 'reading' ? (
-            <FileDropZone title="Choose a CSV or Excel file" hint="Click to browse · .csv, .tsv or .xlsx up to 50 MB" onBrowse={() => void pick()} onFiles={() => void pick()} />
+            <div ref={zoneRef}>
+              <FileDropZone title="Drop a CSV or spreadsheet here, or click to choose" hint=".csv, .tsv, .xlsx, .xls or .ods up to 50 MB" onBrowse={() => void pick()} onFiles={() => void pick()} />
+            </div>
           ) : phase.t === 'map' ? (
             <div className="edb-import">
               <div className="edb-import-meta">
                 <FileSpreadsheet size={16} aria-hidden />
                 <span className="font-medium">{phase.grant.displayName}</span>
                 <span className="text-tertiary">
-                  · {phase.preview.rows.toLocaleString()} rows · {phase.preview.columns.length} columns
+                  · {phase.preview.rows.toLocaleString()} {phase.preview.rows === 1 ? 'row' : 'rows'} · {phase.preview.columns.length} {phase.preview.columns.length === 1 ? 'column' : 'columns'}
                   {phase.preview.delimiter !== 'xlsx' ? ` · delimiter “${phase.preview.delimiter === '\t' ? 'tab' : phase.preview.delimiter}”` : ''}
                 </span>
               </div>
@@ -129,7 +144,7 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
                       onValueChange={(v) => setMapping((m0) => ({ ...m0, [c.name]: v }))}
                       options={[
                         { value: 'new', label: `New ${TYPE_META[c.inferred === 'title' ? 'text' : c.inferred].label} property`, icon: <TypeIcon type={c.inferred === 'title' ? 'text' : c.inferred} /> },
-                        { value: 'skip', label: "Don't import" },
+                        { value: 'skip', label: 'Don’t import' },
                         ...targets.map((p) => ({ value: p.id, label: p.name, icon: <TypeIcon type={p.type} />, group: 'Existing properties' })),
                       ]}
                     />
@@ -149,9 +164,16 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
               <Progress value={phase.total ? phase.done / phase.total : 0} indeterminate={!phase.total} />
             </div>
           ) : phase.t === 'done' ? (
-            <div className="py-6 text-body">
-              Added <b>{phase.inserted.toLocaleString()}</b> {phase.inserted === 1 ? 'row' : 'rows'}.
-              {Object.values(mapping).includes('new') ? ' New properties were created for unmatched columns.' : ''}
+            <div className="flex flex-col gap-4 py-6">
+              <p className="text-body">
+                Added <b>{phase.inserted.toLocaleString()}</b> {phase.inserted === 1 ? 'row' : 'rows'}.
+                {Object.values(mapping).includes('new') ? ' New properties were created for unmatched columns.' : ''}
+              </p>
+              {phase.warnings.length ? (
+                <Banner tone="warning" inline>
+                  {phase.warnings.slice(0, 4).join(' · ')}
+                </Banner>
+              ) : null}
             </div>
           ) : (
             <div className="flex flex-col gap-3">

@@ -7,28 +7,60 @@
   background: var(--bg-canvas);
 }
 
-/* ── header */
+/* ── header: the page anatomy every page shares (tokens.css, VIS-04), as a database's: the gutter at both sides, an icon
+   band, then the one page title --page-top + 48 below the top bar with the actions on its line. The toolbar and the
+   formula bar start at the same gutter; the grid itself runs edge to edge. */
 .emp-sheet-page .emp-wb-header {
-  height: 56px;
-  gap: 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  height: auto;
+  padding: calc(var(--page-top) - 10px) var(--page-gutter) 12px;
+}
+.emp-sheet-page .emp-wb-icon {
+  width: 52px;
+  height: 52px;
+  margin-left: -6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-primary);
+}
+.emp-sheet-page .emp-wb-headline {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.emp-sheet-page .emp-wb-headline > .flex-1 {
+  display: none;
 }
 .emp-sheet-page .emp-wb-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: none;
+  height: auto;
+  margin: 0;
+  padding: 0;
   border: 0;
-  border-radius: var(--radius-sm);
-  font-weight: 600;
+  border-radius: 0;
+  background: transparent;
+  font-size: var(--page-title-size);
+  line-height: var(--page-title-leading);
+  font-weight: var(--page-title-weight);
+  letter-spacing: var(--page-title-tracking);
+  text-overflow: ellipsis;
 }
-.emp-sheet-page .emp-wb-title:hover {
-  background: var(--state-hover);
-}
-.emp-sheet-page .emp-wb-title:focus {
-  background: var(--bg-canvas);
-  box-shadow: 0 0 0 2px var(--ring);
+.emp-sheet-page .emp-wb-title:is(:hover, :focus) {
+  background: transparent;
+  box-shadow: none;
 }
 
-/* ── toolbar: flat paper between two hairlines */
+/* ── toolbar: flat paper between two hairlines; its first glyph at the page gutter */
 .emp-sheet-page .emp-sheet-toolbar {
   height: 44px;
-  padding: 0 12px;
+  padding: 0 calc(var(--page-gutter) - 6px);
   gap: 2px;
   border: 0;
   border-top: 1px solid var(--border-subtle);
@@ -42,8 +74,9 @@
   margin: 0 6px;
   background: var(--border);
 }
-/* groups: trailing ones collapse into the "More" menu as the bar narrows (Toolbar.tsx measures them). A collapsed
-   group stays in the DOM — out of flow, invisible and inert — so its width can still be measured. */
+/* groups: the least-used collapse into the "More" menu first as the bar narrows (Toolbar.tsx measures them and holds
+   the order). A collapsed group stays in the DOM — out of flow, invisible and inert — so its width can still be
+   measured. */
 .emp-sheet-page .emp-sheet-toolbar {
   overflow: hidden;
 }
@@ -125,7 +158,7 @@
   height: 40px;
   align-items: center;
   gap: 0;
-  padding: 0 10px;
+  padding: 0 calc(var(--page-gutter) - 6px) 0 var(--page-gutter);
   border: 0;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-canvas);
@@ -209,9 +242,9 @@
   border-radius: 2px;
 }
 
-/* ── formula assist (portal: not under .emp-sheet-page): opaque paper (kit glass-1 = E2), ghost highlight, no entrance */
-.emp-fa .emp-fa-list-wrap.glass-1,
-.emp-fa .emp-fa-help.glass-1 {
+/* ── formula assist (portal: not under .emp-sheet-page): opaque paper (kit layer-1 = E2), ghost highlight, no entrance */
+.emp-fa .emp-fa-list-wrap:is(.layer-1, .glass-1),
+.emp-fa .emp-fa-help:is(.layer-1, .glass-1) {
   border-radius: var(--radius-lg);
   overflow: hidden;
 }
@@ -296,8 +329,10 @@
   background: var(--bg-canvas);
   box-shadow: none;
 }
+/* The footer's box under its 1px hairline is 39px: 5 + 28 + 6 fills it exactly. A 40px strip (6 + 28 + 6) stuck out of
+   it by half a pixel at the bottom, which gave the whole page a 1px scroll (R5). */
 .emp-sheet-page .emp-sheet-tabs-scroll {
-  padding: 6px;
+  padding: 5px 6px 6px;
   gap: 2px;
 }
 .emp-sheet-page .emp-sheet-tab {
@@ -412,4 +447,38 @@
 }
 .emp-fh-opt {
   border-radius: var(--radius-xs);
+}
+
+/* the active cell's error, explained (formula bar, right side) */
+.emp-sheet-page .emp-fbar-error {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 45%;
+  padding: 0 10px;
+  color: var(--loss-text);
+  font: 500 12px/16px var(--font-ui);
+}
+.emp-sheet-page .emp-fbar-error-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* a Checks sheet says whether its checks pass: the tab's colour plus a tick or a cross (not colour alone) */
+.emp-sheet-page .emp-sheet-tab-check {
+  display: inline-flex;
+  color: var(--tab-color);
+}
+
+/* the reference beside a name in Named ranges */
+.emp-names-ref {
+  max-width: 150px;
+}
+
+/* While a spreadsheet is open, toasts sit above its sheet tabs instead of covering them. */
+body:has(.emp-sheet-page .emp-wb-footer) .emp-toaster {
+  bottom: 58px;
 }

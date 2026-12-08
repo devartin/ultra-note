@@ -7,7 +7,8 @@
 //!   `pendingUrl` (never fetched automatically).
 //! * `- [ ]` → to-do, fenced code keeps its language, `> [!note]` → callout, `$$…$$` → math block, `#tags` are
 //!   collected, YAML front matter is returned as key/value pairs (and optionally rendered as a callout).
-//! * Fenced code with the `emp-block` info string carries a JSON block container and re-imports losslessly.
+//! * Fenced code with the `emp-block` info string carries a JSON block container and re-imports losslessly (a bare
+//!   block, as earlier builds exported it, is wrapped in a container of its own).
 //! * Raw HTML is never interpreted: it is kept as literal text.
 
 use pulldown_cmark::{
@@ -15,7 +16,7 @@ use pulldown_cmark::{
 };
 use serde_json::{Value, json};
 
-use crate::doc::schema::{container, normalize};
+use crate::doc::schema::{SCHEMA, container, normalize};
 use crate::model::{TipTapDoc, TipTapMark, TipTapNode};
 use crate::{Result, StoreError};
 
@@ -34,6 +35,13 @@ pub trait Resolve {
     /// Asset id for an image source (relative path or embed name).
     fn asset(&mut self, src: &str) -> Option<String> {
         let _ = src;
+        None
+    }
+    /// The title of the page an `emp://page/<id>` link names, when it is a page of the workspace being imported into
+    /// and not in the trash: the link comes back as a mention of it (or a link to it). `None` keeps only the link's
+    /// text (fix round 5).
+    fn page_by_id(&mut self, id: &str) -> Option<String> {
+        let _ = id;
         None
     }
 }
@@ -61,6 +69,8 @@ pub struct MdResult {
     pub doc: TipTapDoc,
     /// Text of the first level-1 heading.
     pub title: Option<String>,
+    /// The document opened with that heading and it was left out (`drop_first_h1`): it names the page.
+    pub title_dropped: bool,
     /// Front matter `key: value` pairs.
     pub front_matter: Vec<(String, String)>,
     /// `#tags` found in text.
@@ -161,7 +171,8 @@ enum Kind {
         checked: Option<bool>,
     },
     Quote {
-        callout: Option<(String, String)>,
+        /// A callout's icon attribute and colour; `None` for a plain quote.
+        callout: Option<(Value, String)>,
     },
     Flat,
 }
@@ -183,6 +194,20 @@ enum LinkState {
     Image {
         src: String,
     },
+    /// `emp://page/<id>[#block]` to a page that is there: a link mark while its text is read; a mention when the text
+    /// is the page's name (as the export writes a mention) and the link names no block (fix round 5).
+    Internal {
+        id: String,
+        title: String,
+        block: bool,
+        start: usize,
+    },
+    /// `[[ ]]`: a wikilink with nothing in it is no link; it stays as written, `|` and label included (fix round 3).
+    EmptyWiki {
+        start: usize,
+        target: String,
+        pothole: bool,
+    },
 }
 
 struct Builder<'r> {
@@ -195,10 +220,17 @@ struct Builder<'r> {
     heading: Option<u8>,
     table: Option<Vec<Vec<Vec<TipTapNode>>>>,
     display_math: Vec<String>,
+    /// Inside an HTML block: a line of it was read / the block is a comment.
+    html_lines: bool,
+    html_comment: bool,
+    /// The text being read starts with white space written as a character reference (`&#32;`, as Ultranote's
+    /// export writes spaces that lead a line, or `&nbsp;`): it is the text's own, not trimmed (fix round 2B r2).
+    ref_lead: bool,
     pending: Vec<TipTapNode>,
     front: Option<String>,
     front_done: Option<String>,
     title: Option<String>,
+    title_dropped: bool,
     first_block: bool,
     opts: MdOptions,
     tags: Vec<String>,
@@ -206,7 +238,7 @@ struct Builder<'r> {
 }
 
 /// GitHub alert → callout icon (Lucide, as the emoji map names them) and colour.
-fn alert_icon(k: BlockQuoteKind) -> (String, String) {
+fn alert_icon(k: BlockQuoteKind) -> (Value, String) {
     let (i, c) = match k {
         BlockQuoteKind::Note => ("info", "blue"),
         BlockQuoteKind::Tip => ("lightbulb", "green"),
@@ -214,7 +246,37 @@ fn alert_icon(k: BlockQuoteKind) -> (String, String) {
         BlockQuoteKind::Warning => ("triangle-alert", "yellow"),
         BlockQuoteKind::Caution => ("octagon-x", "red"),
     };
-    (i.to_owned(), c.to_owned())
+    (crate::icons::lucide_attr(i), c.to_owned())
+}
+
+/// The icon and colour of an `<!-- emp-callout {"color":…,"icon":{"t":…,"v":…}} -->` comment, which Ultranote's export
+/// writes under the alert line of a callout whose look is not the alert's own (fix round 3). `None` for any other
+/// comment, or one whose colour or icon Ultranote does not know.
+fn callout_comment(html: &str) -> Option<(Option<Value>, String)> {
+    let body = html
+        .trim()
+        .strip_prefix("<!--")?
+        .strip_suffix("-->")?
+        .trim()
+        .strip_prefix("emp-callout")?;
+    let v: Value = serde_json::from_str(body.trim()).ok()?;
+    let color = v
+        .get("color")
+        .and_then(Value::as_str)
+        .filter(|c| crate::doc::markdown::CALLOUT_COLORS.contains(c))?;
+    let icon =
+        crate::doc::markdown::callout_icon(v.get("icon")).map(|(t, v)| json!({ "t": t, "v": v }));
+    Some((icon, color.to_owned()))
+}
+
+/// Inline `<br>` (`<br/>`, `<BR />`): a line break, as Markdown tables write one (fix round 3).
+fn is_br(html: &str) -> bool {
+    let l = html.trim().to_ascii_lowercase();
+    l.strip_prefix("<br")
+        .and_then(|r| r.strip_suffix('>'))
+        .is_some_and(|r| {
+            r.chars().all(|c| matches!(c, ' ' | '\t' | '\n' | '/')) && r.matches('/').count() <= 1
+        })
 }
 
 /// Removes the first `n` characters of leading text nodes.
@@ -236,6 +298,73 @@ fn strip_chars(nodes: &mut Vec<TipTapNode>, mut n: usize) {
             n = 0;
         }
     }
+}
+
+/// The white space Markdown itself strips around a paragraph (CommonMark's spaces, tabs and line ends). Other white
+/// space (an ideographic space, a no-break space, an em space indenting a paragraph) is the text's own (fix round 2B r3).
+const EDGE_SPACE: [char; 4] = [' ', '\t', '\n', '\r'];
+
+/// Nothing but [`EDGE_SPACE`].
+fn edge_blank(t: &str) -> bool {
+    t.trim_matches(EDGE_SPACE).is_empty()
+}
+
+/// A paragraph's text does not start or end with spaces, tabs or a line break: an image taken out of the paragraph
+/// (it becomes a block of its own) leaves the line end before or after it, which is not text (fix round 2B). Code
+/// keeps its spaces, and so do spaces leading the text that were written as a character reference (`keep_lead`), and
+/// white space other than [`EDGE_SPACE`] (2B r3).
+fn trim_edges(nodes: &mut Vec<TipTapNode>, keep_lead: bool) {
+    let is_code = |n: &TipTapNode| {
+        n.marks
+            .as_ref()
+            .is_some_and(|m| m.iter().any(|m| m.kind == "code"))
+    };
+    let blank = |n: &TipTapNode| {
+        n.kind == "hardBreak"
+            || (n.kind == "text" && !is_code(n) && n.text.as_deref().is_none_or(edge_blank))
+    };
+    while !keep_lead && nodes.first().is_some_and(blank) {
+        nodes.remove(0);
+    }
+    while nodes.last().is_some_and(blank) {
+        nodes.pop();
+    }
+    if let Some(first) = nodes.first_mut()
+        && !keep_lead
+        && first.kind == "text"
+        && !is_code(first)
+        && let Some(t) = &first.text
+    {
+        first.text = Some(t.trim_start_matches(EDGE_SPACE).to_owned());
+    }
+    if let Some(last) = nodes.last_mut()
+        && last.kind == "text"
+        && !is_code(last)
+        && let Some(t) = &last.text
+    {
+        last.text = Some(t.trim_end_matches(EDGE_SPACE).to_owned());
+    }
+}
+
+/// Adjacent text nodes with the same marks become one, as the editor keeps them: the parser hands an escaped
+/// character over as text of its own (`Hi\!` is "Hi" then "!"), which must not split the stored text (fix round 5).
+fn join_texts(nodes: &mut Vec<TipTapNode>) {
+    let mut out: Vec<TipTapNode> = Vec::with_capacity(nodes.len());
+    for n in nodes.drain(..) {
+        if n.kind == "text"
+            && let Some(prev) = out.last_mut()
+            && prev.kind == "text"
+            && prev.marks == n.marks
+            && prev.attrs == n.attrs
+        {
+            let mut t = prev.text.take().unwrap_or_default();
+            t.push_str(n.text.as_deref().unwrap_or(""));
+            prev.text = Some(t);
+            continue;
+        }
+        out.push(n);
+    }
+    *nodes = out;
 }
 
 fn plain(nodes: &[TipTapNode]) -> String {
@@ -263,11 +392,13 @@ impl Builder<'_> {
         self.list_or_top().children.push(c);
     }
 
-    /// Places a block content node: the first paragraph of an item / quote becomes its content.
+    /// Places a block content node: the first paragraph of an item / quote becomes its content, when it is the
+    /// first block in it. A paragraph after another block (an item or quote with no text of its own whose first
+    /// block is a heading, a list, an image, …) stays a nested block, in its place (fix round 3 r2).
     fn place(&mut self, block: TipTapNode) -> Result<()> {
         self.first_block = false;
         let top = self.list_or_top();
-        if top.content.is_none() && block.kind == "paragraph" {
+        if top.content.is_none() && top.children.is_empty() && block.kind == "paragraph" {
             match &top.kind {
                 Kind::Item { ordered, checked } => {
                     let mut n = match (checked, ordered) {
@@ -308,7 +439,7 @@ impl Builder<'_> {
                     }
                     let mut n = match callout {
                         Some((icon, color)) => TipTapNode::new("callout")
-                            .with_attr("icon", crate::icons::lucide_attr(&icon))
+                            .with_attr("icon", icon)
                             .with_attr("color", json!(color)),
                         None => TipTapNode::new("quote"),
                     };
@@ -324,16 +455,53 @@ impl Builder<'_> {
         Ok(())
     }
 
+    /// Removes the innermost mark of a kind (an `<u>` may sit inside `**…**` without closing in it).
+    fn pop_mark(&mut self, kind: &str) {
+        if let Some(i) = self.marks.iter().rposition(|m| m.kind == kind) {
+            self.marks.remove(i);
+        }
+    }
+
+    /// An `<u>` left open ends with its block.
+    fn end_underline(&mut self) {
+        self.marks.retain(|m| m.kind != "underline");
+    }
+
+    /// An `<!-- emp-callout … -->` comment right under a callout's alert line sets its icon and colour.
+    fn callout_look(&mut self, html: &str) {
+        let Some((icon, color)) = callout_comment(html) else {
+            return;
+        };
+        if let Some(Frame {
+            kind: Kind::Quote {
+                callout: Some(look),
+            },
+            content: None,
+            children,
+        }) = self.frames.last_mut()
+            && children.is_empty()
+        {
+            if let Some(icon) = icon {
+                look.0 = icon;
+            }
+            look.1 = color;
+        }
+    }
+
     fn flush_inline(&mut self) -> Result<()> {
+        self.end_underline();
+        let keep_lead = std::mem::take(&mut self.ref_lead);
         if self
             .inline
             .iter()
-            .all(|n| n.kind == "text" && n.text.as_deref().is_none_or(|t| t.trim().is_empty()))
+            .all(|n| n.kind == "text" && n.text.as_deref().is_none_or(edge_blank))
         {
             self.inline.clear();
             return self.flush_pending();
         }
-        let nodes = std::mem::take(&mut self.inline);
+        let mut nodes = std::mem::take(&mut self.inline);
+        join_texts(&mut nodes);
+        trim_edges(&mut nodes, keep_lead);
         self.place(TipTapNode::new("paragraph").with_content(nodes))?;
         self.flush_pending()
     }
@@ -353,23 +521,45 @@ impl Builder<'_> {
         if matches!(self.links.last(), Some(LinkState::Image { .. })) {
             return;
         }
-        for w in t.split_whitespace() {
-            if let Some(tag) = w.strip_prefix('#')
-                && tag.chars().next().is_some_and(char::is_alphanumeric)
-                && tag
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '/'))
-                && !self.tags.iter().any(|x| x == tag)
-                && self.tags.len() < 200
-            {
-                self.tags.push(tag.to_owned());
-            }
-        }
         let mut n = TipTapNode::text(t);
         if !self.marks.is_empty() {
             n.marks = Some(self.marks.clone());
         }
         self.inline.push(n);
+    }
+
+    /// Whether a text event is shown as text (not code, front matter or an image's alt text).
+    fn reads_text(&self) -> bool {
+        self.code.is_none()
+            && self.front.is_none()
+            && !matches!(self.links.last(), Some(LinkState::Image { .. }))
+    }
+
+    /// `#tags` in a run of text written as is at `start` in the source (fix round 2B): a `#` that starts a word in the
+    /// source (so not an escaped `\#`, which Ultranote's own export writes) followed by a letter, then letters,
+    /// digits, `_`, `-` or `/`. `#42` is a number, not a tag.
+    fn collect_tags(&mut self, md: &str, start: usize, text: &str) {
+        for (i, c) in text.char_indices() {
+            let at = start + i;
+            if c != '#'
+                || md[..at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|p| !p.is_whitespace())
+            {
+                continue;
+            }
+            let tag: String = md[at + 1..]
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '/'))
+                .collect();
+            if tag.chars().next().is_some_and(char::is_alphabetic)
+                && !self.tags.contains(&tag)
+                && self.tags.len() < 200
+            {
+                self.tags.push(tag);
+            }
+        }
     }
 
     fn push_frame(&mut self, kind: Kind) {
@@ -408,7 +598,8 @@ impl Builder<'_> {
             Kind::Item { ordered, checked } => {
                 let content = f.content.unwrap_or_else(|| match (checked, ordered) {
                     (Some(c), _) => TipTapNode::new("todoItem").with_attr("checked", json!(c)),
-                    (None, Some(_)) => TipTapNode::new("numberedItem"),
+                    // An item with no text keeps its list's number too (`3.` on its own).
+                    (None, Some(s)) => TipTapNode::new("numberedItem").with_attr("start", json!(s)),
                     (None, None) => TipTapNode::new("bulletItem"),
                 });
                 let c = container(content, Some(f.children))?;
@@ -417,7 +608,7 @@ impl Builder<'_> {
             Kind::Quote { callout } => {
                 let content = f.content.unwrap_or_else(|| match callout {
                     Some((i, c)) => TipTapNode::new("callout")
-                        .with_attr("icon", crate::icons::lucide_attr(&i))
+                        .with_attr("icon", i)
                         .with_attr("color", json!(c)),
                     None => TipTapNode::new("quote"),
                 });
@@ -478,12 +669,49 @@ impl Builder<'_> {
                     );
                 }
             }
-            Event::Html(t) | Event::InlineHtml(t) => {
-                let s = t.to_string();
-                if s.trim_start().starts_with("<!--") {
+            Event::Html(t) => {
+                // One event per line of an HTML block, its line end included: the lines of the block are one
+                // paragraph, broken where the source breaks them, with no trailing line end (fix round 2B). A comment
+                // block is left out whole.
+                let first = !self.html_lines;
+                self.html_lines = true;
+                if (first && t.trim_start().starts_with("<!--")) || self.html_comment {
+                    if first {
+                        self.callout_look(&t);
+                    }
+                    self.html_comment = true;
                     return Ok(());
                 }
-                self.text(&s);
+                let line = t.trim_end_matches(['\n', '\r']);
+                if !first {
+                    self.inline.push(TipTapNode::new("hardBreak"));
+                }
+                // A line that is only `<br>` is a line break, as the export writes an empty line where Markdown has
+                // none (the first block under an item with nothing after its marker) (fix round 5).
+                if is_br(line) {
+                    self.inline.push(TipTapNode::new("hardBreak"));
+                } else {
+                    self.text(line);
+                }
+            }
+            Event::InlineHtml(t) => {
+                if t.trim_start().starts_with("<!--") {
+                    return Ok(());
+                }
+                // `<br>` is a line break and `<u>…</u>` underlines, as Ultranote's export writes them (fix round 3);
+                // other HTML stays as written.
+                if is_br(&t) {
+                    self.inline.push(TipTapNode::new("hardBreak"));
+                } else if t.eq_ignore_ascii_case("<u>") {
+                    self.marks.push(TipTapMark {
+                        kind: "underline".into(),
+                        attrs: None,
+                    });
+                } else if t.eq_ignore_ascii_case("</u>") {
+                    self.pop_mark("underline");
+                } else {
+                    self.text(&t);
+                }
             }
             Event::FootnoteReference(t) => self.text(&format!("[^{t}]")),
             Event::SoftBreak => self.text(" "),
@@ -534,7 +762,11 @@ impl Builder<'_> {
                 };
                 self.code = Some((lang, String::new()));
             }
-            Tag::HtmlBlock => self.flush_inline()?,
+            Tag::HtmlBlock => {
+                self.flush_inline()?;
+                self.html_lines = false;
+                self.html_comment = false;
+            }
             Tag::List(start) => {
                 self.flush_inline()?;
                 self.push_frame(Kind::List { ordered: start });
@@ -594,7 +826,13 @@ impl Builder<'_> {
                     && !allowed_href(&dest)
                     && !dest.contains("://")
                     && !dest.starts_with('#');
-                if wiki || local {
+                if wiki && decoded.trim().is_empty() {
+                    self.links.push(LinkState::EmptyWiki {
+                        start: self.inline.len(),
+                        target: dest.clone(),
+                        pothole: matches!(link_type, LinkType::WikiLink { has_pothole: true }),
+                    });
+                } else if wiki || local {
                     let target = decoded.split('#').next().unwrap_or("").to_owned();
                     let id = if target.is_empty() {
                         None
@@ -615,6 +853,24 @@ impl Builder<'_> {
                         )])),
                     });
                     self.links.push(LinkState::Href);
+                } else if let Some((id, block)) = crate::doc::parse_internal_href(&dest)
+                    && let Some(title) = self.r.page_by_id(&id)
+                {
+                    // A link to a page of this workspace (as the export writes pages outside it): kept as a link to
+                    // the page, or a mention of it (fix round 5). One to a page that isn't there keeps its text only.
+                    self.marks.push(TipTapMark {
+                        kind: "link".into(),
+                        attrs: Some(serde_json::Map::from_iter([(
+                            "href".to_owned(),
+                            json!(dest),
+                        )])),
+                    });
+                    self.links.push(LinkState::Internal {
+                        id,
+                        title,
+                        block: block.is_some(),
+                        start: self.inline.len(),
+                    });
                 } else {
                     // Disallowed schemes (javascript:, data:, …) and in-page anchors become plain text.
                     self.links.push(LinkState::Page {
@@ -639,8 +895,13 @@ impl Builder<'_> {
             TagEnd::Paragraph => {
                 if !self.display_math.is_empty() && plain(&self.inline).trim().is_empty() {
                     self.inline.clear();
+                    self.ref_lead = false;
+                    // `$$⏎x^2⏎$$` (as the export writes it) holds `⏎x^2⏎`: the block's formula is `x^2`, or each
+                    // round trip would add a blank line on either side and the next import would read three paragraphs.
                     for m in std::mem::take(&mut self.display_math) {
-                        self.place(TipTapNode::new("mathBlock").with_attr("latex", json!(m)))?;
+                        self.place(
+                            TipTapNode::new("mathBlock").with_attr("latex", json!(m.trim())),
+                        )?;
                     }
                     return self.flush_pending();
                 }
@@ -652,12 +913,33 @@ impl Builder<'_> {
             }
             TagEnd::Heading(_) => {
                 let level = self.heading.take().unwrap_or(1);
-                let nodes = std::mem::take(&mut self.inline);
+                self.ref_lead = false;
+                self.end_underline();
+                let mut nodes = std::mem::take(&mut self.inline);
+                join_texts(&mut nodes);
                 let text = plain(&nodes).trim().to_owned();
                 if level == 1 && self.title.is_none() {
                     self.title = Some(text.clone());
-                    if self.opts.drop_first_h1 && self.first_block && self.frames.len() == 1 {
+                    // A `title:` in the front matter names the page; a heading that says something else then
+                    // stays in the text (one that repeats it, as Ultranote's own export writes, does not).
+                    let titled = self
+                        .front_done
+                        .as_deref()
+                        .map(parse_front_matter)
+                        .is_some_and(|fm| {
+                            fm.iter().any(|(k, v)| {
+                                k.eq_ignore_ascii_case("title")
+                                    && !v.trim().is_empty()
+                                    && !v.trim().eq_ignore_ascii_case(text.trim())
+                            })
+                        });
+                    if self.opts.drop_first_h1
+                        && !titled
+                        && self.first_block
+                        && self.frames.len() == 1
+                    {
                         self.first_block = false;
+                        self.title_dropped = true;
                         return self.flush_pending();
                     }
                 }
@@ -679,10 +961,17 @@ impl Builder<'_> {
                 }
                 if lang == "emp-block"
                     && let Ok(node) = serde_json::from_str::<TipTapNode>(&body)
-                    && node.kind == "blockContainer"
+                    && (node.kind == "blockContainer" || SCHEMA.is_block_content(&node.kind))
                 {
+                    // The whole block (its container, nested blocks inside), or a bare block as earlier builds
+                    // wrote it (`{"type":"chart","attrs":…}`), which gets a container of its own.
+                    let block = if node.kind == "blockContainer" {
+                        node
+                    } else {
+                        container(node, None)?
+                    };
                     self.first_block = false;
-                    self.push_container(node);
+                    self.push_container(block);
                     return Ok(());
                 }
                 let mut n = TipTapNode::new("codeBlock").with_attr(
@@ -698,7 +987,11 @@ impl Builder<'_> {
                 }
                 self.place(n)?;
             }
-            TagEnd::HtmlBlock => self.flush_inline()?,
+            TagEnd::HtmlBlock => {
+                self.flush_inline()?;
+                self.html_lines = false;
+                self.html_comment = false;
+            }
             TagEnd::List(_) => {
                 self.flush_inline()?;
                 self.pop_frame()?;
@@ -714,7 +1007,10 @@ impl Builder<'_> {
                 self.flush_inline()?;
             }
             TagEnd::TableCell => {
-                let cell = std::mem::take(&mut self.inline);
+                self.ref_lead = false;
+                self.end_underline();
+                let mut cell = std::mem::take(&mut self.inline);
+                join_texts(&mut cell);
                 if let Some(t) = &mut self.table
                     && let Some(row) = t.last_mut()
                 {
@@ -745,9 +1041,9 @@ impl Builder<'_> {
                     )?;
                 }
             }
-            TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough => {
-                self.marks.pop();
-            }
+            TagEnd::Emphasis => self.pop_mark("italic"),
+            TagEnd::Strong => self.pop_mark("bold"),
+            TagEnd::Strikethrough => self.pop_mark("strike"),
             TagEnd::Superscript | TagEnd::Subscript => {}
             TagEnd::Link => match self.links.pop() {
                 Some(LinkState::Href) => {
@@ -773,6 +1069,46 @@ impl Builder<'_> {
                             self.text(&t);
                         }
                     }
+                }
+                Some(LinkState::Internal {
+                    id,
+                    title,
+                    block,
+                    start,
+                }) => {
+                    if let Some(i) = self.marks.iter().rposition(|m| m.kind == "link") {
+                        self.marks.remove(i);
+                    }
+                    let start = start.min(self.inline.len());
+                    let label = plain(&self.inline[start..]);
+                    let label = label.trim();
+                    // The export writes a mention as the page's name (`Untitled` for a page with none, `Linked page`
+                    // when the name was not known): that text is the mention again.
+                    let named = label == title.trim()
+                        || (title.trim().is_empty() && label == "Untitled")
+                        || label == "Linked page";
+                    if !block && named {
+                        self.inline.truncate(start);
+                        self.inline.push(
+                            TipTapNode::new("mention")
+                                .with_attr("kind", json!("page"))
+                                .with_attr("pageId", json!(id)),
+                        );
+                    }
+                }
+                Some(LinkState::EmptyWiki {
+                    start,
+                    target,
+                    pothole,
+                }) => {
+                    let label: Vec<TipTapNode> =
+                        self.inline.drain(start.min(self.inline.len())..).collect();
+                    let label = plain(&label);
+                    self.text(&if pothole {
+                        format!("[[{target}|{label}]]")
+                    } else {
+                        format!("[[{label}]]")
+                    });
                 }
                 _ => {}
             },
@@ -835,16 +1171,31 @@ pub fn convert(md: &str, opts: MdOptions, r: &mut dyn Resolve) -> Result<MdResul
         heading: None,
         table: None,
         display_math: Vec::new(),
+        html_lines: false,
+        html_comment: false,
+        ref_lead: false,
         pending: Vec::new(),
         front: None,
         front_done: None,
         title: None,
+        title_dropped: false,
         first_block: true,
         opts,
         tags: Vec::new(),
         unresolved: Vec::new(),
     };
-    for ev in Parser::new_ext(md, o) {
+    for (ev, range) in Parser::new_ext(md, o).into_offset_iter() {
+        if let Event::Text(t) = &ev
+            && b.reads_text()
+        {
+            let as_written = md.get(range.clone()) == Some(t.as_ref());
+            if as_written {
+                b.collect_tags(md, range.start, t);
+            }
+            if b.inline.is_empty() {
+                b.ref_lead = !as_written && t.starts_with(char::is_whitespace);
+            }
+        }
         b.event(ev)?;
     }
     let front_src = b.front_done.take().or_else(|| b.front.take());
@@ -857,9 +1208,19 @@ pub fn convert(md: &str, opts: MdOptions, r: &mut dyn Resolve) -> Result<MdResul
         .map(parse_front_matter)
         .unwrap_or_default();
     let mut blocks = b.frames.pop().map(|f| f.children).unwrap_or_default();
-    if opts.front_matter_callout && !front_matter.is_empty() {
+    // The page's own metadata (an Ultranote / Obsidian export's title, id and dates) is not shown again.
+    let shown: Vec<&(String, String)> = front_matter
+        .iter()
+        .filter(|(k, _)| {
+            !matches!(
+                k.to_ascii_lowercase().as_str(),
+                "title" | "id" | "emp_id" | "created" | "updated" | "aliases"
+            )
+        })
+        .collect();
+    if opts.front_matter_callout && !shown.is_empty() {
         let mut inl = Vec::new();
-        for (i, (k, v)) in front_matter.iter().enumerate() {
+        for (i, (k, v)) in shown.iter().enumerate() {
             if i > 0 {
                 inl.push(TipTapNode::new("hardBreak"));
             }
@@ -899,6 +1260,7 @@ pub fn convert(md: &str, opts: MdOptions, r: &mut dyn Resolve) -> Result<MdResul
     Ok(MdResult {
         doc,
         title: b.title,
+        title_dropped: b.title_dropped,
         front_matter,
         tags: b.tags,
         unresolved: b.unresolved,
@@ -953,6 +1315,8 @@ mod tests {
             k,
             vec![
                 "callout",
+                // The front matter names the page ("Hello"), so the different opening heading stays.
+                "heading",
                 "paragraph",
                 "todoItem",
                 "todoItem",
@@ -977,8 +1341,8 @@ mod tests {
         assert!(json.contains("\"language\":\"rust\""));
         assert!(json.contains("alias"));
         assert!(json.contains("<script>"), "html is kept as literal text");
-        // The nested bullet is a child of the done item.
-        let done = &r.doc.blocks()[3];
+        // The nested bullet is a child of the done item (after the callout, the heading, the paragraph, the todo).
+        let done = &r.doc.blocks()[4];
         assert_eq!(done.children().len(), 2);
     }
 
@@ -1010,5 +1374,481 @@ mod tests {
         );
         let r = convert(&md, MdOptions::default(), &mut NoResolve).unwrap();
         assert_eq!(kinds(&r.doc), vec!["kpi"]);
+    }
+
+    /// Kinds of every block, nested ones indented (two spaces a level).
+    fn tree(doc: &TipTapDoc) -> Vec<String> {
+        fn walk(group: &TipTapNode, depth: usize, out: &mut Vec<String>) {
+            for c in group.children() {
+                let parts = c.children();
+                if let Some(content) = parts.first() {
+                    out.push(format!("{}{}", "  ".repeat(depth), content.kind));
+                }
+                for g in parts.iter().skip(1).filter(|p| p.kind == "blockGroup") {
+                    walk(g, depth + 1, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for g in &doc.content {
+            walk(g, 0, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn a_bare_emp_block_from_earlier_builds_imports_as_a_block() {
+        // Earlier exports wrote the block's content node only, also under a list item.
+        let md = "Before\n\n```emp-block\n{\"type\":\"chart\",\"attrs\":{\"source\":null,\"spec\":null}}\n```\n\n- Item\n  ```emp-block\n  {\"type\":\"kpi\",\"attrs\":{\"label\":\"Net\"}}\n  ```\n\n```emp-block\n{\"type\":\"toc\"}\n```\n\nAfter\n";
+        let r = convert(md, MdOptions::default(), &mut NoResolve).unwrap();
+        assert_eq!(
+            tree(&r.doc),
+            vec![
+                "paragraph",
+                "chart",
+                "bulletItem",
+                "  kpi",
+                "toc",
+                "paragraph"
+            ]
+        );
+        let json = serde_json::to_string(&r.doc).unwrap();
+        assert!(json.contains("\"label\":\"Net\""), "{json}");
+        // Every block got a well-formed id of its own.
+        let mut ids = Vec::new();
+        fn ids_of(n: &TipTapNode, out: &mut Vec<String>) {
+            if n.kind == "blockContainer"
+                && let Some(id) = n.attr("id").and_then(Value::as_str)
+            {
+                out.push(id.to_owned());
+            }
+            for c in n.children() {
+                ids_of(c, out);
+            }
+        }
+        for g in &r.doc.content {
+            ids_of(g, &mut ids);
+        }
+        assert_eq!(ids.len(), 6);
+        assert!(ids.iter().all(|i| crate::model::ids::is_block_id(i)));
+    }
+
+    /// Blocks with their text (a line break as ⏎), nested ones indented two spaces a level.
+    fn tree_text(doc: &TipTapDoc) -> Vec<String> {
+        fn walk(group: &TipTapNode, depth: usize, out: &mut Vec<String>) {
+            for c in group.children() {
+                let parts = c.children();
+                if let Some(content) = parts.first() {
+                    let text = plain(content.children()).replace('\n', "⏎");
+                    let shown = if text.is_empty() || content.kind == "codeBlock" {
+                        String::new()
+                    } else {
+                        format!(":{text}")
+                    };
+                    out.push(format!("{}{}{shown}", "  ".repeat(depth), content.kind));
+                }
+                for g in parts.iter().skip(1).filter(|p| p.kind == "blockGroup") {
+                    walk(g, depth + 1, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for g in &doc.content {
+            walk(g, 0, &mut out);
+        }
+        out
+    }
+
+    /// Hand-written Markdown the browser preview's importer must read the same way
+    /// (`src/features/editor/lib/markdownBlocks.test.ts` holds the same text and tree).
+    const HAND_WRITTEN: &str = "1. Step one\n  - two-space sub\n2. Step two\n  ```js\n  two-space fence\n  ```\n3. Step three\n  > two-space quote\n\n- Bullet\n ```js\n one-space fence\n ```\n\n- Lazy item\ncontinues lazily\n- Item with  \n  a hard break\n- C\n      six-space line\n\nPara\n    four-space continuation\n\nHard  \nbreak\n\n> Quote line one\n> line two  \n> after a break\n>\n> Second quote paragraph\n\n- a\n  ```js\n  let x = 1;\n  ```\n  More of a\n  - b\n   - c\n\n10. Ten\n   - three-space bullet\n\nEnd\n";
+
+    #[test]
+    fn under_indented_lines_soft_breaks_and_lazy_lines_read_as_commonmark() {
+        // A block or a sub-list is under an item only when it reaches the item's text column; a line end is a space
+        // unless two spaces (or a backslash) break it; a lazy line carries the item's text on.
+        let r = convert(HAND_WRITTEN, MdOptions::default(), &mut NoResolve).unwrap();
+        assert_eq!(
+            tree_text(&r.doc),
+            vec![
+                "numberedItem:Step one",
+                "bulletItem:two-space sub",
+                "numberedItem:Step two",
+                "codeBlock",
+                "numberedItem:Step three",
+                "quote:two-space quote",
+                "bulletItem:Bullet",
+                "codeBlock",
+                "bulletItem:Lazy item continues lazily",
+                "bulletItem:Item with⏎a hard break",
+                "bulletItem:C six-space line",
+                "paragraph:Para four-space continuation",
+                "paragraph:Hard⏎break",
+                "quote:Quote line one line two⏎after a break",
+                "  paragraph:Second quote paragraph",
+                "bulletItem:a",
+                "  codeBlock",
+                "  paragraph:More of a",
+                "  bulletItem:b",
+                "  bulletItem:c",
+                "numberedItem:Ten",
+                "bulletItem:three-space bullet",
+                "paragraph:End",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_emp_block_that_is_not_a_block_stays_code() {
+        let md = "```emp-block\n{\"type\":\"text\",\"text\":\"x\"}\n```\n\n```emp-block\nnot json\n```\n";
+        let r = convert(md, MdOptions::default(), &mut NoResolve).unwrap();
+        assert_eq!(kinds(&r.doc), vec!["codeBlock", "codeBlock"]);
+    }
+
+    fn opts() -> MdOptions {
+        MdOptions {
+            front_matter_callout: true,
+            drop_first_h1: true,
+            tags_line: true,
+        }
+    }
+
+    #[test]
+    fn escaped_and_numeric_hashtags_are_not_tags_and_a_round_trip_adds_no_tags_line() {
+        // docs-2a2-r3#2: Ultranote's export writes `\#project-x` and `\#42`; neither is a tag, so the import adds no
+        // "Tags:" paragraph and a second round trip writes the same file.
+        let md = "Meeting notes for \\#project-x and issue \\#42 today\n\nEnd\n";
+        let r = convert(md, opts(), &mut NoResolve).unwrap();
+        assert!(r.tags.is_empty(), "{:?}", r.tags);
+        assert_eq!(
+            tree_text(&r.doc),
+            vec![
+                "paragraph:Meeting notes for #project-x and issue #42 today",
+                "paragraph:End"
+            ]
+        );
+        let again = crate::doc::markdown::to_markdown(&r.doc, &crate::doc::NoResolver)
+            .replace("\n\n", "\n");
+        assert_eq!(
+            again,
+            "Meeting notes for \\#project-x and issue \\#42 today\nEnd\n"
+        );
+        // A hashtag written as one is a tag; a number, a `#` inside a word, code and alt text are not.
+        let r = convert(
+            "Plan #work and #home/sub, #42, a#b, (#paren) #über `#code` ![#alt](x.png)\n",
+            opts(),
+            &mut NoResolve,
+        )
+        .unwrap();
+        assert_eq!(r.tags, vec!["work", "home/sub", "über"]);
+        assert_eq!(
+            tree_text(&r.doc).last().map(String::as_str),
+            Some("paragraph:Tags: #work #home/sub #über")
+        );
+        // The "Tags:" line an import added is exported escaped, so the next import adds no second one.
+        let first = convert("Body #alpha\n", opts(), &mut NoResolve).unwrap();
+        assert_eq!(
+            tree_text(&first.doc),
+            vec!["paragraph:Body #alpha", "paragraph:Tags: #alpha"]
+        );
+        let md = crate::doc::markdown::to_markdown(&first.doc, &crate::doc::NoResolver);
+        let second = convert(&md, opts(), &mut NoResolve).unwrap();
+        assert!(second.tags.is_empty());
+        assert_eq!(tree_text(&second.doc), tree_text(&first.doc));
+        assert_eq!(
+            crate::doc::markdown::to_markdown(&second.doc, &crate::doc::NoResolver),
+            md
+        );
+    }
+
+    #[test]
+    fn an_html_block_has_no_trailing_line_end_and_text_before_an_image_no_trailing_space() {
+        // docs-2a2-r3#3.
+        let md = "Plain one-liner here\n\n<div>hi</div>\n\n<div>\nline two\n</div>\n\n<!-- a comment\nspanning -->\n\nText before image\n![pic](https://example.com/p.png)\n\nEnd\n";
+        let r = convert(md, MdOptions::default(), &mut NoResolve).unwrap();
+        assert_eq!(
+            tree_text(&r.doc),
+            vec![
+                "paragraph:Plain one-liner here",
+                "paragraph:<div>hi</div>",
+                "paragraph:<div>⏎line two⏎</div>",
+                "paragraph:Text before image",
+                "image",
+                "paragraph:End",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_math_block_keeps_its_formula_through_round_trips() {
+        let r = convert("$$\nx^2\n$$\n", MdOptions::default(), &mut NoResolve).unwrap();
+        let md = crate::doc::markdown::to_markdown(&r.doc, &crate::doc::NoResolver);
+        assert_eq!(md, "$$\nx^2\n$$\n");
+        let back = convert(&md, MdOptions::default(), &mut NoResolve).unwrap();
+        assert_eq!(kinds(&back.doc), vec!["mathBlock"]);
+    }
+
+    #[test]
+    fn unicode_white_space_at_paragraph_edges_is_text() {
+        // Fix round 2B r3: Markdown strips only spaces, tabs and line ends around a paragraph. An ideographic space
+        // indenting a CJK paragraph, a no-break space or an em space is the paragraph's own text, through export and
+        // import alike.
+        let paras = [
+            "\u{3000}日本語の段落です。",
+            "\u{a0}nbsp lead",
+            "\u{2003}em space lead",
+            "trailing ideographic space\u{3000}",
+            "\u{3000}",
+            "a⏎\u{3000}second line",
+        ];
+        let md = paras.join("\n\n").replace('⏎', "\\\n") + "\n";
+        let r = convert(&md, MdOptions::default(), &mut NoResolve).unwrap();
+        let want: Vec<String> = paras.iter().map(|p| format!("paragraph:{p}")).collect();
+        assert_eq!(tree_text(&r.doc), want);
+        let out = crate::doc::markdown::to_markdown(&r.doc, &crate::doc::NoResolver);
+        assert_eq!(out, md);
+        let back = convert(&out, MdOptions::default(), &mut NoResolve).unwrap();
+        assert_eq!(tree_text(&back.doc), want);
+        // Spaces and tabs around a paragraph are still Markdown's, not text.
+        let r = convert("  lead and trail  \n", MdOptions::default(), &mut NoResolve).unwrap();
+        assert_eq!(tree_text(&r.doc), vec!["paragraph:lead and trail"]);
+    }
+
+    // ── Parity with the browser preview (fix round 2B, docs-2a2-r3#4) ──────────────────────────────────────────────
+
+    /// `src/features/editor/lib/markdownParity.json`: Markdown files and what this importer builds from them, and
+    /// documents and the Markdown the exporter writes for them. The browser preview's importer and exporter are checked
+    /// against the same file (`markdownParity.test.ts`).
+    const PARITY: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/features/editor/lib/markdownParity.json"
+    );
+
+    struct ParityResolve;
+    impl Resolve for ParityResolve {
+        fn page(&mut self, t: &str) -> Option<String> {
+            (t == "Known").then(|| "pgknown".to_owned())
+        }
+        fn asset(&mut self, s: &str) -> Option<String> {
+            (s == "img.png").then(|| "asset1".to_owned())
+        }
+        /// Pages of the workspace (fix round 5): `pgknown` is “Known page”, `pgblank` has no title.
+        fn page_by_id(&mut self, id: &str) -> Option<String> {
+            match id {
+                "pgknown" => Some("Known page".to_owned()),
+                "pgblank" => Some(String::new()),
+                _ => None,
+            }
+        }
+    }
+
+    fn mark_names(n: &TipTapNode) -> Vec<String> {
+        let mut m: Vec<String> = n
+            .marks
+            .iter()
+            .flatten()
+            .map(|m| {
+                if m.kind == "link" {
+                    let href = m
+                        .attrs
+                        .as_ref()
+                        .and_then(|a| a.get("href"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    format!("link:{href}")
+                } else {
+                    m.kind.clone()
+                }
+            })
+            .collect();
+        m.sort();
+        m
+    }
+
+    /// Inline content as the parity file writes it: runs of text with the same marks merged.
+    fn proj_inline(nodes: &[TipTapNode]) -> Vec<Value> {
+        fn flush(run: &mut Option<(Vec<String>, String)>, out: &mut Vec<Value>) {
+            if let Some((m, t)) = run.take() {
+                out.push(if m.is_empty() {
+                    json!(t)
+                } else {
+                    json!({ "marks": m, "text": t })
+                });
+            }
+        }
+        let mut out = Vec::new();
+        let mut run: Option<(Vec<String>, String)> = None;
+        for n in nodes {
+            if n.kind == "text" {
+                let t = n.text.clone().unwrap_or_default();
+                if t.is_empty() {
+                    continue;
+                }
+                let marks = mark_names(n);
+                match &mut run {
+                    Some((m, s)) if *m == marks => s.push_str(&t),
+                    _ => {
+                        flush(&mut run, &mut out);
+                        run = Some((marks, t));
+                    }
+                }
+                continue;
+            }
+            flush(&mut run, &mut out);
+            out.push(match n.kind.as_str() {
+                "hardBreak" => json!({ "br": true }),
+                "mention" => json!({ "mention": n.attr_str("pageId") }),
+                "mathInline" => json!({ "math": n.attr_str("latex") }),
+                k => json!({ "node": k }),
+            });
+        }
+        flush(&mut run, &mut out);
+        out
+    }
+
+    fn proj_block(c: &TipTapNode) -> Value {
+        let mut parts = c.children().iter();
+        let Some(content) = parts.next() else {
+            return Value::Null;
+        };
+        let mut o = serde_json::Map::new();
+        o.insert("type".into(), json!(content.kind));
+        let attr = |k: &str| content.attr(k).cloned().unwrap_or(Value::Null);
+        match content.kind.as_str() {
+            "heading" => {
+                o.insert("level".into(), attr("level"));
+            }
+            "numberedItem" => {
+                o.insert("start".into(), attr("start"));
+            }
+            "todoItem" => {
+                o.insert("checked".into(), attr("checked"));
+            }
+            "codeBlock" => {
+                o.insert("language".into(), attr("language"));
+                o.insert("code".into(), json!(crate::doc::walk::inline_text(content)));
+            }
+            "callout" => {
+                let icon = content
+                    .attr("icon")
+                    .and_then(|i| i.get("v"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                o.insert("icon".into(), icon);
+                o.insert("color".into(), attr("color"));
+            }
+            "mathBlock" => {
+                o.insert("latex".into(), attr("latex"));
+            }
+            "image" => {
+                o.insert("assetId".into(), attr("assetId"));
+                o.insert("pendingUrl".into(), attr("pendingUrl"));
+            }
+            "pageLink" => {
+                o.insert("pageId".into(), attr("pageId"));
+            }
+            "table" => {
+                o.insert("headerRow".into(), attr("headerRow"));
+                let rows: Vec<Value> = content
+                    .children()
+                    .iter()
+                    .map(|r| {
+                        json!(
+                            r.children()
+                                .iter()
+                                .map(|cell| json!(proj_inline(cell.children())))
+                                .collect::<Vec<_>>()
+                        )
+                    })
+                    .collect();
+                o.insert("rows".into(), json!(rows));
+            }
+            _ => {}
+        }
+        if matches!(
+            content.kind.as_str(),
+            "paragraph"
+                | "heading"
+                | "bulletItem"
+                | "numberedItem"
+                | "todoItem"
+                | "toggle"
+                | "quote"
+                | "callout"
+        ) {
+            let t = proj_inline(content.children());
+            if !t.is_empty() {
+                o.insert("text".into(), json!(t));
+            }
+        }
+        let kids: Vec<Value> = parts
+            .filter(|p| p.kind == "blockGroup")
+            .flat_map(|g| g.children().iter().map(proj_block))
+            .collect();
+        if !kids.is_empty() {
+            o.insert("children".into(), json!(kids));
+        }
+        Value::Object(o)
+    }
+
+    /// What a Markdown file imports as, as the parity file writes it (options as the folder import uses them).
+    fn proj_import(md: &str) -> Value {
+        let r = convert(md, opts(), &mut ParityResolve).unwrap();
+        let named = r
+            .front_matter
+            .iter()
+            .find(|(k, v)| k.eq_ignore_ascii_case("title") && !v.trim().is_empty())
+            .map(|(_, v)| v.clone())
+            .or_else(|| r.title.clone().filter(|_| r.title_dropped));
+        let blocks: Vec<Value> = r
+            .doc
+            .content
+            .iter()
+            .flat_map(|g| g.children().iter().map(proj_block))
+            .collect();
+        json!({ "blocks": blocks, "tags": r.tags, "title": named, "unresolved": r.unresolved })
+    }
+
+    #[test]
+    fn markdown_parity_fixture() {
+        let text = std::fs::read_to_string(PARITY).unwrap();
+        let mut file: Value = serde_json::from_str(&text).unwrap();
+        let update = std::env::var_os("UPDATE_MD_PARITY").is_some();
+        let mut failures = Vec::new();
+        for case in file["import"].as_array_mut().unwrap() {
+            let md = case["md"].as_str().unwrap().to_owned();
+            let got = proj_import(&md);
+            if update {
+                case["expect"] = got;
+            } else if case["expect"] != got {
+                failures.push(format!(
+                    "import “{}”:\nexpected {}\n     got {}",
+                    case["name"], case["expect"], got
+                ));
+            }
+        }
+        for case in file["export"].as_array_mut().unwrap() {
+            let doc: TipTapDoc = serde_json::from_value(case["doc"].clone()).unwrap();
+            let md = crate::doc::markdown::to_markdown(&doc, &crate::doc::NoResolver);
+            let back = proj_import(&md);
+            if update {
+                case["md"] = json!(md);
+                case["back"] = back;
+            } else if case["md"] != json!(md) || case["back"] != back {
+                failures.push(format!(
+                    "export “{}”:\nexpected {}\n     got {}\nback expected {}\n          got {}",
+                    case["name"],
+                    case["md"],
+                    json!(md),
+                    case["back"],
+                    back
+                ));
+            }
+        }
+        if update {
+            let out = serde_json::to_string_pretty(&file).unwrap() + "\n";
+            std::fs::write(PARITY, out).unwrap();
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n\n"));
     }
 }

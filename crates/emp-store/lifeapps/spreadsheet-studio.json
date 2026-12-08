@@ -12,7 +12,7 @@
     {
       "id": "intent",
       "kind": "choice_cards",
-      "title": "What do you want to build?",
+      "title": "What do you want to build first?",
       "quick": true,
       "skippable": false,
       "default": "blank",
@@ -55,23 +55,16 @@
         },
         {
           "value": "import",
-          "label": "Import a file"
+          "label": "Import a file",
+          "description": "Pick an Excel, CSV or other file once the app is set up."
         }
-      ]
-    },
-    {
-      "id": "excel_compat",
-      "kind": "toggle",
-      "title": "Will you share this with Excel users?",
-      "quick": false,
-      "skippable": true,
-      "default": false,
-      "help": "When on, Ultra Note warns about functions only Ultra Note has, such as STOCK and FX."
+      ],
+      "help": "It opens as an ordinary spreadsheet under Spreadsheets. The other templates stay one click away in the app."
     },
     {
       "id": "structure",
       "kind": "multi_chips",
-      "title": "Workbook structure",
+      "title": "Spreadsheet structure",
       "quick": false,
       "skippable": true,
       "default": [
@@ -106,61 +99,11 @@
       ]
     },
     {
-      "id": "chart",
-      "kind": "choice_cards",
-      "title": "Add a chart?",
-      "quick": false,
-      "skippable": true,
-      "default": "none",
-      "options": [
-        {
-          "value": "none",
-          "label": "None"
-        },
-        {
-          "value": "line",
-          "label": "Line"
-        },
-        {
-          "value": "bar",
-          "label": "Bar"
-        },
-        {
-          "value": "area",
-          "label": "Area"
-        },
-        {
-          "value": "donut",
-          "label": "Donut"
-        }
-      ]
-    },
-    {
-      "id": "import_opts",
+      "id": "finish",
       "kind": "review",
-      "title": "Import options",
-      "quick": false,
-      "skippable": true,
-      "when": "answers.intent == \"import\"",
-      "default": {
-        "headerRow": "auto",
-        "mode": "sheet",
-        "runChecks": true
-      },
-      "options": [
-        {
-          "value": "sheet",
-          "label": "Keep as spreadsheet"
-        },
-        {
-          "value": "database",
-          "label": "Convert to database"
-        },
-        {
-          "value": "both",
-          "label": "Both (linked)"
-        }
-      ]
+      "title": "Review and create",
+      "quick": true,
+      "skippable": false
     }
   ],
   "templates": [
@@ -174,7 +117,7 @@
         "blocks": [
           {
             "t": "md",
-            "md": "Workbooks built with best-practice structure:\n\n- **Inputs** hold every assumption in blue cells, named so formulas read like sentences (`=PMT(Rate/PPY, Years*PPY, -Principal)`).\n- **Calculations** reference inputs by name, with no hard-coded constants.\n- **Output** summarises results in bold for readers.\n- **Checks** turn the tab green when everything adds up, red when something is off.\n- **Changelog** records what changed and why.\n\nHeader rows are frozen and dates are ISO (YYYY-MM-DD). The advisor runs sheet checks and points out `#REF!`, `#DIV/0!`, circular references, numbers stored as text and other common mistakes."
+            "md": "Spreadsheets built with best-practice structure:\n\n- **Inputs** hold every assumption in blue cells, named so formulas read like sentences (`=PMT(Rate/PPY, Years*PPY, -Principal)`).\n- **Calculations** reference inputs by name, with no hard-coded constants.\n- **Output** summarises results in bold for readers.\n- **Checks** turn the tab green when everything adds up, red when something is off.\n- **Changelog** records what changed and why.\n\nHeader rows are frozen and dates show in your workspace’s date format (Settings, General). The advisor runs sheet checks and points out `#REF!`, `#DIV/0!`, circular references, numbers stored as text and other common mistakes."
           },
           {
             "t": "checklist",
@@ -240,6 +183,31 @@
                     "2027-01-01"
                   ]
                 ]
+              },
+              {
+                "at": "D4",
+                "rows": [
+                  [
+                    "Your answers",
+                    ""
+                  ],
+                  [
+                    "Payment per period",
+                    "=Calculations!B2+Extra"
+                  ],
+                  [
+                    "Total interest",
+                    "=Calculations!B6"
+                  ],
+                  [
+                    "Paid off by",
+                    "=Calculations!B5"
+                  ],
+                  [
+                    "Interest saved by paying extra",
+                    "=MAX(0, ROUND(Calculations!B3-Calculations!B6, 2))"
+                  ]
+                ]
               }
             ],
             "styles": [
@@ -268,11 +236,34 @@
               {
                 "range": "B9",
                 "numFmt": "yyyy-mm-dd"
+              },
+              {
+                "range": "D4",
+                "bold": true
+              },
+              {
+                "range": "E5:E8",
+                "role": "output",
+                "bold": true
+              },
+              {
+                "range": "E5:E6",
+                "numFmt": "#,##0.00"
+              },
+              {
+                "range": "E7",
+                "numFmt": "yyyy-mm-dd"
+              },
+              {
+                "range": "E8",
+                "numFmt": "#,##0.00"
               }
             ],
             "colWidths": {
               "A": 220,
-              "B": 140
+              "B": 140,
+              "D": 180,
+              "E": 130
             }
           },
           {
@@ -286,22 +277,30 @@
                     ""
                   ],
                   [
-                    "Payment per period",
+                    "Regular payment (without extra)",
                     "=PMT(Rate/PPY, Years*PPY, -Principal)"
                   ],
                   [
-                    "Total interest",
+                    "Total interest without extra",
                     "=B2*Years*PPY-Principal"
                   ],
                   [
                     "Periods with extra payment",
-                    "=MATCH(TRUE, G8:G2000<=0.005, 0)"
+                    "=MATCH(TRUE, G24:G2016<=0.005, 0)"
                   ],
                   [
                     "Payoff date with extra payment",
                     "=EDATE(Start, ROUNDUP((B4-1)*12/PPY, 0))"
                   ],
-                  [],
+                  [
+                    "Total interest with extra payment",
+                    "=Rate/PPY*(Principal+SUM(G24:G2016))"
+                  ]
+                ]
+              },
+              {
+                "at": "A23",
+                "rows": [
                   [
                     "Period",
                     "Interest",
@@ -310,12 +309,7 @@
                     "",
                     "",
                     "Balance with extra"
-                  ]
-                ]
-              },
-              {
-                "at": "A8",
-                "rows": [
+                  ],
                   [
                     "=SEQUENCE(Years*PPY)",
                     "=IPMT(Rate/PPY, SEQUENCE(Years*PPY), Years*PPY, -Principal)",
@@ -323,7 +317,7 @@
                     "=Principal+CUMPRINC(Rate/PPY, Years*PPY, Principal, 1, SEQUENCE(Years*PPY), 0)",
                     "",
                     "",
-                    "=MAX(0, Principal*(1+Rate/PPY)^SEQUENCE(Years*PPY)-(B2+Extra)*((1+Rate/PPY)^SEQUENCE(Years*PPY)-1)/(Rate/PPY))"
+                    "=((Principal*(1+Rate/PPY)^SEQUENCE(Years*PPY)-(B2+Extra)*((1+Rate/PPY)^SEQUENCE(Years*PPY)-1)/(Rate/PPY))>0)*(Principal*(1+Rate/PPY)^SEQUENCE(Years*PPY)-(B2+Extra)*((1+Rate/PPY)^SEQUENCE(Years*PPY)-1)/(Rate/PPY))"
                   ]
                 ]
               }
@@ -334,7 +328,7 @@
                 "bold": true
               },
               {
-                "range": "B2:B5",
+                "range": "B2:B6",
                 "role": "output",
                 "bold": true
               },
@@ -347,21 +341,25 @@
                 "numFmt": "yyyy-mm-dd"
               },
               {
-                "range": "A7:G7",
+                "range": "A23:G23",
                 "bold": true,
                 "fill": "#F3F4F6"
               },
               {
-                "range": "B8:D2000",
+                "range": "B24:D2016",
                 "numFmt": "#,##0.00"
               },
               {
-                "range": "G8:G2000",
+                "range": "G24:G2016",
+                "numFmt": "#,##0.00"
+              },
+              {
+                "range": "B6",
                 "numFmt": "#,##0.00"
               }
             ],
             "freeze": [
-              7,
+              6,
               0
             ],
             "colWidths": {
@@ -375,13 +373,25 @@
               {
                 "type": "area",
                 "title": "Balance",
-                "range": "Calculations!D7:D2000"
+                "range": "Calculations!D23:D2016",
+                "anchor": {
+                  "r0": 7,
+                  "c0": 0,
+                  "r1": 20,
+                  "c1": 2
+                }
               },
               {
                 "type": "bar",
                 "title": "Interest vs principal",
-                "range": "Calculations!B7:C2000",
-                "stacked": true
+                "range": "Calculations!B23:C2016",
+                "stacked": true,
+                "anchor": {
+                  "r0": 7,
+                  "c0": 3,
+                  "r1": 20,
+                  "c1": 6
+                }
               }
             ]
           },
@@ -396,19 +406,23 @@
                   ],
                   [
                     "Payment per period",
-                    "=Calculations!B2"
+                    "=Calculations!B2+Extra"
                   ],
                   [
                     "Total interest",
-                    "=Calculations!B3"
+                    "=Calculations!B6"
                   ],
                   [
                     "Total paid",
-                    "=Calculations!B2*Years*PPY"
+                    "=Principal+Calculations!B6"
                   ],
                   [
-                    "Payoff date with extra payment",
+                    "Paid off by",
                     "=Calculations!B5"
+                  ],
+                  [
+                    "Interest saved by paying extra",
+                    "=MAX(0, ROUND(Calculations!B3-Calculations!B6, 2))"
                   ]
                 ]
               }
@@ -419,7 +433,7 @@
                 "bold": true
               },
               {
-                "range": "B2:B5",
+                "range": "B2:B6",
                 "role": "output",
                 "bold": true
               },
@@ -430,6 +444,10 @@
               {
                 "range": "B5",
                 "numFmt": "yyyy-mm-dd"
+              },
+              {
+                "range": "B6",
+                "numFmt": "#,##0.00"
               }
             ],
             "colWidths": {
@@ -454,7 +472,7 @@
                   ],
                   [
                     "Schedule ends at zero",
-                    "=ABS(INDEX(Calculations!D8:D2000, Years*PPY))<0.01"
+                    "=ABS(INDEX(Calculations!D24:D2016, Years*PPY))<0.01"
                   ],
                   [
                     "All checks pass",
@@ -504,7 +522,7 @@
                 "color": "#166534"
               }
             ],
-            "color": "#16A34A",
+            "color": "green",
             "when": "answers.structure_checks or not answers.structure_count"
           },
           {
@@ -521,7 +539,7 @@
                   [
                     "{{today}}",
                     "Created by Spreadsheet Studio",
-                    "Ultra Note"
+                    "Ultranote"
                   ]
                 ]
               }
@@ -545,7 +563,7 @@
           }
         ]
       },
-      "when": "answers.intent == \"loan\""
+      "when": "answers.add_workbook == \"loan\""
     },
     {
       "key": "wb_budget",
@@ -831,7 +849,7 @@
                 "color": "#166534"
               }
             ],
-            "color": "#16A34A",
+            "color": "green",
             "when": "answers.structure_checks or not answers.structure_count"
           },
           {
@@ -848,7 +866,7 @@
                   [
                     "{{today}}",
                     "Created by Spreadsheet Studio",
-                    "Ultra Note"
+                    "Ultranote"
                   ]
                 ]
               }
@@ -872,7 +890,7 @@
           }
         ]
       },
-      "when": "answers.intent == \"budget\""
+      "when": "answers.add_workbook == \"budget\""
     },
     {
       "key": "wb_decision",
@@ -933,7 +951,7 @@
                     "Option C",
                     "6",
                     "9",
-                    "8",
+                    "7",
                     "7"
                   ]
                 ]
@@ -990,21 +1008,21 @@
                   ],
                   [
                     "=Inputs!A7",
-                    "=SUMPRODUCT(Weights, Inputs!B7:E7)",
+                    "=ROUND(SUMPRODUCT(Weights, Inputs!B7:E7), 6)",
                     "=RANK.EQ(B2, $B$2:$B$4)",
                     "=(SUMPRODUCT(Weights, Inputs!B7:E7)+0.1*Inputs!$B$4*Inputs!B7)/(1+0.1*Inputs!$B$4)",
                     "=(SUMPRODUCT(Weights, Inputs!B7:E7)-0.1*Inputs!$B$4*Inputs!B7)/(1-0.1*Inputs!$B$4)"
                   ],
                   [
                     "=Inputs!A8",
-                    "=SUMPRODUCT(Weights, Inputs!B8:E8)",
+                    "=ROUND(SUMPRODUCT(Weights, Inputs!B8:E8), 6)",
                     "=RANK.EQ(B3, $B$2:$B$4)",
                     "=(SUMPRODUCT(Weights, Inputs!B8:E8)+0.1*Inputs!$B$4*Inputs!B8)/(1+0.1*Inputs!$B$4)",
                     "=(SUMPRODUCT(Weights, Inputs!B8:E8)-0.1*Inputs!$B$4*Inputs!B8)/(1-0.1*Inputs!$B$4)"
                   ],
                   [
                     "=Inputs!A9",
-                    "=SUMPRODUCT(Weights, Inputs!B9:E9)",
+                    "=ROUND(SUMPRODUCT(Weights, Inputs!B9:E9), 6)",
                     "=RANK.EQ(B4, $B$2:$B$4)",
                     "=(SUMPRODUCT(Weights, Inputs!B9:E9)+0.1*Inputs!$B$4*Inputs!B9)/(1+0.1*Inputs!$B$4)",
                     "=(SUMPRODUCT(Weights, Inputs!B9:E9)-0.1*Inputs!$B$4*Inputs!B9)/(1-0.1*Inputs!$B$4)"
@@ -1052,7 +1070,7 @@
                     "Best option"
                   ],
                   [
-                    "=INDEX(Calculations!A2:A4, MATCH(1, Calculations!C2:C4, 0))"
+                    "=IF(COUNTIF(Calculations!C2:C4, 1)>1, \"Tie: \"&TEXTJOIN(\" and \", TRUE, FILTER(Calculations!A2:A4, Calculations!C2:C4=1)), INDEX(Calculations!A2:A4, MATCH(1, Calculations!C2:C4, 0)))"
                   ]
                 ]
               }
@@ -1136,7 +1154,7 @@
                 "color": "#166534"
               }
             ],
-            "color": "#16A34A",
+            "color": "green",
             "when": "answers.structure_checks or not answers.structure_count"
           },
           {
@@ -1153,7 +1171,7 @@
                   [
                     "{{today}}",
                     "Created by Spreadsheet Studio",
-                    "Ultra Note"
+                    "Ultranote"
                   ]
                 ]
               }
@@ -1177,7 +1195,7 @@
           }
         ]
       },
-      "when": "answers.intent == \"decision\""
+      "when": "answers.add_workbook == \"decision\""
     },
     {
       "key": "wb_project",
@@ -1402,7 +1420,7 @@
                 "color": "#166534"
               }
             ],
-            "color": "#16A34A",
+            "color": "green",
             "when": "answers.structure_checks or not answers.structure_count"
           },
           {
@@ -1419,7 +1437,7 @@
                   [
                     "{{today}}",
                     "Created by Spreadsheet Studio",
-                    "Ultra Note"
+                    "Ultranote"
                   ]
                 ]
               }
@@ -1443,7 +1461,7 @@
           }
         ]
       },
-      "when": "answers.intent == \"project\""
+      "when": "answers.add_workbook == \"project\""
     },
     {
       "key": "wb_timesheet",
@@ -1519,40 +1537,821 @@
                     "09:00",
                     "17:30",
                     "30",
-                    "=MOD(C2-B2,1)*24-D2/60",
-                    "=WEEKNUM(A2)"
+                    "=IF(A2=\"\", \"\", MOD(C2-B2,1)*24-D2/60)",
+                    "=IF(A2=\"\", \"\", WEEKNUM(A2))"
                   ],
                   [
                     "2026-11-24",
                     "09:00",
                     "17:30",
                     "30",
-                    "=MOD(C3-B3,1)*24-D3/60",
-                    "=WEEKNUM(A3)"
+                    "=IF(A3=\"\", \"\", MOD(C3-B3,1)*24-D3/60)",
+                    "=IF(A3=\"\", \"\", WEEKNUM(A3))"
                   ],
                   [
                     "2026-11-25",
                     "09:00",
                     "17:30",
                     "30",
-                    "=MOD(C4-B4,1)*24-D4/60",
-                    "=WEEKNUM(A4)"
+                    "=IF(A4=\"\", \"\", MOD(C4-B4,1)*24-D4/60)",
+                    "=IF(A4=\"\", \"\", WEEKNUM(A4))"
                   ],
                   [
                     "2026-11-26",
                     "09:00",
                     "17:30",
                     "30",
-                    "=MOD(C5-B5,1)*24-D5/60",
-                    "=WEEKNUM(A5)"
+                    "=IF(A5=\"\", \"\", MOD(C5-B5,1)*24-D5/60)",
+                    "=IF(A5=\"\", \"\", WEEKNUM(A5))"
                   ],
                   [
                     "2026-11-27",
                     "09:00",
                     "17:30",
                     "30",
-                    "=MOD(C6-B6,1)*24-D6/60",
-                    "=WEEKNUM(A6)"
+                    "=IF(A6=\"\", \"\", MOD(C6-B6,1)*24-D6/60)",
+                    "=IF(A6=\"\", \"\", WEEKNUM(A6))"
+                  ]
+                ]
+              },
+              {
+                "at": "E7",
+                "rows": [
+                  [
+                    "=IF(A7=\"\", \"\", MOD(C7-B7,1)*24-D7/60)",
+                    "=IF(A7=\"\", \"\", WEEKNUM(A7))"
+                  ],
+                  [
+                    "=IF(A8=\"\", \"\", MOD(C8-B8,1)*24-D8/60)",
+                    "=IF(A8=\"\", \"\", WEEKNUM(A8))"
+                  ],
+                  [
+                    "=IF(A9=\"\", \"\", MOD(C9-B9,1)*24-D9/60)",
+                    "=IF(A9=\"\", \"\", WEEKNUM(A9))"
+                  ],
+                  [
+                    "=IF(A10=\"\", \"\", MOD(C10-B10,1)*24-D10/60)",
+                    "=IF(A10=\"\", \"\", WEEKNUM(A10))"
+                  ],
+                  [
+                    "=IF(A11=\"\", \"\", MOD(C11-B11,1)*24-D11/60)",
+                    "=IF(A11=\"\", \"\", WEEKNUM(A11))"
+                  ],
+                  [
+                    "=IF(A12=\"\", \"\", MOD(C12-B12,1)*24-D12/60)",
+                    "=IF(A12=\"\", \"\", WEEKNUM(A12))"
+                  ],
+                  [
+                    "=IF(A13=\"\", \"\", MOD(C13-B13,1)*24-D13/60)",
+                    "=IF(A13=\"\", \"\", WEEKNUM(A13))"
+                  ],
+                  [
+                    "=IF(A14=\"\", \"\", MOD(C14-B14,1)*24-D14/60)",
+                    "=IF(A14=\"\", \"\", WEEKNUM(A14))"
+                  ],
+                  [
+                    "=IF(A15=\"\", \"\", MOD(C15-B15,1)*24-D15/60)",
+                    "=IF(A15=\"\", \"\", WEEKNUM(A15))"
+                  ],
+                  [
+                    "=IF(A16=\"\", \"\", MOD(C16-B16,1)*24-D16/60)",
+                    "=IF(A16=\"\", \"\", WEEKNUM(A16))"
+                  ],
+                  [
+                    "=IF(A17=\"\", \"\", MOD(C17-B17,1)*24-D17/60)",
+                    "=IF(A17=\"\", \"\", WEEKNUM(A17))"
+                  ],
+                  [
+                    "=IF(A18=\"\", \"\", MOD(C18-B18,1)*24-D18/60)",
+                    "=IF(A18=\"\", \"\", WEEKNUM(A18))"
+                  ],
+                  [
+                    "=IF(A19=\"\", \"\", MOD(C19-B19,1)*24-D19/60)",
+                    "=IF(A19=\"\", \"\", WEEKNUM(A19))"
+                  ],
+                  [
+                    "=IF(A20=\"\", \"\", MOD(C20-B20,1)*24-D20/60)",
+                    "=IF(A20=\"\", \"\", WEEKNUM(A20))"
+                  ],
+                  [
+                    "=IF(A21=\"\", \"\", MOD(C21-B21,1)*24-D21/60)",
+                    "=IF(A21=\"\", \"\", WEEKNUM(A21))"
+                  ],
+                  [
+                    "=IF(A22=\"\", \"\", MOD(C22-B22,1)*24-D22/60)",
+                    "=IF(A22=\"\", \"\", WEEKNUM(A22))"
+                  ],
+                  [
+                    "=IF(A23=\"\", \"\", MOD(C23-B23,1)*24-D23/60)",
+                    "=IF(A23=\"\", \"\", WEEKNUM(A23))"
+                  ],
+                  [
+                    "=IF(A24=\"\", \"\", MOD(C24-B24,1)*24-D24/60)",
+                    "=IF(A24=\"\", \"\", WEEKNUM(A24))"
+                  ],
+                  [
+                    "=IF(A25=\"\", \"\", MOD(C25-B25,1)*24-D25/60)",
+                    "=IF(A25=\"\", \"\", WEEKNUM(A25))"
+                  ],
+                  [
+                    "=IF(A26=\"\", \"\", MOD(C26-B26,1)*24-D26/60)",
+                    "=IF(A26=\"\", \"\", WEEKNUM(A26))"
+                  ],
+                  [
+                    "=IF(A27=\"\", \"\", MOD(C27-B27,1)*24-D27/60)",
+                    "=IF(A27=\"\", \"\", WEEKNUM(A27))"
+                  ],
+                  [
+                    "=IF(A28=\"\", \"\", MOD(C28-B28,1)*24-D28/60)",
+                    "=IF(A28=\"\", \"\", WEEKNUM(A28))"
+                  ],
+                  [
+                    "=IF(A29=\"\", \"\", MOD(C29-B29,1)*24-D29/60)",
+                    "=IF(A29=\"\", \"\", WEEKNUM(A29))"
+                  ],
+                  [
+                    "=IF(A30=\"\", \"\", MOD(C30-B30,1)*24-D30/60)",
+                    "=IF(A30=\"\", \"\", WEEKNUM(A30))"
+                  ],
+                  [
+                    "=IF(A31=\"\", \"\", MOD(C31-B31,1)*24-D31/60)",
+                    "=IF(A31=\"\", \"\", WEEKNUM(A31))"
+                  ],
+                  [
+                    "=IF(A32=\"\", \"\", MOD(C32-B32,1)*24-D32/60)",
+                    "=IF(A32=\"\", \"\", WEEKNUM(A32))"
+                  ],
+                  [
+                    "=IF(A33=\"\", \"\", MOD(C33-B33,1)*24-D33/60)",
+                    "=IF(A33=\"\", \"\", WEEKNUM(A33))"
+                  ],
+                  [
+                    "=IF(A34=\"\", \"\", MOD(C34-B34,1)*24-D34/60)",
+                    "=IF(A34=\"\", \"\", WEEKNUM(A34))"
+                  ],
+                  [
+                    "=IF(A35=\"\", \"\", MOD(C35-B35,1)*24-D35/60)",
+                    "=IF(A35=\"\", \"\", WEEKNUM(A35))"
+                  ],
+                  [
+                    "=IF(A36=\"\", \"\", MOD(C36-B36,1)*24-D36/60)",
+                    "=IF(A36=\"\", \"\", WEEKNUM(A36))"
+                  ],
+                  [
+                    "=IF(A37=\"\", \"\", MOD(C37-B37,1)*24-D37/60)",
+                    "=IF(A37=\"\", \"\", WEEKNUM(A37))"
+                  ],
+                  [
+                    "=IF(A38=\"\", \"\", MOD(C38-B38,1)*24-D38/60)",
+                    "=IF(A38=\"\", \"\", WEEKNUM(A38))"
+                  ],
+                  [
+                    "=IF(A39=\"\", \"\", MOD(C39-B39,1)*24-D39/60)",
+                    "=IF(A39=\"\", \"\", WEEKNUM(A39))"
+                  ],
+                  [
+                    "=IF(A40=\"\", \"\", MOD(C40-B40,1)*24-D40/60)",
+                    "=IF(A40=\"\", \"\", WEEKNUM(A40))"
+                  ],
+                  [
+                    "=IF(A41=\"\", \"\", MOD(C41-B41,1)*24-D41/60)",
+                    "=IF(A41=\"\", \"\", WEEKNUM(A41))"
+                  ],
+                  [
+                    "=IF(A42=\"\", \"\", MOD(C42-B42,1)*24-D42/60)",
+                    "=IF(A42=\"\", \"\", WEEKNUM(A42))"
+                  ],
+                  [
+                    "=IF(A43=\"\", \"\", MOD(C43-B43,1)*24-D43/60)",
+                    "=IF(A43=\"\", \"\", WEEKNUM(A43))"
+                  ],
+                  [
+                    "=IF(A44=\"\", \"\", MOD(C44-B44,1)*24-D44/60)",
+                    "=IF(A44=\"\", \"\", WEEKNUM(A44))"
+                  ],
+                  [
+                    "=IF(A45=\"\", \"\", MOD(C45-B45,1)*24-D45/60)",
+                    "=IF(A45=\"\", \"\", WEEKNUM(A45))"
+                  ],
+                  [
+                    "=IF(A46=\"\", \"\", MOD(C46-B46,1)*24-D46/60)",
+                    "=IF(A46=\"\", \"\", WEEKNUM(A46))"
+                  ],
+                  [
+                    "=IF(A47=\"\", \"\", MOD(C47-B47,1)*24-D47/60)",
+                    "=IF(A47=\"\", \"\", WEEKNUM(A47))"
+                  ],
+                  [
+                    "=IF(A48=\"\", \"\", MOD(C48-B48,1)*24-D48/60)",
+                    "=IF(A48=\"\", \"\", WEEKNUM(A48))"
+                  ],
+                  [
+                    "=IF(A49=\"\", \"\", MOD(C49-B49,1)*24-D49/60)",
+                    "=IF(A49=\"\", \"\", WEEKNUM(A49))"
+                  ],
+                  [
+                    "=IF(A50=\"\", \"\", MOD(C50-B50,1)*24-D50/60)",
+                    "=IF(A50=\"\", \"\", WEEKNUM(A50))"
+                  ],
+                  [
+                    "=IF(A51=\"\", \"\", MOD(C51-B51,1)*24-D51/60)",
+                    "=IF(A51=\"\", \"\", WEEKNUM(A51))"
+                  ],
+                  [
+                    "=IF(A52=\"\", \"\", MOD(C52-B52,1)*24-D52/60)",
+                    "=IF(A52=\"\", \"\", WEEKNUM(A52))"
+                  ],
+                  [
+                    "=IF(A53=\"\", \"\", MOD(C53-B53,1)*24-D53/60)",
+                    "=IF(A53=\"\", \"\", WEEKNUM(A53))"
+                  ],
+                  [
+                    "=IF(A54=\"\", \"\", MOD(C54-B54,1)*24-D54/60)",
+                    "=IF(A54=\"\", \"\", WEEKNUM(A54))"
+                  ],
+                  [
+                    "=IF(A55=\"\", \"\", MOD(C55-B55,1)*24-D55/60)",
+                    "=IF(A55=\"\", \"\", WEEKNUM(A55))"
+                  ],
+                  [
+                    "=IF(A56=\"\", \"\", MOD(C56-B56,1)*24-D56/60)",
+                    "=IF(A56=\"\", \"\", WEEKNUM(A56))"
+                  ],
+                  [
+                    "=IF(A57=\"\", \"\", MOD(C57-B57,1)*24-D57/60)",
+                    "=IF(A57=\"\", \"\", WEEKNUM(A57))"
+                  ],
+                  [
+                    "=IF(A58=\"\", \"\", MOD(C58-B58,1)*24-D58/60)",
+                    "=IF(A58=\"\", \"\", WEEKNUM(A58))"
+                  ],
+                  [
+                    "=IF(A59=\"\", \"\", MOD(C59-B59,1)*24-D59/60)",
+                    "=IF(A59=\"\", \"\", WEEKNUM(A59))"
+                  ],
+                  [
+                    "=IF(A60=\"\", \"\", MOD(C60-B60,1)*24-D60/60)",
+                    "=IF(A60=\"\", \"\", WEEKNUM(A60))"
+                  ],
+                  [
+                    "=IF(A61=\"\", \"\", MOD(C61-B61,1)*24-D61/60)",
+                    "=IF(A61=\"\", \"\", WEEKNUM(A61))"
+                  ],
+                  [
+                    "=IF(A62=\"\", \"\", MOD(C62-B62,1)*24-D62/60)",
+                    "=IF(A62=\"\", \"\", WEEKNUM(A62))"
+                  ],
+                  [
+                    "=IF(A63=\"\", \"\", MOD(C63-B63,1)*24-D63/60)",
+                    "=IF(A63=\"\", \"\", WEEKNUM(A63))"
+                  ],
+                  [
+                    "=IF(A64=\"\", \"\", MOD(C64-B64,1)*24-D64/60)",
+                    "=IF(A64=\"\", \"\", WEEKNUM(A64))"
+                  ],
+                  [
+                    "=IF(A65=\"\", \"\", MOD(C65-B65,1)*24-D65/60)",
+                    "=IF(A65=\"\", \"\", WEEKNUM(A65))"
+                  ],
+                  [
+                    "=IF(A66=\"\", \"\", MOD(C66-B66,1)*24-D66/60)",
+                    "=IF(A66=\"\", \"\", WEEKNUM(A66))"
+                  ],
+                  [
+                    "=IF(A67=\"\", \"\", MOD(C67-B67,1)*24-D67/60)",
+                    "=IF(A67=\"\", \"\", WEEKNUM(A67))"
+                  ],
+                  [
+                    "=IF(A68=\"\", \"\", MOD(C68-B68,1)*24-D68/60)",
+                    "=IF(A68=\"\", \"\", WEEKNUM(A68))"
+                  ],
+                  [
+                    "=IF(A69=\"\", \"\", MOD(C69-B69,1)*24-D69/60)",
+                    "=IF(A69=\"\", \"\", WEEKNUM(A69))"
+                  ],
+                  [
+                    "=IF(A70=\"\", \"\", MOD(C70-B70,1)*24-D70/60)",
+                    "=IF(A70=\"\", \"\", WEEKNUM(A70))"
+                  ],
+                  [
+                    "=IF(A71=\"\", \"\", MOD(C71-B71,1)*24-D71/60)",
+                    "=IF(A71=\"\", \"\", WEEKNUM(A71))"
+                  ],
+                  [
+                    "=IF(A72=\"\", \"\", MOD(C72-B72,1)*24-D72/60)",
+                    "=IF(A72=\"\", \"\", WEEKNUM(A72))"
+                  ],
+                  [
+                    "=IF(A73=\"\", \"\", MOD(C73-B73,1)*24-D73/60)",
+                    "=IF(A73=\"\", \"\", WEEKNUM(A73))"
+                  ],
+                  [
+                    "=IF(A74=\"\", \"\", MOD(C74-B74,1)*24-D74/60)",
+                    "=IF(A74=\"\", \"\", WEEKNUM(A74))"
+                  ],
+                  [
+                    "=IF(A75=\"\", \"\", MOD(C75-B75,1)*24-D75/60)",
+                    "=IF(A75=\"\", \"\", WEEKNUM(A75))"
+                  ],
+                  [
+                    "=IF(A76=\"\", \"\", MOD(C76-B76,1)*24-D76/60)",
+                    "=IF(A76=\"\", \"\", WEEKNUM(A76))"
+                  ],
+                  [
+                    "=IF(A77=\"\", \"\", MOD(C77-B77,1)*24-D77/60)",
+                    "=IF(A77=\"\", \"\", WEEKNUM(A77))"
+                  ],
+                  [
+                    "=IF(A78=\"\", \"\", MOD(C78-B78,1)*24-D78/60)",
+                    "=IF(A78=\"\", \"\", WEEKNUM(A78))"
+                  ],
+                  [
+                    "=IF(A79=\"\", \"\", MOD(C79-B79,1)*24-D79/60)",
+                    "=IF(A79=\"\", \"\", WEEKNUM(A79))"
+                  ],
+                  [
+                    "=IF(A80=\"\", \"\", MOD(C80-B80,1)*24-D80/60)",
+                    "=IF(A80=\"\", \"\", WEEKNUM(A80))"
+                  ],
+                  [
+                    "=IF(A81=\"\", \"\", MOD(C81-B81,1)*24-D81/60)",
+                    "=IF(A81=\"\", \"\", WEEKNUM(A81))"
+                  ],
+                  [
+                    "=IF(A82=\"\", \"\", MOD(C82-B82,1)*24-D82/60)",
+                    "=IF(A82=\"\", \"\", WEEKNUM(A82))"
+                  ],
+                  [
+                    "=IF(A83=\"\", \"\", MOD(C83-B83,1)*24-D83/60)",
+                    "=IF(A83=\"\", \"\", WEEKNUM(A83))"
+                  ],
+                  [
+                    "=IF(A84=\"\", \"\", MOD(C84-B84,1)*24-D84/60)",
+                    "=IF(A84=\"\", \"\", WEEKNUM(A84))"
+                  ],
+                  [
+                    "=IF(A85=\"\", \"\", MOD(C85-B85,1)*24-D85/60)",
+                    "=IF(A85=\"\", \"\", WEEKNUM(A85))"
+                  ],
+                  [
+                    "=IF(A86=\"\", \"\", MOD(C86-B86,1)*24-D86/60)",
+                    "=IF(A86=\"\", \"\", WEEKNUM(A86))"
+                  ],
+                  [
+                    "=IF(A87=\"\", \"\", MOD(C87-B87,1)*24-D87/60)",
+                    "=IF(A87=\"\", \"\", WEEKNUM(A87))"
+                  ],
+                  [
+                    "=IF(A88=\"\", \"\", MOD(C88-B88,1)*24-D88/60)",
+                    "=IF(A88=\"\", \"\", WEEKNUM(A88))"
+                  ],
+                  [
+                    "=IF(A89=\"\", \"\", MOD(C89-B89,1)*24-D89/60)",
+                    "=IF(A89=\"\", \"\", WEEKNUM(A89))"
+                  ],
+                  [
+                    "=IF(A90=\"\", \"\", MOD(C90-B90,1)*24-D90/60)",
+                    "=IF(A90=\"\", \"\", WEEKNUM(A90))"
+                  ],
+                  [
+                    "=IF(A91=\"\", \"\", MOD(C91-B91,1)*24-D91/60)",
+                    "=IF(A91=\"\", \"\", WEEKNUM(A91))"
+                  ],
+                  [
+                    "=IF(A92=\"\", \"\", MOD(C92-B92,1)*24-D92/60)",
+                    "=IF(A92=\"\", \"\", WEEKNUM(A92))"
+                  ],
+                  [
+                    "=IF(A93=\"\", \"\", MOD(C93-B93,1)*24-D93/60)",
+                    "=IF(A93=\"\", \"\", WEEKNUM(A93))"
+                  ],
+                  [
+                    "=IF(A94=\"\", \"\", MOD(C94-B94,1)*24-D94/60)",
+                    "=IF(A94=\"\", \"\", WEEKNUM(A94))"
+                  ],
+                  [
+                    "=IF(A95=\"\", \"\", MOD(C95-B95,1)*24-D95/60)",
+                    "=IF(A95=\"\", \"\", WEEKNUM(A95))"
+                  ],
+                  [
+                    "=IF(A96=\"\", \"\", MOD(C96-B96,1)*24-D96/60)",
+                    "=IF(A96=\"\", \"\", WEEKNUM(A96))"
+                  ],
+                  [
+                    "=IF(A97=\"\", \"\", MOD(C97-B97,1)*24-D97/60)",
+                    "=IF(A97=\"\", \"\", WEEKNUM(A97))"
+                  ],
+                  [
+                    "=IF(A98=\"\", \"\", MOD(C98-B98,1)*24-D98/60)",
+                    "=IF(A98=\"\", \"\", WEEKNUM(A98))"
+                  ],
+                  [
+                    "=IF(A99=\"\", \"\", MOD(C99-B99,1)*24-D99/60)",
+                    "=IF(A99=\"\", \"\", WEEKNUM(A99))"
+                  ],
+                  [
+                    "=IF(A100=\"\", \"\", MOD(C100-B100,1)*24-D100/60)",
+                    "=IF(A100=\"\", \"\", WEEKNUM(A100))"
+                  ],
+                  [
+                    "=IF(A101=\"\", \"\", MOD(C101-B101,1)*24-D101/60)",
+                    "=IF(A101=\"\", \"\", WEEKNUM(A101))"
+                  ],
+                  [
+                    "=IF(A102=\"\", \"\", MOD(C102-B102,1)*24-D102/60)",
+                    "=IF(A102=\"\", \"\", WEEKNUM(A102))"
+                  ],
+                  [
+                    "=IF(A103=\"\", \"\", MOD(C103-B103,1)*24-D103/60)",
+                    "=IF(A103=\"\", \"\", WEEKNUM(A103))"
+                  ],
+                  [
+                    "=IF(A104=\"\", \"\", MOD(C104-B104,1)*24-D104/60)",
+                    "=IF(A104=\"\", \"\", WEEKNUM(A104))"
+                  ],
+                  [
+                    "=IF(A105=\"\", \"\", MOD(C105-B105,1)*24-D105/60)",
+                    "=IF(A105=\"\", \"\", WEEKNUM(A105))"
+                  ],
+                  [
+                    "=IF(A106=\"\", \"\", MOD(C106-B106,1)*24-D106/60)",
+                    "=IF(A106=\"\", \"\", WEEKNUM(A106))"
+                  ],
+                  [
+                    "=IF(A107=\"\", \"\", MOD(C107-B107,1)*24-D107/60)",
+                    "=IF(A107=\"\", \"\", WEEKNUM(A107))"
+                  ],
+                  [
+                    "=IF(A108=\"\", \"\", MOD(C108-B108,1)*24-D108/60)",
+                    "=IF(A108=\"\", \"\", WEEKNUM(A108))"
+                  ],
+                  [
+                    "=IF(A109=\"\", \"\", MOD(C109-B109,1)*24-D109/60)",
+                    "=IF(A109=\"\", \"\", WEEKNUM(A109))"
+                  ],
+                  [
+                    "=IF(A110=\"\", \"\", MOD(C110-B110,1)*24-D110/60)",
+                    "=IF(A110=\"\", \"\", WEEKNUM(A110))"
+                  ],
+                  [
+                    "=IF(A111=\"\", \"\", MOD(C111-B111,1)*24-D111/60)",
+                    "=IF(A111=\"\", \"\", WEEKNUM(A111))"
+                  ],
+                  [
+                    "=IF(A112=\"\", \"\", MOD(C112-B112,1)*24-D112/60)",
+                    "=IF(A112=\"\", \"\", WEEKNUM(A112))"
+                  ],
+                  [
+                    "=IF(A113=\"\", \"\", MOD(C113-B113,1)*24-D113/60)",
+                    "=IF(A113=\"\", \"\", WEEKNUM(A113))"
+                  ],
+                  [
+                    "=IF(A114=\"\", \"\", MOD(C114-B114,1)*24-D114/60)",
+                    "=IF(A114=\"\", \"\", WEEKNUM(A114))"
+                  ],
+                  [
+                    "=IF(A115=\"\", \"\", MOD(C115-B115,1)*24-D115/60)",
+                    "=IF(A115=\"\", \"\", WEEKNUM(A115))"
+                  ],
+                  [
+                    "=IF(A116=\"\", \"\", MOD(C116-B116,1)*24-D116/60)",
+                    "=IF(A116=\"\", \"\", WEEKNUM(A116))"
+                  ],
+                  [
+                    "=IF(A117=\"\", \"\", MOD(C117-B117,1)*24-D117/60)",
+                    "=IF(A117=\"\", \"\", WEEKNUM(A117))"
+                  ],
+                  [
+                    "=IF(A118=\"\", \"\", MOD(C118-B118,1)*24-D118/60)",
+                    "=IF(A118=\"\", \"\", WEEKNUM(A118))"
+                  ],
+                  [
+                    "=IF(A119=\"\", \"\", MOD(C119-B119,1)*24-D119/60)",
+                    "=IF(A119=\"\", \"\", WEEKNUM(A119))"
+                  ],
+                  [
+                    "=IF(A120=\"\", \"\", MOD(C120-B120,1)*24-D120/60)",
+                    "=IF(A120=\"\", \"\", WEEKNUM(A120))"
+                  ],
+                  [
+                    "=IF(A121=\"\", \"\", MOD(C121-B121,1)*24-D121/60)",
+                    "=IF(A121=\"\", \"\", WEEKNUM(A121))"
+                  ],
+                  [
+                    "=IF(A122=\"\", \"\", MOD(C122-B122,1)*24-D122/60)",
+                    "=IF(A122=\"\", \"\", WEEKNUM(A122))"
+                  ],
+                  [
+                    "=IF(A123=\"\", \"\", MOD(C123-B123,1)*24-D123/60)",
+                    "=IF(A123=\"\", \"\", WEEKNUM(A123))"
+                  ],
+                  [
+                    "=IF(A124=\"\", \"\", MOD(C124-B124,1)*24-D124/60)",
+                    "=IF(A124=\"\", \"\", WEEKNUM(A124))"
+                  ],
+                  [
+                    "=IF(A125=\"\", \"\", MOD(C125-B125,1)*24-D125/60)",
+                    "=IF(A125=\"\", \"\", WEEKNUM(A125))"
+                  ],
+                  [
+                    "=IF(A126=\"\", \"\", MOD(C126-B126,1)*24-D126/60)",
+                    "=IF(A126=\"\", \"\", WEEKNUM(A126))"
+                  ],
+                  [
+                    "=IF(A127=\"\", \"\", MOD(C127-B127,1)*24-D127/60)",
+                    "=IF(A127=\"\", \"\", WEEKNUM(A127))"
+                  ],
+                  [
+                    "=IF(A128=\"\", \"\", MOD(C128-B128,1)*24-D128/60)",
+                    "=IF(A128=\"\", \"\", WEEKNUM(A128))"
+                  ],
+                  [
+                    "=IF(A129=\"\", \"\", MOD(C129-B129,1)*24-D129/60)",
+                    "=IF(A129=\"\", \"\", WEEKNUM(A129))"
+                  ],
+                  [
+                    "=IF(A130=\"\", \"\", MOD(C130-B130,1)*24-D130/60)",
+                    "=IF(A130=\"\", \"\", WEEKNUM(A130))"
+                  ],
+                  [
+                    "=IF(A131=\"\", \"\", MOD(C131-B131,1)*24-D131/60)",
+                    "=IF(A131=\"\", \"\", WEEKNUM(A131))"
+                  ],
+                  [
+                    "=IF(A132=\"\", \"\", MOD(C132-B132,1)*24-D132/60)",
+                    "=IF(A132=\"\", \"\", WEEKNUM(A132))"
+                  ],
+                  [
+                    "=IF(A133=\"\", \"\", MOD(C133-B133,1)*24-D133/60)",
+                    "=IF(A133=\"\", \"\", WEEKNUM(A133))"
+                  ],
+                  [
+                    "=IF(A134=\"\", \"\", MOD(C134-B134,1)*24-D134/60)",
+                    "=IF(A134=\"\", \"\", WEEKNUM(A134))"
+                  ],
+                  [
+                    "=IF(A135=\"\", \"\", MOD(C135-B135,1)*24-D135/60)",
+                    "=IF(A135=\"\", \"\", WEEKNUM(A135))"
+                  ],
+                  [
+                    "=IF(A136=\"\", \"\", MOD(C136-B136,1)*24-D136/60)",
+                    "=IF(A136=\"\", \"\", WEEKNUM(A136))"
+                  ],
+                  [
+                    "=IF(A137=\"\", \"\", MOD(C137-B137,1)*24-D137/60)",
+                    "=IF(A137=\"\", \"\", WEEKNUM(A137))"
+                  ],
+                  [
+                    "=IF(A138=\"\", \"\", MOD(C138-B138,1)*24-D138/60)",
+                    "=IF(A138=\"\", \"\", WEEKNUM(A138))"
+                  ],
+                  [
+                    "=IF(A139=\"\", \"\", MOD(C139-B139,1)*24-D139/60)",
+                    "=IF(A139=\"\", \"\", WEEKNUM(A139))"
+                  ],
+                  [
+                    "=IF(A140=\"\", \"\", MOD(C140-B140,1)*24-D140/60)",
+                    "=IF(A140=\"\", \"\", WEEKNUM(A140))"
+                  ],
+                  [
+                    "=IF(A141=\"\", \"\", MOD(C141-B141,1)*24-D141/60)",
+                    "=IF(A141=\"\", \"\", WEEKNUM(A141))"
+                  ],
+                  [
+                    "=IF(A142=\"\", \"\", MOD(C142-B142,1)*24-D142/60)",
+                    "=IF(A142=\"\", \"\", WEEKNUM(A142))"
+                  ],
+                  [
+                    "=IF(A143=\"\", \"\", MOD(C143-B143,1)*24-D143/60)",
+                    "=IF(A143=\"\", \"\", WEEKNUM(A143))"
+                  ],
+                  [
+                    "=IF(A144=\"\", \"\", MOD(C144-B144,1)*24-D144/60)",
+                    "=IF(A144=\"\", \"\", WEEKNUM(A144))"
+                  ],
+                  [
+                    "=IF(A145=\"\", \"\", MOD(C145-B145,1)*24-D145/60)",
+                    "=IF(A145=\"\", \"\", WEEKNUM(A145))"
+                  ],
+                  [
+                    "=IF(A146=\"\", \"\", MOD(C146-B146,1)*24-D146/60)",
+                    "=IF(A146=\"\", \"\", WEEKNUM(A146))"
+                  ],
+                  [
+                    "=IF(A147=\"\", \"\", MOD(C147-B147,1)*24-D147/60)",
+                    "=IF(A147=\"\", \"\", WEEKNUM(A147))"
+                  ],
+                  [
+                    "=IF(A148=\"\", \"\", MOD(C148-B148,1)*24-D148/60)",
+                    "=IF(A148=\"\", \"\", WEEKNUM(A148))"
+                  ],
+                  [
+                    "=IF(A149=\"\", \"\", MOD(C149-B149,1)*24-D149/60)",
+                    "=IF(A149=\"\", \"\", WEEKNUM(A149))"
+                  ],
+                  [
+                    "=IF(A150=\"\", \"\", MOD(C150-B150,1)*24-D150/60)",
+                    "=IF(A150=\"\", \"\", WEEKNUM(A150))"
+                  ],
+                  [
+                    "=IF(A151=\"\", \"\", MOD(C151-B151,1)*24-D151/60)",
+                    "=IF(A151=\"\", \"\", WEEKNUM(A151))"
+                  ],
+                  [
+                    "=IF(A152=\"\", \"\", MOD(C152-B152,1)*24-D152/60)",
+                    "=IF(A152=\"\", \"\", WEEKNUM(A152))"
+                  ],
+                  [
+                    "=IF(A153=\"\", \"\", MOD(C153-B153,1)*24-D153/60)",
+                    "=IF(A153=\"\", \"\", WEEKNUM(A153))"
+                  ],
+                  [
+                    "=IF(A154=\"\", \"\", MOD(C154-B154,1)*24-D154/60)",
+                    "=IF(A154=\"\", \"\", WEEKNUM(A154))"
+                  ],
+                  [
+                    "=IF(A155=\"\", \"\", MOD(C155-B155,1)*24-D155/60)",
+                    "=IF(A155=\"\", \"\", WEEKNUM(A155))"
+                  ],
+                  [
+                    "=IF(A156=\"\", \"\", MOD(C156-B156,1)*24-D156/60)",
+                    "=IF(A156=\"\", \"\", WEEKNUM(A156))"
+                  ],
+                  [
+                    "=IF(A157=\"\", \"\", MOD(C157-B157,1)*24-D157/60)",
+                    "=IF(A157=\"\", \"\", WEEKNUM(A157))"
+                  ],
+                  [
+                    "=IF(A158=\"\", \"\", MOD(C158-B158,1)*24-D158/60)",
+                    "=IF(A158=\"\", \"\", WEEKNUM(A158))"
+                  ],
+                  [
+                    "=IF(A159=\"\", \"\", MOD(C159-B159,1)*24-D159/60)",
+                    "=IF(A159=\"\", \"\", WEEKNUM(A159))"
+                  ],
+                  [
+                    "=IF(A160=\"\", \"\", MOD(C160-B160,1)*24-D160/60)",
+                    "=IF(A160=\"\", \"\", WEEKNUM(A160))"
+                  ],
+                  [
+                    "=IF(A161=\"\", \"\", MOD(C161-B161,1)*24-D161/60)",
+                    "=IF(A161=\"\", \"\", WEEKNUM(A161))"
+                  ],
+                  [
+                    "=IF(A162=\"\", \"\", MOD(C162-B162,1)*24-D162/60)",
+                    "=IF(A162=\"\", \"\", WEEKNUM(A162))"
+                  ],
+                  [
+                    "=IF(A163=\"\", \"\", MOD(C163-B163,1)*24-D163/60)",
+                    "=IF(A163=\"\", \"\", WEEKNUM(A163))"
+                  ],
+                  [
+                    "=IF(A164=\"\", \"\", MOD(C164-B164,1)*24-D164/60)",
+                    "=IF(A164=\"\", \"\", WEEKNUM(A164))"
+                  ],
+                  [
+                    "=IF(A165=\"\", \"\", MOD(C165-B165,1)*24-D165/60)",
+                    "=IF(A165=\"\", \"\", WEEKNUM(A165))"
+                  ],
+                  [
+                    "=IF(A166=\"\", \"\", MOD(C166-B166,1)*24-D166/60)",
+                    "=IF(A166=\"\", \"\", WEEKNUM(A166))"
+                  ],
+                  [
+                    "=IF(A167=\"\", \"\", MOD(C167-B167,1)*24-D167/60)",
+                    "=IF(A167=\"\", \"\", WEEKNUM(A167))"
+                  ],
+                  [
+                    "=IF(A168=\"\", \"\", MOD(C168-B168,1)*24-D168/60)",
+                    "=IF(A168=\"\", \"\", WEEKNUM(A168))"
+                  ],
+                  [
+                    "=IF(A169=\"\", \"\", MOD(C169-B169,1)*24-D169/60)",
+                    "=IF(A169=\"\", \"\", WEEKNUM(A169))"
+                  ],
+                  [
+                    "=IF(A170=\"\", \"\", MOD(C170-B170,1)*24-D170/60)",
+                    "=IF(A170=\"\", \"\", WEEKNUM(A170))"
+                  ],
+                  [
+                    "=IF(A171=\"\", \"\", MOD(C171-B171,1)*24-D171/60)",
+                    "=IF(A171=\"\", \"\", WEEKNUM(A171))"
+                  ],
+                  [
+                    "=IF(A172=\"\", \"\", MOD(C172-B172,1)*24-D172/60)",
+                    "=IF(A172=\"\", \"\", WEEKNUM(A172))"
+                  ],
+                  [
+                    "=IF(A173=\"\", \"\", MOD(C173-B173,1)*24-D173/60)",
+                    "=IF(A173=\"\", \"\", WEEKNUM(A173))"
+                  ],
+                  [
+                    "=IF(A174=\"\", \"\", MOD(C174-B174,1)*24-D174/60)",
+                    "=IF(A174=\"\", \"\", WEEKNUM(A174))"
+                  ],
+                  [
+                    "=IF(A175=\"\", \"\", MOD(C175-B175,1)*24-D175/60)",
+                    "=IF(A175=\"\", \"\", WEEKNUM(A175))"
+                  ],
+                  [
+                    "=IF(A176=\"\", \"\", MOD(C176-B176,1)*24-D176/60)",
+                    "=IF(A176=\"\", \"\", WEEKNUM(A176))"
+                  ],
+                  [
+                    "=IF(A177=\"\", \"\", MOD(C177-B177,1)*24-D177/60)",
+                    "=IF(A177=\"\", \"\", WEEKNUM(A177))"
+                  ],
+                  [
+                    "=IF(A178=\"\", \"\", MOD(C178-B178,1)*24-D178/60)",
+                    "=IF(A178=\"\", \"\", WEEKNUM(A178))"
+                  ],
+                  [
+                    "=IF(A179=\"\", \"\", MOD(C179-B179,1)*24-D179/60)",
+                    "=IF(A179=\"\", \"\", WEEKNUM(A179))"
+                  ],
+                  [
+                    "=IF(A180=\"\", \"\", MOD(C180-B180,1)*24-D180/60)",
+                    "=IF(A180=\"\", \"\", WEEKNUM(A180))"
+                  ],
+                  [
+                    "=IF(A181=\"\", \"\", MOD(C181-B181,1)*24-D181/60)",
+                    "=IF(A181=\"\", \"\", WEEKNUM(A181))"
+                  ],
+                  [
+                    "=IF(A182=\"\", \"\", MOD(C182-B182,1)*24-D182/60)",
+                    "=IF(A182=\"\", \"\", WEEKNUM(A182))"
+                  ],
+                  [
+                    "=IF(A183=\"\", \"\", MOD(C183-B183,1)*24-D183/60)",
+                    "=IF(A183=\"\", \"\", WEEKNUM(A183))"
+                  ],
+                  [
+                    "=IF(A184=\"\", \"\", MOD(C184-B184,1)*24-D184/60)",
+                    "=IF(A184=\"\", \"\", WEEKNUM(A184))"
+                  ],
+                  [
+                    "=IF(A185=\"\", \"\", MOD(C185-B185,1)*24-D185/60)",
+                    "=IF(A185=\"\", \"\", WEEKNUM(A185))"
+                  ],
+                  [
+                    "=IF(A186=\"\", \"\", MOD(C186-B186,1)*24-D186/60)",
+                    "=IF(A186=\"\", \"\", WEEKNUM(A186))"
+                  ],
+                  [
+                    "=IF(A187=\"\", \"\", MOD(C187-B187,1)*24-D187/60)",
+                    "=IF(A187=\"\", \"\", WEEKNUM(A187))"
+                  ],
+                  [
+                    "=IF(A188=\"\", \"\", MOD(C188-B188,1)*24-D188/60)",
+                    "=IF(A188=\"\", \"\", WEEKNUM(A188))"
+                  ],
+                  [
+                    "=IF(A189=\"\", \"\", MOD(C189-B189,1)*24-D189/60)",
+                    "=IF(A189=\"\", \"\", WEEKNUM(A189))"
+                  ],
+                  [
+                    "=IF(A190=\"\", \"\", MOD(C190-B190,1)*24-D190/60)",
+                    "=IF(A190=\"\", \"\", WEEKNUM(A190))"
+                  ],
+                  [
+                    "=IF(A191=\"\", \"\", MOD(C191-B191,1)*24-D191/60)",
+                    "=IF(A191=\"\", \"\", WEEKNUM(A191))"
+                  ],
+                  [
+                    "=IF(A192=\"\", \"\", MOD(C192-B192,1)*24-D192/60)",
+                    "=IF(A192=\"\", \"\", WEEKNUM(A192))"
+                  ],
+                  [
+                    "=IF(A193=\"\", \"\", MOD(C193-B193,1)*24-D193/60)",
+                    "=IF(A193=\"\", \"\", WEEKNUM(A193))"
+                  ],
+                  [
+                    "=IF(A194=\"\", \"\", MOD(C194-B194,1)*24-D194/60)",
+                    "=IF(A194=\"\", \"\", WEEKNUM(A194))"
+                  ],
+                  [
+                    "=IF(A195=\"\", \"\", MOD(C195-B195,1)*24-D195/60)",
+                    "=IF(A195=\"\", \"\", WEEKNUM(A195))"
+                  ],
+                  [
+                    "=IF(A196=\"\", \"\", MOD(C196-B196,1)*24-D196/60)",
+                    "=IF(A196=\"\", \"\", WEEKNUM(A196))"
+                  ],
+                  [
+                    "=IF(A197=\"\", \"\", MOD(C197-B197,1)*24-D197/60)",
+                    "=IF(A197=\"\", \"\", WEEKNUM(A197))"
+                  ],
+                  [
+                    "=IF(A198=\"\", \"\", MOD(C198-B198,1)*24-D198/60)",
+                    "=IF(A198=\"\", \"\", WEEKNUM(A198))"
+                  ],
+                  [
+                    "=IF(A199=\"\", \"\", MOD(C199-B199,1)*24-D199/60)",
+                    "=IF(A199=\"\", \"\", WEEKNUM(A199))"
+                  ],
+                  [
+                    "=IF(A200=\"\", \"\", MOD(C200-B200,1)*24-D200/60)",
+                    "=IF(A200=\"\", \"\", WEEKNUM(A200))"
                   ]
                 ]
               }
@@ -1603,10 +2402,76 @@
                     "Pay"
                   ],
                   [
-                    "=Log!F2",
-                    "=SUMIFS(Log!E2:E200, Log!F2:F200, A2)",
-                    "=MAX(0, B2-OvertimeThreshold)",
-                    "=(B2-C2)*HourlyRate+C2*HourlyRate*1.5"
+                    "=IFERROR(INDEX(SORT(UNIQUE(FILTER(WEEKNUM(Log!A$2:A$400), Log!A$2:A$400<>\"\"))), 1), \"\")",
+                    "=IF(A2=\"\", \"\", SUMPRODUCT((WEEKNUM(Log!A$2:A$400)=A2)*(Log!A$2:A$400<>\"\"), MOD(Log!C$2:C$400-Log!B$2:B$400, 1)*24-Log!D$2:D$400/60))",
+                    "=IF(A2=\"\", \"\", MAX(0, B2-OvertimeThreshold))",
+                    "=IF(A2=\"\", \"\", (B2-C2)*HourlyRate+C2*HourlyRate*1.5)"
+                  ],
+                  [
+                    "=IFERROR(INDEX(SORT(UNIQUE(FILTER(WEEKNUM(Log!A$2:A$400), Log!A$2:A$400<>\"\"))), 2), \"\")",
+                    "=IF(A3=\"\", \"\", SUMPRODUCT((WEEKNUM(Log!A$2:A$400)=A3)*(Log!A$2:A$400<>\"\"), MOD(Log!C$2:C$400-Log!B$2:B$400, 1)*24-Log!D$2:D$400/60))",
+                    "=IF(A3=\"\", \"\", MAX(0, B3-OvertimeThreshold))",
+                    "=IF(A3=\"\", \"\", (B3-C3)*HourlyRate+C3*HourlyRate*1.5)"
+                  ],
+                  [
+                    "=IFERROR(INDEX(SORT(UNIQUE(FILTER(WEEKNUM(Log!A$2:A$400), Log!A$2:A$400<>\"\"))), 3), \"\")",
+                    "=IF(A4=\"\", \"\", SUMPRODUCT((WEEKNUM(Log!A$2:A$400)=A4)*(Log!A$2:A$400<>\"\"), MOD(Log!C$2:C$400-Log!B$2:B$400, 1)*24-Log!D$2:D$400/60))",
+                    "=IF(A4=\"\", \"\", MAX(0, B4-OvertimeThreshold))",
+                    "=IF(A4=\"\", \"\", (B4-C4)*HourlyRate+C4*HourlyRate*1.5)"
+                  ],
+                  [
+                    "=IFERROR(INDEX(SORT(UNIQUE(FILTER(WEEKNUM(Log!A$2:A$400), Log!A$2:A$400<>\"\"))), 4), \"\")",
+                    "=IF(A5=\"\", \"\", SUMPRODUCT((WEEKNUM(Log!A$2:A$400)=A5)*(Log!A$2:A$400<>\"\"), MOD(Log!C$2:C$400-Log!B$2:B$400, 1)*24-Log!D$2:D$400/60))",
+                    "=IF(A5=\"\", \"\", MAX(0, B5-OvertimeThreshold))",
+                    "=IF(A5=\"\", \"\", (B5-C5)*HourlyRate+C5*HourlyRate*1.5)"
+                  ],
+                  [
+                    "=IFERROR(INDEX(SORT(UNIQUE(FILTER(WEEKNUM(Log!A$2:A$400), Log!A$2:A$400<>\"\"))), 5), \"\")",
+                    "=IF(A6=\"\", \"\", SUMPRODUCT((WEEKNUM(Log!A$2:A$400)=A6)*(Log!A$2:A$400<>\"\"), MOD(Log!C$2:C$400-Log!B$2:B$400, 1)*24-Log!D$2:D$400/60))",
+                    "=IF(A6=\"\", \"\", MAX(0, B6-OvertimeThreshold))",
+                    "=IF(A6=\"\", \"\", (B6-C6)*HourlyRate+C6*HourlyRate*1.5)"
+                  ],
+                  [
+                    "=IFERROR(INDEX(SORT(UNIQUE(FILTER(WEEKNUM(Log!A$2:A$400), Log!A$2:A$400<>\"\"))), 6), \"\")",
+                    "=IF(A7=\"\", \"\", SUMPRODUCT((WEEKNUM(Log!A$2:A$400)=A7)*(Log!A$2:A$400<>\"\"), MOD(Log!C$2:C$400-Log!B$2:B$400, 1)*24-Log!D$2:D$400/60))",
+                    "=IF(A7=\"\", \"\", MAX(0, B7-OvertimeThreshold))",
+                    "=IF(A7=\"\", \"\", (B7-C7)*HourlyRate+C7*HourlyRate*1.5)"
+                  ],
+                  [
+                    "=IFERROR(INDEX(SORT(UNIQUE(FILTER(WEEKNUM(Log!A$2:A$400), Log!A$2:A$400<>\"\"))), 7), \"\")",
+                    "=IF(A8=\"\", \"\", SUMPRODUCT((WEEKNUM(Log!A$2:A$400)=A8)*(Log!A$2:A$400<>\"\"), MOD(Log!C$2:C$400-Log!B$2:B$400, 1)*24-Log!D$2:D$400/60))",
+                    "=IF(A8=\"\", \"\", MAX(0, B8-OvertimeThreshold))",
+                    "=IF(A8=\"\", \"\", (B8-C8)*HourlyRate+C8*HourlyRate*1.5)"
+                  ],
+                  [
+                    "=IFERROR(INDEX(SORT(UNIQUE(FILTER(WEEKNUM(Log!A$2:A$400), Log!A$2:A$400<>\"\"))), 8), \"\")",
+                    "=IF(A9=\"\", \"\", SUMPRODUCT((WEEKNUM(Log!A$2:A$400)=A9)*(Log!A$2:A$400<>\"\"), MOD(Log!C$2:C$400-Log!B$2:B$400, 1)*24-Log!D$2:D$400/60))",
+                    "=IF(A9=\"\", \"\", MAX(0, B9-OvertimeThreshold))",
+                    "=IF(A9=\"\", \"\", (B9-C9)*HourlyRate+C9*HourlyRate*1.5)"
+                  ],
+                  [
+                    "=IFERROR(INDEX(SORT(UNIQUE(FILTER(WEEKNUM(Log!A$2:A$400), Log!A$2:A$400<>\"\"))), 9), \"\")",
+                    "=IF(A10=\"\", \"\", SUMPRODUCT((WEEKNUM(Log!A$2:A$400)=A10)*(Log!A$2:A$400<>\"\"), MOD(Log!C$2:C$400-Log!B$2:B$400, 1)*24-Log!D$2:D$400/60))",
+                    "=IF(A10=\"\", \"\", MAX(0, B10-OvertimeThreshold))",
+                    "=IF(A10=\"\", \"\", (B10-C10)*HourlyRate+C10*HourlyRate*1.5)"
+                  ],
+                  [
+                    "=IFERROR(INDEX(SORT(UNIQUE(FILTER(WEEKNUM(Log!A$2:A$400), Log!A$2:A$400<>\"\"))), 10), \"\")",
+                    "=IF(A11=\"\", \"\", SUMPRODUCT((WEEKNUM(Log!A$2:A$400)=A11)*(Log!A$2:A$400<>\"\"), MOD(Log!C$2:C$400-Log!B$2:B$400, 1)*24-Log!D$2:D$400/60))",
+                    "=IF(A11=\"\", \"\", MAX(0, B11-OvertimeThreshold))",
+                    "=IF(A11=\"\", \"\", (B11-C11)*HourlyRate+C11*HourlyRate*1.5)"
+                  ],
+                  [
+                    "=IFERROR(INDEX(SORT(UNIQUE(FILTER(WEEKNUM(Log!A$2:A$400), Log!A$2:A$400<>\"\"))), 11), \"\")",
+                    "=IF(A12=\"\", \"\", SUMPRODUCT((WEEKNUM(Log!A$2:A$400)=A12)*(Log!A$2:A$400<>\"\"), MOD(Log!C$2:C$400-Log!B$2:B$400, 1)*24-Log!D$2:D$400/60))",
+                    "=IF(A12=\"\", \"\", MAX(0, B12-OvertimeThreshold))",
+                    "=IF(A12=\"\", \"\", (B12-C12)*HourlyRate+C12*HourlyRate*1.5)"
+                  ],
+                  [
+                    "=IFERROR(INDEX(SORT(UNIQUE(FILTER(WEEKNUM(Log!A$2:A$400), Log!A$2:A$400<>\"\"))), 12), \"\")",
+                    "=IF(A13=\"\", \"\", SUMPRODUCT((WEEKNUM(Log!A$2:A$400)=A13)*(Log!A$2:A$400<>\"\"), MOD(Log!C$2:C$400-Log!B$2:B$400, 1)*24-Log!D$2:D$400/60))",
+                    "=IF(A13=\"\", \"\", MAX(0, B13-OvertimeThreshold))",
+                    "=IF(A13=\"\", \"\", (B13-C13)*HourlyRate+C13*HourlyRate*1.5)"
                   ]
                 ]
               }
@@ -1618,12 +2483,16 @@
                 "fill": "#F3F4F6"
               },
               {
-                "range": "B2:D2",
+                "range": "B2:D13",
                 "role": "output",
                 "bold": true
               },
               {
-                "range": "D2",
+                "range": "B2:C13",
+                "numFmt": "0.00"
+              },
+              {
+                "range": "D2:D13",
                 "numFmt": "#,##0.00"
               }
             ],
@@ -1644,7 +2513,7 @@
                   ],
                   [
                     "Hours are positive",
-                    "=MIN(Log!E2:E6)>0"
+                    "=COUNTIF(Log!E2:E200, \"<=0\")=0"
                   ],
                   [
                     "No shift over 16 hours",
@@ -1698,7 +2567,7 @@
                 "color": "#166534"
               }
             ],
-            "color": "#16A34A",
+            "color": "green",
             "when": "answers.structure_checks or not answers.structure_count"
           },
           {
@@ -1715,7 +2584,7 @@
                   [
                     "{{today}}",
                     "Created by Spreadsheet Studio",
-                    "Ultra Note"
+                    "Ultranote"
                   ]
                 ]
               }
@@ -1739,7 +2608,7 @@
           }
         ]
       },
-      "when": "answers.intent == \"timesheet\""
+      "when": "answers.add_workbook == \"timesheet\""
     },
     {
       "key": "wb_inventory",
@@ -1767,28 +2636,198 @@
                     "4",
                     "32",
                     "5",
-                    "=B2*C2"
+                    "=IF(A2=\"\", \"\", B2*C2)"
                   ],
                   [
                     "Ink cartridges",
                     "12",
                     "18",
                     "4",
-                    "=B3*C3"
+                    "=IF(A3=\"\", \"\", B3*C3)"
                   ],
                   [
                     "Shipping boxes",
                     "40",
                     "1.2",
                     "25",
-                    "=B4*C4"
+                    "=IF(A4=\"\", \"\", B4*C4)"
                   ],
                   [
                     "Labels (roll)",
                     "2",
                     "9",
                     "3",
-                    "=B5*C5"
+                    "=IF(A5=\"\", \"\", B5*C5)"
+                  ]
+                ]
+              },
+              {
+                "at": "E6",
+                "rows": [
+                  [
+                    "=IF(A6=\"\", \"\", B6*C6)"
+                  ],
+                  [
+                    "=IF(A7=\"\", \"\", B7*C7)"
+                  ],
+                  [
+                    "=IF(A8=\"\", \"\", B8*C8)"
+                  ],
+                  [
+                    "=IF(A9=\"\", \"\", B9*C9)"
+                  ],
+                  [
+                    "=IF(A10=\"\", \"\", B10*C10)"
+                  ],
+                  [
+                    "=IF(A11=\"\", \"\", B11*C11)"
+                  ],
+                  [
+                    "=IF(A12=\"\", \"\", B12*C12)"
+                  ],
+                  [
+                    "=IF(A13=\"\", \"\", B13*C13)"
+                  ],
+                  [
+                    "=IF(A14=\"\", \"\", B14*C14)"
+                  ],
+                  [
+                    "=IF(A15=\"\", \"\", B15*C15)"
+                  ],
+                  [
+                    "=IF(A16=\"\", \"\", B16*C16)"
+                  ],
+                  [
+                    "=IF(A17=\"\", \"\", B17*C17)"
+                  ],
+                  [
+                    "=IF(A18=\"\", \"\", B18*C18)"
+                  ],
+                  [
+                    "=IF(A19=\"\", \"\", B19*C19)"
+                  ],
+                  [
+                    "=IF(A20=\"\", \"\", B20*C20)"
+                  ],
+                  [
+                    "=IF(A21=\"\", \"\", B21*C21)"
+                  ],
+                  [
+                    "=IF(A22=\"\", \"\", B22*C22)"
+                  ],
+                  [
+                    "=IF(A23=\"\", \"\", B23*C23)"
+                  ],
+                  [
+                    "=IF(A24=\"\", \"\", B24*C24)"
+                  ],
+                  [
+                    "=IF(A25=\"\", \"\", B25*C25)"
+                  ],
+                  [
+                    "=IF(A26=\"\", \"\", B26*C26)"
+                  ],
+                  [
+                    "=IF(A27=\"\", \"\", B27*C27)"
+                  ],
+                  [
+                    "=IF(A28=\"\", \"\", B28*C28)"
+                  ],
+                  [
+                    "=IF(A29=\"\", \"\", B29*C29)"
+                  ],
+                  [
+                    "=IF(A30=\"\", \"\", B30*C30)"
+                  ],
+                  [
+                    "=IF(A31=\"\", \"\", B31*C31)"
+                  ],
+                  [
+                    "=IF(A32=\"\", \"\", B32*C32)"
+                  ],
+                  [
+                    "=IF(A33=\"\", \"\", B33*C33)"
+                  ],
+                  [
+                    "=IF(A34=\"\", \"\", B34*C34)"
+                  ],
+                  [
+                    "=IF(A35=\"\", \"\", B35*C35)"
+                  ],
+                  [
+                    "=IF(A36=\"\", \"\", B36*C36)"
+                  ],
+                  [
+                    "=IF(A37=\"\", \"\", B37*C37)"
+                  ],
+                  [
+                    "=IF(A38=\"\", \"\", B38*C38)"
+                  ],
+                  [
+                    "=IF(A39=\"\", \"\", B39*C39)"
+                  ],
+                  [
+                    "=IF(A40=\"\", \"\", B40*C40)"
+                  ],
+                  [
+                    "=IF(A41=\"\", \"\", B41*C41)"
+                  ],
+                  [
+                    "=IF(A42=\"\", \"\", B42*C42)"
+                  ],
+                  [
+                    "=IF(A43=\"\", \"\", B43*C43)"
+                  ],
+                  [
+                    "=IF(A44=\"\", \"\", B44*C44)"
+                  ],
+                  [
+                    "=IF(A45=\"\", \"\", B45*C45)"
+                  ],
+                  [
+                    "=IF(A46=\"\", \"\", B46*C46)"
+                  ],
+                  [
+                    "=IF(A47=\"\", \"\", B47*C47)"
+                  ],
+                  [
+                    "=IF(A48=\"\", \"\", B48*C48)"
+                  ],
+                  [
+                    "=IF(A49=\"\", \"\", B49*C49)"
+                  ],
+                  [
+                    "=IF(A50=\"\", \"\", B50*C50)"
+                  ],
+                  [
+                    "=IF(A51=\"\", \"\", B51*C51)"
+                  ],
+                  [
+                    "=IF(A52=\"\", \"\", B52*C52)"
+                  ],
+                  [
+                    "=IF(A53=\"\", \"\", B53*C53)"
+                  ],
+                  [
+                    "=IF(A54=\"\", \"\", B54*C54)"
+                  ],
+                  [
+                    "=IF(A55=\"\", \"\", B55*C55)"
+                  ],
+                  [
+                    "=IF(A56=\"\", \"\", B56*C56)"
+                  ],
+                  [
+                    "=IF(A57=\"\", \"\", B57*C57)"
+                  ],
+                  [
+                    "=IF(A58=\"\", \"\", B58*C58)"
+                  ],
+                  [
+                    "=IF(A59=\"\", \"\", B59*C59)"
+                  ],
+                  [
+                    "=IF(A60=\"\", \"\", B60*C60)"
                   ]
                 ]
               }
@@ -1843,15 +2882,15 @@
                 "at": "A1",
                 "rows": [
                   [
+                    "Inventory value",
+                    "=SUMPRODUCT(Items!B2:B200, Items!C2:C200)"
+                  ],
+                  [],
+                  [
                     "Reorder now"
                   ],
                   [
                     "=FILTER(Items!A2:A200, (Items!B2:B200<=Items!D2:D200)*(Items!A2:A200<>\"\"), \"Nothing to reorder\")"
-                  ],
-                  [],
-                  [
-                    "Inventory value",
-                    "=SUM(Items!E2:E200)"
                   ]
                 ]
               }
@@ -1862,13 +2901,17 @@
                 "bold": true
               },
               {
-                "range": "B4",
+                "range": "B1",
                 "role": "output",
                 "bold": true
               },
               {
-                "range": "B4",
+                "range": "B1",
                 "numFmt": "#,##0.00"
+              },
+              {
+                "range": "A3",
+                "bold": true
               }
             ],
             "colWidths": {
@@ -1937,7 +2980,7 @@
                 "color": "#166534"
               }
             ],
-            "color": "#16A34A",
+            "color": "green",
             "when": "answers.structure_checks or not answers.structure_count"
           },
           {
@@ -1954,7 +2997,7 @@
                   [
                     "{{today}}",
                     "Created by Spreadsheet Studio",
-                    "Ultra Note"
+                    "Ultranote"
                   ]
                 ]
               }
@@ -1978,7 +3021,7 @@
           }
         ]
       },
-      "when": "answers.intent == \"inventory\""
+      "when": "answers.add_workbook == \"inventory\""
     },
     {
       "key": "wb_split",
@@ -1986,9 +3029,8 @@
       "optional": false,
       "spec": {
         "title": "Split expenses",
-        "post": "settle",
         "names": {
-          "People": "Inputs!$A$4:$A$6"
+          "People": "Inputs!$A$4:$A$13"
         },
         "sheets": [
           {
@@ -2033,7 +3075,7 @@
                 "fill": "#F3F4F6"
               },
               {
-                "range": "A4:A6",
+                "range": "A4:A13",
                 "role": "input",
                 "fill": "#E8F0FE",
                 "color": "#1A56DB"
@@ -2115,47 +3157,96 @@
                     "Person",
                     "Net",
                     "Paid",
-                    "",
-                    "",
-                    ""
+                    "Pays in",
+                    "Gets back"
                   ],
                   [
-                    "=Inputs!A4",
-                    "=C2-SUM(Expenses!$D$2:$D$200)/COUNTA(People)",
-                    "=SUMIFS(Expenses!$D$2:$D$200, Expenses!$C$2:$C$200, A2)"
+                    "=IF(Inputs!A4=\"\", \"\", Inputs!A4)",
+                    "=IF(A2=\"\", \"\", C2-SUM(Expenses!$D$2:$D$200)/COUNTA(People))",
+                    "=IF(A2=\"\", \"\", SUMIFS(Expenses!$D$2:$D$200, Expenses!$C$2:$C$200, A2))",
+                    "=IF(A2=\"\", \"\", MAX(0, -B2))",
+                    "=IF(A2=\"\", \"\", MAX(0, B2))"
                   ],
                   [
-                    "=Inputs!A5",
-                    "=C3-SUM(Expenses!$D$2:$D$200)/COUNTA(People)",
-                    "=SUMIFS(Expenses!$D$2:$D$200, Expenses!$C$2:$C$200, A3)"
+                    "=IF(Inputs!A5=\"\", \"\", Inputs!A5)",
+                    "=IF(A3=\"\", \"\", C3-SUM(Expenses!$D$2:$D$200)/COUNTA(People))",
+                    "=IF(A3=\"\", \"\", SUMIFS(Expenses!$D$2:$D$200, Expenses!$C$2:$C$200, A3))",
+                    "=IF(A3=\"\", \"\", MAX(0, -B3))",
+                    "=IF(A3=\"\", \"\", MAX(0, B3))"
                   ],
                   [
-                    "=Inputs!A6",
-                    "=C4-SUM(Expenses!$D$2:$D$200)/COUNTA(People)",
-                    "=SUMIFS(Expenses!$D$2:$D$200, Expenses!$C$2:$C$200, A4)"
+                    "=IF(Inputs!A6=\"\", \"\", Inputs!A6)",
+                    "=IF(A4=\"\", \"\", C4-SUM(Expenses!$D$2:$D$200)/COUNTA(People))",
+                    "=IF(A4=\"\", \"\", SUMIFS(Expenses!$D$2:$D$200, Expenses!$C$2:$C$200, A4))",
+                    "=IF(A4=\"\", \"\", MAX(0, -B4))",
+                    "=IF(A4=\"\", \"\", MAX(0, B4))"
+                  ],
+                  [
+                    "=IF(Inputs!A7=\"\", \"\", Inputs!A7)",
+                    "=IF(A5=\"\", \"\", C5-SUM(Expenses!$D$2:$D$200)/COUNTA(People))",
+                    "=IF(A5=\"\", \"\", SUMIFS(Expenses!$D$2:$D$200, Expenses!$C$2:$C$200, A5))",
+                    "=IF(A5=\"\", \"\", MAX(0, -B5))",
+                    "=IF(A5=\"\", \"\", MAX(0, B5))"
+                  ],
+                  [
+                    "=IF(Inputs!A8=\"\", \"\", Inputs!A8)",
+                    "=IF(A6=\"\", \"\", C6-SUM(Expenses!$D$2:$D$200)/COUNTA(People))",
+                    "=IF(A6=\"\", \"\", SUMIFS(Expenses!$D$2:$D$200, Expenses!$C$2:$C$200, A6))",
+                    "=IF(A6=\"\", \"\", MAX(0, -B6))",
+                    "=IF(A6=\"\", \"\", MAX(0, B6))"
+                  ],
+                  [
+                    "=IF(Inputs!A9=\"\", \"\", Inputs!A9)",
+                    "=IF(A7=\"\", \"\", C7-SUM(Expenses!$D$2:$D$200)/COUNTA(People))",
+                    "=IF(A7=\"\", \"\", SUMIFS(Expenses!$D$2:$D$200, Expenses!$C$2:$C$200, A7))",
+                    "=IF(A7=\"\", \"\", MAX(0, -B7))",
+                    "=IF(A7=\"\", \"\", MAX(0, B7))"
+                  ],
+                  [
+                    "=IF(Inputs!A10=\"\", \"\", Inputs!A10)",
+                    "=IF(A8=\"\", \"\", C8-SUM(Expenses!$D$2:$D$200)/COUNTA(People))",
+                    "=IF(A8=\"\", \"\", SUMIFS(Expenses!$D$2:$D$200, Expenses!$C$2:$C$200, A8))",
+                    "=IF(A8=\"\", \"\", MAX(0, -B8))",
+                    "=IF(A8=\"\", \"\", MAX(0, B8))"
+                  ],
+                  [
+                    "=IF(Inputs!A11=\"\", \"\", Inputs!A11)",
+                    "=IF(A9=\"\", \"\", C9-SUM(Expenses!$D$2:$D$200)/COUNTA(People))",
+                    "=IF(A9=\"\", \"\", SUMIFS(Expenses!$D$2:$D$200, Expenses!$C$2:$C$200, A9))",
+                    "=IF(A9=\"\", \"\", MAX(0, -B9))",
+                    "=IF(A9=\"\", \"\", MAX(0, B9))"
+                  ],
+                  [
+                    "=IF(Inputs!A12=\"\", \"\", Inputs!A12)",
+                    "=IF(A10=\"\", \"\", C10-SUM(Expenses!$D$2:$D$200)/COUNTA(People))",
+                    "=IF(A10=\"\", \"\", SUMIFS(Expenses!$D$2:$D$200, Expenses!$C$2:$C$200, A10))",
+                    "=IF(A10=\"\", \"\", MAX(0, -B10))",
+                    "=IF(A10=\"\", \"\", MAX(0, B10))"
+                  ],
+                  [
+                    "=IF(Inputs!A13=\"\", \"\", Inputs!A13)",
+                    "=IF(A11=\"\", \"\", C11-SUM(Expenses!$D$2:$D$200)/COUNTA(People))",
+                    "=IF(A11=\"\", \"\", SUMIFS(Expenses!$D$2:$D$200, Expenses!$C$2:$C$200, A11))",
+                    "=IF(A11=\"\", \"\", MAX(0, -B11))",
+                    "=IF(A11=\"\", \"\", MAX(0, B11))"
                   ]
                 ]
               }
             ],
             "styles": [
               {
-                "range": "A1:F1",
+                "range": "A1:E1",
                 "bold": true,
                 "fill": "#F3F4F6"
               },
               {
-                "range": "B2:C4",
+                "range": "B2:E11",
                 "role": "output",
                 "bold": true
               },
               {
-                "range": "B2:C4",
+                "range": "B2:E11",
                 "numFmt": "#,##0.00"
-              },
-              {
-                "range": "F2:F50",
-                "numFmt": "#,##0.00",
-                "bold": true
               }
             ],
             "freeze": [
@@ -2179,7 +3270,7 @@
                   ],
                   [
                     "Balances net to zero",
-                    "=ABS(SUM(Balances!B2:B4))<0.01"
+                    "=ABS(SUM(Balances!B2:B11))<0.01"
                   ],
                   [
                     "All checks pass",
@@ -2229,7 +3320,7 @@
                 "color": "#166534"
               }
             ],
-            "color": "#16A34A",
+            "color": "green",
             "when": "answers.structure_checks or not answers.structure_count"
           },
           {
@@ -2246,7 +3337,7 @@
                   [
                     "{{today}}",
                     "Created by Spreadsheet Studio",
-                    "Ultra Note"
+                    "Ultranote"
                   ]
                 ]
               }
@@ -2270,7 +3361,7 @@
           }
         ]
       },
-      "when": "answers.intent == \"split\""
+      "when": "answers.add_workbook == \"split\""
     },
     {
       "key": "wb_compound",
@@ -2355,7 +3446,7 @@
                   [
                     "Year",
                     "Balance",
-                    "In today's money"
+                    "In today’s money"
                   ],
                   [
                     "=SEQUENCE(Years)",
@@ -2410,7 +3501,7 @@
                     "=B2-B3"
                   ],
                   [
-                    "Future value in today's money",
+                    "Future value in today’s money",
                     "=B2/(1+Inflation)^Years"
                   ]
                 ]
@@ -2502,7 +3593,7 @@
                 "color": "#166534"
               }
             ],
-            "color": "#16A34A",
+            "color": "green",
             "when": "answers.structure_checks or not answers.structure_count"
           },
           {
@@ -2519,7 +3610,7 @@
                   [
                     "{{today}}",
                     "Created by Spreadsheet Studio",
-                    "Ultra Note"
+                    "Ultranote"
                   ]
                 ]
               }
@@ -2543,14 +3634,14 @@
           }
         ]
       },
-      "when": "answers.intent == \"compound\""
+      "when": "answers.add_workbook == \"compound\""
     },
     {
       "key": "wb_blank",
       "kind": "workbook",
       "optional": false,
       "spec": {
-        "title": "Workbook",
+        "title": "Spreadsheet",
         "names": {
           "ExampleRate": "Inputs!$B$5"
         },
@@ -2569,7 +3660,7 @@
                   ],
                   [],
                   [
-                    "Put assumptions and constants here, one per row, and name them (Formulas → Define name)."
+                    "Put assumptions and constants here, one per row. To name one, select it and type the name in the box left of the formula bar."
                   ],
                   [
                     "Example rate",
@@ -2643,7 +3734,7 @@
                     "Output"
                   ],
                   [
-                    "Summaries and charts for readers."
+                    "Summaries for readers, in bold."
                   ]
                 ]
               }
@@ -2718,7 +3809,7 @@
                 "color": "#166534"
               }
             ],
-            "color": "#16A34A",
+            "color": "green",
             "when": "answers.structure_checks or not answers.structure_count"
           },
           {
@@ -2735,7 +3826,7 @@
                   [
                     "{{today}}",
                     "Created by Spreadsheet Studio",
-                    "Ultra Note"
+                    "Ultranote"
                   ]
                 ]
               }
@@ -2759,226 +3850,22 @@
           }
         ]
       },
-      "when": "answers.intent == \"blank\""
-    },
-    {
-      "key": "wb_import",
-      "kind": "workbook",
-      "optional": false,
-      "spec": {
-        "title": "Imported workbook",
-        "names": {
-          "ExampleRate": "Inputs!$B$5"
-        },
-        "sheets": [
-          {
-            "name": "Inputs",
-            "grid": [
-              {
-                "at": "A1",
-                "rows": [
-                  [
-                    "Inputs"
-                  ],
-                  [
-                    "Legend: blue cells are inputs · bold cells are outputs · the Checks tab turns green when everything adds up"
-                  ],
-                  [],
-                  [
-                    "Put assumptions and constants here, one per row, and name them (Formulas → Define name)."
-                  ],
-                  [
-                    "Example rate",
-                    "5%"
-                  ]
-                ]
-              }
-            ],
-            "styles": [
-              {
-                "range": "A1",
-                "bold": true
-              },
-              {
-                "range": "A2",
-                "italic": true
-              },
-              {
-                "range": "B5",
-                "role": "input",
-                "fill": "#E8F0FE",
-                "color": "#1A56DB"
-              }
-            ],
-            "colWidths": {
-              "A": 320
-            }
-          },
-          {
-            "name": "Calculations",
-            "grid": [
-              {
-                "at": "A1",
-                "rows": [
-                  [
-                    "Calculations"
-                  ],
-                  [
-                    "Reference inputs by name. Never type a constant into a formula."
-                  ],
-                  [
-                    "Example",
-                    "=ExampleRate*100"
-                  ]
-                ]
-              }
-            ],
-            "styles": [
-              {
-                "range": "A1",
-                "bold": true
-              },
-              {
-                "range": "B3",
-                "role": "output",
-                "bold": true
-              }
-            ],
-            "freeze": [
-              1,
-              0
-            ]
-          },
-          {
-            "name": "Output",
-            "grid": [
-              {
-                "at": "A1",
-                "rows": [
-                  [
-                    "Output"
-                  ],
-                  [
-                    "Summaries and charts for readers."
-                  ]
-                ]
-              }
-            ],
-            "styles": [
-              {
-                "range": "A1",
-                "bold": true
-              }
-            ],
-            "when": "answers.structure_output or not answers.structure_count"
-          },
-          {
-            "name": "Checks",
-            "grid": [
-              {
-                "at": "A1",
-                "rows": [
-                  [
-                    "Check",
-                    "Result"
-                  ],
-                  [
-                    "Example input is a percentage",
-                    "=AND(ExampleRate>=0, ExampleRate<=1)"
-                  ],
-                  [
-                    "All checks pass",
-                    "=AND(B2:B2)"
-                  ]
-                ]
-              }
-            ],
-            "styles": [
-              {
-                "range": "A1:B1",
-                "bold": true,
-                "fill": "#F3F4F6"
-              },
-              {
-                "range": "B2:B3",
-                "role": "check",
-                "bold": true
-              }
-            ],
-            "freeze": [
-              1,
-              0
-            ],
-            "colWidths": {
-              "A": 260
-            },
-            "condFormats": [
-              {
-                "range": "B2:B3",
-                "kind": "cell",
-                "op": "eq",
-                "values": [
-                  "FALSE"
-                ],
-                "fill": "#FDE2E1",
-                "color": "#B91C1C"
-              },
-              {
-                "range": "B2:B3",
-                "kind": "cell",
-                "op": "eq",
-                "values": [
-                  "TRUE"
-                ],
-                "fill": "#DCFCE7",
-                "color": "#166534"
-              }
-            ],
-            "color": "#16A34A",
-            "when": "answers.structure_checks or not answers.structure_count"
-          },
-          {
-            "name": "Changelog",
-            "grid": [
-              {
-                "at": "A1",
-                "rows": [
-                  [
-                    "Date",
-                    "Change",
-                    "By"
-                  ],
-                  [
-                    "{{today}}",
-                    "Created by Spreadsheet Studio",
-                    "Ultra Note"
-                  ]
-                ]
-              }
-            ],
-            "styles": [
-              {
-                "range": "A1:C1",
-                "bold": true,
-                "fill": "#F3F4F6"
-              }
-            ],
-            "freeze": [
-              1,
-              0
-            ],
-            "colWidths": {
-              "A": 110,
-              "B": 320
-            },
-            "when": "answers.structure_changelog or not answers.structure_count"
-          }
-        ]
-      },
-      "when": "answers.intent == \"import\""
+      "when": "answers.add_workbook == \"blank\""
     }
   ],
   "metrics": [
+    {
+      "name": "workbook_count",
+      "kind": "rust",
+      "fn": "sheets.workbook_count",
+      "deps": []
+    },
+    {
+      "name": "inputs_filled_count",
+      "kind": "rust",
+      "fn": "sheets.inputs_filled_count",
+      "deps": []
+    },
     {
       "name": "lint_total",
       "kind": "rust",
@@ -3145,17 +4032,15 @@
   "checklist": [
     {
       "id": "inputs",
-      "label": "Fill the inputs",
+      "label": "Fill in a spreadsheet’s inputs",
       "autoTick": {
-        "event": "sheet.inputs_filled"
+        "event": "metrics",
+        "where": "metrics.inputs_filled_count > 0"
       }
     },
     {
       "id": "checks",
-      "label": "Review the checks sheet",
-      "autoTick": {
-        "event": "sheet.checks_reviewed"
-      }
+      "label": "Review the checks sheet"
     },
     {
       "id": "export",

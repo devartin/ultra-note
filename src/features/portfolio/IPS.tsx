@@ -17,6 +17,7 @@ import { dayLabel, todayIso } from "../finance/shared/format";
 import { useFlip } from "../finance/shared/hooks";
 import { disclose, Section } from "../finance/shared/ui";
 import { CLASS_ORDER } from "./data";
+import { checklistEvent } from "../finance/shared/checklist";
 
 interface IpsDoc {
   v: 1;
@@ -38,7 +39,7 @@ const DEFAULT: IpsDoc = {
   drop: "hold",
   rebalance: "Check allocation every quarter. Rebalance when a class drifts more than 5 percentage points (or 25% of its target), using new contributions first and avoiding taxable sales.",
   contributions: "Invest $1,000 a month through payroll and automatic transfers, split by target allocation.",
-  rules: ["I will not sell because prices have fallen. A 30% drop is expected a few times in a lifetime.", "I keep 6 months of essential spending in cash so I never have to sell in a downturn.", "I rebalance into whatever has fallen, on schedule, without forecasting.", "I wait 72 hours before any change that isn't on this page."],
+  rules: ["I will not sell because prices have fallen. A 30% drop is expected a few times in a lifetime.", "I keep 6 months of essential spending in cash so I never have to sell in a downturn.", "I rebalance into whatever has fallen, on schedule, without forecasting.", "I wait 72 hours before any change that isn’t on this page."],
   reviewDate: `${new Date().getFullYear() + 1}-01-15`,
   signedBy: "",
   signedOn: "",
@@ -88,7 +89,7 @@ export default function IPS({ instanceId, summary: s }: { instanceId: Id; summar
   const stocks = targets.filter((a) => ["US equity", "Intl developed", "Emerging", "REIT"].includes(a.assetClass)).reduce((x, a) => x + a.target, 0);
   return (
     <div className="pf-ips">
-      <div className="flex items-center gap-2 mb-4 print:hidden">
+      <div className="flex flex-wrap items-center gap-2 mb-4 print:hidden">
         <span className="text-caption text-tertiary" style={{ fontWeight: 400 }}>
           {saved === "saving" ? "Saving…" : saved === "saved" ? "Saved on this device" : "Edits save automatically"}
         </span>
@@ -112,11 +113,11 @@ export default function IPS({ instanceId, summary: s }: { instanceId: Id; summar
           <div className="grid grid-cols-2 gap-4">
             <div>
               <div className="text-caption text-secondary mb-1.5" style={{ fontWeight: 500 }}>When will I need most of this money?</div>
-              <Segmented block value={doc.horizon} onValueChange={(v) => update({ horizon: v })} options={[{ value: "<3", label: "< 3 years" }, { value: "3-10", label: "3–10 years" }, { value: ">10", label: "10+ years" }]} aria-label="Horizon" />
+              <Segmented block className="fh-seg-wrap" value={doc.horizon} onValueChange={(v) => update({ horizon: v })} options={[{ value: "<3", label: "< 3 years" }, { value: "3-10", label: "3–10 years" }, { value: ">10", label: "10+ years" }]} aria-label="Horizon" />
             </div>
             <div>
               <div className="text-caption text-secondary mb-1.5" style={{ fontWeight: 500 }}>If my portfolio fell 30%, I would…</div>
-              <Segmented block value={doc.drop} onValueChange={(v) => update({ drop: v })} options={[{ value: "sell", label: "Sell" }, { value: "hold", label: "Hold" }, { value: "buy", label: "Buy more" }]} aria-label="Reaction to a drop" />
+              <Segmented block className="fh-seg-wrap" value={doc.drop} onValueChange={(v) => update({ drop: v })} options={[{ value: "sell", label: "Sell" }, { value: "hold", label: "Hold" }, { value: "buy", label: "Buy more" }]} aria-label="Reaction to a drop" />
             </div>
           </div>
           <div className="pf-ips-range">
@@ -166,14 +167,21 @@ export default function IPS({ instanceId, summary: s }: { instanceId: Id; summar
         </Section>
 
         <Section title="6 · Review and signature">
-          <div className="grid grid-cols-3 gap-4 items-end">
+          <div className="pf-ips-sign">
             <Input label="Next review" type="date" value={doc.reviewDate} onChange={(e) => update({ reviewDate: e.target.value })} helper={doc.reviewDate ? `Reminds you to revisit on ${dayLabel(doc.reviewDate, true)}` : undefined} />
             <Input label="Signed" value={doc.signedBy} placeholder="Your name" onChange={(e) => update({ signedBy: e.target.value })} />
             <div className="flex items-center gap-2">
               {doc.signedOn ? (
                 <span className="inline-flex items-center gap-1.5 text-body-sm text-secondary"><Check size={14} absoluteStrokeWidth strokeWidth={1.25} /> Signed {dayLabel(doc.signedOn, true)}</span>
               ) : (
-                <Button variant="primary" disabled={!doc.signedBy.trim()} onClick={() => update({ signedOn: todayIso() })}>
+                <Button
+                  variant="secondary"
+                  disabled={!doc.signedBy.trim()}
+                  onClick={() => {
+                    update({ signedOn: todayIso() });
+                    checklistEvent("ips.signed");
+                  }}
+                >
                   Sign and date
                 </Button>
               )}

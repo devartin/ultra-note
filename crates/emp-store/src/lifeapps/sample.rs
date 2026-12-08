@@ -86,17 +86,23 @@ fn months_back(d: NaiveDate, n: u32) -> NaiveDate {
     m
 }
 
-/// Runs generator `id`.
+/// Runs generator `id` for the app's resolved `answers` (Taxes outside the United States gets sample rows with no US
+/// forms or accounts).
 #[must_use]
-pub fn generate(id: &str, seed: u64, today: NaiveDate) -> Vec<ExtraRow> {
+pub fn generate(
+    id: &str,
+    seed: u64,
+    today: NaiveDate,
+    answers: &Map<String, Value>,
+) -> Vec<ExtraRow> {
     let mut rng = Rng::new(seed);
     let mut r = Rows(Vec::new());
     match id {
         "money_hq" => money_hq(&mut r, &mut rng, today),
         "portfolio" => portfolio(&mut r, &mut rng, today),
-        "tax_organizer" => tax(&mut r, today),
+        "tax_organizer" => tax(&mut r, today, in_us(answers)),
         "life_os" => life_os(&mut r, &mut rng, today),
-        "habits" => habits(&mut r, &mut rng, today),
+        "habits" => habits(&mut r, &mut rng, today, &picked_habits(answers)),
         _ => {}
     }
     r.0
@@ -319,7 +325,27 @@ fn portfolio(r: &mut Rows, rng: &mut Rng, today: NaiveDate) {
     }
 }
 
-fn tax(r: &mut Rows, today: NaiveDate) {
+/// Whether Taxes is set up for the United States (`answers.jurisdiction.country`, US when not answered, as the
+/// jurisdiction step's default).
+fn in_us(answers: &Map<String, Value>) -> bool {
+    answers
+        .get("jurisdiction")
+        .and_then(|j| j.get("country"))
+        .and_then(Value::as_str)
+        .is_none_or(|c| c.trim().eq_ignore_ascii_case("US"))
+}
+
+fn tax(r: &mut Rows, today: NaiveDate, us: bool) {
+    if !us {
+        // The Generic organizer: no US forms (W-2, 1099s) and no HSA (fix3 r3-x-taxseed).
+        r.add("documents", "income-statement", json!({"name": "Income statement from your employer", "issuer": "Former employer", "for": "self", "expected_by": day(today - Duration::days(30)), "status": "expected"}));
+        r.add("documents", "interest", json!({"name": "Bank interest statement", "issuer": "Sample Bank", "for": "self", "expected_by": day(today - Duration::days(40)), "status": "received", "amount_summary": "Interest 212"}));
+        r.add("deductions", "laptop", json!({"name": "Laptop for client work", "date": day(today - Duration::days(60)), "category": "business", "amount": 1240, "pct": 1}));
+        r.add("deductions", "charity", json!({"name": "Food bank donation", "date": day(today - Duration::days(20)), "category": "charity", "amount": 300, "pct": 1}));
+        r.add("deadlines", "property", json!({"name": "Property tax installment", "date": day(today + Duration::days(10)), "kind": "local"}));
+        r.add("deadlines", "receipts", json!({"name": "Send receipts to your accountant", "date": day(today + Duration::days(2)), "kind": "personal"}));
+        return;
+    }
     r.add("documents", "w2-late", json!({"name": "W-2 (second employer)", "issuer": "Former Employer LLC", "for": "self", "expected_by": day(today - Duration::days(30)), "status": "expected"}));
     r.add("documents", "1099int", json!({"name": "1099-INT", "issuer": "Sample Bank", "for": "self", "expected_by": day(today - Duration::days(40)), "status": "received", "amount_summary": "Interest $212"}));
     r.add("deductions", "laptop", json!({"name": "Laptop for client work", "date": day(today - Duration::days(60)), "category": "business", "amount": 1240, "pct": 1}));
@@ -352,26 +378,70 @@ fn life_os(r: &mut Rows, rng: &mut Rng, today: NaiveDate) {
     r.add("tasks", "garage-next", json!({"title": "Buy storage bins", "status": "next", "project": ["sample:garage"], "estimate": 30}));
 }
 
-fn habits(r: &mut Rows, rng: &mut Rng, today: NaiveDate) {
+/// The habits the answers pick (`pick`: items with a `name`, or bare names), lowercased.
+fn picked_habits(answers: &Map<String, Value>) -> Vec<String> {
+    answers
+        .get("pick")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|h| match h {
+                    Value::String(s) => Some(s.as_str()),
+                    Value::Object(o) => o.get("name").and_then(Value::as_str),
+                    _ => None,
+                })
+                .map(|n| n.trim().to_lowercase())
+                .filter(|n| !n.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn habits(r: &mut Rows, rng: &mut Rng, today: NaiveDate, picked: &[String]) {
     let start = today - Duration::days(40);
-    r.add("habits", "walk", json!({"name": "Walk 8k steps", "type": "count", "schedule": "daily", "target": 8000, "unit": "steps", "two_minute": "Walk to the corner", "active": true, "started": day(start)}));
-    r.add("habits", "read", json!({"name": "Read 20 minutes", "type": "duration", "schedule": "daily", "target": 20, "unit": "min", "two_minute": "Read one page", "active": true, "started": day(start)}));
-    r.add("habits", "floss", json!({"name": "Floss", "type": "yes_no", "schedule": "daily", "active": true, "started": day(start)}));
+    // A sample habit the answers already make (the default pick "Walk 8k steps", or "Read 20 min" and "Floss" from the
+    // list) is not made a second time: its sample log entries go to the answers' habit of that name instead (a relation
+    // finds a row by key, then by title). Each is named as the wizard's list names it, so picking it is a match.
+    let mut habit = |key: &str, values: Value| -> Value {
+        let name = values
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        if picked.contains(&name.to_lowercase()) {
+            json!([name])
+        } else {
+            r.add("habits", key, values);
+            json!([format!("sample:{key}")])
+        }
+    };
+    let walk = habit(
+        "walk",
+        json!({"name": "Walk 8k steps", "type": "count", "schedule": "daily", "target": 8000, "unit": "steps", "two_minute": "Walk to the corner", "active": true, "started": day(start)}),
+    );
+    let read = habit(
+        "read",
+        json!({"name": "Read 20 min", "type": "duration", "schedule": "daily", "target": 20, "unit": "min", "two_minute": "Read one page", "active": true, "started": day(start)}),
+    );
+    let floss = habit(
+        "floss",
+        json!({"name": "Floss", "type": "yes_no", "schedule": "daily", "active": true, "started": day(start)}),
+    );
     for back in 0..40i64 {
         let d = today - Duration::days(back);
         // Walk: done most days but not yesterday.
         if back != 1 && back != 0 && rng.below(10) < 8 {
-            r.add("log", &format!("walk{back}"), json!({"name": "Walk", "date": day(d), "habit": ["sample:walk"], "status": "done", "value": 8000 + rng.below(3000)}));
+            r.add("log", &format!("walk{back}"), json!({"name": "Walk", "date": day(d), "habit": walk.clone(), "status": "done", "value": 8000 + rng.below(3000)}));
         }
         // Read: about one day in five.
         if back % 5 == 2 {
-            r.add("log", &format!("read{back}"), json!({"name": "Read", "date": day(d), "habit": ["sample:read"], "status": "done", "value": 20}));
+            r.add("log", &format!("read{back}"), json!({"name": "Read", "date": day(d), "habit": read.clone(), "status": "done", "value": 20}));
         }
         // Floss: every day including today.
         r.add(
             "log",
             &format!("floss{back}"),
-            json!({"name": "Floss", "date": day(d), "habit": ["sample:floss"], "status": "done"}),
+            json!({"name": "Floss", "date": day(d), "habit": floss.clone(), "status": "done"}),
         );
     }
 }
@@ -385,15 +455,80 @@ mod tests {
         let t = NaiveDate::from_ymd_opt(2026, 11, 26).unwrap();
         for g in GENERATORS {
             assert!(known(g));
-            let a = generate(g, 7, t);
-            let b = generate(g, 7, t);
+            let a = generate(g, 7, t, &Map::new());
+            let b = generate(g, 7, t, &Map::new());
             assert_eq!(a.len(), b.len());
             for (x, y) in a.iter().zip(&b) {
                 assert_eq!(x.key, y.key);
                 assert_eq!(x.values, y.values);
             }
         }
-        assert!(generate("money_hq", 1, t).len() > 40);
-        assert!(generate("spreadsheet_studio", 1, t).is_empty());
+        assert!(generate("money_hq", 1, t, &Map::new()).len() > 40);
+        assert!(generate("spreadsheet_studio", 1, t, &Map::new()).is_empty());
+    }
+
+    #[test]
+    fn a_sample_habit_the_answers_pick_is_not_made_twice() {
+        let t = NaiveDate::from_ymd_opt(2026, 11, 26).unwrap();
+        let habits = |answers: Value| -> (Vec<String>, Vec<Value>) {
+            let rows = generate("habits", 7, t, answers.as_object().unwrap_or(&Map::new()));
+            let names = rows
+                .iter()
+                .filter(|r| r.db == "habits")
+                .filter_map(|r| {
+                    r.values
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                })
+                .collect();
+            let walks = rows
+                .iter()
+                .filter(|r| r.db == "log" && r.values.get("name") == Some(&json!("Walk")))
+                .filter_map(|r| r.values.get("habit").cloned())
+                .collect();
+            (names, walks)
+        };
+        let (none, walks) = habits(json!({}));
+        assert_eq!(none, vec!["Walk 8k steps", "Read 20 min", "Floss"]);
+        assert!(walks.iter().all(|h| h == &json!(["sample:walk"])));
+        let (picked, walks) = habits(json!({"pick": [{"name": "Walk 8k steps"}, "floss"]}));
+        assert_eq!(picked, vec!["Read 20 min"]);
+        assert!(!walks.is_empty() && walks.iter().all(|h| h == &json!(["Walk 8k steps"])));
+        // The list's own name ("Read 20 min") is the sample habit's name: picked, it is not made twice.
+        let (listed, _) = habits(json!({"pick": ["Read 20 min", "Walk 8k steps"]}));
+        assert_eq!(listed, vec!["Floss"]);
+    }
+
+    #[test]
+    fn taxes_outside_the_us_get_no_us_sample_rows() {
+        let t = NaiveDate::from_ymd_opt(2026, 11, 26).unwrap();
+        let names = |answers: Value| -> Vec<String> {
+            generate(
+                "tax_organizer",
+                7,
+                t,
+                answers.as_object().unwrap_or(&Map::new()),
+            )
+            .iter()
+            .filter_map(|r| {
+                r.values
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .collect()
+        };
+        let us = names(json!({"jurisdiction": {"country": "US"}}));
+        assert!(us.iter().any(|n| n.contains("W-2")));
+        assert_eq!(us, names(json!({})), "US when not answered");
+        let ca = names(json!({"jurisdiction": {"country": "CA"}}));
+        assert!(!ca.is_empty());
+        for us_only in ["W-2", "1099", "HSA", "IRS"] {
+            assert!(
+                ca.iter().all(|n| !n.contains(us_only)),
+                "{us_only} in {ca:?}"
+            );
+        }
     }
 }

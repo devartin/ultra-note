@@ -10,7 +10,7 @@
 //! | text colour | `<span data-color="<block colour>">` |
 //! | horizontal rule | `<hr>` |
 //! | footnotes | `<sup>[n]</sup>` + an ordered list at the end |
-//! | inline images, comments, suggestions, headers/footers | dropped, with a warning |
+//! | inline images, suggestions, headers/footers | dropped, with a warning (comments are not part of `documents.get`) |
 //!
 //! The output is plain, attribute-minimal HTML for the app's sanitising HTML import path.
 
@@ -473,10 +473,12 @@ pub fn convert_document(body: &[u8]) -> Result<ConvertedDoc> {
     let mut warnings = Vec::new();
     let images = ctx.images + doc.positioned_objects.len();
     if images > 0 || !doc.inline_objects.is_empty() {
-        warnings.push(format!(
-            "{} image(s) were not imported.",
-            images.max(doc.inline_objects.len())
-        ));
+        let n = images.max(doc.inline_objects.len());
+        warnings.push(if n == 1 {
+            "1 image wasn’t imported.".to_string()
+        } else {
+            format!("{n} images weren’t imported.")
+        });
     }
     if ctx.suggestions > 0 {
         warnings.push("Suggested edits were dropped.".to_string());
@@ -484,7 +486,6 @@ pub fn convert_document(body: &[u8]) -> Result<ConvertedDoc> {
     if !doc.headers.is_empty() || !doc.footers.is_empty() {
         warnings.push("Headers and footers were dropped.".to_string());
     }
-    warnings.push("Comments are not imported.".to_string());
     let title = ctx
         .title
         .take()

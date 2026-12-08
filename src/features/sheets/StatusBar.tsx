@@ -1,6 +1,6 @@
 /**
  * Selection summary (Numbers / Excel status bar): Sum, Average and Count of the selected cells, computed by the
- * engine (`sheet_eval`) so number formats and text are handled exactly like formulas would.
+ * engine in one pass (`sheet_selection_stats`), spilled values included.
  */
 import { AnimatePresence, m } from 'motion/react';
 import { useEffect, useState } from 'react';
@@ -24,7 +24,6 @@ export function StatusBar({ ctrl }: { ctrl: GridController }) {
   const ranges = ctrl.sel.ranges;
   const key = `${ctrl.sheetId}|${ranges.map(rectName).join(',')}|${ctrl.dataVersion}`;
   const single = ranges.length === 1 && ranges[0].r0 === ranges[0].r1 && ranges[0].c0 === ranges[0].c1;
-  const refs = ranges.map(rectName).join(', ');
   const fmt = ctrl.activeStyle.numFmt;
 
   useEffect(() => {
@@ -35,15 +34,9 @@ export function StatusBar({ ctrl }: { ctrl: GridController }) {
     let live = true;
     const t = window.setTimeout(async () => {
       try {
-        const [s, c, a] = await Promise.all([
-          api.sheet.eval({ sheetId: ctrl.sheetId, formula: `=SUM(${refs})` }),
-          api.sheet.eval({ sheetId: ctrl.sheetId, formula: `=COUNT(${refs})` }),
-          api.sheet.eval({ sheetId: ctrl.sheetId, formula: `=COUNTA(${refs})` }),
-        ]);
+        const st = await api.sheet.selectionStats({ sheetId: ctrl.sheetId, rects: ranges.slice(0, 64) });
         if (!live) return;
-        const count = typeof c.value === 'number' ? c.value : 0;
-        const total = typeof s.value === 'number' ? s.value : null;
-        setSum({ sum: count ? total : null, avg: count && total !== null ? total / count : null, count, countA: typeof a.value === 'number' ? a.value : 0 });
+        setSum({ sum: st.count ? st.sum : null, avg: st.average, count: st.count, countA: st.countA });
       } catch {
         if (live) setSum(null);
       }

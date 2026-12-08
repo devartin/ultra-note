@@ -19,7 +19,7 @@
   pointer-events: none;
 }
 
-/* glass-2 (DESIGN §4.7) comes from the class; this adds the shape. */
+/* layer-2 (opaque paper, elev-3) comes from the class; this adds the shape. */
 .cmdk-panel {
   pointer-events: auto;
   width: min(640px, 100%);
@@ -127,7 +127,7 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   scroll-padding-block: 8px;
-  /* no height transition: animating layout height relaid out and repainted the glass panel on every keystroke */
+  /* no height transition: animating layout height relaid out and repainted the floating panel on every keystroke */
 }
 .cmdk-list [cmdk-list-sizer] {
   position: relative;
@@ -401,4 +401,18 @@
   .cmdk-prefixes {
     display: none;
   }
+}
+
+/* The palette's one hidden render at idle (CommandPalette warm-up, MOT-13): laid out off screen, never painted, and
+   scaled to nothing so no box of it counts as visible to anything that looks for one. */
+.cmdk-warm {
+  position: fixed;
+  top: 0;
+  left: -10000px;
+  width: 640px;
+  visibility: hidden;
+  pointer-events: none;
+  transform: scale(0);
+  transform-origin: 0 0;
+  contain: layout style;
 }

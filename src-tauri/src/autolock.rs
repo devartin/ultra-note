@@ -74,6 +74,9 @@ struct Inner {
     unfocused_since: Option<Instant>,
     last_tick: Option<Instant>,
     last_warn: Option<Instant>,
+    /// When the ticker planned to run next ([`ActivityTracker::plan_tick`]); a tick much later than this means the
+    /// process was suspended.
+    planned_tick: Option<Instant>,
 }
 
 /// Activity, focus and session bookkeeping.
@@ -99,8 +102,51 @@ impl ActivityTracker {
                 unfocused_since: None,
                 last_tick: None,
                 last_warn: None,
+                planned_tick: None,
             }),
         }
+    }
+
+    /// The ticker will run next at `at` (it sleeps until its next deadline rather than every [`TICK`]); a tick that
+    /// arrives [`SLEEP_GAP`] or more after that means the machine slept.
+    pub fn plan_tick(&self, at: Instant) {
+        self.inner.lock().planned_tick = Some(at);
+    }
+
+    /// The next moment [`ActivityTracker::evaluate`] can decide something other than [`Decision::Stay`] for `cfg`
+    /// (the idle warning window, each repeat of the warning, the idle lock, the blur lock, the session limit), so the
+    /// ticker can sleep until then. `None` when nothing is pending (no session, or no limits). Activity only moves
+    /// these later, so waking at an earlier estimate is harmless.
+    #[must_use]
+    pub fn next_deadline(&self, cfg: &AutoLock, now: Instant) -> Option<Instant> {
+        let i = self.inner.lock();
+        let start = i.session_started?;
+        let mut next: Option<Instant> = None;
+        let mut take = |t: Instant| next = Some(next.map_or(t, |n| n.min(t)));
+        if let Some(m) = cfg.idle_minutes {
+            let limit = Duration::from_secs(u64::from(m) * 60);
+            let lock_at = i.last_activity + limit;
+            let warn_from = lock_at.checked_sub(WARN_WINDOW).unwrap_or(i.last_activity);
+            if now < warn_from {
+                take(warn_from);
+            } else {
+                take(lock_at);
+                take(i.last_warn.map_or(now, |w| w + WARN_EVERY));
+            }
+        }
+        if let Some(h) = cfg.max_session_hours {
+            take(start + Duration::from_secs(u64::from(h) * 3600));
+        }
+        if let (Some(m), Some(since)) = (cfg.on_blur_minutes, i.unfocused_since) {
+            take(since + Duration::from_secs(u64::from(m) * 60));
+        }
+        next
+    }
+
+    /// The last recorded activity ([`ActivityTracker::touch`]).
+    #[must_use]
+    pub fn last_activity(&self) -> Instant {
+        self.inner.lock().last_activity
     }
 
     /// Records user activity (`vault_activity_ping`, and every data command).
@@ -156,9 +202,14 @@ impl ActivityTracker {
             .idle_minutes
             .map(|m| Duration::from_secs(u64::from(m) * 60));
         if is_tick {
-            let gap = i
-                .last_tick
-                .map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
+            // How late this tick is: past the planned time when the ticker sleeps until deadlines, else since the
+            // previous tick (a ticker running every TICK).
+            let gap = match i.planned_tick.take() {
+                Some(p) => now.saturating_duration_since(p),
+                None => i
+                    .last_tick
+                    .map_or(Duration::ZERO, |t| now.saturating_duration_since(t)),
+            };
             i.last_tick = Some(now);
             // A gap longer than the idle timeout always locks; a sleep-sized gap locks when on_sleep is set.
             if idle_limit.is_some_and(|l| gap >= l) {
@@ -347,6 +398,57 @@ mod tests {
         assert_eq!(
             t.evaluate(&c, t0 + mins(61), false),
             Decision::Lock(LockReason::SessionMax)
+        );
+    }
+
+    #[test]
+    fn deadlines_follow_the_settings() {
+        let t0 = Instant::now();
+        let t = ActivityTracker::new(t0);
+        let mut c = cfg(Some(5));
+        // No session: nothing to wake for.
+        assert_eq!(t.next_deadline(&c, t0), None);
+        t.session_started(t0);
+        // Idle lock in 5 min: wake when the warning window opens, then every warning, then at the lock.
+        assert_eq!(t.next_deadline(&c, t0), Some(t0 + mins(4)));
+        let w = t0 + mins(4) + Duration::from_secs(1);
+        assert!(matches!(t.evaluate(&c, w, false), Decision::Warn(_)));
+        assert_eq!(t.next_deadline(&c, w), Some(w + WARN_EVERY));
+        // The last warning comes 5 s before the lock: the next wake is the lock itself.
+        let late = t0 + mins(5) - Duration::from_secs(5);
+        assert!(matches!(t.evaluate(&c, late, false), Decision::Warn(_)));
+        assert_eq!(
+            t.next_deadline(&c, late + Duration::from_secs(1)),
+            Some(t0 + mins(5))
+        );
+        // Activity moves it later.
+        t.touch(t0 + mins(2));
+        assert_eq!(t.next_deadline(&c, t0 + mins(2)), Some(t0 + mins(6)));
+        // No idle limit: the blur lock and the session limit.
+        c.idle_minutes = None;
+        assert_eq!(t.next_deadline(&c, t0 + mins(2)), None);
+        c.on_blur_minutes = Some(3);
+        c.max_session_hours = Some(1);
+        t.focus_changed(false, t0 + mins(10));
+        assert_eq!(t.next_deadline(&c, t0 + mins(10)), Some(t0 + mins(13)));
+        t.focus_changed(true, t0 + mins(11));
+        assert_eq!(t.next_deadline(&c, t0 + mins(11)), Some(t0 + mins(60)));
+    }
+
+    #[test]
+    fn a_planned_long_sleep_is_not_a_system_sleep() {
+        let t0 = Instant::now();
+        let t = ActivityTracker::new(t0);
+        t.session_started(t0);
+        let c = cfg(Some(60));
+        // The ticker planned to sleep 10 minutes and woke on time: no sleep lock.
+        t.plan_tick(t0 + mins(10));
+        assert_eq!(t.evaluate(&c, t0 + mins(10), true), Decision::Stay);
+        // Planned 1 minute, woke 2 minutes late: the machine slept.
+        t.plan_tick(t0 + mins(11));
+        assert_eq!(
+            t.evaluate(&c, t0 + mins(13), true),
+            Decision::Lock(LockReason::Sleep)
         );
     }
 

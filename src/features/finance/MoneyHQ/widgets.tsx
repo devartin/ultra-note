@@ -7,7 +7,7 @@ import { Sensitive } from "@/ui/Sensitive";
 import { Tooltip } from "@/ui/Tooltip";
 import { dayLabel, toMoney, fmtWhole } from "../shared/format";
 import { baseCurrency } from "../shared/currency";
-import { Glyph } from "../shared/ui";
+import { Glyph, categoryGlyph } from "../shared/ui";
 import type { Category, Txn } from "./ledger";
 
 /** Budget colour by ratio (§5.10): accent < 75%, warning 75–100%, loss over. */
@@ -30,10 +30,11 @@ export function Envelope({ e, onClick }: { e: EnvelopeData; onClick?: () => void
   const over = e.available < -0.005;
   return (
     <button type="button" className="fh-envelope" onClick={onClick} data-over={over ? "" : undefined} aria-label={`${e.category.name}: ${Math.round(ratio * 100)}% used`}>
-      <Glyph name={e.category.icon} size={20} />
+      <Glyph name={categoryGlyph(e.category.name, e.category.icon)} size={20} />
       <span className="min-w-0 flex-1 text-left">
-        <span className="flex items-baseline gap-2">
-          <span className="truncate text-body-sm text-primary flex-1">{e.category.name}</span>
+        {/* In a narrow column the "left · of" figure goes under the name rather than past the card. */}
+        <span className="flex flex-wrap items-baseline gap-x-2">
+          <span className="truncate text-body-sm text-primary flex-1 min-w-[6em]">{e.category.name}</span>
           <span className={cn("text-caption tabular flex-none", over ? "text-loss-text" : "text-secondary")}>
             <Sensitive>{over ? `${fmtWhole(-e.available)} over` : `${fmtWhole(e.available)} left`}</Sensitive>
             <span className="text-tertiary"> of <Sensitive>{fmtWhole(e.assigned)}</Sensitive></span>
@@ -71,7 +72,8 @@ export function MetricCard({ label, value, sub, visual, onClick, tone, className
           {label}
         </span>
         <span className="block fh-metric-value tabular">{value}</span>
-        {sub ? <span className="block text-caption text-tertiary truncate">{sub}</span> : null}
+        {/* The caption wraps to a second line rather than cut an instruction short (fix1 e2e-b#7). */}
+        {sub ? <span className="fh-metric-sub text-caption text-tertiary">{sub}</span> : null}
       </span>
       {visual ? <span className="flex-none">{visual}</span> : null}
     </El>
@@ -91,7 +93,7 @@ export function TxnLine({ t, category, accountName, onClick }: { t: Txn; categor
           <Split size={16} strokeWidth={1.25} absoluteStrokeWidth />
         </span>
       ) : category ? (
-        <Glyph name={category.icon} size={24} />
+        <Glyph name={categoryGlyph(category.name, category.icon)} size={24} />
       ) : (
         /* Uncategorised: a neutral tag glyph in tertiary ink (never a "?" placeholder). */
         <Glyph name="tag" size={24} className="fh-glyph-unknown" />

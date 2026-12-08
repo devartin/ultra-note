@@ -694,6 +694,9 @@ export function turnInto(state: EditorState, dispatch: Dispatch, blocks: BlockIn
   if (!dispatch) return true;
   const tr = state.tr;
   const single = list.length === 1 && state.selection instanceof TextSelection ? state.selection : null;
+  // The whole block is replaced when it becomes a code block, so the caret is put back inside it explicitly
+  // (mapped through the replacement it would land outside, and the first character typed would be lost).
+  let codeCaret: { pos: number; offset: number } | null = null;
   for (const b of [...list].sort((a, z) => z.pos - a.pos)) {
     const pos = tr.mapping.map(b.pos);
     const info = infoAt(tr.doc, pos);
@@ -704,6 +707,7 @@ export function turnInto(state: EditorState, dispatch: Dispatch, blocks: BlockIn
       if (fromCode) continue;
       const text = flattenText(info, tr.doc);
       const code = type.create(attrs, text ? schema.text(text) : null);
+      if (single) codeCaret = { pos: info.pos, offset: Math.max(0, single.head - (info.contentPos + 1)) };
       tr.replaceWith(info.pos, info.end, rebuildContainer(schema, info, code, null));
       continue;
     }
@@ -717,7 +721,14 @@ export function turnInto(state: EditorState, dispatch: Dispatch, blocks: BlockIn
       tr.replaceWith(info.contentPos, info.contentEnd, next);
     }
   }
-  if (single) {
+  const codeInfo = codeCaret ? infoAt(tr.doc, codeCaret.pos) : null;
+  if (codeCaret && codeInfo) {
+    try {
+      tr.setSelection(TextSelection.create(tr.doc, codeInfo.contentPos + 1 + Math.min(codeCaret.offset, codeInfo.content.content.size)));
+    } catch {
+      /* mapped selection is fine */
+    }
+  } else if (single) {
     try {
       tr.setSelection(TextSelection.create(tr.doc, Math.min(tr.mapping.map(single.anchor), tr.doc.content.size - 1), Math.min(tr.mapping.map(single.head), tr.doc.content.size - 1)));
     } catch {

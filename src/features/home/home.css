@@ -1,14 +1,19 @@
-/* Home = the day (PROGRAMME-v3 K4, DESIGN v3 §5): one 720px column, ruled not boxed, 36px rows with a hairline
-   between, no containers, no motion on arrival (C0). Tokens only. */
-.hm-page { width: 100%; max-width: 720px; margin: 0 auto; padding: 48px 24px 96px; }
+/* Home = the day (PROGRAMME-v3 K4, DESIGN v3 §5): the reading column (VIS-04: the same column, gutter and title as a
+   document), ruled not boxed, 36px rows with a hairline between, no containers, no motion on arrival (C0). The
+   content area keeps the scrollbar's gutter here (shell.css), so the column never shifts (VIS-13). Tokens only. */
+.hm-page { width: 100%; max-width: calc(var(--page-reading) + 2 * var(--page-gutter)); margin: 0 auto; padding: var(--page-top) var(--page-gutter) 96px; }
+/* The body appears whole once every section has its data (HomePage useSettled): a 120 ms fade, no jumps. */
+.hm-body { opacity: 0; }
+.hm-body[data-settled] { opacity: 1; transition: opacity 120ms var(--ease-out); }
+:root[data-motion="reduced"] .hm-body[data-settled] { transition: none; }
 
 .hm-head { margin-bottom: 20px; }
 .hm-date {
   margin: 0;
-  font-size: calc(30rem / 14);
-  line-height: calc(39 / 30);
-  font-weight: 600;
-  letter-spacing: -0.01em;
+  font-size: var(--page-title-size);
+  line-height: var(--page-title-leading);
+  font-weight: var(--page-title-weight);
+  letter-spacing: var(--page-title-tracking);
   color: var(--text-primary);
 }
 .hm-sub { margin-top: 4px; font-size: calc(14rem / 14); line-height: calc(20 / 14); color: var(--text-secondary); }
@@ -49,13 +54,9 @@
 .hm-capture-input::placeholder { color: var(--text-tertiary); }
 .hm-capture-input:hover { border-color: var(--border-field-hover); }
 .hm-capture-input:focus { outline: var(--focus-width, 2px) solid var(--ring); outline-offset: 1px; border-color: var(--border-field-hover); }
-.hm-capture-hint {
-  position: absolute;
-  right: 12px;
-  pointer-events: none;
-  font-size: calc(12rem / 14);
-  color: var(--text-tertiary);
-}
+/* the hint is one sentence that wraps as text (an inline-flex row broke it into blocks at narrow widths) */
+.hm-capture-hint { display: block; color: var(--text-tertiary); }
+.hm-capture-hint > .emp-kbd-group { margin-inline: 2px; }
 .hm-capture-preview {
   display: flex;
   flex-wrap: wrap;
@@ -73,6 +74,8 @@
 .hm-capture-chip { color: var(--text-secondary); }
 .hm-capture-chip::before { content: "·"; margin-right: 8px; color: var(--text-tertiary); }
 .hm-capture-enter { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; color: var(--text-tertiary); }
+/* "Set up Money to record expenses" sits where the Enter key would be. */
+.hm-capture-action { margin-left: auto; font-size: inherit; }
 
 /* ── sections: a heading and ruled rows ── */
 .hm-section { margin-top: 28px; }
@@ -110,8 +113,14 @@ button.hm-row:hover .hm-row-title { text-decoration: underline; text-decoration-
 /* The now line: a 1px ink rule between what's done and what's next. */
 .hm-list > li.hm-now { height: 0; border-bottom: 1px solid var(--text-primary); }
 
-.hm-todo-title { background: none; border: 0; padding: 0; text-align: left; font: inherit; color: inherit; cursor: pointer; }
-.hm-todo.is-done .hm-todo-title { color: var(--text-tertiary); text-decoration: line-through; text-decoration-color: var(--text-tertiary); transition: color 150ms var(--ease-out); }
+/* the strike-through draws left to right in 160ms with the tick (brief §4; register strikeThrough): a 1px line under
+   the text only (the title shrinks to its text; the meta keeps to the right) */
+.hm-todo-title { position: relative; flex: 0 1 auto; margin-right: auto; background: none; border: 0; padding: 0; text-align: left; font: inherit; color: inherit; cursor: pointer; transition: color var(--dur-strike) var(--ease-out); }
+.hm-todo-title::after { content: ""; position: absolute; left: 0; right: 0; top: 55%; height: 1px; background: currentColor; transform: scaleX(0); transform-origin: left center; transition: transform var(--dur-strike) var(--ease-out); pointer-events: none; }
+.hm-todo.is-done .hm-todo-title { color: var(--text-tertiary); }
+.hm-todo.is-done .hm-todo-title::after { transform: scaleX(1); }
+/* "Nothing due today": one quiet line in To do when Tasks has nothing for today (VIS-07) */
+.hm-list > li.hm-empty-line { color: var(--text-tertiary); }
 /* the habits line sets its link on the text baseline (14/20 and 13/18 centred sat ~1px apart) */
 .hm-list > li.hm-habits { align-items: baseline; padding-block: 8px; color: var(--text-secondary); }
 
@@ -123,9 +132,102 @@ button.hm-row:hover .hm-row-title { text-decoration: underline; text-decoration-
 .hm-num.is-over { color: var(--loss-text); }
 .hm-money-alert { margin: 2px 0 0; font-size: calc(13rem / 14); line-height: calc(20 / 13); color: var(--text-secondary); }
 
-.hm-apps-line { margin-top: 28px; font-size: calc(13rem / 14); color: var(--text-secondary); }
+/* ── new workspace (1.0 brief §2.6) ── */
+
+/* the recovery-key reminder: one quiet line on the soft warning tint, one action */
+.hm-reminder {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in oklab, var(--warning) 28%, transparent);
+  border-radius: var(--radius-lg);
+  background: var(--warning-soft);
+}
+.hm-reminder-icon { flex: none; color: var(--warning-text); }
+.hm-reminder-text { flex: 1; min-width: 0; margin: 0; font-size: calc(13rem / 14); line-height: calc(18 / 13); color: var(--text-primary); }
+.hm-reminder-text strong { font-weight: 600; }
+
+/* Getting started (VIS-08): one compact block after the day. Start here is one line of small keys after a quiet
+   label; the press is a .98 scale. A narrow column (a 900px window with the sidebar shown) keeps the five keys on one
+   line: they show their short names ("Document"), and where even that is too wide the label takes its own line above
+   them, so nothing wraps under the label. The widths are in em (the column's text size), so a larger text size
+   switches earlier: the full row needs about 679px at 14px, the short one about 551px. */
+.hm-start { container: hm-start / inline-size; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 10px 0; border-bottom: 1px solid var(--border-subtle); }
+.hm-start-label { margin-right: 6px; font-size: calc(13rem / 14); color: var(--text-tertiary); white-space: nowrap; }
+.hm-start-short { display: none; }
+@container hm-start (max-width: 48.5em) {
+  .hm-start-full { display: none; }
+  .hm-start-short { display: inline; }
+}
+@container hm-start (max-width: 39.5em) {
+  .hm-start-label { flex-basis: 100%; margin: 0 0 2px; }
+}
+.hm-start-tile {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--control-sm, 28px);
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: calc(13rem / 14);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--dur-hover-out) var(--ease-out), transform var(--dur-release) var(--ease-out);
+}
+.hm-start-tile svg { flex: none; color: var(--text-secondary); }
+.hm-start-tile:hover { background: color-mix(in oklab, var(--bg-canvas), var(--text-primary) 4%); transition-duration: var(--dur-hover), var(--dur-release); }
+.hm-start-tile:hover svg { color: var(--text-primary); }
+.hm-start-tile:active { transform: scale(var(--press-scale)); }
+.hm-start-tile:focus-visible { outline: var(--focus-width, 2px) solid var(--ring); outline-offset: 1px; }
+
+/* the apps building in the background: one ruled row each with a thin progress line while they build, then one line */
+.hm-setup { border-bottom: 1px solid var(--border-subtle); }
+.hm-setup-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: var(--row-list); }
+.hm-setup-title { font-size: calc(14rem / 14); color: var(--text-primary); }
+.hm-setup .hm-list > li:last-child { border-bottom: 0; }
+.hm-setup-done { display: flex; align-items: center; gap: 12px; min-height: var(--row-list); padding: 4px 0; }
+.hm-setup-line { flex: 1; min-width: 0; margin: 0; font-size: calc(14rem / 14); line-height: calc(20 / 14); color: var(--text-secondary); }
+.hm-setup-line .hm-quiet-link { font-size: inherit; }
+.hm-setup-row { display: flex; align-items: center; gap: 12px; min-height: var(--row-list); font-size: calc(14rem / 14); color: var(--text-primary); }
+.hm-setup-row[data-state="pending"] { color: var(--text-tertiary); }
+.hm-setup-mark { flex: none; display: flex; align-items: center; justify-content: center; width: 16px; height: 16px; color: var(--text-primary); }
+.hm-setup-row[data-state="error"] .hm-setup-mark { color: var(--loss-text); }
+.hm-setup-row[data-state="running"] .hm-setup-mark::before,
+.hm-setup-row[data-state="pending"] .hm-setup-mark::before { content: ""; width: 6px; height: 6px; border-radius: 9999px; background: currentColor; opacity: 0.5; }
+.hm-setup-bar { position: relative; flex: none; width: 120px; height: 3px; border-radius: 9999px; overflow: hidden; background: var(--bg-surface-2); }
+.hm-setup-bar i { position: absolute; inset: 0; border-radius: inherit; transform-origin: left center; background: var(--text-primary); }
+
+/* the checklist: a read-only tick ring per item, the same 16px round check as To do and Tasks (VIS-05); the label is
+   the action */
+.hm-checklist .hm-section-head .hm-row-meta { margin-left: auto; }
+.hm-check-mark {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border: 1.25px solid var(--well-rim-state, var(--border-strong));
+  border-radius: var(--radius-full);
+  background: var(--control-bg, var(--bg-canvas));
+  color: var(--lit-fg, var(--bg-canvas));
+  transition: background-color var(--dur-tick) var(--ease-out), border-color var(--dur-tick) var(--ease-out);
+}
+.hm-check-mark[data-done] { border-color: var(--lit-a, var(--text-primary)); background: var(--lit-a, var(--text-primary)); }
+.hm-check.is-done .hm-todo-title { color: var(--text-tertiary); }
+.hm-check.is-done .hm-todo-title::after { transform: scaleX(1); }
+
+:root[data-motion="reduced"] .hm-start-tile,
+:root[data-motion="reduced"] .hm-check-mark { transition: none; }
+:root[data-motion="reduced"] .hm-start-tile:active { transform: none; }
 
 @media (max-width: 720px) {
-  .hm-page { padding: 32px 16px 64px; }
-  .hm-capture-hint { display: none; }
+  .hm-page { padding-top: 32px; padding-bottom: 64px; }
 }

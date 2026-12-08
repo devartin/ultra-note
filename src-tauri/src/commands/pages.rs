@@ -1,8 +1,8 @@
 //! Pages and docs commands (SPEC §11.3 "Pages and docs").
 
 use emp_store::model::{
-    Backlink, DocOwnerKind, Icon, OutlineItem, PageCreate, PageCreated, PageGet, PageKind,
-    PageMeta, PageMetaPatch, TemplateInfo, TipTapDoc, TipTapNode,
+    Backlink, DocOwnerKind, Icon, OutlineItem, PageCreate, PageCreated, PageFlags, PageGet,
+    PageKind, PageMeta, PageMetaPatch, TemplateInfo, TipTapDoc, TipTapNode,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State, Webview};
@@ -14,19 +14,12 @@ use crate::jobs::JobRef;
 use crate::state::{AppState, blocking};
 use crate::validate;
 
-/// `page_get({ id }) → { meta, doc, docRev, breadcrumbs }`.
+/// `page_get({ id }) → { meta, doc, docRev, breadcrumbs }`. A read, not a visit: previews and Home's checklist read
+/// pages too, so the shell records visits with `workspace_touch_recent`.
 #[tauri::command]
 pub async fn page_get(app: AppHandle, req: IdReq) -> ApiResult<PageGet> {
     validate::id("id", &req.id)?;
-    blocking(move || {
-        let store = app.state::<AppState>().session()?;
-        let got = store.page_get(&req.id)?;
-        if let Err(e) = store.workspace_touch_recent(&got.meta.workspace_id, &got.meta.id) {
-            tracing::debug!(code = e.code(), "recents not updated");
-        }
-        Ok(got)
-    })
-    .await
+    blocking(move || Ok(app.state::<AppState>().session()?.page_get(&req.id)?)).await
 }
 
 /// An `{ ids }` request.
@@ -60,6 +53,9 @@ pub struct PageCreateReq {
     template_page_id: Option<String>,
     #[serde(default)]
     doc: Option<TipTapDoc>,
+    /// Initial flags, e.g. `{ project: true }` (Ultranote 1.0 brief §3).
+    #[serde(default)]
+    flags: Option<PageFlags>,
 }
 
 /// Page kinds `page_create` may create (databases, sheets and apps have their own commands).
@@ -72,7 +68,7 @@ pub enum CreateKind {
     Dashboard,
 }
 
-/// `page_create({ workspaceId, parentId, kind: 'doc'|'dashboard', title?, icon?, afterId?, templatePageId?, doc? })
+/// `page_create({ workspaceId, parentId, kind: 'doc'|'dashboard', title?, icon?, afterId?, templatePageId?, doc?, flags? })
 /// → { meta, docRev }`.
 #[tauri::command]
 pub async fn page_create(app: AppHandle, req: PageCreateReq) -> ApiResult<PageCreated> {
@@ -101,6 +97,7 @@ pub async fn page_create(app: AppHandle, req: PageCreateReq) -> ApiResult<PageCr
             after_id: req.after_id,
             template_page_id: req.template_page_id,
             doc: req.doc,
+            flags: req.flags,
         })?)
     })
     .await
@@ -185,10 +182,7 @@ pub async fn page_move(app: AppHandle, req: MoveReq) -> ApiResult<PageMeta> {
     validate::opt_id("beforeId", req.before_id.as_deref())?;
     validate::opt_id("afterId", req.after_id.as_deref())?;
     if req.parent_id.as_deref() == Some(req.id.as_str()) {
-        return Err(ApiError::invalid(
-            "parentId",
-            "a page cannot contain itself",
-        ));
+        return Err(ApiError::invalid("parentId", "a page can’t contain itself"));
     }
     blocking(move || {
         Ok(app.state::<AppState>().session()?.page_move(
@@ -288,7 +282,12 @@ pub async fn page_delete(app: AppHandle, req: IdsReq) -> ApiResult<()> {
 #[tauri::command]
 pub async fn page_restore(app: AppHandle, req: IdsReq) -> ApiResult<Vec<PageMeta>> {
     validate::ids("ids", &req.ids, false)?;
-    blocking(move || Ok(app.state::<AppState>().session()?.page_restore(&req.ids)?)).await
+    let out =
+        blocking(move || Ok(app.state::<AppState>().session()?.page_restore(&req.ids)?)).await;
+    // Reminders on a trashed page wait unfired; the ticker skips them until the page is back, so wake it now (it
+    // would otherwise sleep up to `MAX_SLEEP_MS` before an overdue one fires).
+    crate::background::wake();
+    out
 }
 
 /// `page_purge({ ids })`: deletes trashed pages permanently.
@@ -492,4 +491,14 @@ mod tests {
         assert!(serde_json::from_value::<PageCreateReq>(base("database")).is_err());
         assert!(serde_json::from_value::<PageCreateReq>(base("sheet")).is_err());
     }
+}
+
+/// `page_print({})`: opens the system print dialog for the current page (its "Save as PDF" / "Print to file"
+/// option is how a page becomes a PDF). The page view hides the app chrome while printing.
+#[tauri::command]
+pub async fn page_print(webview: Webview, _req: super::Empty) -> ApiResult<()> {
+    webview.print().map_err(|e| {
+        tracing::warn!(error = %e, "print dialog");
+        ApiError::internal("print dialog")
+    })
 }

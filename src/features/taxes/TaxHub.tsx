@@ -3,9 +3,11 @@
  * payments, deductions vs standard, insights and the persistent disclaimer; plus Estimator, Quarterly plan,
  * Documents and Deductions tabs. Copy never says "you owe" — every figure is an estimate.
  */
+import { AppMenuFor } from "@/features/lifeapps/AppMenuFor";
+import { appName } from "@/features/lifeapps/identity";
 import { AlertTriangle, Check, ChevronRight, FileCheck2, FileText, Plus, ReceiptText, ShieldAlert } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
-import { Suspense, useMemo, useState } from "react";
+import { lazy, Suspense, useMemo, useState } from "react";
 import type { Id, Insight } from "@/backend/types";
 import { navigate } from "@/app/router";
 import { cn } from "@/lib/cn";
@@ -30,6 +32,10 @@ import { figureLabel, itemisedComparison, noPaymentNeeded, safeHarbourKnown, typ
 import Estimator, { Result } from "./Estimator";
 import QuarterlyPlan, { useQuarterly } from "./QuarterlyPlan";
 import "./taxes.css";
+import { RouteSkeleton } from "@/features/shell/RouteSkeleton";
+
+/** Outside the US (r1-apps-r4#2): loaded only for the Generic organizer, so the US hub's chunk does not carry it. */
+const TaxOrganizer = lazy(() => import("@/features/lifeapps/apps/TaxOrganizer"));
 
 
 export interface TaxHubProps {
@@ -42,10 +48,19 @@ const TABS: TTab[] = ["overview", "estimator", "quarterly", "documents", "deduct
 
 export default function TaxHub({ instanceId, tab }: TaxHubProps) {
   const data = useTaxData(instanceId);
+  // Outside the US: the Generic organizer, no US federal screens (r1-apps-r4#2). Which one is known once the profile
+  // is read, so neither shows before then (the app's loading placeholder stays).
+  if (!data.profile) return <RouteSkeleton variant="dashboard" label="Loading app" />;
+  if (data.organizer)
+    return (
+      <Suspense fallback={<RouteSkeleton variant="dashboard" label="Loading app" />}>
+        <TaxOrganizer instanceId={instanceId} data={data} />
+      </Suspense>
+    );
   const current = (TABS.includes(tab as TTab) ? tab : "overview") as TTab;
   const go = (t: TTab) => navigate({ t: "app", instanceId, tab: t === "overview" ? undefined : t });
-  const received = data.docs.filter((d) => d.status !== "expected" && d.status !== "na").length;
-  const expected = data.docs.filter((d) => d.status !== "na").length;
+  const received = data.docs.filter((d) => d.status !== "expected" && d.status !== "n_a").length;
+  const expected = data.docs.filter((d) => d.status !== "n_a").length;
   const tabs: TabItem<TTab>[] = [
     { value: "overview", label: "Overview" },
     { value: "estimator", label: "Estimator" },
@@ -53,18 +68,23 @@ export default function TaxHub({ instanceId, tab }: TaxHubProps) {
     { value: "documents", label: "Documents", count: expected ? expected - received : undefined },
     { value: "deductions", label: "Deductions" },
   ];
-  const disclaimer = data.estimate?.disclaimer ?? (data.pack ? `Estimates for planning only, based on ${data.pack.name} ${data.pack.year} v${data.pack.version} verified ${data.pack.verifiedOn}. Not tax advice. Verify with official sources or a qualified professional.` : "Estimates for planning only. Not tax advice. Verify with official sources or a qualified professional.");
+  const disclaimer = data.pack
+    ? `Estimates for planning only, using the ${data.pack.name} rules${data.pack.verifiedOn ? `, checked on ${dayLabel(data.pack.verifiedOn, true)}` : ", not checked against official figures"}. Not tax advice: check important figures with official sources or a tax professional.`
+    : (data.estimate?.disclaimer ?? "Estimates for planning only. Not tax advice: check important figures with official sources or a tax professional.");
   return (
     <TaxCtx.Provider value={data}>
       <HubPage
         icon={ReceiptText}
         tone="amber"
-        title={`Tax year ${data.year}`}
-        subtitle={data.profile ? <>{STATUS_LABEL[data.profile.filingStatus] ?? data.profile.filingStatus} · {data.pack ? `${data.pack.name} pack v${data.pack.version} · verified ${dayLabel(data.pack.verifiedOn, true)}` : data.profile.packId}{data.pack?.stale ? <Badge tone="warning">Stale pack</Badge> : null}</> : null}
+        title={appName("tax-organizer")}
+        menu={<AppMenuFor instanceId={instanceId} title={appName("tax-organizer")} />}
+        subtitle={data.profile ? <>{data.year} · {STATUS_LABEL[data.profile.filingStatus] ?? data.profile.filingStatus} · {data.pack ? `${data.pack.name} rules${data.pack.verifiedOn ? `, checked ${dayLabel(data.pack.verifiedOn, true)}` : ""}` : data.profile.packId}{data.pack?.stale ? <Badge tone="warning">Rules may be out of date</Badge> : null}</> : null}
         actions={
-          <Button size="sm" variant="secondary" iconRight={ChevronRight} onClick={() => go("estimator")}>
-            Open estimator
-          </Button>
+          current === "estimator" ? null : (
+            <Button size="sm" variant="secondary" iconRight={ChevronRight} onClick={() => go("estimator")}>
+              Open estimator
+            </Button>
+          )
         }
         tabs={tabs}
         tab={current}
@@ -80,7 +100,7 @@ export default function TaxHub({ instanceId, tab }: TaxHubProps) {
         ) : null}
         <Suspense fallback={<Skeleton height={420} radius={10} />}>
           {current === "overview" ? <Overview go={go} instanceId={instanceId} /> : null}
-          {current === "estimator" ? <Estimator /> : null}
+          {current === "estimator" ? <Estimator instanceId={instanceId} /> : null}
           {current === "quarterly" ? <QuarterlyPlan /> : null}
           {current === "documents" ? <Documents /> : null}
           {current === "deductions" ? <Deductions /> : null}
@@ -96,8 +116,8 @@ function Overview({ go, instanceId }: { go: (t: TTab) => void; instanceId: Id })
   const tx = useTax();
   const { whole: fmtWhole } = taxMoney(tx.currency);
   const plan = useQuarterly();
-  const received = tx.docs.filter((d) => d.status !== "expected" && d.status !== "na").length;
-  const expected = tx.docs.filter((d) => d.status !== "na").length;
+  const received = tx.docs.filter((d) => d.status !== "expected" && d.status !== "n_a").length;
+  const expected = tx.docs.filter((d) => d.status !== "n_a").length;
   const deadlines = useMemo(() => {
     const out: { name: string; date: string }[] = [];
     for (const d of plan.data?.due ?? []) if (d.status !== "paid") out.push({ name: `${d.period} estimated payment`, date: d.date });
@@ -110,7 +130,7 @@ function Overview({ go, instanceId }: { go: (t: TTab) => void; instanceId: Id })
   const est = tx.estimate;
   // `tax.itemised` (definitions.ts): the engine's own itemised total, floors and caps applied (the 7.5% of AGI medical
   // floor, the SALT cap). The raw organiser sum is only a fallback, under its own label "Logged so far".
-  const logged = tx.deductions.filter((d) => d.kind !== null).reduce((a, d) => a + d.amount * d.pct, 0);
+  const logged = tx.deductionTotals.itemisable;
   const cmp = itemisedComparison(est, logged);
   const itemized = cmp?.itemised ?? 0;
   const std = cmp?.standard ?? 0;
@@ -121,14 +141,15 @@ function Overview({ go, instanceId }: { go: (t: TTab) => void; instanceId: Id })
     const out: Insight[] = [];
     const tab = (t: string) => ({ t: "app" as const, instanceId, tab: t });
     if (next && nextDays !== null && nextDays <= 14) out.push({ id: "dl", appInstanceId: instanceId, ruleId: nextDays <= 3 ? "deadline-3" : "deadline-14", severity: nextDays <= 3 ? "warn" : "tip", title: `${next.name} in ${nextDays} days`, body: `Due ${dayLabel(next.date, true)}.`, actions: [{ label: "See plan", route: tab("quarterly") }] });
-    const se = tx.input?.incomes.filter((i) => i.kind === "self_employment").reduce((a, i) => a + num(i.amount), 0) ?? 0;
-    if (se > 0 && !tx.payments.some((p) => p.paidOn)) out.push({ id: "se", appInstanceId: instanceId, ruleId: "se-no-estimates", severity: "warn", title: "Self-employment income but no estimated payments yet", body: "The US pack expects quarterly payments when you'll owe $1,000 or more beyond withholding.", actions: [{ label: "Plan payments", route: tab("quarterly") }] });
+    // Whole cents (decimal strings summed without float drift, 3c perf P2-13).
+    const se = tx.input?.incomes.filter((i) => i.kind === "self_employment").reduce((a, i) => a + Math.round(num(i.amount) * 100), 0) ?? 0;
+    if (se > 0 && !tx.payments.some((p) => p.paidOn)) out.push({ id: "se", appInstanceId: instanceId, ruleId: "se-no-estimates", severity: "warn", title: "Self-employment income but no estimated payments yet", body: "The US pack expects quarterly payments when you’ll owe $1,000 or more beyond withholding.", actions: [{ label: "Plan payments", route: tab("quarterly") }] });
     if (std && itemized >= std * 0.9 && itemized < std) out.push({ id: "item", appInstanceId: instanceId, ruleId: "itemize-close", severity: "info", title: "Itemised deductions are close to the standard deduction", body: `${fmtWhole(itemized)} itemised against ${fmtWhole(std)} standard.`, math: [{ label: cmp ? figureLabel(cmp.id) : "Itemised", value: fmtWhole(itemized) }, { label: "Standard deduction", value: fmtWhole(std) }], actions: [{ label: "Open deductions", route: tab("deductions") }] });
     const noReceipt = tx.deductions.filter((d) => d.amount > 250 && !d.receipt);
     if (noReceipt.length) out.push({ id: "rcpt", appInstanceId: instanceId, ruleId: "receipt-missing", severity: "tip", title: `${noReceipt.length} ${noReceipt.length === 1 ? "deduction over $250 has" : "deductions over $250 have"} no receipt`, body: noReceipt.map((d) => d.desc).slice(0, 3).join(", "), actions: [{ label: "Open deductions", route: tab("deductions") }] });
     const late = tx.docs.filter((d) => d.status === "expected" && d.expected && daysBetween(d.expected, todayIso()) > 14);
-    if (late.length) out.push({ id: "late", appInstanceId: instanceId, ruleId: "doc-late", severity: "tip", title: `${late.length} expected ${late.length === 1 ? "document is" : "documents are"} late`, body: late.map((d) => `${d.name} (${d.issuer})`).join(", "), actions: [{ label: "Open documents", route: tab("documents") }] });
-    if (tx.pack?.stale) out.push({ id: "stale", appInstanceId: instanceId, ruleId: "pack-stale", severity: "warn", title: "The tax pack may be out of date", body: "Figures come from a pack verified more than 13 months ago or for a different year.", actions: [] });
+    if (late.length) out.push({ id: "late", appInstanceId: instanceId, ruleId: "doc-late", severity: "tip", title: `${late.length} expected ${late.length === 1 ? "document is" : "documents are"} late`, body: late.map((d) => (d.issuer ? `${d.name} (${d.issuer})` : d.name)).join(", "), actions: [{ label: "Open documents", route: tab("documents") }] });
+    if (tx.pack?.stale) out.push({ id: "stale", appInstanceId: instanceId, ruleId: "pack-stale", severity: "warn", title: "The tax rules may be out of date", body: "The rules these figures use were checked more than 13 months ago, or are for a different year.", actions: [] });
     return out;
   }, [next, nextDays, tx, std, itemized, cmp, instanceId]);
 
@@ -162,18 +183,20 @@ function Overview({ go, instanceId }: { go: (t: TTab) => void; instanceId: Id })
           {!plan.data ? (
             <Skeleton height={74} />
           ) : (
-            <table className="fh-table">
-              <tbody>
-                {plan.data.due.map((d) => (
-                  <tr key={d.period} data-status={d.status}>
-                    <td className="font-medium">{d.period}</td>
-                    <td className="text-secondary">{dayLabel(d.date)}</td>
-                    <td className="text-secondary">{d.status === "paid" ? <span className="inline-flex items-center gap-1 text-secondary"><Check size={13} /> Paid</span> : d.status === "late" ? <span className="text-loss-text">Past due</span> : d.status === "due_soon" ? <span className="text-warning-text">Due soon</span> : num(d.suggested) === 0 ? <span className={noPayment.needsInput ? "text-warning-text" : "text-tertiary"}>{noPayment.short}</span> : "Suggested"}</td>
-                    <td className="num font-medium">{d.status !== "paid" && num(d.suggested) === 0 ? null : <Sensitive align="end">{fmtWhole(d.status === "paid" ? d.paid : d.suggested)}</Sensitive>}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <div className="fh-table-scroll">
+              <table className="fh-table">
+                <tbody>
+                  {plan.data.due.map((d) => (
+                    <tr key={d.period} data-status={d.status}>
+                      <td className="font-medium">{d.period}</td>
+                      <td className="text-secondary">{dayLabel(d.date)}</td>
+                      <td className="text-secondary">{d.status === "paid" ? <span className="inline-flex items-center gap-1 text-secondary"><Check size={13} /> Paid</span> : d.status === "late" ? <span className="text-loss-text">Past due</span> : d.status === "due_soon" ? <span className="text-warning-text">Due soon</span> : num(d.suggested) === 0 ? <span className={noPayment.needsInput ? "text-warning-text" : "text-tertiary"}>{noPayment.short}</span> : "Suggested"}</td>
+                      <td className="num font-medium">{d.status !== "paid" && num(d.suggested) === 0 ? null : <Sensitive align="end">{fmtWhole(d.status === "paid" ? d.paid : d.suggested)}</Sensitive>}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
         </Section>
       </div>
@@ -230,19 +253,30 @@ function DedBar({ label, value, max, tone, figure, inputs }: { label: string; va
 
 // ───────────────────────────────────────────────────────────────────────────── documents
 
+/** The document checklist's "For" column in words: whose form it is (`self` → "For you"). */
+function forLabel(v: string | null | undefined): string {
+  const t = (v ?? "").trim();
+  if (!t) return "";
+  const k = t.toLowerCase();
+  if (k === "self" || k === "me" || k === "you") return "For you";
+  if (k === "spouse" || k === "partner") return "For your spouse";
+  if (k === "joint" || k === "both") return "For both of you";
+  return t;
+}
+
 function Documents() {
   const tx = useTax();
   const groups = useMemo(() => {
     const m = new Map<string, DocRow[]>();
     for (const d of tx.docs) {
-      const k = d.status === "na" ? "Not needed" : d.status === "expected" ? "Waiting for" : "In hand";
+      const k = d.status === "n_a" ? "Not needed" : d.status === "expected" ? "Waiting for" : "In hand";
       const list = m.get(k) ?? [];
       list.push(d);
       m.set(k, list);
     }
     return ["Waiting for", "In hand", "Not needed"].filter((k) => m.has(k)).map((k) => [k, m.get(k)!] as const);
   }, [tx.docs]);
-  if (!tx.schemas.documents) return <Skeleton height={360} radius={10} />;
+  if (!tx.dbs.documents) return <Skeleton height={360} radius={10} />;
   return (
     <div className="flex flex-col gap-4">
       {groups.map(([g, list]) => (
@@ -254,16 +288,14 @@ function Documents() {
               return (
                 <m.div key={d.id} layout className="tx-doc" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
                   <span className="tx-doc-icon" data-status={d.status} aria-hidden>{d.status === "expected" ? <FileText size={16} /> : <FileCheck2 size={16} />}</span>
-                  <div className="min-w-0 flex-1">
+                  <div className="tx-doc-main">
                     <div className="flex items-center gap-2">
                       <span className="text-body font-semibold">{d.name}</span>
                       <span className="text-body-sm text-secondary truncate">{d.issuer}</span>
                       {late ? <Badge tone="warning" icon={AlertTriangle}>Late</Badge> : null}
                     </div>
                     <div className="text-caption text-tertiary truncate" style={{ fontWeight: 400 }}>
-                      {d.purpose}
-                      {d.expected ? ` · expected by ${dayLabel(d.expected, true)}` : ""}
-                      {d.notes ? ` · ${d.notes}` : ""}
+                      {[forLabel(d.purpose), d.expected ? `expected by ${dayLabel(d.expected, true)}` : "", d.notes].filter(Boolean).join(" · ")}
                     </div>
                   </div>
                   <div className="tx-steps" role="group" aria-label={`Status of ${d.name}`}>
@@ -276,8 +308,8 @@ function Documents() {
                     ))}
                     <span className="tx-step-label">{DOC_LABEL[d.status] ?? d.status}</span>
                   </div>
-                  <Button size="xs" variant="ghost" title={d.status === "na" ? "Move back to the checklist" : "This form doesn't apply to me this year"} onClick={() => void tx.setDocStatus(d.id, d.status === "na" ? "expected" : "na")}>
-                    {d.status === "na" ? "Needed after all" : "Not needed"}
+                  <Button size="xs" variant="ghost" title={d.status === "n_a" ? "Move back to the checklist" : "This form doesn’t apply to me this year"} onClick={() => void tx.setDocStatus(d.id, d.status === "n_a" ? "expected" : "n_a")}>
+                    {d.status === "n_a" ? "Needed after all" : "Not needed"}
                   </Button>
                 </m.div>
               );
@@ -285,9 +317,9 @@ function Documents() {
           </AnimatePresence>
         </Section>
       ))}
-      {tx.schemas.documents ? (
+      {tx.dbs.documents ? (
         <div className="flex justify-end">
-          <Button size="sm" variant="ghost" iconRight={ChevronRight} onClick={() => navigate({ t: "db", id: tx.schemas.documents!.database.id })}>
+          <Button size="sm" variant="ghost" iconRight={ChevronRight} onClick={() => navigate({ t: "db", id: tx.dbs.documents! })}>
             Open the checklist database
           </Button>
         </div>
@@ -314,17 +346,9 @@ function Deductions() {
   const tx = useTax();
   const { whole: fmtWhole, money: fmtMoney } = taxMoney(tx.currency);
   const [adding, setAdding] = useState(false);
-  const byCat = useMemo(() => {
-    const m = new Map<string, { name: string; total: number; n: number }>();
-    for (const d of tx.deductions) {
-      const e = m.get(d.category) ?? { name: d.categoryName, total: 0, n: 0 };
-      e.total += d.amount * d.pct;
-      e.n++;
-      m.set(d.category, e);
-    }
-    return [...m.entries()].sort((a, b) => b[1].total - a[1].total);
-  }, [tx.deductions]);
-  const total = tx.deductions.reduce((a, d) => a + d.amount * d.pct, 0);
+  // Summed in Rust in decimals (`tax_records`, 3c perf P2-13).
+  const byCat = tx.deductionTotals.byCategory;
+  const total = tx.deductionTotals.all;
   return (
     <div className="fh-grid">
       <Section className="fh-span-4" title="By category" subtitle={<>Total logged <Sensitive>{fmtWhole(total)}</Sensitive></>}>
@@ -345,33 +369,35 @@ function Deductions() {
       </Section>
       <Section className="fh-span-8" title="Deductions & credits" actions={<Button size="xs" variant="primary" icon={Plus} onClick={() => setAdding(true)}>Log deduction</Button>} pad={false}>
         {tx.deductions.length ? (
-          <table className="fh-table">
-            <thead>
-              <tr>
-                <th>Description</th>
-                <th>Category</th>
-                <th>Date</th>
-                <th>Receipt</th>
-                <th className="num">Amount</th>
-              </tr>
-            </thead>
-            <tbody>
-              {tx.deductions.map((d) => (
-                <tr key={d.id}>
-                  <td>
-                    <div className="font-medium">{d.desc}</div>
-                    <div className="text-caption text-tertiary" style={{ fontWeight: 400 }}>{d.payee}</div>
-                  </td>
-                  <td><Badge tone="outline">{d.categoryName}</Badge></td>
-                  <td className="text-secondary">{d.date ? dayLabel(d.date, true) : "—"}</td>
-                  <td>{d.receipt ? <span className="inline-flex items-center gap-1 text-caption text-secondary"><Check size={14} absoluteStrokeWidth strokeWidth={1.25} /> Kept</span> : d.amount > 250 ? <Badge tone="warning">Missing</Badge> : <span className="text-caption text-tertiary">—</span>}</td>
-                  <td className="num font-medium"><Sensitive align="end">{fmtMoney(d.amount * d.pct)}</Sensitive></td>
+          <div className="fh-table-scroll">
+            <table className="fh-table">
+              <thead>
+                <tr>
+                  <th>Description</th>
+                  <th>Category</th>
+                  <th>Date</th>
+                  <th>Receipt</th>
+                  <th className="num">Amount</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {tx.deductions.map((d) => (
+                  <tr key={d.id}>
+                    <td>
+                      <div className="font-medium">{d.desc}</div>
+                      <div className="text-caption text-tertiary" style={{ fontWeight: 400 }}>{d.payee}</div>
+                    </td>
+                    <td><Badge tone="outline">{d.categoryName}</Badge></td>
+                    <td className="text-secondary">{d.date ? dayLabel(d.date, true) : "—"}</td>
+                    <td>{d.receipt ? <span className="inline-flex items-center gap-1 text-caption text-secondary"><Check size={14} absoluteStrokeWidth strokeWidth={1.25} /> Kept</span> : d.amount > 250 ? <Badge tone="warning">Missing</Badge> : <span className="text-caption text-tertiary">—</span>}</td>
+                    <td className="num font-medium"><Sensitive align="end">{fmtMoney(d.deductible)}</Sensitive></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         ) : (
-          <Quiet icon={ReceiptText} title="No deductions yet" body="Log gifts, medical bills and business costs as they happen." action={<Button variant="primary" icon={Plus} onClick={() => setAdding(true)}>Log deduction</Button>} />
+          <Quiet icon={ReceiptText} title="No deductions yet" body="Log gifts, medical bills and business costs as they happen." action={<Button variant="secondary" icon={Plus} onClick={() => setAdding(true)}>Log deduction</Button>} />
         )}
       </Section>
       {adding ? <AddDeduction onClose={() => setAdding(false)} /> : null}

@@ -11,10 +11,12 @@
  */
 import { BackendError } from '../../errors';
 import type {
-  AggFn, CellValue, ChartData, ChartSpec, DbInfo, DbQueryGroup, DbQueryReq, DbQueryResult, DbSchema, Filter, GroupBy, Icon, Id,
-  PageMeta, Property, PropType, RichText, RowDTO, RowTemplate, Sort, TipTapDoc, View, Layout, BlockColor, SelectOptionInput,
+  AggFn, CellValue, ChartData, ChartSpec, DbImportTarget, DbInfo, DbQueryGroup, DbQueryReq, DbQueryResult, DbSchema, Filter, GroupBy, Icon, Id,
+  PageMeta, Property, PropType, RichText, RowDTO, RowPreview, RowTemplate, Sort, TipTapDoc, TipTapNode, View, Layout, BlockColor, SelectOptionInput,
 } from '../../types';
-import type { MockCtx, MockHandlers } from '../ctx';
+import type { MockCallCtx, MockCtx, MockHandlers } from '../ctx';
+import { mockDayFirst } from '../lib/settings';
+import { convertValue, eqIgnoreAsciiCase, importCell, importSpecs, inferColumnType, MAX_COLUMNS, OPTION_PALETTE, rustDisplay, rustTrim, SAMPLE_ROWS, splitList } from '../lib/tableImport';
 import { fnv1a } from '@/lib/hash';
 import { compareKeys, generateNKeysBetween } from '@/lib/fractional-index';
 import { aggregate, aggregateNumber } from '@/features/databases/engine/aggregate';
@@ -26,12 +28,13 @@ import {
   kindOf, toStorage,
 } from '@/features/databases/engine/formula';
 import { NO_VALUE, orderGroups, rowGroupKeys, staticGroups, type GroupKey } from '@/features/databases/engine/group';
-import { defaultConfig, isDateLike, TYPE_META } from '@/features/databases/engine/schema';
+import { canConvert } from '@/features/databases/engine/convert';
+import { DEFAULT_STATUS_OPTIONS, defaultConfig, isDateLike, TYPE_META } from '@/features/databases/engine/schema';
 import { makeComparator } from '@/features/databases/engine/sort';
 import {
   cellDateRange, isEmptyCell, isReadOnlyType, optionsOf, plainText, rt, type SelectOption,
 } from '@/features/databases/engine/values';
-import { inferType, parseBool, parseCsv, parseDateInput, parseMoney, parseNumber, detectDelimiter, toCsv } from '@/features/databases/engine/csv';
+import { parseCsv, detectDelimiter, toCsv } from '@/features/databases/engine/csv';
 import { readXlsx, writeXlsx } from '@/features/databases/engine/xlsx';
 import { nextTagColor } from '@/ui/Tag';
 
@@ -201,12 +204,21 @@ export function schemaOf(ctx: MockCtx, dbId: Id): DbSchema {
   return { database: info, properties: propsOf(ctx, dbId).map(stripProp), views: viewsOf(ctx, dbId).map(stripView) };
 }
 
-/** Databases whose relations point at `dbId` (their rollups depend on it). */
+/**
+ * Databases that read `dbId` through a relation (relation titles, rollups, formulas), transitively — Rust's
+ * `db_dependents_of`.
+ */
 function dependents(ctx: MockCtx, dbId: Id): Id[] {
   const out = new Set<Id>();
-  for (const p of T.props(ctx).values()) {
-    if (p.deletedAt || p.type !== 'relation' || p.databaseId === dbId) continue;
-    if (p.config.targetDatabaseId === dbId) out.add(p.databaseId);
+  const stack = [dbId];
+  while (stack.length) {
+    const target = stack.pop()!;
+    for (const p of T.props(ctx).values()) {
+      if (p.deletedAt || p.type !== 'relation' || p.databaseId === dbId || out.has(p.databaseId)) continue;
+      if (p.config.targetDatabaseId !== target) continue;
+      out.add(p.databaseId);
+      stack.push(p.databaseId);
+    }
   }
   return [...out];
 }
@@ -222,15 +234,24 @@ function bump(ctx: MockCtx, dbId: Id, what: 'data' | 'schema' | 'both', rowIds?:
   if (rowIds) payload.rowIds = rowIds;
   ctx.emit('db:changed', payload);
   if (what !== 'schema') {
+    // As in Rust (SPEC §11.4): the relation fan-out is `dependent`, with the dependent's own revisions unchanged (its
+    // rows did not change; its views re-query, listeners of its own values skip it). Query caches key on the
+    // related databases' revisions (matKey), so nothing is bumped here.
     for (const dep of dependents(ctx, dbId)) {
       const d = T.dbs(ctx).get(dep);
       if (!d) continue;
-      T.dbs(ctx).update(dep, (x) => {
-        x.dataRev += 1;
-      });
-      ctx.emit('db:changed', { databaseId: dep, dataRev: d.dataRev, schemaRev: d.schemaRev });
+      ctx.emit('db:changed', { databaseId: dep, dataRev: d.dataRev, schemaRev: d.schemaRev, dependent: true });
     }
   }
+}
+
+/**
+ * As Rust `bump_edited`: the person changed these databases' rows or columns (not a view, a computed value or seed
+ * data), so each database page's edited time moves and the tree hears it (top bar, project contents, Home's Recent),
+ * as after a document save or a spreadsheet edit. The database id is its page's id.
+ */
+function edited(ctx: MockCtx, ...dbIds: Id[]): void {
+  for (const id of new Set(dbIds)) if (ctx.pages.get(id)) ctx.pages.touch(id);
 }
 
 // ───────────────────────────────────────────────────────────────────────────── computed values
@@ -667,13 +688,14 @@ function dbQuery(ctx: MockCtx, req: DbQueryReq): DbQueryResult {
 
 function sanitizeValue(ctx: MockCtx, p: PropRecord, v: CellValue | null, rowId: Id): CellValue | null {
   if (v === null) return null;
-  if (isReadOnlyType(p.type)) fail('INVALID', `${p.name} is calculated and can't be edited`, p.id);
-  const bad = () => fail('INVALID', `That isn't a valid ${TYPE_META[p.type].label.toLowerCase()}`, p.id);
+  if (isReadOnlyType(p.type)) fail('INVALID', `${p.name} is calculated and can’t be edited`, p.id);
+  const bad = () => fail('INVALID', `That isn’t a valid ${TYPE_META[p.type].label.toLowerCase()}`, p.id);
   switch (p.type) {
     case 'title':
     case 'text':
       if (v.t !== 'text' || !Array.isArray(v.v)) bad();
-      if (plainText((v as { v: RichText }).v).length > 100_000) fail('TOO_LARGE', 'Text is too long', p.id);
+      // Rust MAX_TEXT_CHARS: 200,000 characters (code points).
+      if ([...plainText((v as { v: RichText }).v)].length > 200_000) fail('TOO_LARGE', 'Text is too long', p.id);
       return v;
     case 'number':
       if (v.t !== 'number' || (v.v !== null && !Number.isFinite(v.v))) bad();
@@ -704,7 +726,7 @@ function sanitizeValue(ctx: MockCtx, p: PropRecord, v: CellValue | null, rowId: 
       return { t: 'check', v: !!(v as { v: boolean }).v };
     case 'url': {
       if (v.t !== 'url') bad();
-      const s = ((v as { v: string | null }).v ?? '').trim();
+      const s = rustTrim((v as { v: string | null }).v ?? '');
       if (!s) return { t: 'url', v: null };
       if (s.length > 4096) fail('TOO_LARGE', 'That link is too long', p.id);
       const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(s) ? s : `https://${s}`;
@@ -714,7 +736,7 @@ function sanitizeValue(ctx: MockCtx, p: PropRecord, v: CellValue | null, rowId: 
     case 'email':
     case 'phone':
       if (v.t !== p.type) bad();
-      return { t: p.type, v: ((v as { v: string | null }).v ?? '').trim() || null };
+      return { t: p.type, v: rustTrim((v as { v: string | null }).v ?? '') || null };
     case 'files':
       if (v.t !== 'files') bad();
       return v;
@@ -741,9 +763,10 @@ function sanitizeValue(ctx: MockCtx, p: PropRecord, v: CellValue | null, rowId: 
     }
     case 'ticker': {
       if (v.t !== 'ticker') bad();
-      const s = ((v as { v: string | null }).v ?? '').trim().toUpperCase();
+      // Stored as written, ASCII upper case (Rust validate): no exchange suffix is added.
+      const s = rustTrim((v as { v: string | null }).v ?? '').replace(/[a-z]+/g, (m) => m.toUpperCase());
       if (!s) return { t: 'ticker', v: null };
-      return { t: 'ticker', v: s.includes(':') ? s : `${s}:XNAS` };
+      return { t: 'ticker', v: s };
     }
     case 'recurrence': {
       if (v.t !== 'recurrence') bad();
@@ -902,6 +925,7 @@ export function createRow(ctx: MockCtx, dbId: Id, input: CreateRowInput = {}): R
   const doc = input.doc ?? tpl?.doc;
   if (doc) ctx.docs.save(rowId, 'row', structuredClone(doc));
   if (!input.silent) {
+    edited(ctx, dbId, ...touched);
     bump(ctx, dbId, 'data', [rowId]);
     for (const t of touched) if (t !== dbId) bump(ctx, t, 'data');
   }
@@ -943,6 +967,7 @@ function updateRows(ctx: MockCtx, updates: { id: Id; values: Record<Id, CellValu
     list.push(r.id);
     touched.set(r.databaseId, list);
   }
+  edited(ctx, ...touched.keys(), ...extra);
   for (const [dbId, ids] of touched) bump(ctx, dbId, 'data', ids);
   for (const d of extra) if (!touched.has(d)) bump(ctx, d, 'data');
   return updates.map((u) => rowDto(ctx, u.id));
@@ -990,10 +1015,11 @@ function insertProp(ctx: MockCtx, dbId: Id, np: NewProp, afterId?: Id): PropReco
   const props = propsOf(ctx, dbId);
   if (np.type === 'title' && props.some((p) => p.type === 'title')) fail('INVALID', 'A database has exactly one title property');
   if (!TYPE_META[np.type]) fail('INVALID', 'Unknown property type', 'type');
-  const name = np.name.trim().slice(0, 200) || TYPE_META[np.type].label;
+  // Rust `unique_name`: trimmed (str::trim), titles up to 1,024 characters, duplicates compared in ASCII case only.
+  const name = [...rustTrim(np.name)].slice(0, 1024).join('') || TYPE_META[np.type].label;
   let unique = name;
   let n = 2;
-  while (props.some((p) => p.name.toLowerCase() === unique.toLowerCase())) unique = `${name} ${n++}`;
+  while (props.some((p) => eqIgnoreAsciiCase(p.name, unique))) unique = `${name} ${n++}`;
   const i = afterId ? props.findIndex((p) => p.id === afterId) : props.length - 1;
   const sortKey = ctx.keyBetween(props[i]?.sortKey ?? null, i >= 0 ? (props[i + 1]?.sortKey ?? null) : (props[0]?.sortKey ?? null));
   const rec: PropRecord = {
@@ -1053,7 +1079,10 @@ export function createProperty(ctx: MockCtx, dbId: Id, np: NewProp, afterId?: Id
     const t = resultTypeOf(ctx, T.props(ctx).require(rec.id));
     if (t) T.props(ctx).update(rec.id, (x) => void (x.config = { ...x.config, resultType: t }));
   }
-  if (!opts.silent) bump(ctx, dbId, 'schema');
+  if (!opts.silent) {
+    edited(ctx, dbId, ...(np.type === 'relation' && twoWay ? [String(config.targetDatabaseId)] : []));
+    bump(ctx, dbId, 'schema');
+  }
   return T.props(ctx).require(rec.id);
 }
 
@@ -1067,7 +1096,8 @@ export interface NewView {
 function defaultViewFor(ctx: MockCtx, dbId: Id, layout: Layout, base?: View): Omit<View, 'id' | 'name' | 'sortKey'> {
   const props = propsOf(ctx, dbId);
   const primary = T.dbs(ctx).require(dbId).primaryPropId;
-  const visible = base?.visibleProps ?? props.filter((p) => !p.hidden).map((p) => p.id);
+  // As on desktop: tables show every column; other layouts start with the first four properties.
+  const visible = base?.visibleProps ?? props.filter((p) => !p.hidden).slice(0, layout === 'table' ? undefined : 4).map((p) => p.id);
   const v: Omit<View, 'id' | 'name' | 'sortKey'> = {
     layout,
     sorts: base?.sorts ?? [],
@@ -1203,46 +1233,26 @@ export function createDatabase(ctx: MockCtx, input: NewDatabase): { page: PageMe
 
 // ───────────────────────────────────────────────────────────────────────────── conversions (§8.2)
 
-function convertCell(from: PropRecord, to: PropRecord, c: CellValue | undefined): CellValue | null {
-  if (!c) return null;
-  const text = formatCell(c, from);
-  switch (to.type) {
-    case 'text':
-    case 'title':
-      return { t: 'text', v: c.t === 'text' ? c.v : rt(c.t === 'check' ? (c.v ? 'Yes' : 'No') : text) };
-    case 'number': {
-      if (c.t === 'money') return { t: 'number', v: c.v === null ? null : Number(c.v) };
-      const n = parseNumber(text);
-      return { t: 'number', v: n };
+/**
+ * Rust `conversion_options`: the options a conversion to a choice type starts with. The old ones when converting
+ * between choices, else one per distinct value (split at commas for a multi-select, compared ignoring ASCII case, at
+ * most 200) in palette colours in order. Status options sit in "To do" unless they had a group, other options lose
+ * theirs, and a status with no values gets the default three.
+ */
+function conversionOptions(ctx: MockCtx, from: PropRecord, to: PropType, values: CellValue[]): Partial<SelectOption>[] {
+  let opts: Partial<SelectOption>[] = optionsOf(from).map((o) => ({ ...o }));
+  if (!opts.length) {
+    const seen: string[] = [];
+    for (const v of values) {
+      const text = rustDisplay(v, from);
+      for (const n of to === 'multi_select' ? splitList(text) : [rustTrim(text)]) {
+        if (n && !seen.some((x) => eqIgnoreAsciiCase(x, n)) && seen.length < 200) seen.push(n);
+      }
     }
-    case 'money': {
-      if (c.t === 'number') return { t: 'money', v: c.v === null ? null : String(c.v), cur: String(to.config.currency ?? 'USD') };
-      return { t: 'money', v: parseMoney(text), cur: String(to.config.currency ?? 'USD') };
-    }
-    case 'select':
-    case 'status': {
-      const name = c.t === 'multi' ? text.split(',')[0]?.trim() : text.trim();
-      const opt = optionsOf(to).find((o) => o.name === name);
-      return { t: to.type, v: opt?.id ?? null };
-    }
-    case 'multi_select': {
-      const names = text.split(',').map((s) => s.trim()).filter(Boolean);
-      const opts = optionsOf(to);
-      return { t: 'multi', v: names.map((n) => opts.find((o) => o.name === n)?.id).filter((x): x is Id => !!x) };
-    }
-    case 'checkbox':
-      return { t: 'check', v: c.t === 'check' ? c.v : parseBool(text) };
-    case 'date': {
-      const d = parseDateInput(text);
-      return d ? { t: 'date', v: d } : null;
-    }
-    case 'url':
-    case 'email':
-    case 'phone':
-      return { t: to.type, v: text || null };
-    default:
-      return null;
+    opts = seen.map((name, i) => ({ id: optionId(ctx), name, color: OPTION_PALETTE[i % OPTION_PALETTE.length] }));
   }
+  if (to === 'status') return opts.length ? opts.map((o) => ({ ...o, group: o.group ?? 'todo' })) : DEFAULT_STATUS_OPTIONS.map((o) => ({ ...o }));
+  return opts.map(({ group: _group, ...o }) => o);
 }
 
 // ───────────────────────────────────────────────────────────────────────────── chart data
@@ -1343,80 +1353,21 @@ async function readImport(ctx: MockCtx, grantId: Id): Promise<{ rows: string[][]
   }
   const text = await file.text();
   const delimiter = name.endsWith('.tsv') ? '\t' : detectDelimiter(text);
-  return { rows: parseCsv(text, delimiter), delimiter };
+  // Every column, as the Rust reader (16,384 per record): the new-database import keeps 200 and warns.
+  return { rows: parseCsv(text, delimiter, undefined, 16_384), delimiter };
 }
 
 // Import grants are single-use; preview keeps the parsed file for the follow-up import.
 const previewCache = new Map<Id, { rows: string[][]; delimiter: string; sheets?: string[]; at: number }>();
 
+/** Rust `preview` (import/table.rs): the first 200 columns under their header text, typed from the first 1,000 rows. */
 function columnsOf(rows: string[][]) {
   const header = rows[0] ?? [];
   const body = rows.slice(1);
-  return header.map((name, i) => {
-    const vals = body.slice(0, 200).map((r) => r[i] ?? '');
-    return { name: name.trim() || `Column ${i + 1}`, inferred: inferType(vals, i === 0), sample: vals.slice(0, 5) };
+  return header.slice(0, MAX_COLUMNS).map((name, i) => {
+    const vals = body.slice(0, SAMPLE_ROWS).map((r) => r[i] ?? '');
+    return { name, inferred: i === 0 ? ('title' as const) : inferColumnType(vals), sample: vals.filter(Boolean).slice(0, 5) };
   });
-}
-
-function importValue(ctx: MockCtx, p: PropRecord, raw: string, optCache: Map<Id, Map<string, Id>>): CellValue | null {
-  const s = raw.trim();
-  if (!s) return null;
-  switch (p.type) {
-    case 'title':
-    case 'text':
-      return { t: 'text', v: rt(raw) };
-    case 'number': {
-      const n = parseNumber(s);
-      return n === null ? null : { t: 'number', v: n };
-    }
-    case 'money': {
-      const m = parseMoney(s);
-      return m === null ? null : { t: 'money', v: m, cur: String(p.config.currency ?? 'USD') };
-    }
-    case 'checkbox':
-      return { t: 'check', v: parseBool(s) };
-    case 'date': {
-      const d = parseDateInput(s);
-      return d ? { t: 'date', v: d } : null;
-    }
-    case 'url':
-    case 'email':
-    case 'phone':
-      return { t: p.type, v: s };
-    case 'select':
-    case 'status':
-    case 'multi_select': {
-      let m = optCache.get(p.id);
-      if (!m) optCache.set(p.id, (m = new Map(optionsOf(p).map((o) => [o.name.toLowerCase(), o.id] as const))));
-      const names = p.type === 'multi_select' ? s.split(',').map((x) => x.trim()).filter(Boolean) : [s];
-      const ids: Id[] = [];
-      for (const n of names) {
-        let id = m.get(n.toLowerCase());
-        if (!id) {
-          const opts = optionsOf(T.props(ctx).require(p.id));
-          if (opts.length >= 200) continue;
-          id = optionId(ctx);
-          const opt: SelectOption = { id, name: n.slice(0, 200), color: nextTagColor(n, opts.map((o) => o.color)) };
-          if (p.type === 'status') opt.group = 'todo';
-          T.props(ctx).update(p.id, (x) => void (x.config = { ...x.config, options: [...optionsOf(x), opt] }));
-          m.set(n.toLowerCase(), id);
-        }
-        ids.push(id);
-      }
-      if (p.type === 'multi_select') return { t: 'multi', v: ids };
-      return ids[0] ? { t: p.type, v: ids[0] } : null;
-    }
-    case 'rating': {
-      const n = parseNumber(s);
-      return n === null ? null : { t: 'rating', v: Math.round(n) };
-    }
-    case 'progress': {
-      const n = parseNumber(s);
-      return n === null ? null : { t: 'progress', v: n > 1 ? n / 100 : n };
-    }
-    default:
-      return null;
-  }
 }
 
 // ───────────────────────────────────────────────────────────────────────────── handlers
@@ -1449,8 +1400,7 @@ export const handlers: MockHandlers = {
       afterId: req.afterId,
       properties: req.properties?.map((p) => ({ name: p.name, type: p.type, config: p.config })),
     });
-    // A fresh database starts with three empty rows so it's ready to type into.
-    if (!req.properties) for (let i = 0; i < 3; i++) createRow(ctx, db.id, { silent: true });
+    // A fresh database starts empty, as in Rust's db_create ("No rows yet. Press New …").
     bump(ctx, db.id, 'both');
     return { page: ctx.pages.meta(page.id), schema: schemaOf(ctx, db.id) };
   },
@@ -1477,6 +1427,8 @@ export const handlers: MockHandlers = {
       const page = ctx.pages.require(req.id);
       ctx.pages.update(req.id, { flags: { ...page.flags, inline: patch.inline } });
     }
+    // As Rust: the description and row templates are content; hiding empty properties and inline are how it shows.
+    if (patch.description !== undefined || patch.templates !== undefined || patch.defaultTemplateId !== undefined) edited(ctx, req.id);
     bump(ctx, req.id, 'schema');
     return schemaOf(ctx, req.id);
   },
@@ -1534,7 +1486,7 @@ export const handlers: MockHandlers = {
       if (!n) fail('INVALID', 'Give the property a name', 'name');
       if (props.some((x) => x.id !== p.id && x.name.toLowerCase() === n.toLowerCase())) fail('CONFLICT', `There is already a property called “${n}”`, 'name');
     }
-    if (patch.hidden && p.type === 'title') fail('INVALID', "The title can't be hidden");
+    if (patch.hidden && p.type === 'title') fail('INVALID', "The title can’t be hidden");
     T.props(ctx).update(p.id, (x) => {
       if (patch.name !== undefined) x.name = patch.name.trim().slice(0, 200);
       if (patch.hidden !== undefined) x.hidden = patch.hidden;
@@ -1564,6 +1516,7 @@ export const handlers: MockHandlers = {
         T.rows(ctx).update(r.id, (x) => void (x.values[p.id] = { t: 'uid', v: prefix ? `${prefix}-${num}` : num }));
       }
     }
+    edited(ctx, p.databaseId);
     bump(ctx, p.databaseId, patch.config ? 'both' : 'schema');
     refreshResultTypes(ctx, p.databaseId);
     return stripProp(T.props(ctx).require(p.id));
@@ -1571,31 +1524,19 @@ export const handlers: MockHandlers = {
 
   db_property_convert: async (req, ctx) => {
     const p = requireProp(ctx, req.id);
-    if (p.type === 'title') fail('INVALID', "The title property can't change type");
-    if (!TYPE_META[req.to]) fail('INVALID', 'Unknown type', 'to');
-    if (req.to === 'title') fail('INVALID', 'A database has exactly one title property');
+    if (p.type === req.to) return stripProp(p);
+    // Only the conversions the "Change type" menu offers, as Rust's `conversion_supported` (engine/convert.ts).
+    if (!canConvert(p.type, req.to)) fail('INVALID', 'This property can’t change to that type. Add a new property instead.', 'to');
     const rows = liveRows(ctx, p.databaseId);
     // pre_bulk schema version (restorable)
     ctx.versions.create({ targetId: p.databaseId, targetKind: 'db_schema', reason: 'pre_bulk', label: `Before converting “${p.name}”`, snapshot: { propId: p.id, property: stripProp(p), rows: rows.map((r) => ({ id: r.id, v: r.values[p.id] })) } });
     const from = structuredClone(p);
-    let config = normalizeConfig(ctx, req.to, req.config);
-    if ((req.to === 'select' || req.to === 'multi_select' || req.to === 'status') && !(Array.isArray(req.config?.options) && (req.config.options as unknown[]).length)) {
-      const names = new Set<string>();
-      for (const r of rows) {
-        const t = formatCell(r.values[p.id], from);
-        const parts = req.to === 'multi_select' || from.type === 'multi_select' ? t.split(',') : [t];
-        for (const s of parts) if (s.trim() && names.size < 200) names.add(s.trim());
-      }
-      const used: BlockColor[] = [];
-      config = normalizeConfig(ctx, req.to, {
-        options: [...names].map((n) => {
-          const color = nextTagColor(n, used);
-          used.push(color);
-          return { name: n, color };
-        }),
-      });
+    const config = normalizeConfig(ctx, req.to, req.config);
+    if (req.to === 'select' || req.to === 'multi_select' || req.to === 'status') {
+      const values = rows.map((r) => r.values[p.id]).filter((v): v is CellValue => !!v);
+      config.options = normalizeConfig(ctx, req.to, { options: conversionOptions(ctx, from, req.to, values) }).options;
     }
-    if (req.to === 'money' && from.type === 'number') config.currency = req.config?.currency ?? 'USD';
+    if (req.to === 'money' && !(req.config && 'currency' in req.config)) config.currency = 'USD';
     T.props(ctx).update(p.id, (x) => {
       x.type = req.to;
       x.config = config;
@@ -1603,24 +1544,26 @@ export const handlers: MockHandlers = {
     const to = T.props(ctx).require(p.id);
     const total = rows.length;
     let i = 0;
+    const dayFirst = mockDayFirst(ctx);
     for (const r of rows) {
       ctx.checkCancelled();
-      const next = isReadOnlyType(req.to) ? null : convertCell(from, to, r.values[p.id]);
+      const cell = r.values[p.id];
+      if (!cell) continue;
+      const next = convertValue(from, to, cell, dayFirst);
       T.rows(ctx).update(r.id, (x) => {
         if (next) x.values[p.id] = next;
         else delete x.values[p.id];
       });
       if (++i % 500 === 0) ctx.progress(i, total, `${i} of ${total} rows`);
     }
-    if (req.to === 'unique_id') backfillUids(ctx, T.dbs(ctx).require(p.databaseId), to);
-    if (req.to === 'formula' || req.to === 'rollup') T.props(ctx).update(p.id, (x) => void (x.config = { ...x.config, resultType: resultTypeOf(ctx, x) }));
+    edited(ctx, p.databaseId);
     bump(ctx, p.databaseId, 'both');
     return stripProp(T.props(ctx).require(p.id));
   },
 
   db_property_delete: (req, ctx) => {
     const p = requireProp(ctx, req.id);
-    if (p.type === 'title') fail('INVALID', "The title property can't be deleted");
+    if (p.type === 'title') fail('INVALID', "The title property can’t be deleted");
     const now = ctx.clock.now();
     T.props(ctx).update(p.id, (x) => void (x.deletedAt = now));
     const dualId = (p.config.dual as { propertyId?: Id } | null)?.propertyId;
@@ -1630,6 +1573,7 @@ export const handlers: MockHandlers = {
         if (req.alsoDual) {
           T.props(ctx).update(dualId, (x) => void (x.deletedAt = now));
         } else T.props(ctx).update(dualId, (x) => void (x.config = { ...x.config, dual: null }));
+        edited(ctx, dual.databaseId);
         bump(ctx, dual.databaseId, 'schema');
       }
     }
@@ -1643,6 +1587,7 @@ export const handlers: MockHandlers = {
         if (x.calendar?.dateProp === p.id) x.calendar = { ...x.calendar, dateProp: '' };
       });
     }
+    edited(ctx, p.databaseId);
     bump(ctx, p.databaseId, 'both');
   },
 
@@ -1658,6 +1603,7 @@ export const handlers: MockHandlers = {
       key = ctx.keyBetween(others[i]?.sortKey ?? null, others[i + 1]?.sortKey ?? null);
     } else key = ctx.keyBetween(others[others.length - 1]?.sortKey ?? null, null);
     T.props(ctx).update(p.id, (x) => void (x.sortKey = key));
+    edited(ctx, p.databaseId);
     bump(ctx, p.databaseId, 'schema');
     return stripProp(T.props(ctx).require(p.id));
   },
@@ -1687,6 +1633,7 @@ export const handlers: MockHandlers = {
       } else opts.push(opt);
     }
     T.props(ctx).update(p.id, (x) => void (x.config = { ...x.config, options: opts }));
+    edited(ctx, p.databaseId);
     bump(ctx, p.databaseId, 'schema');
     return stripProp(T.props(ctx).require(p.id));
   },
@@ -1707,6 +1654,7 @@ export const handlers: MockHandlers = {
         touched.push(r.id);
       }
     }
+    edited(ctx, p.databaseId);
     bump(ctx, p.databaseId, 'both', touched);
     return stripProp(T.props(ctx).require(p.id));
   },
@@ -1748,6 +1696,31 @@ export const handlers: MockHandlers = {
     return out;
   },
 
+  db_rows_preview: (req, ctx) => {
+    if (req.ids.length > 500) throw new BackendError('TOO_LARGE', 'Too many rows');
+    const out: Record<Id, RowPreview> = {};
+    const KINDS = new Set(['paragraph', 'heading', 'bulletItem', 'numberedItem', 'todoItem', 'quote', 'callout']);
+    for (const id of req.ids) {
+      const doc = ctx.docs.get(id)?.doc;
+      if (!doc) continue;
+      const prev: RowPreview = { lines: [] };
+      const walk = (nodes: TipTapNode[] | undefined) => {
+        for (const n of nodes ?? []) {
+          if (prev.lines.length >= 6 && prev.imageId) return;
+          if (n.type === 'image' && !prev.imageId && typeof n.attrs?.assetId === 'string') prev.imageId = n.attrs.assetId as Id;
+          if (KINDS.has(n.type) && prev.lines.length < 6) {
+            const text = (n.content ?? []).map((c) => c.text ?? '').join('');
+            if (text) prev.lines.push({ kind: n.type === 'heading' ? 'h' : n.type === 'todoItem' ? (n.attrs?.checked ? 'done' : 'todo') : n.type === 'bulletItem' ? 'li' : 'p', text: text.slice(0, 280) });
+          }
+          walk(n.content);
+        }
+      };
+      walk(doc.content);
+      out[id] = prev;
+    }
+    return out;
+  },
+
   db_row_create: (req, ctx) => {
     const db = requireDb(ctx, req.databaseId);
     const templateId = req.templateId ?? (req.values ? undefined : db.defaultTemplateId);
@@ -1783,6 +1756,7 @@ export const handlers: MockHandlers = {
       T.rows(ctx).update(id, (x) => void (x.deletedAt = now));
       dbs.set(r.databaseId, [...(dbs.get(r.databaseId) ?? []), id]);
     }
+    edited(ctx, ...dbs.keys());
     for (const [d, ids] of dbs) bump(ctx, d, 'data', ids);
   },
 
@@ -1794,6 +1768,7 @@ export const handlers: MockHandlers = {
       T.rows(ctx).update(id, (x) => void delete x.deletedAt);
       dbs.set(r.databaseId, [...(dbs.get(r.databaseId) ?? []), id]);
     }
+    edited(ctx, ...dbs.keys());
     for (const [d, ids] of dbs) bump(ctx, d, 'data', ids);
     return req.ids.filter((id) => T.rows(ctx).get(id) && !T.rows(ctx).get(id)!.deletedAt).map((id) => rowDto(ctx, id));
   },
@@ -1841,6 +1816,7 @@ export const handlers: MockHandlers = {
         }
       });
     });
+    edited(ctx, dbId, ...touched);
     bump(ctx, dbId, 'data', req.ids);
     for (const t of touched) if (t !== dbId) bump(ctx, t, 'data');
     return req.ids.map((id) => rowDto(ctx, id));
@@ -1865,7 +1841,10 @@ export const handlers: MockHandlers = {
       T.rows(ctx).update(copy.id, (x) => void (x.values = { ...values, ...Object.fromEntries(Object.entries(x.values).filter(([k]) => props.find((p) => p.id === k)?.type === 'unique_id')) }));
       out.push(copy.id);
     }
-    if (dbId) bump(ctx, dbId, 'data', out);
+    if (dbId) {
+      edited(ctx, dbId);
+      bump(ctx, dbId, 'data', out);
+    }
     return out.map((id) => rowDto(ctx, id));
   },
 
@@ -1989,66 +1968,12 @@ export const handlers: MockHandlers = {
     if (!parsed) parsed = { ...(await readImport(ctx, req.grantId)), at: Date.now() };
     const rows = parsed.rows;
     if (rows.length < 1) fail('INVALID', 'That file has no rows');
-    const header = rows[0];
-    const body = rows.slice(1);
-    const cols = columnsOf(rows);
-    let dbId: Id;
-    const mapping = new Map<number, PropRecord>();
-    ctx.progress(0, body.length, 'Preparing');
-    if ('databaseId' in req.target) {
-      dbId = req.target.databaseId;
-      requireDb(ctx, dbId);
-      const m = req.target.mapping;
-      for (let i = 0; i < header.length; i++) {
-        const name = cols[i].name;
-        const to = m[name] ?? m[header[i]] ?? 'skip';
-        if (to === 'skip') continue;
-        if (to === 'new') {
-          const t = cols[i].inferred === 'title' ? 'text' : cols[i].inferred;
-          mapping.set(i, createProperty(ctx, dbId, { name, type: t }, undefined, { silent: true }));
-        } else {
-          const p = requireProp(ctx, to);
-          if (p.databaseId !== dbId) fail('INVALID', 'Mapping points at another database');
-          mapping.set(i, p);
-        }
-      }
-    } else {
-      const created = createDatabase(ctx, {
-        workspaceId: req.target.workspaceId,
-        parentId: req.target.parentId,
-        title: req.target.title || 'Imported data',
-        icon: { t: 'lucide', v: 'inbox' },
-        properties: cols.map((c) => ({ name: c.name, type: c.inferred })),
-      });
-      dbId = created.db.id;
-      const props = propsOf(ctx, dbId);
-      cols.forEach((c, i) => {
-        const p = props.find((x) => x.name === c.name || (i === 0 && x.type === 'title'));
-        if (p) mapping.set(i, p);
-      });
-    }
-    const optCache = new Map<Id, Map<string, Id>>();
-    let inserted = 0;
-    for (const line of body) {
-      ctx.checkCancelled();
-      const values: Record<Id, CellValue> = {};
-      for (const [i, p] of mapping) {
-        const v = importValue(ctx, T.props(ctx).require(p.id), line[i] ?? '', optCache);
-        if (v) values[p.id] = v;
-      }
-      createRow(ctx, dbId, { values, silent: true });
-      inserted++;
-      if (inserted % 250 === 0) {
-        ctx.progress(inserted, body.length, `${inserted} of ${body.length} rows`);
-        await ctx.sleep(0, ctx.signal);
-      }
-    }
-    refreshResultTypes(ctx, dbId);
-    bump(ctx, dbId, 'both');
-    return { databaseId: dbId, inserted };
+    return importRows(ctx, rows[0], rows.slice(1), req.target);
   },
 
   db_export: async (req, ctx) => {
+    // A plaintext copy out of an encrypted workspace needs the 5-minute re-auth, as on desktop (require_export_reauth).
+    ctx.vault.requireReauth();
     const db = requireDb(ctx, req.databaseId);
     const page = ctx.pages.require(db.id);
     const view = req.viewId ? requireView(ctx, req.viewId) : viewsOf(ctx, db.id)[0];
@@ -2081,6 +2006,87 @@ export const handlers: MockHandlers = {
   },
 };
 
+/** Where `importRows` puts the rows: a new database (Rust `TableTarget::New`, here with the icon and whether to stay
+ *  silent until the caller is done) or an existing one with a column mapping keyed by header text. */
+export type ImportRowsTarget = Extract<DbImportTarget, { databaseId: Id }> | (Extract<DbImportTarget, { workspaceId: Id }> & { icon?: Icon; silent?: boolean });
+
+/**
+ * Rust `import_rows` (import/table.rs), shared as on desktop by `db_import_csv` and the Notion import (r5-notion-links):
+ * a new database's first column is the title, the others typed by `infer_type` over their first 1,000 values and named
+ * and given their options by `specs_for` (at most 200 columns); text that doesn't read as its column's type is left empty
+ * and counted in one warning.
+ */
+export async function importRows(ctx: MockCallCtx, header: string[], body: string[][], target: ImportRowsTarget): Promise<{ databaseId: Id; inserted: number; warnings: string[] }> {
+  let dbId: Id;
+  const mapping = new Map<number, PropRecord>();
+  const warnings: string[] = [];
+  /** Rust `infer_type` over a column's first 1,000 values. */
+  const inferAt = (i: number) => inferColumnType(body.slice(0, SAMPLE_ROWS).map((r) => r[i] ?? ''));
+  ctx.progress(0, body.length, 'Preparing');
+  if ('databaseId' in target) {
+    dbId = target.databaseId;
+    requireDb(ctx, dbId);
+    const m = target.mapping;
+    for (let i = 0; i < header.length; i++) {
+      // Keyed by the header text, as the preview names columns (Rust `mapping.get(h)`).
+      const to = m[header[i]] ?? 'skip';
+      if (to === 'skip') continue;
+      if (to === 'new') {
+        // A new column is typed and named from its own values, options included (Rust `specs_for` on one column).
+        const type = inferAt(i);
+        const [spec] = importSpecs([header[i]], body.map((r) => [r[i] ?? '']), [type]);
+        mapping.set(i, createProperty(ctx, dbId, { name: spec.name, type, config: spec.config }, undefined, { silent: true }));
+      } else {
+        const p = requireProp(ctx, to);
+        if (p.databaseId !== dbId) fail('INVALID', 'Mapping points at another database');
+        mapping.set(i, p);
+      }
+    }
+  } else {
+    // Rust `import_rows` into a new database: the first column is the title, the others typed by `infer_type`,
+    // named and given their options by `specs_for`; at most 200 columns.
+    const specs = importSpecs(header, body, header.slice(0, MAX_COLUMNS).map((_, i) => (i === 0 ? 'title' : inferAt(i))));
+    const ids = specs.map(() => ctx.id());
+    const created = createDatabase(ctx, {
+      workspaceId: target.workspaceId,
+      parentId: target.parentId,
+      title: target.title || 'Imported data',
+      icon: target.icon ?? { t: 'lucide', v: 'inbox' },
+      properties: specs.map((sp, i) => ({ id: ids[i], name: sp.name, type: sp.type, config: sp.config })),
+      ...(target.silent ? { silent: true } : {}),
+    });
+    dbId = created.db.id;
+    ids.forEach((id, i) => mapping.set(i, T.props(ctx).require(id)));
+    if (header.length > MAX_COLUMNS) warnings.push(`Only the first ${MAX_COLUMNS} columns were imported.`);
+  }
+  // "3/12/2026" is read in the date format setting's day/month order, as on desktop.
+  const dayFirst = mockDayFirst(ctx);
+  const props = [...mapping].map(([i, p]) => [i, T.props(ctx).require(p.id)] as const);
+  let inserted = 0;
+  // r4-sh-csvwarn: text that doesn't read as its column's type is left empty and counted, worded as Rust words it.
+  let skipped = 0;
+  for (const line of body) {
+    ctx.checkCancelled();
+    const values: Record<Id, CellValue> = {};
+    for (const [i, p] of props) {
+      const v = importCell(p, line[i] ?? '', dayFirst);
+      if (v === 'bad') skipped++;
+      else if (v !== 'skip') values[p.id] = v.value;
+    }
+    createRow(ctx, dbId, { values, silent: true });
+    inserted++;
+    if (inserted % 250 === 0) {
+      ctx.progress(inserted, body.length, `${inserted} of ${body.length} rows`);
+      await ctx.sleep(0, ctx.signal);
+    }
+  }
+  refreshResultTypes(ctx, dbId);
+  if (inserted) edited(ctx, dbId);
+  bump(ctx, dbId, 'both');
+  if (skipped) warnings.push(skipped === 1 ? '1 value couldn’t be converted and was left empty.' : `${skipped} values couldn’t be converted and were left empty.`);
+  return { databaseId: dbId, inserted, warnings };
+}
+
 // ───────────────────────────────────────────────────────────────────────────── services for other mocks
 
 export interface DbApi {
@@ -2088,6 +2094,8 @@ export interface DbApi {
   createRow: typeof createRow;
   createProperty: typeof createProperty;
   createView: typeof createView;
+  /** Rust `import_rows`: rows of text into a new or existing database, converted and counted like a CSV import. */
+  importRows: typeof importRows;
   schema: typeof schemaOf;
   /** Live rows with computed values. */
   rows: (ctx: MockCtx, dbId: Id) => RowDTO[];
@@ -2103,6 +2111,7 @@ export function setup(ctx: MockCtx): void {
     createRow,
     createProperty,
     createView,
+    importRows,
     schema: schemaOf,
     rows: (c, id) => materialize(c, id).rows,
     updateRows,
@@ -2152,26 +2161,38 @@ export function setup(ctx: MockCtx): void {
     const r = T.rows(ctx).get(e.ownerId);
     if (!r || r.deletedAt) return;
     T.rows(ctx).update(r.id, (x) => void (x.updatedAt = ctx.clock.now()));
+    edited(ctx, r.databaseId);
     bump(ctx, r.databaseId, 'data', [r.id]);
   });
 
-  // Duplicating a page subtree copies inline databases inside it.
+  // Duplicating a page subtree copies the databases inside it. Ids are remapped across every database of the copy, so
+  // relations between databases copied together (targets, duals, rollups, row links) point at the copies, as the
+  // desktop backend does; relations to databases outside the copy keep pointing at the originals.
   ctx.events.on('page:duplicated', (e) => {
-    for (const [srcId, newId] of Object.entries(e.map)) {
-      const src = T.dbs(ctx).get(srcId);
-      if (!src || T.dbs(ctx).has(newId)) continue;
-      const map = new Map<Id, Id>();
-      const props = propsOf(ctx, srcId);
-      for (const p of props) map.set(p.id, ctx.id());
-      const remap = (s: string) => {
-        let out = s;
-        for (const [a, b] of map) out = out.split(a).join(b);
-        return out;
-      };
+    const copies = Object.entries(e.map).filter(([srcId, newId]) => T.dbs(ctx).get(srcId) && !T.dbs(ctx).has(newId));
+    if (!copies.length) return;
+    const map = new Map<Id, Id>(copies);
+    for (const [srcId] of copies) {
+      for (const p of propsOf(ctx, srcId)) map.set(p.id, ctx.id());
+      for (const v of viewsOf(ctx, srcId)) map.set(v.id, ctx.id());
+      for (const r of liveRows(ctx, srcId)) map.set(r.id, ctx.id());
+    }
+    const remap = <X,>(x: X): X => {
+      let out = JSON.stringify(x);
+      for (const [a, b] of map) out = out.split(a).join(b);
+      return JSON.parse(out) as X;
+    };
+    for (const [srcId, newId] of copies) {
+      const src = T.dbs(ctx).get(srcId)!;
       T.dbs(ctx).insert({ ...structuredClone(src), id: newId, primaryPropId: map.get(src.primaryPropId)!, schemaRev: 1, dataRev: 1, roles: {} });
-      for (const p of props) T.props(ctx).insert({ ...(JSON.parse(remap(JSON.stringify(p))) as PropRecord), id: map.get(p.id)!, databaseId: newId });
-      for (const v of viewsOf(ctx, srcId)) T.views(ctx).insert({ ...(JSON.parse(remap(JSON.stringify(v))) as ViewRecord), id: ctx.id(), databaseId: newId });
-      for (const r of liveRows(ctx, srcId)) T.rows(ctx).insert({ ...(JSON.parse(remap(JSON.stringify(r))) as RowRecord), id: ctx.id(), databaseId: newId, rev: 1 });
+      for (const p of propsOf(ctx, srcId)) {
+        const np = remap(p);
+        // A two-way relation to a database outside the copy becomes one-way (its dual stays with the original).
+        if (np.type === 'relation' && !map.has(String(p.config.targetDatabaseId ?? '')) && p.config.targetDatabaseId !== srcId) np.config = { ...np.config, dual: null };
+        T.props(ctx).insert({ ...np, id: map.get(p.id)!, databaseId: newId });
+      }
+      for (const v of viewsOf(ctx, srcId)) T.views(ctx).insert({ ...remap(v), id: map.get(v.id)!, databaseId: newId });
+      for (const r of liveRows(ctx, srcId)) T.rows(ctx).insert({ ...remap(r), id: map.get(r.id)!, databaseId: newId, rev: 1 });
     }
   });
 
@@ -2195,6 +2216,7 @@ export function setup(ctx: MockCtx): void {
         else delete x.values[pid];
       });
     }
+    edited(ctx, targetId);
     bump(ctx, targetId, 'both');
     return T.dbs(ctx).get(targetId)?.schemaRev ?? 0;
   });

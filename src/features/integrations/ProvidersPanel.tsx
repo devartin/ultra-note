@@ -1,150 +1,233 @@
 /**
- * Market data providers (§17.2): keyless providers on by default, keyed ones off until a key is added (stored as a
- * write-only secret via SecretField), health dots, a connection test with latency, reorderable fallback priority and
- * the required disclosure. Settings → Market data and the Portfolio wizard both render this.
+ * Market data sources (SPEC §17.2, 1.0 brief §2.4; EE-N06, EE-29). One row per source in plain words: what it gives,
+ * on or off, and for Finnhub and Tiingo a free key. Saving a key checks it with one real request first: a key the
+ * provider refuses is not saved and the field says why; when the provider can't be reached the key is saved and the
+ * row says it will be checked later. "Check" runs one request and answers in plain words. Fallback order, rate limits
+ * and health dots stay out of sight: the defaults are right for almost everyone.
+ *
+ * Settings, Connections (More options) and the Investments setup step both render this.
  */
-import { ArrowDown, ArrowUp, ExternalLink, KeyRound, PlugZap, ShieldCheck } from "lucide-react";
-import { AnimatePresence, m } from "motion/react";
+import { CheckCircle2, ExternalLink, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { api, errorMessage } from "@/backend";
-import type { ProviderInfo } from "@/backend/types";
+import { api, errorMessage, hasCode } from "@/backend";
+import type { ProviderInfo, ProviderTestResult } from "@/backend/types";
 import { cn } from "@/lib/cn";
 import { notify } from "@/stores/toasts";
-import { Badge } from "@/ui/Badge";
 import { Button } from "@/ui/Button";
-import { IconButton } from "@/ui/IconButton";
 import { SecretField } from "@/ui/SecretField";
 import { Skeleton } from "@/ui/Skeleton";
 import { Switch } from "@/ui/Switch";
-import { Tooltip } from "@/ui/Tooltip";
-import { spring } from "@/ui/motion/tokens";
+import { keyStorageNote, useKeyStorage } from "./keyStorage";
+import { openExternal } from "./useGoogle";
 import "./integrations.css";
 
-const CAP_LABEL: Record<string, string> = { quote: "Quotes", daily: "Daily history", intraday: "Intraday", search: "Search", fx: "FX", crypto: "Crypto", dividends: "Dividends" };
-const HEALTH: Record<ProviderInfo["health"], { label: string; cls: string }> = {
-  ok: { label: "Healthy", cls: "is-ok" },
-  degraded: { label: "Slow or rate-limited", cls: "is-warn" },
-  down: { label: "Failing — paused for 5 minutes", cls: "is-down" },
-  unknown: { label: "Not checked yet", cls: "is-unknown" },
+/** What each source gives, in a few plain words. */
+const ABOUT: Record<string, string> = {
+  frankfurter: "Exchange rates from the European Central Bank.",
+  stooq: "End-of-day prices for stocks and funds.",
+  coingecko: "Crypto prices.",
+  finnhub: "Live stock prices and symbol search.",
+  tiingo: "Price history and dividends for stocks and funds.",
+  yahoo: "Prices from an unofficial community source.",
 };
 
-export const PROVIDER_DISCLOSURE = "Providers see which symbols you look up and your IP address. Ultra Note never sends quantities, cost basis, account names or balances.";
+/** Where to get a free key. */
+const SIGNUP: Record<string, string> = {
+  finnhub: "https://finnhub.io/register",
+  tiingo: "https://www.tiingo.com/account/api/token",
+};
 
-function ProviderRow({ p, index, count, onChange, onMove }: { p: ProviderInfo; index: number; count: number; onChange: (p: ProviderInfo) => void; onMove: (dir: -1 | 1) => void }) {
+export const PROVIDER_DISCLOSURE = "Sources see which symbols you look up and your IP address. Ultranote never sends quantities, cost basis, account names or balances.";
+
+/** One line under a row after a check or a save. */
+type Note = { tone: "ok" | "warn" | "bad"; text: string } | null;
+
+function noteFor(name: string, t: ProviderTestResult, saved: boolean): Note {
+  if (t.ok)
+    return {
+      tone: "ok",
+      text: saved ? `Key works. ${name} is on.` : `${name} answered in ${t.latencyMs} ms.`,
+    };
+  if (saved)
+    return {
+      tone: "warn",
+      text: `Key saved, but not checked yet. ${t.error ?? ""}`.trim(),
+    };
+  return {
+    tone: t.code === "AUTH_REQUIRED" ? "bad" : "warn",
+    text: t.error ?? `${name} didn’t answer.`,
+  };
+}
+
+function ProviderRow({ p, onChange }: { p: ProviderInfo; onChange: (p: ProviderInfo) => void }) {
   const [key, setKey] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [keyError, setKeyError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
-  const [test, setTest] = useState<{ ok: boolean; latencyMs: number; error?: string } | null>(null);
-  const configure = async (patch: { enabled: boolean; apiKey?: string | null }) => {
-    setBusy(true);
+  const [busy, setBusy] = useState<null | "save" | "check" | "toggle" | "remove">(null);
+  const [note, setNote] = useState<Note>(null);
+  const needsKeyForm = p.needsKey && (!p.configured || editing);
+  const storage = keyStorageNote(useKeyStorage());
+
+  const saveKey = async () => {
+    setBusy("save");
+    setKeyError(null);
+    setNote(null);
     try {
-      const next = await api.market.providerConfigure({ id: p.id, ...patch });
-      onChange(next);
-      if (patch.apiKey) {
-        setKey("");
-        setEditing(false);
-        notify.success(`${p.name} key saved`, { description: "Stored encrypted. Only sent to " + p.name + "." });
-      }
+      const r = await api.market.providerConfigure({
+        id: p.id,
+        enabled: true,
+        apiKey: key.trim(),
+      });
+      const { keyCheck, ...info } = r;
+      onChange(info);
+      setKey("");
+      setEditing(false);
+      if (keyCheck) setNote(noteFor(p.name, keyCheck, true));
     } catch (e) {
-      notify.fromError(e, `Couldn’t update ${p.name}`);
+      if (hasCode(e, "INVALID")) setKeyError(errorMessage(e));
+      else
+        setNote({
+          tone: "bad",
+          text: errorMessage(e) || `Couldn’t save the ${p.name} key.`,
+        });
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   };
-  const runTest = async () => {
-    setTest(null);
-    setBusy(true);
+
+  const toggle = async (on: boolean) => {
+    setBusy("toggle");
     try {
-      setTest(await api.market.providerTest({ id: p.id }));
+      onChange(await api.market.providerConfigure({ id: p.id, enabled: on }));
+      setNote(null);
     } catch (e) {
-      setTest({ ok: false, latencyMs: 0, error: errorMessage(e) });
+      notify.fromError(e, `Couldn’t change ${p.name}`);
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   };
-  const h = HEALTH[p.health];
+
+  const remove = async () => {
+    setBusy("remove");
+    try {
+      onChange(
+        await api.market.providerConfigure({
+          id: p.id,
+          enabled: p.enabled,
+          apiKey: null,
+        }),
+      );
+      setNote(null);
+    } catch (e) {
+      notify.fromError(e, `Couldn’t remove the ${p.name} key`);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const check = async () => {
+    setBusy("check");
+    setNote(null);
+    try {
+      setNote(noteFor(p.name, await api.market.providerTest({ id: p.id }), false));
+    } catch (e) {
+      setNote({
+        tone: "bad",
+        text: errorMessage(e) || `${p.name} didn’t answer.`,
+      });
+    } finally {
+      setBusy(null);
+    }
+  };
+
   return (
-    <m.li layout transition={spring.layout} className="ig-prov">
-      <div className="flex items-center gap-3">
-        <div className="flex flex-col">
-          <IconButton size="xs" icon={ArrowUp} label="Higher priority" disabled={index === 0} onClick={() => onMove(-1)} />
-          <IconButton size="xs" icon={ArrowDown} label="Lower priority" disabled={index === count - 1} onClick={() => onMove(1)} />
-        </div>
+    <li className="ig-prov" data-provider={p.id}>
+      <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <Tooltip content={h.label}>
-              <span className={cn("ig-health", h.cls)} aria-label={h.label} />
-            </Tooltip>
-            <span className="text-body font-semibold text-primary">{p.name}</span>
-            {p.needsKey ? <Badge tone="outline" icon={KeyRound}>Key</Badge> : <Badge tone="neutral">Keyless</Badge>}
-            {p.community ? <Badge tone="warning">Community source</Badge> : null}
-          </div>
-          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-tertiary">
-            <span>{p.caps.map((c) => CAP_LABEL[c] ?? c).join(" · ")}</span>
-            <span aria-hidden>·</span>
-            <span>{p.rateLimit}</span>
-            <button type="button" className="ig-terms" onClick={() => api.open.external({ url: p.termsUrl }).catch(() => undefined)}>
-              Terms <ExternalLink size={10} aria-hidden />
-            </button>
+          <div className="text-body font-medium text-primary">{p.name}</div>
+          <div className="text-caption text-tertiary">
+            {ABOUT[p.id] ?? p.caps.join(", ")}
+            {p.needsKey && !p.configured ? " Needs a free key." : null}
           </div>
         </div>
-        <Switch
-          checked={p.enabled}
-          disabled={busy || (p.needsKey && !p.configured)}
-          onCheckedChange={(on) => void configure({ enabled: on })}
-          aria-label={`Use ${p.name}`}
-        />
+        {!needsKeyForm ? <Switch checked={p.enabled} disabled={!!busy} onCheckedChange={(on) => void toggle(on)} aria-label={`Use ${p.name}`} /> : null}
       </div>
-      {p.needsKey ? (
-        <div className="mt-3 flex flex-col gap-2 pl-[38px]">
-          {p.configured && !editing ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="flex items-center gap-1.5 text-caption text-gain-text">
-                <ShieldCheck size={13} aria-hidden /> Key saved
-              </span>
-              <Button size="xs" variant="ghost" onClick={() => setEditing(true)}>
-                Replace
+      {needsKeyForm ? (
+        <div className="mt-3 flex flex-col gap-2">
+          <div className="flex items-start gap-2">
+            <SecretField
+              size="sm"
+              placeholder={`${p.name} key`}
+              value={key}
+              onChange={(e) => {
+                setKey(e.currentTarget.value);
+                setKeyError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && key.trim()) void saveKey();
+              }}
+              error={keyError ?? undefined}
+              // Always set, so the field keeps its wrapper when the error clears and focus stays in it.
+              helper={`${storage ? `${storage} ` : ""}Only ever sent to ${p.name}.`}
+              fieldClassName="flex-1"
+              wrapperClassName="flex-1"
+              aria-label={`${p.name} key`}
+            />
+            <Button size="sm" variant="primary" disabled={!key.trim() || !!busy} loading={busy === "save"} onClick={() => void saveKey()}>
+              Save key
+            </Button>
+            {editing ? (
+              <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
+                Cancel
               </Button>
-              <Button size="xs" variant="ghost" onClick={() => void configure({ enabled: false, apiKey: null })}>
-                Remove
-              </Button>
-              <Button size="xs" variant="soft" icon={PlugZap} loading={busy && !test} onClick={runTest}>
-                Test
-              </Button>
+            ) : null}
+          </div>
+          {busy === "save" ? <p className="text-caption text-tertiary">Checking the key with {p.name}</p> : null}
+          {SIGNUP[p.id] ? (
+            <div className="flex flex-wrap gap-x-3 gap-y-1">
+              <button type="button" className="ig-link" onClick={() => openExternal(SIGNUP[p.id])}>
+                Get a free key <ExternalLink size={11} aria-hidden />
+              </button>
+              <button type="button" className="ig-link" onClick={() => openExternal(p.termsUrl)}>
+                Terms of use <ExternalLink size={11} aria-hidden />
+              </button>
             </div>
-          ) : (
-            <div className="flex items-end gap-2">
-              <SecretField size="sm" placeholder={`${p.name} API key`} value={key} onChange={(e) => setKey(e.currentTarget.value)} wrapperClassName="flex-1" aria-label={`${p.name} API key`} />
-              <Button size="sm" variant="primary" disabled={!key.trim() || busy} loading={busy} onClick={() => void configure({ enabled: true, apiKey: key.trim() })}>
-                Save key
-              </Button>
-              {editing ? (
-                <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
-                  Cancel
-                </Button>
-              ) : null}
-            </div>
-          )}
+          ) : null}
         </div>
       ) : (
-        <div className="mt-2 pl-[38px]">
-          <Button size="xs" variant="ghost" icon={PlugZap} loading={busy && !test} onClick={runTest}>
-            Test connection
-          </Button>
+        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+          {p.needsKey ? (
+            <span className="inline-flex items-center gap-1 text-caption text-secondary">
+              <ShieldCheck size={12} aria-hidden /> Key saved
+            </span>
+          ) : null}
+          <button type="button" className="ig-link" disabled={!!busy} onClick={() => void check()}>
+            {busy === "check" ? `Checking ${p.name}` : "Check"}
+          </button>
+          {p.needsKey ? (
+            <>
+              <button type="button" className="ig-link" disabled={!!busy} onClick={() => setEditing(true)}>
+                Replace key
+              </button>
+              <button type="button" className="ig-link" disabled={!!busy} onClick={() => void remove()}>
+                Remove key
+              </button>
+            </>
+          ) : null}
         </div>
       )}
-      <AnimatePresence>
-        {test ? (
-          <m.p initial={{ opacity: 0, y: -2 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className={cn("mt-2 pl-[38px] text-caption", test.ok ? "text-gain-text" : "text-loss-text")} role="status">
-            {test.ok ? `Reached ${p.name} in ${test.latencyMs} ms.` : test.error ?? "The provider didn’t respond."}
-          </m.p>
-        ) : null}
-      </AnimatePresence>
-    </m.li>
+      {note ? (
+        <p className={cn("ig-note", `is-${note.tone}`)} role="status">
+          {note.tone === "ok" ? <CheckCircle2 size={12} aria-hidden /> : null}
+          {note.text}
+        </p>
+      ) : null}
+    </li>
   );
 }
 
-export function ProvidersPanel({ compact }: { compact?: boolean }) {
+/** `onChange` runs after a source is turned on or off or a key is saved or removed (Settings refreshes its summary). */
+export function ProvidersPanel({ compact, onChange }: { compact?: boolean; onChange?: () => void }) {
   const [list, setList] = useState<ProviderInfo[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(() => {
@@ -154,44 +237,32 @@ export function ProvidersPanel({ compact }: { compact?: boolean }) {
         setList(l);
         setError(null);
       })
-      .catch((e) => setError(errorMessage(e)));
+      .catch((e) => setError(errorMessage(e) || "Couldn’t load the market data sources."));
   }, []);
   useEffect(() => load(), [load]);
 
-  const move = async (i: number, dir: -1 | 1) => {
-    if (!list) return;
-    const next = [...list];
-    const [x] = next.splice(i, 1);
-    next.splice(i + dir, 0, x);
-    setList(next);
-    try {
-      await Promise.all(next.map((p, idx) => api.market.providerConfigure({ id: p.id, enabled: p.enabled, priority: idx })));
-    } catch (e) {
-      notify.fromError(e, "Couldn’t reorder providers");
-      load();
-    }
-  };
-
   return (
-    <div className="flex flex-col gap-4">
-      {!compact ? (
-        <div>
-          <h2 className="text-title text-primary">Market data</h2>
-          <p className="mt-1 text-body-sm text-secondary">Quotes, history and FX come from these providers, tried in order. Keyless sources work out of the box; keys unlock fresher quotes.</p>
-        </div>
-      ) : null}
+    <div className="flex flex-col gap-3" data-providers="">
+      {!compact ? <p className="text-body-sm text-secondary">Free sources work without a key. A free Finnhub or Tiingo key adds live stock prices, search and dividends.</p> : null}
       {error ? <p className="text-body-sm text-loss-text">{error}</p> : null}
       {!list && !error ? (
         <div className="flex flex-col gap-2">
           {Array.from({ length: 4 }, (_, i) => (
-            <Skeleton key={i} height={64} radius={12} />
+            <Skeleton key={i} height={56} radius={10} />
           ))}
         </div>
       ) : null}
       {list ? (
-        <ul className="flex flex-col gap-2">
-          {list.map((p, i) => (
-            <ProviderRow key={p.id} p={p} index={i} count={list.length} onChange={(np) => setList((l) => l?.map((x) => (x.id === np.id ? np : x)) ?? l)} onMove={(d) => void move(i, d)} />
+        <ul className="ig-provs">
+          {list.map((p) => (
+            <ProviderRow
+              key={p.id}
+              p={p}
+              onChange={(np) => {
+                setList((l) => l?.map((x) => (x.id === np.id ? np : x)) ?? l);
+                onChange?.();
+              }}
+            />
           ))}
         </ul>
       ) : null}

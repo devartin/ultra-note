@@ -94,7 +94,7 @@ pub fn route(s: &str, instance_id: &str, key_map: &BTreeMap<String, String>) -> 
 }
 
 /// Evaluates every advisor rule. `muted` maps rule ids to a mute deadline (`None` = muted forever); muted rules
-/// are returned with `mutedUntil` set while the mute is active.
+/// are returned with `mutedUntil` set while the mute is active (at `now_ms`: `d` may come from the cache).
 #[must_use]
 pub fn evaluate(
     m: &LifeAppManifest,
@@ -102,6 +102,7 @@ pub fn evaluate(
     values: &BTreeMap<String, MetricValue>,
     key_map: &BTreeMap<String, String>,
     muted: &BTreeMap<String, Option<i64>>,
+    now_ms: i64,
 ) -> Vec<Insight> {
     let ctx = context(d, values);
     let mut out = Vec::new();
@@ -112,7 +113,7 @@ pub fn evaluate(
         let muted_until = match muted.get(&r.id) {
             // Muted "forever": the largest valid JS date (8.64e15 ms), safe as a JSON number.
             Some(None) => Some(8_640_000_000_000_000),
-            Some(Some(t)) if *t > d.now_ms => Some(*t),
+            Some(Some(t)) if *t > now_ms => Some(*t),
             _ => None,
         };
         let math: Vec<MathLine> = r

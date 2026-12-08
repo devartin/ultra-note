@@ -419,12 +419,39 @@ fn period_and_holiday_loops_are_bounded() {
     );
 }
 
+/// `formula` on a fresh sheet whose recalculation may spend `ops` operations.
+fn eval_with_budget(ops: u64, formula: &str) -> String {
+    let mut w = Workbook::new();
+    w.ops_budget = ops;
+    let s = w.sheets()[0].id;
+    w.set_input(s, 0, 0, formula).expect("formula");
+    w.display(s, 0, 0)
+}
+
 #[test]
 fn lifted_array_copies_are_charged() {
-    // Each of the million INDEX calls deep-copied the million-element first argument without
-    // charging the operation budget, so the recalculation never paused.
-    let v = eval_on_second_sheet(&[], "=SUM(INDEX(SEQUENCE(1000000),SEQUENCE(1000000)))");
-    assert_eq!(v, "#CALC!");
+    // Lifting INDEX over its second argument copies the first argument once per element. Those
+    // copies used to be free, so `INDEX(SEQUENCE(1e6),SEQUENCE(1e6))` was 10^12 uncharged copies and
+    // the recalculation never paused. Each copy now costs one operation per 8 values: lifting over
+    // 3,000 values costs about 3,000 × 376 ≈ 1.1 million operations, which a 500,000 budget can't pay
+    // and the default one can. The test counts operations, not seconds, so load can't fail it
+    // (r5-test-flakes); without the charge the same lift costs a few thousand operations, finishes
+    // under the small budget too, and the first assertion fails at once.
+    let lift = "=SUM(INDEX(SEQUENCE(3000),SEQUENCE(3000)))";
+    assert_eq!(eval_with_budget(500_000, lift), "#CALC!");
+    assert_eq!(
+        eval_with_budget(emp_sheets::limits::MAX_OPS_PER_RECALC, lift),
+        "4501500"
+    );
+    // The original case pauses too. Before pausing, any budget buys about 8 copied values per
+    // operation (400 million under the default one), so a tenth of the default keeps this quick.
+    assert_eq!(
+        eval_with_budget(
+            emp_sheets::limits::MAX_OPS_PER_RECALC / 10,
+            "=SUM(INDEX(SEQUENCE(1000000),SEQUENCE(1000000)))"
+        ),
+        "#CALC!"
+    );
     assert_eq!(
         eval_on_second_sheet(&[], "=SUM(INDEX(SEQUENCE(10),SEQUENCE(3)))"),
         "6"

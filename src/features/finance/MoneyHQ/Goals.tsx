@@ -14,14 +14,14 @@ import { Button } from "@/ui/Button";
 import { Dialog } from "@/ui/Dialog";
 import { Input } from "@/ui/Input";
 import { MoneyField } from "@/ui/MoneyField";
-import { RollingNumber } from "@/ui/motion/RollingNumber";
+import { markUserEdit, RollingNumber } from "@/ui/motion/RollingNumber";
 import { spring } from "@/ui/motion/tokens";
 import { Sensitive } from "@/ui/Sensitive";
 import { Skeleton } from "@/ui/Skeleton";
 import { dayLabel, daysBetween, fmtPct, num, todayIso, fmtWhole } from "../shared/format";
-import { useAsync, V } from "../shared/hooks";
+import { useAsync } from "../shared/hooks";
 import { Glyph, Quiet } from "../shared/ui";
-import { useLedgerCtx, type GoalRow } from "./ledger";
+import { amountStr, useLedgerCtx, type GoalRow } from "./ledger";
 import { useMoney } from "./MoneyHQ";
 
 export default function Goals() {
@@ -32,22 +32,26 @@ export default function Goals() {
   const plans = useAsync(
     () =>
       Promise.all(
-        l.goals.map((g) => (g.date ? api.finance.goalPlan({ target: g.target.toFixed(2), by: g.date, current: saved(g).toFixed(2), annualYieldPct: g.accountId ? "4.1" : "0" }) : Promise.resolve(null))),
+        // A date that has passed has no monthly plan (it would ask for the whole gap in one month).
+        l.goals.map((g) => (g.date && g.date > todayIso() ? api.finance.goalPlan({ target: g.target.toFixed(2), by: g.date, current: saved(g).toFixed(2), annualYieldPct: g.accountId ? "4.1" : "0" }) : Promise.resolve(null))),
       ),
     [l.goals.map((g) => `${g.id}:${g.target}:${saved(g)}:${g.date}`).join("|")],
   );
-  const totalTarget = l.goals.reduce((a, g) => a + g.target, 0);
-  const totalSaved = l.goals.reduce((a, g) => a + Math.min(g.target, saved(g)), 0);
-  const monthly = (plans.data ?? []).reduce((a, p) => a + (p ? num(p.monthlyRequired) : 0), 0);
+  // Summed in Rust in decimals (3c perf P2-13).
+  const totalTarget = num(l.totals?.goalsTarget);
+  const totalSaved = num(l.totals?.goalsSaved);
+  // Summed in Rust too (ledger totals `goalsMonthly`, the same plan per dated goal; 3c perf P2-13).
+  const monthly = num(l.totals?.goalsMonthly);
 
   if (l.loading) return <Skeleton height={360} radius={10} />;
   return (
     <div className="flex flex-col gap-4">
       {/* No ring (DESIGN §6.3: zero rings in Money): a labelled figure over one 4px bar. */}
-      <section className="fh-card flex items-start gap-6">
-        <div className="flex-1 min-w-0">
-          <div className="text-caption text-secondary font-medium">Saved toward {l.goals.length} goals</div>
-          <div className="flex items-baseline gap-2 mt-1">
+      {/* In a narrow page "New goal" goes under the figure rather than squeeze it (fix1 r3 narrow layouts). */}
+      <section className="fh-card flex flex-wrap items-start gap-x-6 gap-y-3">
+        <div className="flex-[1_1_240px] min-w-0">
+          <div className="text-caption text-secondary font-medium">Saved toward {l.goals.length} {l.goals.length === 1 ? "goal" : "goals"}</div>
+          <div className="flex flex-wrap items-baseline gap-x-2 mt-1">
             <span data-sensitive="" className="emp-amount" data-role="hero">
               <RollingNumber value={totalSaved} format={(n) => fmtWhole(Math.round(n))} sensitive countUp={false} />
             </span>
@@ -58,7 +62,7 @@ export default function Goals() {
           <GoalBar ratio={totalTarget ? totalSaved / totalTarget : 0} className="mt-3 max-w-[480px]" />
           <div className="text-body-sm text-tertiary mt-2">
             Needs about <Sensitive>{fmtWhole(monthly)}</Sensitive> a month across dated goals
-            {overview ? ` · emergency fund covers ${formatNumber(overview.efMonths, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} months of essentials` : ""}
+            {overview && Number(overview.essentialMonthly?.amount) > 0 ? ` · emergency fund covers ${formatNumber(overview.efMonths, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} months of essentials` : ""}
           </div>
         </div>
         <Button variant="primary" size="sm" icon={Plus} onClick={() => setAdding(true)}>
@@ -67,7 +71,7 @@ export default function Goals() {
       </section>
       {!l.goals.length ? (
         <section className="fh-card">
-          <Quiet icon={Target} title="No goals yet" body="Name something you're saving for and Ultra Note works out the monthly amount it needs." action={<Button variant="primary" icon={Plus} onClick={() => setAdding(true)}>New goal</Button>} />
+          <Quiet icon={Target} title="No goals yet" body="Name something you’re saving for and Ultranote works out the monthly amount it needs." action={<Button variant="secondary" icon={Plus} onClick={() => setAdding(true)}>New goal</Button>} />
         </section>
       ) : (
         <div className="fh-goals">
@@ -76,9 +80,9 @@ export default function Goals() {
           ))}
         </div>
       )}
-      {l.schemas.goals ? (
+      {l.dbs.goals ? (
         <div className="flex justify-end">
-          <Button size="sm" variant="ghost" iconRight={ExternalLink} onClick={() => navigate({ t: "db", id: l.schemas.goals!.database.id })}>
+          <Button size="sm" variant="ghost" iconRight={ExternalLink} onClick={() => navigate({ t: "db", id: l.dbs.goals! })}>
             Edit goals in their database
           </Button>
         </div>
@@ -109,8 +113,8 @@ function GoalCard({ g, saved: s, plan }: { g: GoalRow; saved: number; plan: Plan
   const ratio = g.target ? s / g.target : 0;
   const left = g.date ? daysBetween(todayIso(), g.date) : null;
   const done = s >= g.target - 0.004;
-  const G = l.schemas.goals;
-  const canAdd = !done && !g.accountId && !!G?.database.roles["goal.saved"];
+  const { instanceId } = useMoney();
+  const canAdd = !done && !g.accountId && !!l.dbs.goals;
 
   // fire the celebration once the new value has landed (after the ring's settle)
   const prevDone = useRef(done);
@@ -125,17 +129,18 @@ function GoalCard({ g, saved: s, plan }: { g: GoalRow; saved: number; plan: Plan
 
   const contribute = async () => {
     const amt = num(amountRef.current);
-    if (!G || amt <= 0) return;
+    if (amt <= 0) return;
     setBusy(true);
     try {
-      const next = (s + amt).toFixed(2);
-      await api.db.rowsUpdate({ updates: [{ id: g.id, values: { [G.database.roles["goal.saved"]]: V.money(next) } }] });
+      const next = amountStr(s + amt);
+      await api.finance.goalUpsert({ instanceId, id: g.id, saved: next });
+      markUserEdit(); // the person's own edit: saved, total and percent roll (brief §4)
       setMoment((n) => n + 1);
       setAdding(false);
       setAmount(null);
       l.reload();
     } catch (e) {
-      notify.fromError(e, "Couldn't add to the goal");
+      notify.fromError(e, "Couldn’t add to the goal");
     } finally {
       setBusy(false);
     }
@@ -199,7 +204,7 @@ function GoalCard({ g, saved: s, plan }: { g: GoalRow; saved: number; plan: Plan
               </Button>
             </m.form>
           ) : (
-            <m.div key="info" className="flex items-center gap-2 w-full" initial={{ opacity: 0, x: -12 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -12, transition: { duration: 0.1 } }} transition={spring.settle}>
+            <m.div key="info" className="flex flex-wrap items-center gap-x-2 gap-y-1.5 w-full" initial={{ opacity: 0, x: -12 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -12, transition: { duration: 0.1 } }} transition={spring.settle}>
               <span className="inline-flex items-center gap-1.5">
                 <CalendarDays size={13} />
                 {g.date ? `${dayLabel(g.date, true)}${left !== null && left > 0 ? ` · ${left < 60 ? `${left} days` : `${Math.round(left / 30.44)} months`}` : ""}` : "No date"}
@@ -210,6 +215,10 @@ function GoalCard({ g, saved: s, plan }: { g: GoalRow; saved: number; plan: Plan
                 ) : plan ? (
                   <>
                     <Sensitive>{fmtWhole(plan.monthlyRequired)}</Sensitive>/mo needed
+                  </>
+                ) : g.date && left !== null && left <= 0 ? (
+                  <>
+                    {left === 0 ? "Due today" : "Date passed"} · <Sensitive>{fmtWhole(g.target - s)}</Sensitive> to go
                   </>
                 ) : g.kind === "emergency" ? (
                   `${fmtWhole(g.target - s)} to go`
@@ -236,29 +245,20 @@ function AddGoal({ onClose }: { onClose: () => void }) {
   const [target, setTarget] = useState<string | null>(null);
   const [date, setDate] = useState("");
   const [busy, setBusy] = useState(false);
-  const G = l.schemas.goals;
-  const valid = !!G && name.trim() && num(target) > 0;
+  const { instanceId } = useMoney();
+  // The target date lies ahead (the backend refuses a past one too).
+  const pastDate = !!date && date < todayIso();
+  const valid = !!l.dbs.goals && name.trim() && num(target) > 0 && !pastDate;
   const save = async () => {
-    if (!valid || !G) return;
+    if (!valid) return;
     setBusy(true);
     try {
-      const r = G.database.roles;
-      await api.db.rowCreate({
-        databaseId: G.database.id,
-        values: {
-          [G.database.primaryPropId]: V.text(name.trim()),
-          [r["goal.target"]]: V.money(num(target).toFixed(2)),
-          ...(date ? { [r["goal.date"]]: V.date(date) } : {}),
-          ...(r["goal.kind"] ? { [r["goal.kind"]]: V.sel("sinking") } : {}),
-          ...(r["goal.saved"] ? { [r["goal.saved"]]: V.money("0.00") } : {}),
-          ...(r["goal.icon"] ? { [r["goal.icon"]]: V.text("target") } : {}),
-        },
-      });
+      await api.finance.goalUpsert({ instanceId, name: name.trim(), target: amountStr(num(target)), kind: "sinking", saved: "0.00", ...(date ? { date } : {}) });
       notify.success("Goal added");
       l.reload();
       onClose();
     } catch (e) {
-      notify.fromError(e, "Couldn't add the goal");
+      notify.fromError(e, "Couldn’t add the goal");
     } finally {
       setBusy(false);
     }
@@ -268,7 +268,7 @@ function AddGoal({ onClose }: { onClose: () => void }) {
       open
       onOpenChange={(o) => !o && onClose()}
       title="New goal"
-      description="Name, target and an optional date. Ultra Note works out the monthly amount."
+      description="Name, target and an optional date. Ultranote works out the monthly amount."
       size="sm"
       footer={
         <>
@@ -285,7 +285,7 @@ function AddGoal({ onClose }: { onClose: () => void }) {
         <Input label="Name" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Winter holiday" autoFocus />
         <div className="grid grid-cols-2 gap-3">
           <MoneyField label="Target" value={target} onChange={setTarget} />
-          <Input label="By" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+          <Input label="By" type="date" value={date} min={todayIso()} onChange={(e) => setDate(e.target.value)} error={pastDate ? "Choose a date from today on" : undefined} />
         </div>
       </div>
     </Dialog>

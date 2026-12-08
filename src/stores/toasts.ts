@@ -26,7 +26,7 @@ export const notify = {
         onClick: () => {
           void Promise.resolve()
             .then(onUndo)
-            .catch((e) => notify.fromError(e, "Couldn't undo"));
+            .catch((e) => notify.fromError(e, "Couldn’t undo"));
         },
       },
     });
@@ -35,7 +35,12 @@ export const notify = {
   /** Map a backend error to a toast. LOCKED and CANCELLED are silent (the app reacts to those elsewhere). */
   fromError(e: unknown, fallbackTitle = 'Something went wrong'): string | null {
     if (hasCode(e, 'LOCKED', 'CANCELLED')) return null;
-    if (isApiError(e) && e.code === 'OFFLINE') return toast.warning('Offline mode is on', { description: e.message });
+    if (isApiError(e) && e.code === 'OFFLINE') {
+      // Backend messages start with the title's words ("Offline mode is on, so nothing was sent. …"): the description
+      // keeps only what follows, so the toast doesn't say it twice.
+      const rest = e.message.replace(/^offline mode is on[,.;]?\s*(so\s+)?/i, '').trim();
+      return toast.warning('Offline mode is on', { description: rest ? rest[0].toUpperCase() + rest.slice(1) : 'You can turn it off in Settings, Privacy & security.' });
+    }
     if (isApiError(e) && e.code === 'CONFLICT') {
       return toast.warning('This changed somewhere else', { description: 'Reload to see the latest version.' });
     }

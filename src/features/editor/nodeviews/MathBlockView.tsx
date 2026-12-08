@@ -2,7 +2,7 @@
 import type { NodeViewProps } from '@tiptap/react';
 import { NodeSelection } from '@tiptap/pm/state';
 import { Sigma } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { renderKatex } from '../lib/katex';
 import { Floating } from '../menus/Floating';
 import { MathEditor } from '../menus/OverlayHost';
@@ -13,6 +13,11 @@ export default function MathBlockView({ node, updateAttributes, editor, getPos, 
   const box = useRef<HTMLDivElement>(null);
   const [editing, setEditing] = useState(false);
   const readOnly = !editor.isEditable;
+  // What is typed in the editor popover, so closing it by Esc or a click elsewhere keeps the equation.
+  const draft = useRef(latex);
+  const onDraft = useCallback((v: string) => {
+    draft.current = v;
+  }, []);
 
   useEffect(() => {
     if (out.current && latex.trim()) void renderKatex(latex, out.current, true);
@@ -48,8 +53,11 @@ export default function MathBlockView({ node, updateAttributes, editor, getPos, 
         }}
         placement="bottom"
         onClose={() => {
+          // Clicking away keeps what was typed (only an equation left empty goes away).
           setEditing(false);
-          if (!String(node.attrs.latex ?? '').trim()) deleteNode();
+          const typed = draft.current.trim();
+          if (typed) updateAttributes({ latex: draft.current });
+          else if (!String(node.attrs.latex ?? '').trim()) deleteNode();
         }}
         className="emp-popover-card"
         role="dialog"
@@ -59,10 +67,14 @@ export default function MathBlockView({ node, updateAttributes, editor, getPos, 
         <MathEditor
           initial={latex}
           display
+          onDraft={onDraft}
           onCancel={() => {
+            // Esc keeps a new equation that has text in it (as Done would); it never discards typing.
             setEditing(false);
-            if (!latex.trim()) deleteNode();
-            else editor.commands.focus();
+            const typed = draft.current.trim();
+            if (typed && typed !== latex.trim()) updateAttributes({ latex: draft.current });
+            else if (!typed && !latex.trim()) return deleteNode();
+            editor.commands.focus();
           }}
           onDelete={() => {
             setEditing(false);

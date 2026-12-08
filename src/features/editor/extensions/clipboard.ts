@@ -6,8 +6,9 @@
  */
 import { Extension, type Editor } from '@tiptap/core';
 import { Fragment, Slice, type Node as PMNode, type Schema } from '@tiptap/pm/model';
-import { Plugin, PluginKey, TextSelection, type EditorState } from '@tiptap/pm/state';
+import { Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
+import { api } from '@/backend';
 import type { TipTapNode } from '@/backend/types';
 import { useVault } from '@/stores/vault';
 import { notify } from '@/stores/toasts';
@@ -20,6 +21,7 @@ import { blocksToMarkdown, gridToTable, looksLikeMarkdown, markdownToBlocks, par
 import { uploadBlob } from '../lib/assets';
 import { openOverlay } from '../menus/overlay';
 import { normaliseDocJson } from '../lib/normalize';
+import { pageInfo } from '../lib/pageInfo';
 import { blockSelectionKey, selectedBlocks } from './blockSelection';
 
 export const EMP_MIME = 'application/x-emp-blocks';
@@ -198,7 +200,7 @@ function insertImageFiles(editor: Editor, files: File[], at?: number): void {
       })
       .catch((e) => {
         if (toastId) notify.dismiss(toastId);
-        notify.fromError(e, `Couldn't upload ${f.name}`);
+        notify.fromError(e, `Couldn’t upload ${f.name}`);
       });
   }
 }
@@ -214,16 +216,48 @@ function pasteUrl(editor: Editor, url: string): boolean {
     view.dispatch(state.tr.addMark(from, to, linkMark));
     return true;
   }
-  const label = url.trim();
-  const tr = state.tr.replaceSelectionWith(state.schema.text(label, [linkMark]), false);
-  view.dispatch(tr);
+  // A link to one of this workspace's pages ("Copy link") reads as the page's title, not as emp://page/<id> (ED-28).
   const internal = parseInternalHref(href);
-  if (internal) {
-    requestAnimationFrame(() => {
-      const c = view.coordsAtPos(from);
-      openOverlay({ kind: 'pastePrompt', editorId: editor.instanceId, pos: from, to: from + label.length, rect: { x: c.left, y: c.bottom + 4, width: 0, height: 0 }, data: { mode: 'mention', pageId: internal.pageId } });
-    });
+  if (!internal) {
+    view.dispatch(state.tr.replaceSelectionWith(state.schema.text(url.trim(), [linkMark]), false));
+    return true;
   }
+  const offerMention = (pos: number, text: string) =>
+    requestAnimationFrame(() => {
+      if (editor.isDestroyed) return;
+      const c = view.coordsAtPos(pos);
+      openOverlay({ kind: 'pastePrompt', editorId: editor.instanceId, pos, to: pos + text.length, rect: { x: c.left, y: c.bottom + 4, width: 0, height: 0 }, data: { mode: 'mention', pageId: internal.pageId } });
+    });
+  const known = pageInfo(internal.pageId);
+  const label = known ? known.title || 'Untitled' : 'Page';
+  view.dispatch(state.tr.replaceSelectionWith(state.schema.text(label, [linkMark]), false));
+  if (known) {
+    offerMention(from, label);
+    return true;
+  }
+  // Not in the sidebar: a page in the trash (pageInfo has no title for it) or one not loaded yet. Read its title, then
+  // rename the link where it now is, unless it was edited meanwhile; an unknown page reads as mentions show it.
+  let at = from;
+  const follow = ({ transaction }: { transaction: Transaction }) => {
+    at = transaction.mapping.map(at);
+  };
+  editor.on('transaction', follow);
+  void api.page
+    .getMeta({ ids: [internal.pageId] })
+    .then((list) => list.find((m) => m.id === internal.pageId) ?? null)
+    .catch(() => null)
+    .then((meta) => {
+      editor.off('transaction', follow);
+      if (editor.isDestroyed) return;
+      const text = meta ? meta.title || 'Untitled' : 'Deleted page';
+      const cur = editor.view.state;
+      const end = at + label.length;
+      if (end > cur.doc.content.size || cur.doc.textBetween(at, end) !== label) return;
+      const mark = cur.doc.resolve(at + 1).marks().find((m) => m.type === linkMark.type);
+      if (mark?.attrs.href !== href) return;
+      if (text !== label) editor.view.dispatch(cur.tr.replaceWith(at, end, cur.schema.text(text, [mark])));
+      if (meta && !meta.deletedAt) offerMention(at, text);
+    });
   return true;
 }
 

@@ -1,6 +1,10 @@
 import { cn } from "@/lib/cn";
 
-const LABELS = ["Very weak", "Weak", "Fair", "Strong", "Very strong"] as const;
+/**
+ * The password meter's words (features/vault/strength.ts LEVEL_LABEL), one per band of time to guess: under an hour,
+ * to a month, to 10 years, to 10,000 years, beyond. A new password needs at least Fair.
+ */
+const LABELS = ["Very weak", "Weak", "Fair", "Good", "Strong"] as const;
 
 /** Password strength meter (§5.11): 4 segments 4px tall, 4px gap; 0–1 loss, 2 warning, 3–4 gain. */
 export function StrengthMeter({ score, className, showLabel }: { score: 0 | 1 | 2 | 3 | 4 | null; className?: string; showLabel?: boolean }) {

@@ -145,7 +145,7 @@ pub struct StatementTxn {
     pub trn_type: Option<String>,
     /// Running balance from the file.
     pub balance: Option<Decimal>,
-    /// Category text from the file (QIF `L`).
+    /// Category text from the file (QIF `L`, or a CSV category column).
     pub category: Option<String>,
     /// Cleared flag text from the file (QIF `C`).
     pub cleared: Option<String>,
@@ -403,6 +403,10 @@ pub struct ImportMapping {
     /// Running balance column.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub balance: Option<usize>,
+    /// The file's own category column (card exports: "Food & Drink", "Shopping"…), read into
+    /// [`StatementTxn::category`] like a QIF `L` field (fix round 2C, MO-N06; additive to the SPEC shape).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<usize>,
     /// Date format token (see [`DateFormat`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub date_format: Option<DateFormat>,

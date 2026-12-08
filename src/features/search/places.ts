@@ -5,11 +5,12 @@
  */
 import type { LifeAppInstance } from "@/backend/types";
 import type { AppRoute } from "@/app/router";
+import { appName } from "@/features/lifeapps/identity";
 
 export interface Place {
   id: string;
   title: string;
-  /** The app it belongs to ("Money HQ"). */
+  /** The app it belongs to ("Money"). */
   app: string;
   appId: string;
   keywords: string[];
@@ -41,7 +42,7 @@ const TABS: Record<string, { tab: string; title: string; keywords?: string[] }[]
   ],
   "life-os": [
     { tab: "tasks", title: "Tasks", keywords: ["inbox", "todo", "to-do", "next"] },
-    { tab: "projects", title: "Projects", keywords: ["outcomes"] },
+    { tab: "lists", title: "Lists", keywords: ["projects", "outcomes", "areas"] },
     { tab: "review", title: "Review", keywords: ["weekly review"] },
   ],
   habits: [
@@ -51,21 +52,12 @@ const TABS: Record<string, { tab: string; title: string; keywords?: string[] }[]
   ],
 };
 
-const NAMES: Record<string, string> = {
-  "money-hq": "Money HQ",
-  portfolio: "Portfolio",
-  "tax-organizer": "Tax Organizer",
-  "life-os": "Life OS",
-  habits: "Habits",
-  "spreadsheet-studio": "Spreadsheet Studio",
-};
-
 /** Places for the installed apps (`titleOf` gives an instance's own name, e.g. "Tax year 2026"). */
 export function placesFor(apps: readonly LifeAppInstance[], titleOf: (inst: LifeAppInstance) => string | undefined): Place[] {
   const out: Place[] = [];
   for (const inst of apps) {
     if (inst.detached) continue;
-    const app = titleOf(inst) || NAMES[inst.appId] || inst.appId;
+    const app = titleOf(inst) || appName(inst.appId);
     for (const t of TABS[inst.appId] ?? []) {
       out.push({ id: `${inst.id}:${t.tab}`, title: t.title, app, appId: inst.appId, keywords: [app, ...(t.keywords ?? [])], route: { t: "app", instanceId: inst.id, tab: t.tab } });
     }

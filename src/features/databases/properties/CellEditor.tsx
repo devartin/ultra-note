@@ -5,16 +5,18 @@
 import * as RP from '@radix-ui/react-popover';
 import { addDays, format as dfmt } from 'date-fns';
 import { ArrowUpRight, Copy, ExternalLink, Eye, EyeOff, Lock, Paperclip, Plus, Trash2, Upload, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { api, hasCode } from '@/backend';
 import type { CellValue, DateValue, Icon, Id, Property, RecurrenceValue, RowDTO } from '@/backend/types';
 import { cn } from '@/lib/cn';
-import { parseMoneyInput } from '@/lib/money';
+import { numberFormat } from '@/lib/format';
 import { parseNatural } from '@/lib/nlp';
+import { regionDayFirst } from '@/features/search/dayOrder';
 import { notify } from '@/stores/toasts';
 import { usePrivacy } from '@/stores/privacy';
-import { useVault } from '@/stores/vault';
+import { selectIsEncrypted, useVault } from '@/stores/vault';
 import { useWorkspace } from '@/stores/workspace';
+import { inTopLayer, keepOpenForTopLayer } from '@/ui/layer';
 import { Button } from '@/ui/Button';
 import { Calendar } from '@/ui/DatePicker';
 import { IconButton } from '@/ui/IconButton';
@@ -22,11 +24,13 @@ import { Segmented } from '@/ui/Segmented';
 import { Slider } from '@/ui/Slider';
 import { Switch } from '@/ui/Switch';
 import { pickFiles, uploadBlob } from '@/features/editor/lib/assets';
-import { describeRRule, formatMoneyValue, moneyCurrency, numberConfig, tickerLabel } from '../engine/format';
+import { describeRRule, formatDateCell, formatMoneyValue, moneyCurrency, numberConfig, tickerLabel } from '../engine/format';
+import { parseMoneyText } from '../engine/moneyText';
 import { cellOptionIds, isReadOnlyType, parseDateString, plainText, rt } from '../engine/values';
 import { relationCache, useSchemas } from '../store';
 import { AssetThumb, openUrl } from './CellView';
 import { OptionPicker } from './OptionPicker';
+import { useToastPressKeepsFocus } from './keepOpen';
 import { PageGlyph } from '@/ui/icons/Icon';
 
 export interface CellEditorProps {
@@ -50,10 +54,25 @@ export function editorKind(p: Property): 'overlay' | 'popover' | 'none' {
 
 // ───────────────────────────────────────────────────────────────────────────── host
 
-export function CellEditorPopover({ anchor, overlay, width, children, onOutside }: { anchor: DOMRect; overlay: boolean; width?: number; children: ReactNode; onOutside: () => void }) {
+/**
+ * Escape (DB-09): the editor inside handles it first (text editors save what was typed), then the popover closes with
+ * reason `'escape'` so the table can take focus back for its arrow keys. Radix's own Escape handling runs before the
+ * editor sees the key, so it only acts when focus is outside the editor.
+ */
+export function CellEditorPopover({ anchor, overlay, width, children, onOutside }: { anchor: DOMRect; overlay: boolean; width?: number; children: ReactNode; onOutside: (why: 'escape' | 'outside') => void }) {
   const ref = useMemo(() => ({ current: { getBoundingClientRect: () => anchor } }), [anchor]);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const mounted = useRef(true);
+  const escaped = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  useToastPressKeepsFocus(contentRef);
   return (
-    <RP.Root open onOpenChange={(o) => !o && onOutside()}>
+    <RP.Root open onOpenChange={(o) => !o && onOutside(escaped.current ? 'escape' : 'outside')}>
       <RP.Anchor virtualRef={ref as never} />
       <RP.Portal>
         <RP.Content
@@ -67,6 +86,19 @@ export function CellEditorPopover({ anchor, overlay, width, children, onOutside 
           style={{ minWidth: overlay ? Math.max(anchor.width, width ?? 0) : undefined, width: overlay ? undefined : width, zIndex: 70 }}
           onOpenAutoFocus={(e) => e.preventDefault()}
           onCloseAutoFocus={(e) => e.preventDefault()}
+          ref={contentRef}
+          // A toast (or an editor menu) floats over the cell editor without belonging to it: pressing it, or Escape on a
+          // focused toast, leaves the editor open (r5-db-popovers).
+          onInteractOutside={keepOpenForTopLayer}
+          onEscapeKeyDown={(e) => {
+            if (inTopLayer(e.target) || (e.target instanceof Node && contentRef.current?.contains(e.target))) e.preventDefault();
+            else escaped.current = true;
+          }}
+          onKeyDownCapture={(e) => {
+            if (e.key !== 'Escape') return;
+            // An editor that doesn't close itself on Escape is closed here once its own handlers have run.
+            setTimeout(() => mounted.current && onOutside('escape'), 0);
+          }}
         >
           {children}
         </RP.Content>
@@ -119,8 +151,13 @@ function useAutoFocus<T extends HTMLInputElement | HTMLTextAreaElement>(selectAl
     const el = ref.current;
     if (!el) return;
     el.focus();
-    if (selectAll) el.select();
-    else el.setSelectionRange(el.value.length, el.value.length);
+    // email / number / date inputs have no text selection API (WebKit throws InvalidStateError).
+    try {
+      if (selectAll) el.select();
+      else el.setSelectionRange(el.value.length, el.value.length);
+    } catch {
+      /* caret stays where focus put it */
+    }
   }, [selectAll]);
   return ref;
 }
@@ -238,6 +275,7 @@ function NumberEditor({ prop, cell, onCommit, onClose, initialText }: CellEditor
     if (!Number.isFinite(n)) {
       if (reason === 'escape' || reason === 'outside') {
         done.current = true;
+        refusedNotSaved(v, 'number');
         return onClose(reason);
       }
       setErr(true);
@@ -248,39 +286,72 @@ function NumberEditor({ prop, cell, onCommit, onClose, initialText }: CellEditor
     if (n !== (cell?.t === 'number' ? cell.v : null)) onCommit({ t: 'number', v: n });
     onClose(reason);
   };
+  const hintId = useId();
   return (
-    <div className={cn('edb-string-editor edb-num-editor', err && 'is-error')}>
-      <input
-        ref={ref}
-        inputMode="decimal"
-        value={v}
-        onChange={(e) => {
-          setErr(false);
-          setV(e.target.value);
-        }}
-        onKeyDown={(e) => {
-          if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-            e.preventDefault();
-            const step = e.shiftKey ? 10 : e.altKey ? 0.1 : 1;
-            const cur = Number(v.replace(/,/g, '')) || 0;
-            setV(String(+(cur + (e.key === 'ArrowUp' ? step : -step)).toFixed(6)));
-            return;
-          }
-          keyNav(e, commit);
-        }}
-        onBlur={() => commit('outside')}
-        aria-label={prop.name}
-        aria-invalid={err || undefined}
-      />
-      {pct ? <span className="edb-affix">%</span> : null}
-    </div>
+    <>
+      <div className={cn('edb-string-editor edb-num-editor', err && 'is-error')}>
+        <input
+          ref={ref}
+          inputMode="decimal"
+          value={v}
+          onChange={(e) => {
+            setErr(false);
+            setV(e.target.value);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+              e.preventDefault();
+              const step = e.shiftKey ? 10 : e.altKey ? 0.1 : 1;
+              const cur = Number(v.replace(/,/g, '')) || 0;
+              setV(String(+(cur + (e.key === 'ArrowUp' ? step : -step)).toFixed(6)));
+              return;
+            }
+            keyNav(e, commit);
+          }}
+          onBlur={() => commit('outside')}
+          aria-label={prop.name}
+          aria-invalid={err || undefined}
+          aria-describedby={err ? hintId : undefined}
+        />
+        {pct ? <span className="edb-affix">%</span> : null}
+      </div>
+      {err ? <RefusedHint id={hintId}>{pct ? 'Type a percentage, like 12.5 or -3.' : 'Type a number, like 42 or -3.5.'}</RefusedHint> : null}
+    </>
   );
+}
+
+/**
+ * Why Enter did nothing (fix round 5): a value the cell can't hold keeps the editor open, turns the editor's ring red
+ * (`.edb-editor-overlay:has(.is-error)`) and says under it what to type. Screen readers hear it as an alert and through
+ * the field's `aria-describedby`.
+ */
+function RefusedHint({ id, children }: { id: string; children: ReactNode }) {
+  return (
+    <p id={id} role="alert" className="edb-editor-hint">
+      {children}
+    </p>
+  );
+}
+
+/** A refused value dropped by clicking away or by Escape says so rather than vanishing (fix round 5). */
+function refusedNotSaved(text: string, kind: 'amount' | 'number') {
+  const t = text.trim();
+  const shown = t.length > 40 ? `${t.slice(0, 40)}…` : t;
+  notify.warning('Not saved', { description: `“${shown}” isn’t ${kind === 'amount' ? 'an amount' : 'a number'}, so the cell kept its value.` });
+}
+
+/** The decimal mark people type in the current format locale (`,` in de-DE, fr-FR, …). */
+function localeDecimal(): '.' | ',' {
+  return numberFormat({}).formatToParts(1.5).find((p) => p.type === 'decimal')?.value === ',' ? ',' : '.';
 }
 
 function MoneyEditor({ prop, cell, onCommit, onClose, initialText }: CellEditorProps) {
   const cur = moneyCurrency(prop, cell);
   const orig = cell?.t === 'money' ? (cell.v ?? '') : '';
-  const [v, setV] = useState(initialText ?? orig);
+  // Typing follows the import's rule (r5-db-moneyparse): `(12)` is −12 and `1e3` or `12abc` is refused, not stored as
+  // 13 or 12. The stored amount is shown with the locale's decimal mark so committing it unchanged reads it back.
+  const [dec] = useState(localeDecimal);
+  const [v, setV] = useState(initialText ?? (dec === ',' ? orig.replace('.', ',') : orig));
   const [currency, setCurrency] = useState(cur);
   const ref = useAutoFocus<HTMLInputElement>(!initialText);
   const done = useRef(false);
@@ -293,10 +364,11 @@ function MoneyEditor({ prop, cell, onCommit, onClose, initialText }: CellEditorP
       if (orig) onCommit({ t: 'money', v: null, cur: currency });
       return onClose(reason);
     }
-    const amt = parseMoneyInput(v);
+    const amt = parseMoneyText(v, dec);
     if (amt === null) {
       if (reason === 'escape' || reason === 'outside') {
         done.current = true;
+        refusedNotSaved(v, 'amount');
         return onClose(reason);
       }
       setErr(true);
@@ -307,18 +379,22 @@ function MoneyEditor({ prop, cell, onCommit, onClose, initialText }: CellEditorP
     onClose(reason);
   };
   const sym = formatMoneyValue(0, currency).replace(/[\d.,\s]/g, '').trim() || currency;
+  const hintId = useId();
   return (
-    <div className={cn('edb-string-editor edb-num-editor', err && 'is-error')}>
-      <span className="edb-affix">{sym}</span>
-      <input ref={ref} inputMode="decimal" value={v} onChange={(e) => (setErr(false), setV(e.target.value))} onKeyDown={(e) => keyNav(e, commit)} onBlur={() => commit('outside')} aria-label={prop.name} aria-invalid={err || undefined} />
-      {perRow ? (
-        <select className="edb-cur-select" value={currency} onMouseDown={(e) => e.stopPropagation()} onChange={(e) => setCurrency(e.target.value)} aria-label="Currency">
-          {['USD', 'EUR', 'GBP', 'JPY', 'CHF', 'CAD', 'AUD', 'SEK', 'INR', 'BTC'].map((c) => (
-            <option key={c}>{c}</option>
-          ))}
-        </select>
-      ) : null}
-    </div>
+    <>
+      <div className={cn('edb-string-editor edb-num-editor', err && 'is-error')}>
+        <span className="edb-affix">{sym}</span>
+        <input ref={ref} inputMode="decimal" value={v} onChange={(e) => (setErr(false), setV(e.target.value))} onKeyDown={(e) => keyNav(e, commit)} onBlur={() => commit('outside')} aria-label={prop.name} aria-invalid={err || undefined} aria-describedby={err ? hintId : undefined} />
+        {perRow ? (
+          <select className="edb-cur-select" value={currency} onMouseDown={(e) => e.stopPropagation()} onChange={(e) => setCurrency(e.target.value)} aria-label="Currency">
+            {['USD', 'EUR', 'GBP', 'JPY', 'CHF', 'CAD', 'AUD', 'SEK', 'INR', 'BTC'].map((c) => (
+              <option key={c}>{c}</option>
+            ))}
+          </select>
+        ) : null}
+      </div>
+      {err ? <RefusedHint id={hintId}>{`Type an amount, like ${dec === ',' ? '1.234,50' : '1,234.50'} or -12.`}</RefusedHint> : null}
+    </>
   );
 }
 
@@ -406,11 +482,11 @@ export function DateEditor({ prop, cell, onCommit, onClose }: CellEditorProps) {
   const parseText = () => {
     const s = text.trim();
     if (!s) return;
-    const r = parseNatural(s, new Date());
+    const r = parseNatural(s, new Date(), { dayFirst: regionDayFirst() });
     if (r.start) {
       write({ start: r.hasTime ? r.start.toISOString() : dayStr(r.start), ...(r.end ? { end: r.hasTime ? r.end.toISOString() : dayStr(r.end) } : {}), time: r.hasTime });
       setText('');
-    } else notify.info("Couldn't read that date", { description: 'Try “next friday”, “dec 3”, or “tomorrow 3pm”.' });
+    } else notify.info("Couldn’t read that date", { description: 'Try “next friday”, “dec 3”, or “tomorrow 3pm”.' });
   };
   return (
     <div className="edb-date-editor" onKeyDown={(e) => e.stopPropagation()}>
@@ -427,7 +503,7 @@ export function DateEditor({ prop, cell, onCommit, onClose }: CellEditorProps) {
               else onClose('enter');
             } else if (e.key === 'Escape') onClose('escape');
           }}
-          placeholder={start ? (val?.time ? dfmt(start, 'MMM d, yyyy h:mm a') : dfmt(start, 'MMM d, yyyy')) + (end ? ' → ' + dfmt(end, val?.time ? 'MMM d h:mm a' : 'MMM d, yyyy') : '') : 'Type a date, such as “next fri” or “dec 3”'}
+          placeholder={val && start ? formatDateCell(val, prop) : 'Type a date, such as “next fri” or “dec 3”'}
           aria-label="Date"
         />
       </div>
@@ -507,7 +583,7 @@ function FilesEditor({ prop, cell, onCommit }: CellEditorProps) {
       }
       write(out);
     } catch (e) {
-      notify.fromError(e, "Couldn't attach the file");
+      notify.fromError(e, "Couldn’t attach the file");
     } finally {
       setBusy(false);
     }
@@ -579,7 +655,7 @@ function RelationEditor({ prop, cell, onCommit }: CellEditorProps) {
       toggle(row.id);
       setQ('');
     } catch (e) {
-      notify.fromError(e, "Couldn't create the row");
+      notify.fromError(e, "Couldn’t create the row");
     }
   };
   const linked = ids.map((id) => ({ id, ...(relationCache.title(prop.id, id) ?? opts.find((o) => o.id === id) ?? { title: '…' }) }));
@@ -699,6 +775,7 @@ function SecretEditor({ prop, row, cell, onCommit, onClose }: CellEditorProps) {
   const [needAuth, setNeedAuth] = useState(false);
   const [pw, setPw] = useState('');
   const hidden = usePrivacy((s) => s.hidden);
+  const encrypted = useVault(selectIsEncrypted);
   const masked = cell?.t === 'secret' ? cell.v?.masked : undefined;
   useEffect(() => {
     if (!revealed) return;
@@ -713,11 +790,21 @@ function SecretEditor({ prop, row, cell, onCommit, onClose }: CellEditorProps) {
       setNeedAuth(false);
     } catch (e) {
       if (hasCode(e, 'REAUTH_REQUIRED')) setNeedAuth(true);
-      else notify.fromError(e, "Couldn't reveal the secret");
+      else notify.fromError(e, "Couldn’t reveal the secret");
     }
   };
   return (
-    <div className="edb-pop-body" style={{ width: 300 }} onKeyDown={(e) => e.stopPropagation()}>
+    <div
+      className="edb-pop-body"
+      style={{ width: 300 }}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          onClose('escape');
+        }
+      }}
+    >
       <div className="flex items-center gap-2 text-body-sm">
         <Lock size={14} className="text-tertiary" aria-hidden />
         <span className="flex-1 font-mono slashed">{revealed ?? masked ?? 'Nothing stored'}</span>
@@ -752,10 +839,10 @@ function SecretEditor({ prop, row, cell, onCommit, onClose }: CellEditorProps) {
           onClose('enter');
         }}
       >
-        <input type="password" className="edb-input flex-1" value={value} onChange={(e) => setValue(e.target.value)} placeholder={masked ? 'Replace value' : 'Enter a value'} autoComplete="off" spellCheck={false} data-1p-ignore aria-label="Secret value" />
+        <input type="password" className="edb-input flex-1" autoFocus={!needAuth} value={value} onChange={(e) => setValue(e.target.value)} placeholder={masked ? 'Replace value' : 'Enter a value'} autoComplete="off" spellCheck={false} data-1p-ignore aria-label="Secret value" />
         <Button size="sm" type="submit" variant="primary" disabled={!value}>Save</Button>
       </form>
-      <div className="edb-hint">Stored encrypted. Excluded from search, export and previews.</div>
+      <div className="edb-hint">{encrypted ? 'Stored encrypted. ' : ''}Kept out of search, exports and previews.</div>
     </div>
   );
 }

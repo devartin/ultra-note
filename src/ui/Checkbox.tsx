@@ -1,6 +1,7 @@
 import * as RC from "@radix-ui/react-checkbox";
 import { useId, useRef, type ReactNode } from "react";
 import { cn } from "@/lib/cn";
+import { markUserEdit } from "./motion/RollingNumber";
 
 export interface CheckboxProps {
   checked?: boolean | "indeterminate";
@@ -14,18 +15,21 @@ export interface CheckboxProps {
   name?: string;
   className?: string;
   /**
-   * Task completion (editor to-dos, Today, habits): the quiet ink check of the motion register (C1 tick, 120ms) plus a
-   * 150ms strike-through across the label, which fades to tertiary. No rays, no burst (DESIGN v3 §4.2, §7).
+   * Task completion (editor to-dos, Today, habits): the quiet ink check of the motion register (C1 tick, 160ms) plus a
+   * 160ms strike-through across the label, which fades to tertiary. No rays, no burst (brief §4; register strikeThrough).
    */
   celebrate?: boolean;
+  /** "round": the one task check (VIS-05), a 16px ring for completing tasks: Home to-dos, database board cards. */
+  shape?: "round";
   "aria-label"?: string;
 }
 
 /**
  * Checkbox (docs/DESIGN.md v3 §4.2): 16px, radius 4, a 1.25px `--border-strong` outline; checked fills with ink and
- * draws its tick (C1, 120ms). 24×24 hit area.
+ * draws its tick (C1, 160ms; register checkboxTick). 24×24 hit area. Dense grids use the same skin and motion without
+ * Radix (databases/properties/CellView.tsx MiniCheck).
  */
-export function Checkbox({ checked, defaultChecked, onCheckedChange, disabled, label, description, error, id, name, className, celebrate, ...aria }: CheckboxProps) {
+export function Checkbox({ checked, defaultChecked, onCheckedChange, disabled, label, description, error, id, name, className, celebrate, shape, ...aria }: CheckboxProps) {
   const auto = useId();
   const cid = id ?? `cb${auto}`;
   const ref = useRef<HTMLButtonElement>(null);
@@ -39,9 +43,14 @@ export function Checkbox({ checked, defaultChecked, onCheckedChange, disabled, l
         className={cn("emp-check", !label && className)}
         checked={checked}
         defaultChecked={defaultChecked}
-        onCheckedChange={(v) => onCheckedChange?.(v === true)}
+        onCheckedChange={(v) => {
+          // A tick the person made: counts and totals that follow from it roll (brief §4, RollingNumber).
+          markUserEdit();
+          onCheckedChange?.(v === true);
+        }}
         disabled={disabled}
         data-error={error ? "" : undefined}
+        data-shape={shape}
         aria-label={aria["aria-label"]}
       >
         <span className="emp-check-cap" aria-hidden />

@@ -29,12 +29,12 @@ export const SHORTCUTS: ShortcutDef[] = [
   { id: 'palette.open', keys: 'mod+k', description: 'Command palette', scope: 'app' },
   { id: 'palette.pages', keys: 'mod+p', description: 'Quick find', scope: 'app' },
   { id: 'palette.commands', keys: 'mod+shift+p', description: 'Run a command', scope: 'app' },
-  { id: 'page.new', keys: 'mod+n', description: 'New page', scope: 'app' },
+  { id: 'page.new', keys: 'mod+n', description: 'New document', scope: 'app' },
   { id: 'nav.back', keys: 'mod+[', description: 'Back', scope: 'app' },
   { id: 'nav.forward', keys: 'mod+]', description: 'Forward', scope: 'app' },
   { id: 'nav.parent', keys: 'mod+shift+u', description: 'Go to parent page', scope: 'app' },
-  { id: 'sidebar.toggle', keys: 'mod+\\', description: 'Toggle sidebar', scope: 'app' },
-  { id: 'hub.tab', keys: 'mod+1', description: 'Switch tab in a life app (⌘1–9)', scope: 'app' },
+  { id: 'sidebar.toggle', keys: 'mod+\\', description: 'Hide or show the sidebar', scope: 'app' },
+  { id: 'hub.tab', keys: 'mod+1', description: 'Switch tab in an app (1 to 9)', scope: 'app' },
   { id: 'vault.lock', keys: 'mod+shift+l', description: 'Lock now', scope: 'app' },
   { id: 'privacy.toggle', keys: 'mod+shift+h', description: 'Hide numbers', scope: 'app' },
   { id: 'network.offline', keys: 'mod+shift+o', description: 'Offline mode', scope: 'app' },
@@ -73,7 +73,7 @@ export const SHORTCUTS: ShortcutDef[] = [
   { id: 'block.toggle', keys: 'mod+enter', description: 'Toggle to-do or toggle; open link', scope: 'blocks' },
   { id: 'block.toggleAll', keys: 'mod+alt+t', description: 'Expand or collapse all toggles', scope: 'blocks' },
   { id: 'block.menu', keys: 'mod+/', description: 'Block menu (block selected)', scope: 'blocks' },
-  { id: 'block.turnInto', keys: 'mod+alt+0', description: 'Turn into (⌘⌥0–9)', scope: 'blocks' },
+  { id: 'block.turnInto', keys: 'mod+alt+0', description: 'Turn into (0 to 9)', scope: 'blocks' },
   { id: 'editor.undo', keys: ['mod+z', 'mod+shift+z'], description: 'Undo / redo', scope: 'blocks' },
   // Database
   { id: 'db.navigate', keys: ['arrowup', 'arrowdown', 'enter', 'esc', 'tab'], description: 'Cell navigation', scope: 'database' },
@@ -259,8 +259,11 @@ export function handleKeydown(e: KeyboardEvent): boolean {
   bound ??= SHORTCUTS.filter((s) => s.scope === 'app').map((def) => ({ def, combos: keysOf(def).map(parseCombo) }));
   const editable = isEditableTarget(e.target);
   for (const { def, combos } of bound) {
-    if (!combos.some((c) => matchesCombo(e, c))) continue;
-    const isModCombo = combos.some((c) => c.mod || c.alt);
+    const hit = combos.find((c) => matchesCombo(e, c));
+    if (!hit) continue;
+    // Whether the binding that was pressed has a modifier: '?' types a question mark in a field even though the
+    // same shortcut's other binding (mod+/) works there.
+    const isModCombo = hit.mod || hit.alt;
     if (editable && !(def.inEditable ?? isModCombo)) continue;
     if ((def.id === 'app.undo' || def.id === 'app.redo') && (editable || inOwnUndoScope(e.target))) continue;
     const override = overrides.get(def.id);
