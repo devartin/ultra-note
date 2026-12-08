@@ -344,3 +344,64 @@ fn charts_move_together_in_one_undo_step() {
     let err = e.store.sheet_chart_move("sh_nope", moves()).unwrap_err();
     assert!(matches!(err, StoreError::NotFound(_)), "{err:?}");
 }
+
+/// `sheet_chart_set` with `update: true` (the chart settings popover) changes a chart that is there and refuses one
+/// that is gone with `NOT_FOUND` "chart not found", as moves do, instead of bringing it back (docs-sheets r3).
+#[test]
+fn a_chart_changed_after_it_was_deleted_elsewhere_stays_deleted() {
+    let e = env(false);
+    let ws = e.workspace();
+    let wb = e
+        .store
+        .sheet_workbook_create(&ws, None, "Popover", None)
+        .unwrap();
+    let id = wb.page.id.clone();
+    let sheet = wb.sheets[0].id.clone();
+    e.store
+        .sheet_set_cells(
+            &sheet,
+            vec![edit(0, 0, "Region"), edit(0, 1, "Amount"), edit(1, 0, "North"), edit(1, 1, "5")],
+            rect(0, 0, 10, 10),
+            None,
+        )
+        .unwrap();
+    let chart = |kind: &str, update: bool| {
+        let mut v = serde_json::json!({ "id": "c1", "spec": { "type": kind, "range": "A1:B2" }, "anchor": { "r0": 1, "c0": 3, "r1": 12, "c1": 7 } });
+        if update {
+            v["update"] = serde_json::json!(true);
+        }
+        v
+    };
+    let kinds = |e: &common::Env| -> Vec<String> {
+        let info = e.store.sheet_workbook_get(&id).unwrap();
+        info.sheets[0]
+            .charts
+            .iter()
+            .map(|c| serde_json::to_value(&c.spec).unwrap()["type"].as_str().unwrap_or("").to_owned())
+            .collect()
+    };
+    // Changing a chart that is not there is refused, and nothing is added.
+    let err = e.store.sheet_chart_set(&sheet, chart("bar", true)).unwrap_err();
+    assert!(matches!(err, StoreError::NotFound("chart")), "{err:?}");
+    assert_eq!(err.to_string(), "chart not found");
+    assert!(kinds(&e).is_empty());
+    e.store.sheet_chart_set(&sheet, chart("bar", false)).unwrap();
+    e.store.sheet_chart_set(&sheet, chart("line", true)).unwrap();
+    assert_eq!(kinds(&e), vec!["line"]);
+    // Deleted in another window, then changed in this one: it stays deleted.
+    e.store
+        .sheet_chart_set(&sheet, serde_json::json!({ "id": "c1", "delete": true }))
+        .unwrap();
+    let err = e.store.sheet_chart_set(&sheet, chart("pie", true)).unwrap_err();
+    assert!(matches!(err, StoreError::NotFound("chart")), "{err:?}");
+    assert!(kinds(&e).is_empty(), "not brought back");
+    // A change needs the chart's id.
+    let err = e
+        .store
+        .sheet_chart_set(
+            &sheet,
+            serde_json::json!({ "spec": { "type": "bar", "range": "A1:B2" }, "anchor": { "r0": 1, "c0": 3, "r1": 12, "c1": 7 }, "update": true }),
+        )
+        .unwrap_err();
+    assert!(matches!(err, StoreError::Invalid { .. }), "{err:?}");
+}

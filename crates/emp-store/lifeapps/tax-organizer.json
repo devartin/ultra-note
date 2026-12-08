@@ -947,7 +947,8 @@
               },
               {
                 "key": "salt",
-                "name": "State & local taxes"
+                "name": "State & local taxes",
+                "when": "answers.jurisdiction_country == \"US\""
               },
               {
                 "key": "mortgage",
@@ -971,11 +972,13 @@
               },
               {
                 "key": "hsa",
-                "name": "HSA contribution"
+                "name": "HSA contribution",
+                "when": "answers.jurisdiction_country == \"US\""
               },
               {
                 "key": "ira",
-                "name": "Traditional IRA contribution"
+                "name": "Traditional IRA contribution",
+                "when": "answers.jurisdiction_country == \"US\""
               },
               {
                 "key": "other",

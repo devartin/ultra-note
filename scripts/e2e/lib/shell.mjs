@@ -1,9 +1,10 @@
 // Helpers for the shell and projects specs (sidebar, project view). First run goes through flows.mjs when it knows
 // the current first-run screens, and through the 1.0 two-screen first run otherwise.
 import { execSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { removeDirOnExit } from './cleanup.mjs';
 import { KEY, sleep } from './wd.mjs';
 import { onboardPlain } from './flows.mjs';
 
@@ -110,13 +111,11 @@ export async function nativeClick(s, css, ms = 6000) {
   throw new Error(`no element for ${css}`);
 }
 
-const leftovers = new Set();
-/** Remove `dir` (a temporary folder a spec or helper made) when this node process exits, however the spec ends. */
-export function removeOnExit(dir) {
-  if (!leftovers.size) process.once('exit', () => leftovers.forEach((d) => rmSync(d, { recursive: true, force: true })));
-  leftovers.add(dir);
-  return dir;
-}
+/**
+ * Remove `dir` (a temporary folder a spec or helper made) when this node process ends, however the spec ends: a normal
+ * exit, a throw, or Ctrl+C / `kill` (lib/cleanup.mjs).
+ */
+export const removeOnExit = removeDirOnExit;
 
 /**
  * The app as users run it, with WebKit compositing ON. `desktopSession` turns compositing off for stable screenshots,

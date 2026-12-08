@@ -210,7 +210,7 @@ function ChoosePart({ draft, update, back, creating, opening, error, onCreate, o
           onSelect={() => update({ privacy: "password" })}
           icon={LockKeyhole}
           title="Lock with a password"
-          description="Everything is encrypted. You'll unlock Ultranote with your password."
+          description="Everything is encrypted. You’ll unlock Ultranote with your password."
         />
         <ChoiceCard
           role="radio"
@@ -267,10 +267,10 @@ function ChoosePart({ draft, update, back, creating, opening, error, onCreate, o
             purpose="new"
             value={draft.confirm}
             onChange={(confirm) => update({ confirm })}
-            error={draft.confirm && !match ? "The passwords don't match" : undefined}
+            error={draft.confirm && !match ? "The passwords don’t match" : undefined}
             onEnter={() => canCreate && onCreate()}
           />
-          <p className="onb-note mt-0">There's no way to reset a forgotten password. Next you'll get a recovery key, the only other way in.</p>
+          <p className="onb-note mt-0">There’s no way to reset a forgotten password. Next you’ll get a recovery key, the only other way in.</p>
         </div>
       </Reveal>
       <Reveal show={draft.privacy === "none"} id="none">

@@ -117,16 +117,21 @@ export async function resumeSetup(workspaceId: Id): Promise<void> {
   const todo = plan.apps.filter((a) => !built.has(a) && !installed.has(a));
   if (!todo.length) return;
   runningFor = workspaceId;
+  // The rows say what really exists (r3-x-resume): an app the workspace has is done, one still to build is pending,
+  // and one built earlier that is no longer there (removed or detached since) is left out: it is neither ready nor
+  // built again.
   useSetup.setState({
     workspaceId,
     active: true,
     running: true,
-    rows: plan.apps.map((appId) => ({
-      appId,
-      state: todo.includes(appId) ? "pending" : "done",
-      progress: todo.includes(appId) ? 0 : 1,
-      instanceId: installed.get(appId),
-    })),
+    rows: plan.apps
+      .filter((appId) => todo.includes(appId) || installed.has(appId))
+      .map((appId) => ({
+        appId,
+        state: todo.includes(appId) ? "pending" : "done",
+        progress: todo.includes(appId) ? 0 : 1,
+        instanceId: installed.get(appId),
+      })),
   });
   try {
     for (const appId of todo) await buildOne(workspaceId, appId, built);

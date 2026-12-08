@@ -63,23 +63,6 @@ function flash(anchor: string): boolean {
   return true;
 }
 
-/** Presses and focus inside the toaster in the last second: the dialog's "outside" close requests to ignore. */
-function useToastPress(): () => boolean {
-  const last = useRef(0);
-  useEffect(() => {
-    const mark = (e: Event) => {
-      if (e.target instanceof Element && e.target.closest(".emp-toaster")) last.current = Date.now();
-    };
-    document.addEventListener("pointerdown", mark, true);
-    document.addEventListener("focusin", mark, true);
-    return () => {
-      document.removeEventListener("pointerdown", mark, true);
-      document.removeEventListener("focusin", mark, true);
-    };
-  }, []);
-  return () => Date.now() - last.current < 1000 || !!document.activeElement?.closest(".emp-toaster");
-}
-
 export default function SettingsPage({ section }: SettingsPageProps) {
   const route = useRoute();
   const target = useMemo(() => resolveTarget(section), [section]);
@@ -88,7 +71,6 @@ export default function SettingsPage({ section }: SettingsPageProps) {
   const encrypted = useVault((s) => !!s.status?.encrypted);
   const [q, setQ] = useState("");
   const pane = useRef<HTMLDivElement>(null);
-  const toastPress = useToastPress();
   // Only the main outlet's instance answers the route (a side peek of a settings link renders nothing).
   const mine = route.t === "settings";
   // The dialog's first frame comes first (MOT-13): the section, the expensive part of the first open (its option
@@ -169,7 +151,8 @@ export default function SettingsPage({ section }: SettingsPageProps) {
   return (
     <Dialog
       open
-      onOpenChange={(o) => !o && !toastPress() && closeSettings()}
+      // A press, focus or Escape in a toast is not a close request: the kit's Dialog keeps it open (ui/layer.ts).
+      onOpenChange={(o) => !o && closeSettings()}
       dismissible={!q}
       size="xl"
       title="Settings"

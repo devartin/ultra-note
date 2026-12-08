@@ -26,7 +26,7 @@ export const notify = {
         onClick: () => {
           void Promise.resolve()
             .then(onUndo)
-            .catch((e) => notify.fromError(e, "Couldn't undo"));
+            .catch((e) => notify.fromError(e, "Couldn’t undo"));
         },
       },
     });

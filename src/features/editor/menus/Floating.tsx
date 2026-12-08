@@ -15,6 +15,7 @@ import { AnimatePresence, m } from 'motion/react';
 import { createPortal } from 'react-dom';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { cn } from '@/lib/cn';
+import { useInOverlay } from '@/ui/layer';
 import { motionSeconds, REGISTER } from '@/ui/motion/register';
 import { ease } from '@/ui/motion/tokens';
 
@@ -49,6 +50,9 @@ function toDomRect(r: RectLike): DOMRect {
 export function Floating({ open, anchor, context, placement = 'bottom-start', offsetPx = 6, onClose, className, style, children, passive, maxHeight = 480, role, ariaLabel, zIndex = 40, minWidth }: FloatingProps) {
   const anchorRef = useRef(anchor);
   anchorRef.current = anchor;
+  // In a sheet, side peek or dialog (z 60) the panel lifts above it, keeping the order between panels (ui/layer.ts:
+  // floating content in overlays sits at z 70).
+  const z = useInOverlay() ? zIndex + 30 : zIndex;
   const { refs, floatingStyles, placement: final, isPositioned, update } = useFloating({
     open,
     placement,
@@ -146,7 +150,7 @@ export function Floating({ open, anchor, context, placement = 'bottom-start', of
   return createPortal(
     <AnimatePresence>
       {open ? (
-        <div ref={refs.setFloating} style={{ ...floatingStyles, zIndex, minWidth, opacity: shown ? undefined : 0 }} role={role} aria-label={ariaLabel} data-floating-keep="">
+        <div ref={refs.setFloating} style={{ ...floatingStyles, zIndex: z, minWidth, opacity: shown ? undefined : 0 }} role={role} aria-label={ariaLabel} data-floating-keep="">
           <m.div
             className={cn('emp-floating', className)}
             style={{ transformOrigin: origin, ...style }}

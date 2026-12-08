@@ -77,7 +77,7 @@ const hex = (bytes: ArrayBuffer | Uint8Array) =>
 
 function subtle(): SubtleCrypto {
   const s = globalThis.crypto?.subtle;
-  if (!s) throw new BackendError('UNSUPPORTED', 'This browser cannot encrypt backups (WebCrypto is unavailable)');
+  if (!s) throw new BackendError('UNSUPPORTED', 'This browser can’t encrypt backups');
   return s;
 }
 
@@ -100,7 +100,7 @@ async function gunzip(bytes: Uint8Array): Promise<Uint8Array> {
   // gzip magic 1f 8b; anything else was stored uncompressed.
   if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return bytes;
   const DS = (globalThis as { DecompressionStream?: new (f: string) => TransformStream<Uint8Array, Uint8Array> }).DecompressionStream;
-  if (!DS) throw new BackendError('UNSUPPORTED', 'This browser cannot read compressed backups');
+  if (!DS) throw new BackendError('UNSUPPORTED', 'This browser can’t read compressed backups');
   const stream = new Blob([buf(bytes)]).stream().pipeThrough(new DS('gzip'));
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }

@@ -2115,6 +2115,8 @@ export const handlers: MockHandlers = {
   },
 
   db_export: async (req, ctx) => {
+    // A plaintext copy out of an encrypted workspace needs the 5-minute re-auth, as on desktop (require_export_reauth).
+    ctx.vault.requireReauth();
     const db = requireDb(ctx, req.databaseId);
     const page = ctx.pages.require(db.id);
     const view = req.viewId ? requireView(ctx, req.viewId) : viewsOf(ctx, db.id)[0];

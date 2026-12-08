@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { desktopSession, sleep } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
-import { withExactFill } from '../lib/shell.mjs';
+import { removeOnExit, withExactFill } from '../lib/shell.mjs';
 import { endSession, onboardEncrypted, waitBoot, waitHome } from '../lib/flows.mjs';
 
 export const name = 'firstrun-encrypted';
@@ -69,8 +69,8 @@ export default async function run({ shots }) {
   };
   let s = await desktopSession({ port: PORT, nativePort: PORT + 1 });
   const home = s.dataHome;
-  // Where the recovery key is saved; removed in `finally`, even when the session ends badly.
-  const keyDir = mkdtempSync(join(tmpdir(), 'ultranote-key-'));
+  // Where the recovery key is saved; removed in `finally`, and when the run is interrupted (Ctrl+C, `kill`) too.
+  const keyDir = removeOnExit(mkdtempSync(join(tmpdir(), 'ultranote-key-')));
   const keyFile = join(keyDir, 'my recovery key.txt');
   let u = withExactFill(s, ui(s, { shotsDir: shots, prefix: name }));
   try {

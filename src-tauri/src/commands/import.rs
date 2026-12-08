@@ -655,7 +655,7 @@ pub async fn import_ics(
                     &emp_integrations::ics::IcsLimits::default(),
                 )
             })
-            .map_err(|_| ApiError::invalid("grantId", "This calendar file could not be read"))??;
+            .map_err(|_| ApiError::invalid("grantId", "This calendar file couldn’t be read"))??;
             ctx.check_cancelled()?;
             ctx.report(1, 2, Some("Importing"));
             let result = match req.target {

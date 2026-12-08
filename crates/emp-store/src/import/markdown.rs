@@ -164,7 +164,8 @@ enum Kind {
         checked: Option<bool>,
     },
     Quote {
-        callout: Option<(String, String)>,
+        /// A callout's icon attribute and colour; `None` for a plain quote.
+        callout: Option<(Value, String)>,
     },
     Flat,
 }
@@ -185,6 +186,10 @@ enum LinkState {
     },
     Image {
         src: String,
+    },
+    /// `[[ ]]`: a wikilink with nothing in it is no link; it stays as written (fix round 3).
+    EmptyWiki {
+        start: usize,
     },
 }
 
@@ -216,7 +221,7 @@ struct Builder<'r> {
 }
 
 /// GitHub alert → callout icon (Lucide, as the emoji map names them) and colour.
-fn alert_icon(k: BlockQuoteKind) -> (String, String) {
+fn alert_icon(k: BlockQuoteKind) -> (Value, String) {
     let (i, c) = match k {
         BlockQuoteKind::Note => ("info", "blue"),
         BlockQuoteKind::Tip => ("lightbulb", "green"),
@@ -224,7 +229,37 @@ fn alert_icon(k: BlockQuoteKind) -> (String, String) {
         BlockQuoteKind::Warning => ("triangle-alert", "yellow"),
         BlockQuoteKind::Caution => ("octagon-x", "red"),
     };
-    (i.to_owned(), c.to_owned())
+    (crate::icons::lucide_attr(i), c.to_owned())
+}
+
+/// The icon and colour of an `<!-- emp-callout {"color":…,"icon":{"t":…,"v":…}} -->` comment, which Ultranote's export
+/// writes under the alert line of a callout whose look is not the alert's own (fix round 3). `None` for any other
+/// comment, or one whose colour or icon Ultranote does not know.
+fn callout_comment(html: &str) -> Option<(Option<Value>, String)> {
+    let body = html
+        .trim()
+        .strip_prefix("<!--")?
+        .strip_suffix("-->")?
+        .trim()
+        .strip_prefix("emp-callout")?;
+    let v: Value = serde_json::from_str(body.trim()).ok()?;
+    let color = v
+        .get("color")
+        .and_then(Value::as_str)
+        .filter(|c| crate::doc::markdown::CALLOUT_COLORS.contains(c))?;
+    let icon =
+        crate::doc::markdown::callout_icon(v.get("icon")).map(|(t, v)| json!({ "t": t, "v": v }));
+    Some((icon, color.to_owned()))
+}
+
+/// Inline `<br>` (`<br/>`, `<BR />`): a line break, as Markdown tables write one (fix round 3).
+fn is_br(html: &str) -> bool {
+    let l = html.trim().to_ascii_lowercase();
+    l.strip_prefix("<br")
+        .and_then(|r| r.strip_suffix('>'))
+        .is_some_and(|r| {
+            r.chars().all(|c| matches!(c, ' ' | '\t' | '\n' | '/')) && r.matches('/').count() <= 1
+        })
 }
 
 /// Removes the first `n` characters of leading text nodes.
@@ -364,7 +399,7 @@ impl Builder<'_> {
                     }
                     let mut n = match callout {
                         Some((icon, color)) => TipTapNode::new("callout")
-                            .with_attr("icon", crate::icons::lucide_attr(&icon))
+                            .with_attr("icon", icon)
                             .with_attr("color", json!(color)),
                         None => TipTapNode::new("quote"),
                     };
@@ -380,7 +415,41 @@ impl Builder<'_> {
         Ok(())
     }
 
+    /// Removes the innermost mark of a kind (an `<u>` may sit inside `**…**` without closing in it).
+    fn pop_mark(&mut self, kind: &str) {
+        if let Some(i) = self.marks.iter().rposition(|m| m.kind == kind) {
+            self.marks.remove(i);
+        }
+    }
+
+    /// An `<u>` left open ends with its block.
+    fn end_underline(&mut self) {
+        self.marks.retain(|m| m.kind != "underline");
+    }
+
+    /// An `<!-- emp-callout … -->` comment right under a callout's alert line sets its icon and colour.
+    fn callout_look(&mut self, html: &str) {
+        let Some((icon, color)) = callout_comment(html) else {
+            return;
+        };
+        if let Some(Frame {
+            kind: Kind::Quote {
+                callout: Some(look),
+            },
+            content: None,
+            children,
+        }) = self.frames.last_mut()
+            && children.is_empty()
+        {
+            if let Some(icon) = icon {
+                look.0 = icon;
+            }
+            look.1 = color;
+        }
+    }
+
     fn flush_inline(&mut self) -> Result<()> {
+        self.end_underline();
         let keep_lead = std::mem::take(&mut self.ref_lead);
         if self
             .inline
@@ -497,7 +566,7 @@ impl Builder<'_> {
             Kind::Quote { callout } => {
                 let content = f.content.unwrap_or_else(|| match callout {
                     Some((i, c)) => TipTapNode::new("callout")
-                        .with_attr("icon", crate::icons::lucide_attr(&i))
+                        .with_attr("icon", i)
                         .with_attr("color", json!(c)),
                     None => TipTapNode::new("quote"),
                 });
@@ -565,6 +634,9 @@ impl Builder<'_> {
                 let first = !self.html_lines;
                 self.html_lines = true;
                 if (first && t.trim_start().starts_with("<!--")) || self.html_comment {
+                    if first {
+                        self.callout_look(&t);
+                    }
                     self.html_comment = true;
                     return Ok(());
                 }
@@ -578,7 +650,20 @@ impl Builder<'_> {
                 if t.trim_start().starts_with("<!--") {
                     return Ok(());
                 }
-                self.text(&t);
+                // `<br>` is a line break and `<u>…</u>` underlines, as Ultranote's export writes them (fix round 3);
+                // other HTML stays as written.
+                if is_br(&t) {
+                    self.inline.push(TipTapNode::new("hardBreak"));
+                } else if t.eq_ignore_ascii_case("<u>") {
+                    self.marks.push(TipTapMark {
+                        kind: "underline".into(),
+                        attrs: None,
+                    });
+                } else if t.eq_ignore_ascii_case("</u>") {
+                    self.pop_mark("underline");
+                } else {
+                    self.text(&t);
+                }
             }
             Event::FootnoteReference(t) => self.text(&format!("[^{t}]")),
             Event::SoftBreak => self.text(" "),
@@ -693,7 +778,11 @@ impl Builder<'_> {
                     && !allowed_href(&dest)
                     && !dest.contains("://")
                     && !dest.starts_with('#');
-                if wiki || local {
+                if wiki && decoded.trim().is_empty() {
+                    self.links.push(LinkState::EmptyWiki {
+                        start: self.inline.len(),
+                    });
+                } else if wiki || local {
                     let target = decoded.split('#').next().unwrap_or("").to_owned();
                     let id = if target.is_empty() {
                         None
@@ -757,6 +846,7 @@ impl Builder<'_> {
             TagEnd::Heading(_) => {
                 let level = self.heading.take().unwrap_or(1);
                 self.ref_lead = false;
+                self.end_underline();
                 let nodes = std::mem::take(&mut self.inline);
                 let text = plain(&nodes).trim().to_owned();
                 if level == 1 && self.title.is_none() {
@@ -849,6 +939,7 @@ impl Builder<'_> {
             }
             TagEnd::TableCell => {
                 self.ref_lead = false;
+                self.end_underline();
                 let cell = std::mem::take(&mut self.inline);
                 if let Some(t) = &mut self.table
                     && let Some(row) = t.last_mut()
@@ -880,9 +971,9 @@ impl Builder<'_> {
                     )?;
                 }
             }
-            TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough => {
-                self.marks.pop();
-            }
+            TagEnd::Emphasis => self.pop_mark("italic"),
+            TagEnd::Strong => self.pop_mark("bold"),
+            TagEnd::Strikethrough => self.pop_mark("strike"),
             TagEnd::Superscript | TagEnd::Subscript => {}
             TagEnd::Link => match self.links.pop() {
                 Some(LinkState::Href) => {
@@ -908,6 +999,11 @@ impl Builder<'_> {
                             self.text(&t);
                         }
                     }
+                }
+                Some(LinkState::EmptyWiki { start }) => {
+                    let label: Vec<TipTapNode> =
+                        self.inline.drain(start.min(self.inline.len())..).collect();
+                    self.text(&format!("[[{}]]", plain(&label)));
                 }
                 _ => {}
             },

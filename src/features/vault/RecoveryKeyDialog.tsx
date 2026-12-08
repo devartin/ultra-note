@@ -36,10 +36,10 @@ export function RecoveryKeyDialog({ open, onOpenChange }: { open: boolean; onOpe
       const res = await api.vault.recoveryView();
       setWords(res.words);
     } catch (e) {
-      if (hasCode(e, "BAD_PASSWORD")) setError("That password isn't right. Try again.");
+      if (hasCode(e, "BAD_PASSWORD")) setError("That password isn’t right. Try again.");
       else if (hasCode(e, "RATE_LIMITED")) setError("Too many tries. Wait a moment, then try again.");
-      else if (hasCode(e, "UNSUPPORTED")) setError("This key can't be shown again. Make a new one in Settings, Privacy & security.");
-      else setError(errorMessage(e) || "Couldn't show your recovery key");
+      else if (hasCode(e, "UNSUPPORTED")) setError("This key can’t be shown again. Make a new one in Settings, Privacy & security.");
+      else setError(errorMessage(e) || "Couldn’t show your recovery key");
     } finally {
       setBusy(false);
     }

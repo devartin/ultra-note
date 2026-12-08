@@ -82,7 +82,8 @@ export const MarkdownShortcuts = Extension.create({
     return [
       blockRule(/^(#{1,3})\s$/, (m) => ({ type: 'heading', attrs: { level: m[1].length, toggle: false, collapsed: false } })),
       blockRule(/^[-*+]\s$/, () => ({ type: 'bulletItem' })),
-      blockRule(/^(\d{1,3}|[a-z]|i{1,3}|iv|v)\.\s$/, () => ({ type: 'numberedItem', attrs: { start: null } })),
+      // "3. " starts the list at 3 (Markdown's rule); letters and roman numerals start at the beginning.
+      blockRule(/^(\d{1,3}|[a-z]|i{1,3}|iv|v)\.\s$/, (m) => ({ type: 'numberedItem', attrs: { start: /^\d+$/.test(m[1]) && Number(m[1]) !== 1 ? Number(m[1]) : null } })),
       blockRule(/^\[( ?)\]\s$/, () => ({ type: 'todoItem', attrs: { checked: false } })),
       blockRule(/^\[[xX]\]\s$/, () => ({ type: 'todoItem', attrs: { checked: true } })),
       blockRule(/^>\s$/, () => ({ type: 'toggle', attrs: { collapsed: false } })),

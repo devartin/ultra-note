@@ -25,6 +25,16 @@ node scripts/e2e/run.mjs smoke-apps           # one spec by its exported name
 Screenshots go to `test-results/e2e/` (override with `E2E_SHOTS`). Each spec launches the app with a fresh data
 directory (`XDG_DATA_HOME`), so specs are independent.
 
+### Cleanup, also when a run is interrupted
+
+The data directories `desktopSession()` creates, and the temporary folders a spec registers with `removeOnExit(dir)`
+(`lib/shell.mjs`), are removed when the node process ends: on a normal exit, after a throw, and on Ctrl+C or `kill`
+(SIGINT, SIGTERM, SIGHUP; the process then exits with 128 + the signal number). Before that, anything still running for
+a session's data folder (tauri-driver, WebKitWebDriver, the app) is stopped, so an interrupted run leaves no driver on
+its ports and no app holding the single-instance lock. `lib/cleanup.mjs` holds the mechanism (`atExit`); register a
+spec's own temporary folders through `removeOnExit` rather than an `exit` listener, which a signal skips. `E2E_KEEP=1`
+keeps the data directories for a look afterwards.
+
 ### Against the dev server (day to day)
 
 `CARGO_TARGET_DIR=target/devurl cargo build -p emp-app` builds a debug binary that loads the Vite dev server
@@ -123,13 +133,15 @@ the desktop engine.
   longer open) and Shift goes missing from typed text (`:` arrives as `;`, capitals as lower case). The app itself
   keeps case; a new WebDriver session restores normal input. So: open context menus with a dispatched event, e.g.
   `el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX, clientY }))`,
-  not a `pointerDown` with `button: 2` (sheets-grid's "right-click then left-click" step keeps real right-clicks on
-  purpose, since they are what it tests, and opens the toolbar menu after them with a click); keep sessions short and start a fresh one (`endSession`, then
-  `desktopSession` on the same `dataHome`) rather than driving one app for many minutes; check typed text that has
-  capitals or punctuation (`exactFill` in `lib/shell.mjs` fails loudly). When a walk needs real input after the
-  degradation, `xdotool` still works (`xdotool type`, `xdotool mousemove … click 1`): a viewport point is at the
-  position `xdotool getwindowgeometry` reports for the app window, plus the point, minus 1 px in x and 20 px in y
-  under openbox (it reports the frame, not the client area).
+  not a `pointerDown` with `button: 2`. The one exception is sheets-grid's "right-click then left-click" step: it keeps
+  two real right-clicks (a row header, then a column header) on purpose, since they are what it tests; it is the last
+  step of that spec with pointer actions, and it opens the toolbar menu after them with a click. Keep sessions short
+  and start a fresh one (`endSession`, then `desktopSession` on the same `dataHome`) rather than driving one app for
+  many minutes; check typed text that has capitals or punctuation (`exactFill` in `lib/shell.mjs` fails loudly). When
+  a walk needs real input after the degradation, `xdotool` still works
+  (`xdotool type`, `xdotool mousemove … click 1`): a viewport point is at the position `xdotool getwindowgeometry`
+  reports for the app window, plus the point, minus 1 px in x and 20 px in y under openbox (it reports the frame, not
+  the client area).
 - **Dates.** Specs run on any day of the year. Never assume a fixed date or that "today + n days" stays in this month,
   week or year: near a month boundary the calendar's month view, Home's agenda, budgets ("this month") and "due this
   week" all move. Compute dates in the spec from the app's own today (or `new Date()` at run time), pick dates far

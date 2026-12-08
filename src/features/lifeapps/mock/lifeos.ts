@@ -5,7 +5,7 @@
 import type { Id } from '@/backend/types';
 import { LIFE_AREAS } from '../engine/manifests';
 import { md } from './content';
-import { ritualReminders } from './rituals';
+import { ritualReminders, ritualsFor } from './rituals';
 import { c, DAY, F, isoDay, lucide, multi, P, prng, sel, type DbHandle, type Env } from './env';
 
 export const TASK_STATUSES = [
@@ -47,8 +47,7 @@ export async function installLifeOs(env: Env): Promise<void> {
   const { ctx, answers } = env;
   const priority = String(answers.priority ?? 'p1_p4');
   // life-os.json's Areas rows: one per picked area key ("side_project"), named and ordered as the app lists them.
-  const picked = new Set((Array.isArray(answers.areas) ? (answers.areas as unknown[]) : ['work', 'health', 'home']).filter((a): a is string => typeof a === 'string').map(areaKey));
-  const areas = LIFE_AREAS.filter((a) => picked.has(areaKey(a)));
+  const areas = areaNames(answers);
 
   await env.step('Setting up Areas');
   const areasDb = env.database('areas', {
@@ -166,14 +165,7 @@ export async function installLifeOs(env: Env): Promise<void> {
 
   // The four rituals (life-os.json `daily_plan`, `shutdown`, `weekly_ritual`, `monthly_reset`), each its own item.
   if (['daily_plan', 'shutdown', 'weekly_ritual', 'monthly_reset'].some((k) => env.on(k))) await env.step('Scheduling your rituals');
-  const root = env.inst.rootPageId;
-  const weekday = { rrule: 'FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR', time: '08:30' };
-  ritualReminders(env, [
-    { key: 'daily_plan', ritual: 'daily', text: "Plan your day: pick today's top 3", targetId: root, fallback: weekday },
-    { key: 'shutdown', ritual: 'shutdown', text: "Shutdown: process the inbox and choose tomorrow's top 3", targetId: root, fallback: { ...weekday, time: '17:30' } },
-    { key: 'weekly_ritual', ritual: 'weekly', text: 'Time for your weekly review', targetId: env.inst.keyMap.weekly ?? root, fallback: { rrule: 'FREQ=WEEKLY;BYDAY=FR', time: '16:00' } },
-    { key: 'monthly_reset', ritual: 'monthly', text: 'Monthly reset: review areas and lists', targetId: projects.id, fallback: { rrule: 'FREQ=MONTHLY;BYMONTHDAY=1', time: '09:00' } },
-  ]);
+  ritualReminders(env, ritualsFor('life-os', { ...env.inst.keyMap, projects: projects.id }, env.inst.rootPageId, env.now));
 
   if (env.sample) {
     await env.step('Adding example tasks');
@@ -325,6 +317,12 @@ export function sampleLifeOs(
     env.row(h.resources, { Name: c.text('Shape Up — Basecamp'), Type: sel('Book'), Link: c.url('https://basecamp.com/shapeup'), Area: c.rel([area('Work')]) });
     env.row(h.resources, { Name: c.text('Half marathon 12-week plan'), Type: sel('Reference'), Area: c.rel([area('Health')]) });
   }
+}
+
+/** The Areas rows life-os.json makes for the answers: one per picked area, named and ordered as the app lists them. */
+export function areaNames(answers: Record<string, unknown>): string[] {
+  const picked = new Set((Array.isArray(answers.areas) ? (answers.areas as unknown[]) : ['work', 'health', 'home']).filter((a): a is string => typeof a === 'string').map(areaKey));
+  return LIFE_AREAS.filter((a) => picked.has(areaKey(a)));
 }
 
 /** An area's answer key ("Side project" and "side_project" are both `side_project`). */

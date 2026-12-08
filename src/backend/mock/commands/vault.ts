@@ -163,7 +163,7 @@ export const handlers: MockHandlers = {
       const delay = backoffMs(v.failedAttempts);
       v.lockoutUntil = delay ? ctx.clock.now() + delay : 0;
       saveVault(ctx, v);
-      throw new BackendError('CRYPTO', "Those words don't match this workspace's recovery key", { field: 'words' });
+      throw new BackendError('CRYPTO', "Those words don’t match this workspace’s recovery key", { field: 'words' });
     }
     v.password = newPassword;
     markUnlocked(ctx, v);

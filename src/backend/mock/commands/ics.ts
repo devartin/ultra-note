@@ -43,6 +43,9 @@ export const handlers: MockHandlers = {
   },
 
   ics_export: (req, ctx) => {
+    // The .ics file is not encrypted: an encrypted workspace needs the password first, as Rust's export commands do
+    // (r3-x-icsreauth). Checked before the save grant is written.
+    ctx.vault.requireReauth();
     const db = ctx.services.get<DbApi>('db.api');
     const events: IcsEvent[] = [];
     let name = 'Ultranote';

@@ -96,6 +96,12 @@ function syncContainer(dom: HTMLElement, node: PMNode, animate = false) {
   set('data-empty-toggle', toggle && !c?.attrs.collapsed && node.childCount < 2 ? '' : null);
   set('data-checked', c?.type.name === 'todoItem' && c.attrs.checked ? '' : null);
   set('data-tone', c?.type.name === 'callout' ? String(c.attrs.color ?? 'gray') : null);
+  // A numbered run starts at its first item's `start` (editor.css reads --emp-start on the run's first item).
+  const start = c?.type.name === 'numberedItem' ? c.attrs.start : null;
+  const startOk = typeof start === 'number' && Number.isInteger(start) && start >= 0 && start !== 1 && start <= 999_999_999;
+  set('data-start', startOk ? String(start) : null);
+  if (startOk) dom.style.setProperty('--emp-start', String(start));
+  else dom.style.removeProperty('--emp-start');
 }
 
 export const containerView: NodeViewRenderer = ({ node }) => {

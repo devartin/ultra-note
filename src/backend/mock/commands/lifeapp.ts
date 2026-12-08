@@ -20,9 +20,9 @@ import { md } from '@/features/lifeapps/mock/content';
 import { makeDoc } from '../lib/doc';
 import { buildPlan, recommend, resolveAnswers } from '@/features/lifeapps/engine/plan';
 import { plannedReminders, type PlannedReminder } from '@/features/lifeapps/engine/reminderPlan';
-import { repeatMs } from '@/features/lifeapps/mock/rituals';
+import { createRituals, repeatMs, ritualsFor } from '@/features/lifeapps/mock/rituals';
 import { createEnv, instancesTable, isoDay, lucide, type InstanceRecord, type Env } from '@/features/lifeapps/mock/env';
-import { installLifeOs, sampleLifeOs } from '@/features/lifeapps/mock/lifeos';
+import { areaNames, installLifeOs, sampleLifeOs } from '@/features/lifeapps/mock/lifeos';
 import { habitItems, installHabits, refreshHabitStats, sampleLog } from '@/features/lifeapps/mock/habits';
 import { addTaxRows, installMoneyHq, installPortfolio, installTax, taxRowTitles } from '@/features/lifeapps/mock/finance';
 import { installSheets, addStudioSpreadsheet } from '@/features/lifeapps/mock/sheets';
@@ -36,6 +36,9 @@ import type { MockCallCtx } from '../ctx';
 import { debtsOf, flows, handlers as financeHandlers, readLedger, resolveSet, savingsWindow } from './finance';
 import { spendingBudget } from '../../figures';
 import { handlers as portfolioHandlers } from './portfolio';
+import { finSets, TAX_CATEGORY_COLORS } from '../seed/finance';
+import { TAX_DEDUCTION_CATEGORIES } from '../../taxDeductions';
+import type { PropRecord } from './db';
 
 const dbApi = (ctx: MockCtx): DbApi => {
   const api = ctx.services.get<DbApi>('db.api');
@@ -305,6 +308,9 @@ const PAGE_KINDS: ReadonlySet<string> = new Set(['page', 'dashboard', 'database'
 /** Where a reminder template's reminders point (the Taxes ones at their database), else the hub. */
 const REMINDER_TARGET: Record<string, string> = { deadline_first: 'deadlines', deadline_second: 'deadlines', estimate_reminders: 'estimates', bill_reminders: 'recurring' };
 
+/** Taxes' deduction categories with the colours the finance seed gives them (an added choice looks the same). */
+const TAX_CATEGORY_LIST = TAX_DEDUCTION_CATEGORIES.map((c) => ({ key: c.key as string, name: c.name as string, color: TAX_CATEGORY_COLORS[c.key] as string }));
+
 /** A reminder template's title ("Deadline reminders"), as Rust titles the reminders a review lists. */
 const reminderTitle = (m: ReturnType<typeof requireManifest>, key: string) => (m.templates.find((t) => t.key === key)?.spec as { title?: string } | undefined)?.title ?? 'Reminder';
 
@@ -367,9 +373,12 @@ function outdated(ctx: MockCtx, inst: InstanceRecord, next: Record<string, unkno
     const kind = p.kind === 'database' ? 'database' : p.kind === 'sheet' ? 'sheet' : p.kind === 'dashboard' ? 'dashboard' : 'page';
     out.push({ item: item(key, kind, p.title), id, how: go ? 'trash' : null });
   }
-  if (inst.appId === 'tax-organizer') {
-    const before = taxRowTitles(ctx, inst.answers);
-    const after = taxRowTitles(ctx, next);
+  {
+    // The rows the answers make, by database and title, for every app (r3-apps#2): Taxes' documents and deadlines,
+    // Habits' habits, Tasks' areas. A row the new answers no longer make goes as the app made it, unless a database the
+    // app keeps relates to its database (Habits' log, Tasks' lists), and then it stays, as in Rust.
+    const before = answerRowTitles(ctx, inst.appId, inst.answers);
+    const after = answerRowTitles(ctx, inst.appId, next);
     for (const [dbKey, titles] of Object.entries(before)) {
       const dbId = inst.keyMap[dbKey];
       if (!dbId || leaving.has(dbId) || !live(dbId)) continue;
@@ -389,10 +398,106 @@ function outdated(ctx: MockCtx, inst: InstanceRecord, next: Record<string, unkno
   return out;
 }
 
+/** The rows an app makes from its answers, by database key and title (what a tune-up compares with what it made). */
+function answerRowTitles(ctx: MockCtx, appId: string, answers: Record<string, unknown>): Record<string, string[]> {
+  if (appId === 'tax-organizer') return taxRowTitles(ctx, answers);
+  if (appId === 'habits') return { habits: habitItems(answers).map((h) => h.name ?? 'Habit') };
+  if (appId === 'life-os') return { areas: areaNames(answers) };
+  return {};
+}
+
+/** Taxes' country (`answers.jurisdiction.country`), the United States when not answered. */
+function countryOf(answers: Record<string, unknown>): string {
+  const j = answers.jurisdiction;
+  const c = j && typeof j === 'object' && !Array.isArray(j) ? (j as { country?: unknown }).country : undefined;
+  return typeof c === 'string' && c.trim() ? c.trim().toUpperCase() : 'US';
+}
+
+/** Choices made only for some answers (tax-organizer.json options with `when`): the US-only deduction categories. */
+const OPTION_GATES: Record<string, { db: string; prop: string; role: string; keys: string[]; on: (a: Record<string, unknown>) => boolean }[]> = {
+  'tax-organizer': [{ db: 'deductions', prop: 'category', role: 'taxded.category', keys: ['salt', 'hsa', 'ira'], on: (a) => countryOf(a) === 'US' }],
+};
+
+interface OptionChange {
+  item: PlanItem;
+  dbId: Id;
+  propId: Id;
+  option: { id: string; name: string; color?: string };
+  how: 'add' | 'remove' | 'stay';
+}
+
+/**
+ * As Rust's `option_changes` (r3-x-taxdeduct): the choices the new answers turn on (added unless the property has them)
+ * or off (taken away unless a row uses them or you renamed them, and then they stay).
+ */
+function optionChanges(ctx: MockCtx, inst: InstanceRecord, next: Record<string, unknown>): OptionChange[] {
+  const out: OptionChange[] = [];
+  const db = dbApi(ctx);
+  for (const g of OPTION_GATES[inst.appId] ?? []) {
+    const was = g.on(inst.answers);
+    const now = g.on(next);
+    if (was === now) continue;
+    const dbId = inst.keyMap[g.db];
+    const page = dbId ? ctx.pages.get(dbId) : undefined;
+    if (!dbId || !page || page.deletedAt) continue;
+    const prop = db.schema(ctx, dbId).properties.find((p) => p.role === g.role);
+    if (!prop) continue;
+    const have = (prop.config.options as { id: string; name: string; color?: string }[] | undefined) ?? [];
+    const made = TAX_CATEGORY_LIST.filter((c) => g.keys.includes(c.key));
+    const rows = db.rows(ctx, dbId);
+    const item = (o: { id: string; name: string }) => ({ key: `${g.db}.prop:${g.prop}.opt:${o.id}`, kind: 'option', title: o.name, parentKey: g.db, optional: false, enabled: true }) as unknown as PlanItem;
+    for (const c of made) {
+      const h = have.find((o) => o.id === c.key);
+      if (now && !h) out.push({ item: item({ id: c.key, name: c.name }), dbId, propId: prop.id, option: { id: c.key, name: c.name, color: c.color }, how: 'add' });
+      if (!now && h) {
+        const used = rows.some((r) => {
+          const v = r.values[prop.id];
+          return !!v && ((v.t === 'select' && v.v === h.id) || (v.t === 'multi' && v.v.includes(h.id)));
+        });
+        out.push({ item: item(h), dbId, propId: prop.id, option: h, how: used || h.name !== c.name ? 'stay' : 'remove' });
+      }
+    }
+  }
+  return out;
+}
+
+/** Writes the choices a tune-up adds and takes away, added ones in the manifest's order (Rust `apply_option_changes`). */
+function applyOptionChanges(ctx: MockCtx, changes: OptionChange[]): Id[] {
+  const order = TAX_CATEGORY_LIST.map((c) => c.key);
+  const touched = new Set<Id>();
+  for (const propId of new Set(changes.filter((c) => c.how !== 'stay').map((c) => c.propId))) {
+    const mine = changes.filter((c) => c.propId === propId && c.how !== 'stay');
+    ctx.db.table<PropRecord>('db_properties').update(propId, (p) => {
+      let list = [...((p.config.options as { id: string; name: string; color?: string }[] | undefined) ?? [])];
+      list = list.filter((o) => !mine.some((c) => c.how === 'remove' && c.option.id === o.id));
+      for (const c of mine.filter((x) => x.how === 'add')) {
+        const rank = order.indexOf(c.option.id);
+        let at = 0;
+        list.forEach((o, i) => {
+          const r = order.indexOf(o.id);
+          if (r >= 0 && r < rank) at = i + 1;
+        });
+        list.splice(at, 0, c.option);
+      }
+      p.config = { ...p.config, options: list };
+    });
+    touched.add(mine[0].dbId);
+  }
+  for (const id of touched) dbApi(ctx).emitChanged(ctx, id);
+  return [...touched];
+}
+
+/** The recurring items `plan` turns on that the app does not have (a ritual turned back on), keyed as Rust keys them. */
+function ritualAdds(inst: InstanceRecord, plan: GenerationPlan, back: string[], now: number): string[] {
+  const m = requireManifest(inst.appId);
+  const was = new Set(buildPlan(m, inst.answers, 'guided', [], isoDay(now), now).items.filter((i) => i.enabled).map((i) => i.key));
+  return plan.items.filter((i) => i.enabled && i.kind === 'recurring' && (!was.has(i.key) || back.includes(i.key))).map((i) => i.key);
+}
+
 /** What a tune-up took away that `plan` makes again: page keys, reminder template keys and `<db>.row:<title>` keys. */
 function comingBack(ctx: MockCtx, inst: InstanceRecord, next: Record<string, unknown>, plan: GenerationPlan): string[] {
   const on = new Set(plan.items.filter((i) => i.enabled).map((i) => i.key));
-  const rows = inst.appId === 'tax-organizer' ? taxRowTitles(ctx, next) : {};
+  const rows = answerRowTitles(ctx, inst.appId, next);
   return (inst.removed ?? []).filter((k) => {
     const [dbKey, title] = k.split('.row:');
     return title !== undefined ? (rows[dbKey] ?? []).includes(title) : on.has(k);
@@ -466,8 +571,11 @@ function tuneupDiff(ctx: MockCtx, inst: InstanceRecord, answers: Record<string, 
   const keep: string[] = [];
   const affects: Record<string, string[]> = {
     'life-os': ['areas:areas', 'tasks:priority', 'weekly:rituals'],
-    habits: ['habits:pick', 'weekly:identity'],
-    'money-hq': ['categories:method', 'how:method', 'accounts:accounts', 'recurring:bills', 'goals:goals'],
+    // The hub's text names the weekly review (Rust brings the dashboard up to date when it is turned on or off).
+    habits: ['habits:pick', 'weekly:identity', 'dashboard:review'],
+    // The budget method changes Money's hub (its "Left to spend" / "To be assigned" tile) and its guide page; the
+    // preview's categories (the finance seed's) carry no method-dependent values, so none of them changes.
+    'money-hq': ['hq:method', 'how:method', 'accounts:accounts', 'recurring:bills', 'goals:goals'],
     portfolio: ['targets:targets', 'ips:targets', 'ips:rebalance', 'inv_accounts:accounts'],
     'tax-organizer': ['documents:income', 'hub:jurisdiction', 'estimates:income'],
   };
@@ -488,13 +596,34 @@ function tuneupDiff(ctx: MockCtx, inst: InstanceRecord, answers: Record<string, 
     const it = plan.items.find((i) => i.key === k);
     // A row's item (kind `row`, as Rust's added rows); reminders follow, one item each.
     if (title !== undefined) add.push({ key: k, kind: 'row', title, parentKey: dbKey, optional: false, enabled: true } as unknown as PlanDiff['add'][number]);
-    else if (it && it.kind !== 'reminder') add.push(it);
+    // A recurring item comes back as its reminder (below), never as a page-like line (r3-apps#2).
+    else if (it && it.kind !== 'reminder' && it.kind !== 'recurring') add.push(it);
+  }
+  // Choices the new answers turn on (r3-x-taxdeduct); their database's properties change, so it is brought up to date
+  // (Rust's `schema` field), as on desktop.
+  const opts = optionChanges(ctx, inst, next);
+  for (const o of opts.filter((x) => x.how === 'add')) add.push(o.item as unknown as PlanDiff['add'][number]);
+  for (const dbKey of new Set(opts.map((o) => o.item.parentKey ?? ''))) {
+    if (!dbKey || update.some((u) => u.key === dbKey)) continue;
+    update.push({ key: dbKey, fields: ['schema'], conflict: false });
+    const k = keep.indexOf(dbKey);
+    if (k >= 0) keep.splice(k, 1);
   }
   // The reminders it sets, one item each under their template (as Rust lists them and as `remove` lists reminders).
   for (const r of reminderAdds(ctx, inst, next, plan, back)) {
     add.push({ key: `reminder:${r.key}:${r.planned.index}`, kind: 'reminder', title: reminderTitle(m, r.key), parentKey: r.key, optional: false, enabled: true } as unknown as PlanDiff['add'][number]);
   }
-  return { add, update, keep, remove: gone.filter((g) => g.how).map((g) => g.item), stay: gone.filter((g) => !g.how).map((g) => g.item) };
+  // A ritual turned (back) on makes its repeating reminder, keyed as Rust keys it (r3-apps#2).
+  for (const k of ritualAdds(inst, plan, back, ctx.clock.now())) {
+    add.push({ key: `reminder:${k}`, kind: 'reminder', title: reminderTitle(m, k), parentKey: k, optional: false, enabled: true } as unknown as PlanDiff['add'][number]);
+  }
+  return {
+    add,
+    update,
+    keep,
+    remove: [...gone.filter((g) => g.how).map((g) => g.item), ...opts.filter((o) => o.how === 'remove').map((o) => o.item)],
+    stay: [...gone.filter((g) => !g.how).map((g) => g.item), ...opts.filter((o) => o.how === 'stay').map((o) => o.item)],
+  };
 }
 
 async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<string, unknown>, progress: (d: number, t: number, l?: string) => void): Promise<Id[]> {
@@ -517,9 +646,19 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
     progress(done, total, label);
     if (!ctx.seeding) await ctx.sleep(160);
   };
+  // What the review listed for choices, rituals and rows, decided before anything changes (as Rust does).
+  const opts = optionChanges(ctx, inst, next);
+  const rituals = ritualAdds(inst, plan, comingBack(ctx, inst, next, plan), ctx.clock.now());
+  // Names a database already has (a row that stayed): a tune-up that makes it again keeps that row, as Rust does.
+  const titlesIn = (dbId: Id | undefined): Set<string> => {
+    if (!dbId) return new Set();
+    const title = db.schema(ctx, dbId).properties.find((p) => p.type === 'title');
+    return new Set(db.rows(ctx, dbId).map((r) => cellText(r as unknown as Parameters<typeof cellText>[0], title)));
+  };
   if (inst.appId === 'life-os' && inst.keyMap.areas) {
     const prev = new Set((inst.answers.areas as string[] | undefined) ?? []);
-    const added = ((next.areas as string[] | undefined) ?? []).filter((a) => !prev.has(a));
+    const have = titlesIn(inst.keyMap.areas);
+    const added = ((next.areas as string[] | undefined) ?? []).filter((a) => !prev.has(a) && !have.has(a));
     if (added.length) {
       await tick('Adding areas');
       const schema = db.schema(ctx, inst.keyMap.areas);
@@ -529,7 +668,8 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
   }
   if (inst.appId === 'habits' && inst.keyMap.habits) {
     const prev = new Set(habitItems(inst.answers).map((h) => h.name));
-    const added = habitItems(next).filter((h) => !prev.has(h.name));
+    const have = titlesIn(inst.keyMap.habits);
+    const added = habitItems(next).filter((h) => !prev.has(h.name) && !have.has(h.name ?? ''));
     if (added.length) {
       await tick('Adding habits');
       const schema = db.schema(ctx, inst.keyMap.habits);
@@ -559,6 +699,7 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
   }
   const toTrash = gone.filter((g) => g.how === 'trash').map((g) => g.id);
   if (toTrash.length) ctx.pages.trash(toTrash);
+  changed.push(...applyOptionChanges(ctx, opts));
   const backPages = back.map((k) => inst.keyMap[k]).filter((id): id is Id => !!id && !!ctx.pages.get(id)?.deletedAt);
   if (backPages.length) {
     ctx.pages.restore(backPages);
@@ -584,6 +725,16 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
   for (const { key, planned: r } of reminderAdds(ctx, inst, next, plan, back)) {
     const target = inst.keyMap[REMINDER_TARGET[key] ?? ''] ?? inst.rootPageId;
     createReminder(ctx, { fireAt: r.fireAt, targetKind: 'page', targetId: target, text: r.text, instanceId: inst.id, templateKey: key, ...(r.rrule ? { everyMs: repeatMs(r.rrule) } : {}) });
+  }
+  // The rituals the review listed, on their pages as setup makes them (a page restored or made above included).
+  if (rituals.length) {
+    const keyMap = { ...inst.keyMap, ...Object.fromEntries(madePages) };
+    createRituals(ctx, inst.id, next, ritualsFor(inst.appId, keyMap, inst.rootPageId, ctx.clock.now()).filter((r) => rituals.includes(r.key)), ctx.clock.now());
+  }
+  // Money's budget method drives the preview's budget figures (its finance set), as the answers do on desktop.
+  if (inst.appId === 'money-hq' && typeof next.method === 'string') {
+    const fs = finSets(ctx).find((f) => f.instanceId === inst.id);
+    if (fs && fs.method !== next.method) finSets(ctx).update(fs.id, (f) => void (f.method = next.method as typeof f.method));
   }
   const takenAway = gone.map((g) => (g.how === 'reminder' ? g.item.parentKey! : g.item.key));
   instancesTable(ctx).update(inst.id, (x) => {

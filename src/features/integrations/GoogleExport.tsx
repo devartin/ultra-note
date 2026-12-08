@@ -10,7 +10,7 @@
  * which, without loading this module.
  */
 import { CheckCircle2, ExternalLink } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { api, errorMessage, hasCode, type JobHandle } from "@/backend";
 import type { GoogleExportResult, Id, PageMeta } from "@/backend/types";
 import { Banner } from "@/ui/Banner";
@@ -19,6 +19,7 @@ import { Dialog } from "@/ui/Dialog";
 import { Progress } from "@/ui/Progress";
 import { Spinner } from "@/ui/Spinner";
 import { connectGoogle, GoogleSetupSheet } from "./GoogleSetupSheet";
+import { useRunGuard } from "./runGuard";
 import { googleTarget } from "./googleTarget";
 import { hasScope, signInLinkOf } from "./links";
 import { confirmPassword, needsPassword, PasswordStep, SignInLinkBox } from "./steps";
@@ -45,7 +46,8 @@ export function GoogleExportDialog({ open, onOpenChange, meta, viewId }: GoogleE
   const [phase, setPhase] = useState<Phase>({ t: "ready" });
   const [connectOpen, setConnectOpen] = useState(false);
   const [password, setPassword] = useState("");
-  const job = useRef<JobHandle<unknown> | null>(null);
+  // The job handle arrives only after Google opens or the request returns; Cancel works before that too (r3-x-gcancel).
+  const guard = useRunGuard();
 
   useEffect(() => {
     if (!open) return;
@@ -61,6 +63,7 @@ export function GoogleExportDialog({ open, onOpenChange, meta, viewId }: GoogleE
 
   const run = async () => {
     if (!account || !target) return;
+    const t = guard.start();
     try {
       if (!hasScope(account, "export")) {
         // On an encrypted workspace allowing a new permission needs the password, asked for right here.
@@ -75,19 +78,21 @@ export function GoogleExportDialog({ open, onOpenChange, meta, viewId }: GoogleE
           await connectGoogle(
             "export",
             account.id,
-            (label) => setPhase({ t: "running", done: 0, total: 0, label }),
-            (j) => (job.current = j as JobHandle<unknown>),
+            (label) => guard.alive(t) && setPhase({ t: "running", done: 0, total: 0, label }),
+            (j) => guard.hold(t, j as JobHandle<unknown>),
           );
         } catch (e) {
+          if (!guard.alive(t)) return;
           // The 5-minute password window ran out between the check and the request.
           if (hasCode(e, "REAUTH_REQUIRED")) return setPhase({ t: "password" });
           throw e;
         }
         await refresh();
+        if (!guard.alive(t)) return;
       }
       setPhase({ t: "running", done: 0, total: 0, label: "Starting" });
       const onEvent = (e: { kind: string; done?: number; total?: number; label?: string }) => {
-        if (e.kind === "progress")
+        if (e.kind === "progress" && guard.alive(t))
           setPhase({
             t: "running",
             done: e.done ?? 0,
@@ -107,12 +112,12 @@ export function GoogleExportDialog({ open, onOpenChange, meta, viewId }: GoogleE
               source: meta.kind === "sheet" ? { workbookId: meta.id } : { databaseId: meta.id, viewId },
               onEvent,
             });
-      job.current = h as JobHandle<unknown>;
+      if (!guard.hold(t, h as JobHandle<unknown>)) return;
       const result = await h.result;
-      job.current = null;
+      if (!guard.alive(t)) return;
       setPhase({ t: "done", result });
     } catch (e) {
-      job.current = null;
+      if (!guard.alive(t)) return;
       if (hasCode(e, "CANCELLED")) return setPhase({ t: "ready" });
       setPhase({
         t: "error",
@@ -234,7 +239,14 @@ export function GoogleExportDialog({ open, onOpenChange, meta, viewId }: GoogleE
       </div>
     );
     footer = running ? (
-      <Button variant="ghost" onClick={() => void job.current?.cancel().catch(() => undefined)}>
+      <Button
+        variant="ghost"
+        onClick={() => {
+          // Back at once, even while Google is still opening; the job stops as soon as it can.
+          guard.cancel();
+          setPhase({ t: "ready" });
+        }}
+      >
         Cancel
       </Button>
     ) : (

@@ -96,7 +96,7 @@ export function runCommand(id: string): boolean {
   if (!cmd || !isAvailable(cmd)) return false;
   Promise.resolve()
     .then(() => cmd.run())
-    .catch((e) => notify.fromError(e, `Couldn't ${cmd.title.toLowerCase()}`));
+    .catch((e) => notify.fromError(e, `Couldn’t ${cmd.title.toLowerCase()}`));
   return true;
 }
 
@@ -477,7 +477,7 @@ export function registerAppCommands(): () => void {
         const v = useSettings.getState().vault;
         if (v) useSettings.setState({ vault: { ...v, offline } });
         notify.info(offline ? 'Offline mode on' : 'Offline mode off', {
-          description: offline ? 'Ultranote will not connect to the internet.' : 'Google, market data and update checks can connect again.',
+          description: offline ? 'Ultranote won’t connect to the internet.' : 'Google, market data and update checks can connect again.',
         });
       },
     },

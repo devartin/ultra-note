@@ -607,9 +607,10 @@ function DiffPreview({ diff, plan, note }: { diff: PlanDiff; plan: GenerationPla
       <span className="text-caption text-tertiary">Tune-up changes</span>
       <ul className="mt-2 flex flex-col gap-1 text-body-sm">
         {lines.map((l) => (
-          <li key={l.key} className="flex items-center gap-2" data-diff-line={l.tag} {...(l.tag === "trash" || l.tag === "delete" || l.tag === "stay" ? { "data-diff-gone": l.tag } : {})}>
+          <li key={l.key} className="la-diff-line" data-diff-line={l.tag} {...(l.tag === "trash" || l.tag === "delete" || l.tag === "stay" ? { "data-diff-gone": l.tag } : {})}>
             <span className={cn("la-diff-tag", TAG[l.tag][1])}>{TAG[l.tag][0]}</span>
-            <span className="truncate">{l.title}</span>
+            {/* A long line (several choices of a property) wraps rather than hiding what it names. */}
+            <span className="min-w-0 [overflow-wrap:anywhere]">{l.title}</span>
           </li>
         ))}
         {!lines.length ? <li className="text-tertiary">{note ?? "No changes yet. Change an answer to see what changes."}</li> : null}
@@ -647,8 +648,9 @@ function BuildView({ rows, done, appTitle, appId, tuneup, refEl }: { rows: Build
       </div>
       <ul className="la-build-list" aria-label="Progress">
         <AnimatePresence initial={false}>
-          {rows.map((r) => (
-            <m.li key={r.label} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0, transition: spring.settle }} className={cn("la-build-row", !r.done && "is-live")}>
+          {rows.map((r, i) => (
+            // Rows are only ever appended, so the place keeps each key stable even if two rows read alike (r3-apps#1).
+            <m.li key={`${i}:${r.label}`} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0, transition: spring.settle }} className={cn("la-build-row", !r.done && "is-live")}>
               <span className="la-build-ico">
                 {r.done ? (
                   <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden>

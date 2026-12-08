@@ -5,7 +5,7 @@ import { useRef, type PointerEvent as RPointerEvent, type ReactNode } from "reac
 import { cn } from "@/lib/cn";
 import { OriginPanel } from "./Dialog";
 import { IconButton } from "./IconButton";
-import { OverlayLayer } from "./layer";
+import { inTopLayer, keepOpenForTopLayer, OverlayLayer } from "./layer";
 import { presets } from "./motion/presets";
 import { motionMs } from "./motion/register";
 import { css } from "./motion/tokens";
@@ -28,7 +28,8 @@ export interface SheetProps {
   dismissible?: boolean;
   /**
    * A pointer press or focus move outside the sheet (Radix `onInteractOutside`); `preventDefault()` keeps it open.
-   * Escape, the close button and a header drag are not outside interactions and always close.
+   * Escape, the close button and a header drag are not outside interactions and always close. Presses and focus in a
+   * toast or an editor menu are never outside (they keep the sheet open before this runs).
    */
   onInteractOutside?: (e: Event) => void;
 }
@@ -80,9 +81,14 @@ export function Sheet({ open, onOpenChange, title, description, size = "default"
             <RD.Content
               asChild
               forceMount
-              onEscapeKeyDown={(e) => !dismissible && e.preventDefault()}
-              onPointerDownOutside={(e) => (!dismissible || !scrim) && e.preventDefault()}
-              onInteractOutside={onInteractOutside}
+              // A toast or an editor menu floats over the sheet without belonging to it: pressing, focusing or Escape
+              // there is for that layer (ui/layer.ts), never a dismissal of the sheet.
+              onEscapeKeyDown={(e) => (!dismissible || inTopLayer(e.target)) && e.preventDefault()}
+              onPointerDownOutside={(e) => (!dismissible || !scrim || inTopLayer(e.target)) && e.preventDefault()}
+              onInteractOutside={(e) => {
+                keepOpenForTopLayer(e);
+                onInteractOutside?.(e);
+              }}
             >
               <OriginPanel kind="sheet" ref={panel} className={cn("emp-sheet", className)} data-size={size === "wizard" ? "wizard" : undefined}>
                 <OverlayLayer.Provider value>

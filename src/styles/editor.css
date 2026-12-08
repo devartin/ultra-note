@@ -416,6 +416,8 @@
 .emp-group { counter-reset: emp-num; }
 .emp-block[data-type="numberedItem"] { counter-increment: emp-num; }
 .emp-block:not([data-type="numberedItem"]) { counter-reset: emp-num; }
+/* A run starts at its first item's number (`3. ` typed or imported); --emp-start is set by the block view (docs-sheets r3). */
+.emp-block[data-start]:not(.emp-block[data-type="numberedItem"] + .emp-block) > .emp-numbered { counter-set: emp-num var(--emp-start); }
 .emp-numbered { position: relative; padding-left: calc(var(--indent) + 2px); }
 .emp-numbered::before {
   content: counter(emp-num) ".";

@@ -23,13 +23,16 @@ const mod = (e: { metaKey: boolean; ctrlKey: boolean }) => (isMac ? e.metaKey : 
 export function handleEditKey(
   e: ReactKeyboardEvent<HTMLTextAreaElement>,
   ctrl: GridController,
-  assist: AssistState,
+  shown: AssistState,
   setIndex: (i: number) => void,
   dismiss: (on: boolean) => void,
   source: 'cell' | 'bar',
 ): boolean {
   const edit = ctrl.edit;
   if (!edit) return false;
+  // The list for the text as typed so far, not the one the last render showed: "=B4" typed fast and Enter must commit
+  // =B4, not pick a B… function the list showed for "=B" (r3-x-studioflake).
+  const assist = shown.at ? shown.at(edit.text, edit.caret) : shown;
   const ta = e.currentTarget;
   const listOpen = assist.items.length > 0;
   if (listOpen) {

@@ -225,7 +225,7 @@ function PageMissing({ deleted }: { deleted?: boolean }) {
     <div className="flex h-full min-h-[420px] w-full items-center justify-center p-8">
       <EmptyState
         icon={deleted ? Trash2 : FileQuestion}
-        title={deleted ? "This page is in Trash" : "This page doesn't exist"}
+        title={deleted ? "This page is in Trash" : "This page doesn’t exist"}
         body={deleted ? "Restore it from Trash to keep working on it." : "It may have been deleted forever, or the link is from another workspace."}
         actions={
           <>

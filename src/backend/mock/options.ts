@@ -2,8 +2,10 @@
  * Browser-mock URL options (§13.6):
  *   ?seed=demo|empty|perf   &latency=0|N   &locked=1   &encrypted=1 (password "demo", 600 ms KDF)
  *   &freeze=2026-11-26T10:00:00Z   &persist=1 (IndexedDB, dev only)   &fail=<cmd>:<CODE>@<prob>[,<cmd>:<CODE>@<prob>…]
+ *   &locktriggers=unavailable|sleep|screen|checking (what the computer reports about sleep and screen-lock signals;
+ *   default: both heard, as on a desktop with them; `sleep` / `screen` hear only that one)
  */
-import type { ErrorCode } from '../types';
+import type { ErrorCode, LockTriggers } from '../types';
 import { isErrorCode } from '../errors';
 
 export type SeedKind = 'demo' | 'empty' | 'perf';
@@ -28,6 +30,8 @@ export interface MockOptions {
   freeze: number | null;
   persist: boolean;
   fail: FailRule[];
+  /** `vault_status.lockTriggers` as Rust would report it on this computer (r3-sh-mocklock). */
+  lockTriggers: LockTriggers;
 }
 
 export const DEMO_PASSWORD = 'demo';
@@ -40,7 +44,24 @@ export const DEFAULT_OPTIONS: MockOptions = {
   freeze: null,
   persist: false,
   fail: [],
+  lockTriggers: { sleep: 'available', screenLock: 'available' },
 };
+
+/** `?locktriggers=`: both unavailable, only sleep, only screen lock, or still being found out; anything else, both heard. */
+export function parseLockTriggers(raw: string | null): LockTriggers {
+  switch (raw) {
+    case 'unavailable':
+      return { sleep: 'unavailable', screenLock: 'unavailable' };
+    case 'sleep':
+      return { sleep: 'available', screenLock: 'unavailable' };
+    case 'screen':
+      return { sleep: 'unavailable', screenLock: 'available' };
+    case 'checking':
+      return { sleep: 'checking', screenLock: 'checking' };
+    default:
+      return { sleep: 'available', screenLock: 'available' };
+  }
+}
 
 function parseFail(raw: string | null): FailRule[] {
   if (!raw) return [];
@@ -71,6 +92,7 @@ export function parseMockOptions(search: string | URLSearchParams): MockOptions 
     freeze: Number.isFinite(freezeTs) ? freezeTs : null,
     persist: p.get('persist') === '1',
     fail: parseFail(p.get('fail')),
+    lockTriggers: parseLockTriggers(p.get('locktriggers')),
   };
 }
 

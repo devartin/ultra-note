@@ -63,7 +63,7 @@ export default function TrashPage() {
         .then((r) => latest.isLatest(reqId) && setItems(r))
         .catch((e) => {
           if (latest.isLatest(reqId)) setItems([]);
-          notify.fromError(e, "Couldn't load Trash");
+          notify.fromError(e, "Couldn’t load Trash");
         });
     },
     [latest, wsId],
@@ -124,7 +124,7 @@ export default function TrashPage() {
         action: main ? { label: "Open", onClick: () => navigate({ t: "page", id: main.id }) } : undefined,
       });
     } catch (e) {
-      notify.fromError(e, "Couldn't restore the page");
+      notify.fromError(e, "Couldn’t restore the page");
       load(q);
     }
   };
@@ -135,7 +135,7 @@ export default function TrashPage() {
       await api.page.purge({ ids: [meta.id] });
       notify.info(`Deleted “${meta.title || "Untitled"}” forever`);
     } catch (e) {
-      notify.fromError(e, "Couldn't delete the page");
+      notify.fromError(e, "Couldn’t delete the page");
       load(q);
     }
   };
@@ -149,7 +149,7 @@ export default function TrashPage() {
       setItems([]);
       notify.success("Trash emptied", { description: `${purged} ${purged === 1 ? "page" : "pages"} deleted forever.` });
     } catch (e) {
-      notify.fromError(e, "Couldn't empty Trash");
+      notify.fromError(e, "Couldn’t empty Trash");
       load(q);
     } finally {
       setEmptying(null);
@@ -264,8 +264,8 @@ export default function TrashPage() {
         title={confirm?.kind === "all" ? `Delete ${count} ${count === 1 ? "page" : "pages"} forever?` : `Delete “${confirm?.kind === "one" ? confirm.meta.title || "Untitled" : ""}” forever?`}
         description={
           confirm?.kind === "all"
-            ? "Everything in Trash, including sub-pages and attachments only they use, is removed from this device. This can't be undone."
-            : "The page, its sub-pages and attachments only they use are removed from this device. This can't be undone."
+            ? "Everything in Trash, including sub-pages and attachments only they use, is removed from this device. This can’t be undone."
+            : "The page, its sub-pages and attachments only they use are removed from this device. This can’t be undone."
         }
         confirmLabel="Delete forever"
         onConfirm={async () => {

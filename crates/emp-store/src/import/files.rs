@@ -184,27 +184,40 @@ struct FolderResolver<'a, 'b> {
     assets: &'a mut AssetCache<'b>,
 }
 
+/// The page a link in a file of folder `dir` points at: a relative path (with or without extension, a folder's own
+/// page included, as `.` or `../Notes`), else a wikilink by file name, preferring the same folder. An empty target is
+/// no link (it used to resolve to the folder the file is in, fix round 3).
+fn resolve_page(
+    dir: &str,
+    target: &str,
+    pages_by_path: &HashMap<String, String>,
+    pages_by_stem: &HashMap<String, Vec<(String, String)>>,
+) -> Option<String> {
+    let t = target.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let rel = join_rel(dir, t)?;
+    let key = if is_markdown(&rel) {
+        super::zipfs::strip_ext(&rel).to_owned()
+    } else {
+        rel.clone()
+    };
+    if let Some(id) = pages_by_path.get(&key) {
+        return Some(id.clone());
+    }
+    let s = super::zipfs::strip_ext(t.rsplit('/').next().unwrap_or(t)).to_lowercase();
+    let cands = pages_by_stem.get(&s)?;
+    cands
+        .iter()
+        .find(|(path, _)| dir_of(path) == dir)
+        .or_else(|| cands.first())
+        .map(|(_, id)| id.clone())
+}
+
 impl Resolve for FolderResolver<'_, '_> {
     fn page(&mut self, target: &str) -> Option<String> {
-        let t = target.trim();
-        // Relative path (with or without extension).
-        let rel = join_rel(&self.dir, t)?;
-        let key = if is_markdown(&rel) {
-            super::zipfs::strip_ext(&rel).to_owned()
-        } else {
-            rel.clone()
-        };
-        if let Some(id) = self.pages_by_path.get(&key) {
-            return Some(id.clone());
-        }
-        // Wikilink by title: prefer the same folder.
-        let s = super::zipfs::strip_ext(t.rsplit('/').next().unwrap_or(t)).to_lowercase();
-        let cands = self.pages_by_stem.get(&s)?;
-        cands
-            .iter()
-            .find(|(path, _)| dir_of(path) == self.dir)
-            .or_else(|| cands.first())
-            .map(|(_, id)| id.clone())
+        resolve_page(&self.dir, target, self.pages_by_path, self.pages_by_stem)
     }
 
     fn asset(&mut self, src: &str) -> Option<String> {
@@ -375,5 +388,29 @@ mod tests {
         assert_eq!(join_rel("a", "./img/p.png").as_deref(), Some("a/img/p.png"));
         assert_eq!(mime_of("x.PNG"), "image/png");
         assert_eq!(stem("dir/My Note.md"), "My Note");
+    }
+
+    #[test]
+    fn an_empty_link_is_no_link_and_a_folder_link_finds_the_folder_page() {
+        let by_path: HashMap<String, String> = [
+            ("Notes".to_owned(), "folder".to_owned()),
+            ("Notes/Plan".to_owned(), "plan".to_owned()),
+        ]
+        .into_iter()
+        .collect();
+        let by_stem: HashMap<String, Vec<(String, String)>> = [(
+            "plan".to_owned(),
+            vec![("Notes/Plan.md".to_owned(), "plan".to_owned())],
+        )]
+        .into_iter()
+        .collect();
+        let r = |target: &str| resolve_page("Notes", target, &by_path, &by_stem);
+        assert_eq!(r(" "), None);
+        assert_eq!(r(""), None);
+        assert_eq!(r(".").as_deref(), Some("folder"));
+        assert_eq!(r("../Notes").as_deref(), Some("folder"));
+        assert_eq!(r("Plan").as_deref(), Some("plan"));
+        assert_eq!(r("Plan.md").as_deref(), Some("plan"));
+        assert_eq!(r("../../x"), None);
     }
 }

@@ -98,7 +98,7 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
               Back
             </Button>
             <Button variant="primary" onClick={() => void run(phase.grant, phase.preview.rows)} disabled={!Object.values(mapping).some((v) => v !== 'skip')}>
-              Import {phase.preview.rows.toLocaleString()} rows
+              Import {phase.preview.rows.toLocaleString()} {phase.preview.rows === 1 ? 'row' : 'rows'}
             </Button>
           </>
         ) : phase.t === 'done' ? (
@@ -120,7 +120,7 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
                 <FileSpreadsheet size={16} aria-hidden />
                 <span className="font-medium">{phase.grant.displayName}</span>
                 <span className="text-tertiary">
-                  · {phase.preview.rows.toLocaleString()} rows · {phase.preview.columns.length} columns
+                  · {phase.preview.rows.toLocaleString()} {phase.preview.rows === 1 ? 'row' : 'rows'} · {phase.preview.columns.length} {phase.preview.columns.length === 1 ? 'column' : 'columns'}
                   {phase.preview.delimiter !== 'xlsx' ? ` · delimiter “${phase.preview.delimiter === '\t' ? 'tab' : phase.preview.delimiter}”` : ''}
                 </span>
               </div>

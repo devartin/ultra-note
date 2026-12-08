@@ -585,9 +585,17 @@ pub async fn google_connect(
             let opener = app.clone();
             let cancel = ctx.cancel_flag();
             let tokens = tauri::async_runtime::block_on(async move {
+                // Cancel pressed right after Connect (while Google was still opening) stops here, before a browser
+                // opens or the loopback listens (fix3 r3-x-gcancel).
+                if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(IntegrationError::Cancelled);
+                }
                 // When no browser opens (none installed, or the desktop has no default), the sign-in link goes to
                 // the dialog so the person can open it themselves; the loopback keeps waiting either way.
                 let connect = oauth.connect(&opts, |url| {
+                    if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                        return Err(IntegrationError::Cancelled);
+                    }
                     let opened = opener.opener().open_url(url.as_str(), None::<&str>).is_ok();
                     ctx.report(0, 2, Some(&connect_label(opened, url.as_str())));
                     Ok(())

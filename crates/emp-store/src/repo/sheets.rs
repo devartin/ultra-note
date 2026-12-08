@@ -18,7 +18,8 @@ pub const MAX_EDITS: usize = 100_000;
 /// Maximum area of one range read.
 pub const MAX_RANGE_AREA: u64 = 1_000_000;
 
-/// `sheet_chart_set` upsert input.
+/// `sheet_chart_set` upsert input. `update`: change a chart that is there, refused with `NOT_FOUND` when it is gone
+/// (deleted in another window) instead of bringing it back (docs-sheets r3: the chart settings popover).
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ChartUpsert {
@@ -26,6 +27,8 @@ struct ChartUpsert {
     id: Option<String>,
     spec: SheetChartSpec,
     anchor: Rect,
+    #[serde(default)]
+    update: bool,
 }
 
 /// One chart's new cells in `sheet_chart_move`.
@@ -616,8 +619,9 @@ impl Store {
         Ok(())
     }
 
-    /// `sheet_chart_set`: upserts (`{id?, spec, anchor}`) or deletes (`{id, delete:true}`) a chart. A chart without
-    /// an id gets a new one. One undo step.
+    /// `sheet_chart_set`: upserts (`{id?, spec, anchor}`), changes (`{id, spec, anchor, update:true}`: only a chart
+    /// that is there, else `NOT_FOUND`) or deletes (`{id, delete:true}`) a chart. A chart without an id gets a new one.
+    /// One undo step.
     pub fn sheet_chart_set(&self, sheet_id: &str, chart: serde_json::Value) -> Result<()> {
         if serde_json::to_vec(&chart)?.len() > 256 * 1024 {
             return Err(StoreError::TooLarge("chart"));
@@ -634,6 +638,15 @@ impl Store {
         }
         let input: ChartUpsert = serde_json::from_value(chart)
             .map_err(|e| StoreError::invalid(format!("invalid chart: {e}")))?;
+        if input.update {
+            let id = input
+                .id
+                .ok_or_else(|| StoreError::invalid("a chart to change needs its id"))?;
+            self.sheet_edit(sheet_id, None, move |e, sid| {
+                e.wb.update_chart(sid, &id, input.spec, input.anchor)
+            })?;
+            return Ok(());
+        }
         let id = input.id.unwrap_or_else(crate::model::ids::new_id);
         self.sheet_edit(sheet_id, None, move |e, sid| {
             e.wb.upsert_chart(sid, &id, input.spec, input.anchor)

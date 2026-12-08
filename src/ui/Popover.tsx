@@ -1,7 +1,7 @@
 import * as RP from "@radix-ui/react-popover";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/cn";
-import { useInOverlay } from "./layer";
+import { keepOpenForTopLayer, useInOverlay } from "./layer";
 
 /** Popover (docs/DESIGN.md §6.3): an opaque layer-1 surface, origin-aware .98 → 1 + fade in 120ms, padding 12 (16 for forms), radius 12. */
 export const Popover = RP.Root;
@@ -39,6 +39,8 @@ export function PopoverContent({ children, side = "bottom", align = "start", sid
         collisionPadding={8}
         style={{ ...(inOverlay ? { zIndex: 70 } : null), ...style }}
         onOpenAutoFocus={noAutoFocus ? (e) => e.preventDefault() : onOpenAutoFocus}
+        // A press or focus in a toast or an editor menu is not outside the popover (ui/layer.ts).
+        onInteractOutside={keepOpenForTopLayer}
       >
         {children}
       </RP.Content>

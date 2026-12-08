@@ -35,7 +35,7 @@ export const handlers: MockHandlers = {
   vault_recovery_save_file: (req, ctx) => {
     const words = Array.isArray(req.words) ? req.words.map((w) => String(w).trim().toLowerCase()) : [];
     if (words.length !== 24) throw new BackendError('INVALID', 'the recovery key has 24 words', { field: 'words' });
-    if (words.some((w) => !KNOWN.has(w))) throw new BackendError('INVALID', "this isn't a recovery key", { field: 'words' });
+    if (words.some((w) => !KNOWN.has(w))) throw new BackendError('INVALID', "this isn’t a recovery key", { field: 'words' });
     if (typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') return { saved: false };
     const created = new Date(ctx.clock.now()).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
     const url = URL.createObjectURL(new Blob([recoveryFileText(words, created)], { type: 'text/plain;charset=utf-8' }));

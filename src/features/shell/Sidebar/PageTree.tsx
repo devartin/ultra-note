@@ -306,7 +306,7 @@ const TreeItem = memo(function TreeItem({ row, selected, tabbable, renaming, dra
   const route = routeForRow(row);
 
   const open = (e: MouseEvent) => {
-    if (renaming) return;
+    if (renaming || !withinRow(e)) return;
     if (e.shiftKey || e.metaKey || e.ctrlKey) useUi.getState().openPeek(route);
     else {
       // A document opened with the pointer: its icon and title fly from this row to the page header (brief §4).
@@ -347,6 +347,7 @@ const TreeItem = memo(function TreeItem({ row, selected, tabbable, renaming, dra
       style={{ paddingLeft: pad }}
       onClick={open}
       onDoubleClick={(e) => {
+        if (!withinRow(e)) return;
         e.preventDefault();
         if (!hub) onRename();
       }}
@@ -354,7 +355,7 @@ const TreeItem = memo(function TreeItem({ row, selected, tabbable, renaming, dra
         onFocusRow(meta.id);
         setArmed(true);
       }}
-      onPointerDown={(e) => onPointerDown(meta.id, e)}
+      onPointerDown={(e) => withinRow(e) && onPointerDown(meta.id, e)}
       onPointerEnter={() => {
         preloadRoute(route);
         setArmed(true);
@@ -397,6 +398,15 @@ const TreeItem = memo(function TreeItem({ row, selected, tabbable, renaming, dra
     </div>
   );
 });
+
+/**
+ * Whether a row's event happened on the row itself. React passes events from portaled children up through the
+ * component tree, so a press on an item of the row's "…" menu (rendered in a portal, outside the row in the page)
+ * reaches the row's own handlers too: choosing "Open in side peek" also opened the page behind the peek.
+ */
+export function withinRow(e: { currentTarget: EventTarget; target: EventTarget }): boolean {
+  return e.target instanceof Node && (e.currentTarget as Node).contains(e.target);
+}
 
 /**
  * A row's "…" dropdown. The Radix menu root (and its document keydown listener) only mounts once the row has been

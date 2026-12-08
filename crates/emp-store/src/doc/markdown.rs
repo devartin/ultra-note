@@ -30,6 +30,27 @@ fn is_list_item(kind: &str) -> bool {
     matches!(kind, "bulletItem" | "numberedItem" | "todoItem" | "toggle")
 }
 
+/// A blank line at `indent`: empty in a list item (spaces only), a bare `>` inside a quote, so the quote goes on.
+fn blank(out: &mut String, indent: &str) {
+    out.push_str(indent.trim_end());
+    out.push('\n');
+}
+
+/// The last line written is a blank line at `indent` (or nothing was written yet).
+fn ends_blank(out: &str, indent: &str) -> bool {
+    out.is_empty() || out.ends_with(&format!("\n{}\n", indent.trim_end()))
+}
+
+/// The number a numbered list starts at: the first item's `start` (as an import keeps it), else 1. CommonMark reads
+/// up to nine digits (fix round 3).
+fn list_start(content: &TipTapNode) -> u64 {
+    content
+        .attr("start")
+        .and_then(Value::as_u64)
+        .filter(|n| *n <= 999_999_999)
+        .unwrap_or(1)
+}
+
 /// Renders the blocks of a group; returns whether the last line written belongs to a list item. `under_item`: the
 /// group is nested under a list item, so it starts right after the item's line.
 fn render_group(
@@ -40,6 +61,7 @@ fn render_group(
     out: &mut String,
 ) -> bool {
     let mut n_index = 0u64;
+    let mut number = 0u64;
     // A paragraph straight under an item's line would be read as more of the item's text: it needs the blank line too.
     let mut after_list = under_item;
     for c in group.children() {
@@ -52,30 +74,56 @@ fn render_group(
         };
         if content.kind == "numberedItem" {
             n_index += 1;
+            number = if n_index == 1 {
+                list_start(content)
+            } else {
+                number + 1
+            };
         } else {
             n_index = 0;
         }
         let list = is_list_item(&content.kind);
         // Anything but another item straight after a list would be read as part of its last item (CommonMark lazy
-        // continuation): a paragraph or a table needs the blank line between them.
-        if after_list && !list && !out.is_empty() && !out.ends_with("\n\n") {
-            out.push('\n');
+        // continuation): a paragraph or a table needs the blank line between them. So does a numbered list that does
+        // not start at 1, which cannot interrupt the text before it (fix round 3).
+        let late_start = n_index == 1 && number != 1;
+        if ((after_list && !list) || late_start) && !ends_blank(out, indent) {
+            blank(out, indent);
         }
-        let fenced = render_block(c, content, r, indent, n_index, out);
+        let fenced = render_block(c, content, r, indent, number, out);
         after_list = list;
         if fenced {
             // The fence carries the block's nested blocks too.
             continue;
         }
+        let groups: Vec<&TipTapNode> = parts.filter(|p| p.kind == "blockGroup").collect();
+        if matches!(content.kind.as_str(), "quote" | "callout") {
+            // Blocks nested under a quote or a callout are written inside it, each line under `> `, so they come back
+            // under it (fix round 3).
+            let inner = format!("{indent}> ");
+            if groups.iter().any(|g| !g.children().is_empty()) {
+                blank(out, &inner);
+                for g in &groups {
+                    render_group(g, r, &inner, false, out);
+                }
+                let tail = format!("\n{}\n", inner.trim_end());
+                if out.ends_with(&tail) {
+                    out.truncate(out.len() - tail.len() + 1);
+                }
+            }
+            blank(out, indent);
+            after_list = false;
+            continue;
+        }
         // Nested blocks start where the item's text does: two spaces under "- ", the marker's width under "1. " or
         // "10. " (fewer would end the numbered item, and its blocks would come back after it).
         let width = if content.kind == "numberedItem" {
-            format!("{}. ", n_index.max(1)).len()
+            format!("{number}. ").len()
         } else {
             2
         };
         let child_indent = format!("{indent}{}", " ".repeat(width));
-        for g in parts.filter(|p| p.kind == "blockGroup") {
+        for g in groups {
             after_list |= render_group(g, r, &child_indent, list, out);
         }
     }
@@ -97,14 +145,101 @@ fn push_lines(out: &mut String, indent: &str, prefix: &str, text: &str) {
     }
 }
 
+/// Every line of `text` under `> ` (a bare `>` for no text at all).
+fn push_quoted(out: &mut String, indent: &str, text: &str) {
+    for line in text.split('\n') {
+        out.push_str(indent);
+        if line.is_empty() {
+            out.push('>');
+        } else {
+            out.push_str("> ");
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+}
+
+/// GitHub alert kinds, with the icon and colour each imports as (the importer's `alert_icon`).
+const ALERTS: [(&str, &str, &str); 5] = [
+    ("NOTE", "info", "blue"),
+    ("TIP", "lightbulb", "green"),
+    ("IMPORTANT", "circle-alert", "purple"),
+    ("WARNING", "triangle-alert", "yellow"),
+    ("CAUTION", "octagon-x", "red"),
+];
+
+/// The colours a callout may have (`BlockColor`).
+pub(crate) const CALLOUT_COLORS: [&str; 9] = [
+    "gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red",
+];
+
+/// A callout's icon as the `emp-callout` comment carries it: a Lucide name or an emoji, `None` for anything else.
+pub(crate) fn callout_icon(icon: Option<&Value>) -> Option<(String, String)> {
+    let icon = icon?;
+    let t = icon.get("t").and_then(Value::as_str)?;
+    let v = icon.get("v").and_then(Value::as_str)?;
+    let ok = match t {
+        "lucide" => {
+            !v.is_empty()
+                && v.len() <= 64
+                && v.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                && !v.contains("--")
+        }
+        "emoji" => {
+            !v.is_empty()
+                && v.chars().count() <= 16
+                && !v.chars().any(|c| c.is_control() || c.is_whitespace())
+                && !v.contains("--")
+                && !v.contains('>')
+        }
+        _ => false,
+    };
+    ok.then(|| (t.to_owned(), v.to_owned()))
+}
+
+/// The alert line and, for a callout whose icon or colour is not that alert's own, the `<!-- emp-callout … -->`
+/// comment that carries them, which the importer reads back (fix round 3: every callout kept its kind as `[!note]`).
+/// A callout of another look is written as the alert nearest its colour, so other Markdown readers show it sensibly.
+fn callout_head(content: &TipTapNode) -> (String, Option<String>) {
+    let color = content
+        .attr_str("color")
+        .filter(|c| CALLOUT_COLORS.contains(c))
+        .unwrap_or("gray");
+    let icon = callout_icon(content.attr("icon"));
+    if let Some((_, v)) = icon.as_ref().filter(|(t, _)| t == "lucide")
+        && let Some((kind, _, _)) = ALERTS.iter().find(|(_, i, c)| i == v && *c == color)
+    {
+        return ((*kind).to_owned(), None);
+    }
+    let kind = match color {
+        "green" => "TIP",
+        "purple" | "pink" => "IMPORTANT",
+        "yellow" | "orange" | "brown" => "WARNING",
+        "red" => "CAUTION",
+        _ => "NOTE",
+    };
+    let mut meta = serde_json::Map::new();
+    meta.insert("color".into(), Value::from(color));
+    if let Some((t, v)) = icon {
+        meta.insert("icon".into(), serde_json::json!({ "t": t, "v": v }));
+    }
+    let json = Value::Object(meta).to_string();
+    (
+        kind.to_owned(),
+        Some(format!("<!-- emp-callout {json} -->")),
+    )
+}
+
 /// Renders one block's content node; returns true when the whole block (`block`, its container) was written as an
-/// `emp-block` fence, nested blocks included.
+/// `emp-block` fence, nested blocks included. `number`: a numbered item's number. A quote or a callout writes no blank
+/// line after itself (its nested blocks follow it inside the quote).
 fn render_block(
     block: &TipTapNode,
     content: &TipTapNode,
     r: &dyn PageResolver,
     indent: &str,
-    n_index: u64,
+    number: u64,
     out: &mut String,
 ) -> bool {
     // Text lines that would start a block (a list item, a rule, a setext underline) say so with a backslash.
@@ -112,7 +247,7 @@ fn render_block(
     match content.kind.as_str() {
         "paragraph" => {
             push_lines(out, indent, "", &inline());
-            out.push('\n');
+            blank(out, indent);
         }
         "heading" => {
             let level = content
@@ -126,10 +261,10 @@ fn render_block(
                 &format!("{} ", "#".repeat(level as usize)),
                 &inline(),
             );
-            out.push('\n');
+            blank(out, indent);
         }
         "bulletItem" | "toggle" => push_lines(out, indent, "- ", &inline()),
-        "numberedItem" => push_lines(out, indent, &format!("{}. ", n_index.max(1)), &inline()),
+        "numberedItem" => push_lines(out, indent, &format!("{number}. "), &inline()),
         "todoItem" => {
             let checked = content.attr("checked").and_then(Value::as_bool) == Some(true);
             push_lines(
@@ -140,14 +275,19 @@ fn render_block(
             );
         }
         "quote" => {
-            push_lines(out, indent, "> ", &inline().replace('\n', "\n> "));
-            out.push('\n');
+            let text = inline();
+            push_quoted(out, indent, &text);
         }
         "callout" => {
-            out.push_str(indent);
-            out.push_str("> [!note]\n");
-            push_lines(out, indent, "> ", &inline().replace('\n', "\n> "));
-            out.push('\n');
+            let (kind, comment) = callout_head(content);
+            push_quoted(out, indent, &format!("[!{kind}]"));
+            if let Some(c) = comment {
+                push_quoted(out, indent, &c);
+            }
+            let text = inline();
+            if !text.is_empty() {
+                push_quoted(out, indent, &text);
+            }
         }
         "codeBlock" => {
             let lang = content
@@ -157,11 +297,11 @@ fn render_block(
             let code = inline_text(content);
             let fence = fence_for(&code);
             push_lines(out, indent, "", &format!("{fence}{lang}\n{code}\n{fence}"));
-            out.push('\n');
+            blank(out, indent);
         }
         "divider" => {
             push_lines(out, indent, "", "---");
-            out.push('\n');
+            blank(out, indent);
         }
         "mathBlock" => {
             push_lines(
@@ -170,41 +310,54 @@ fn render_block(
                 "",
                 &format!("$$\n{}\n$$", content.attr_str("latex").unwrap_or("")),
             );
-            out.push('\n');
+            blank(out, indent);
         }
         "image" => {
+            // A stored image links its file; one that was never fetched links where it lives (as the import keeps
+            // it); an image with neither is left out rather than written as a link to nothing (fix round 3).
             let id = content.attr_str("assetId").unwrap_or("");
-            let href = r.asset_href(id).unwrap_or_else(|| format!("assets/{id}"));
-            let alt = escape(content.attr_str("caption").unwrap_or(""));
-            push_lines(out, indent, "", &format!("![{alt}]({})", url(&href)));
-            out.push('\n');
+            let href = if id.is_empty() {
+                content
+                    .attr_str("pendingUrl")
+                    .filter(|u| allowed_image_url(u))
+                    .map(str::to_owned)
+            } else {
+                Some(r.asset_href(id).unwrap_or_else(|| format!("assets/{id}")))
+            };
+            if let Some(href) = href {
+                let alt = escape(content.attr_str("caption").unwrap_or(""));
+                push_lines(out, indent, "", &format!("![{alt}]({})", url(&href)));
+                blank(out, indent);
+            }
         }
         "file" => {
             let id = content.attr_str("assetId").unwrap_or("");
-            let href = r.asset_href(id).unwrap_or_else(|| format!("assets/{id}"));
-            let name = href.rsplit('/').next().unwrap_or("file").to_owned();
-            push_lines(
-                out,
-                indent,
-                "",
-                &format!("[{}]({})", escape(&name), url(&href)),
-            );
-            out.push('\n');
+            if !id.is_empty() {
+                let href = r.asset_href(id).unwrap_or_else(|| format!("assets/{id}"));
+                let name = href.rsplit('/').next().unwrap_or("file").to_owned();
+                push_lines(
+                    out,
+                    indent,
+                    "",
+                    &format!("[{}]({})", escape(&name), url(&href)),
+                );
+                blank(out, indent);
+            }
         }
         "pageRef" | "pageLink" => {
             let id = content.attr_str("pageId").unwrap_or("");
             push_lines(out, indent, "", &page_link(id, r));
-            out.push('\n');
+            blank(out, indent);
         }
         "table" => {
             render_table(content, r, indent, out);
-            out.push('\n');
+            blank(out, indent);
         }
         "columnList" => {
             for col in content.children() {
                 for g in col.children() {
                     if render_group(g, r, indent, false, out) {
-                        out.push('\n');
+                        blank(out, indent);
                     }
                 }
             }
@@ -240,7 +393,7 @@ fn render_block(
                 "",
                 &format!("[{}]({})", escape(&title), url(&href)),
             );
-            out.push('\n');
+            blank(out, indent);
         }
         "databaseView" | "sheetEmbed"
             if {
@@ -257,17 +410,26 @@ fn render_block(
                 .or_else(|| content.attr_str("workbookId"))
                 .unwrap_or("");
             push_lines(out, indent, "", &page_link(id, r));
-            out.push('\n');
+            blank(out, indent);
         }
         _ => {
             // EMP-only blocks: the whole block as lossless fenced JSON (the importer reads a `blockContainer`).
             let body = serde_json::to_string(block).unwrap_or_default();
             push_lines(out, indent, "", &format!("```emp-block\n{body}\n```"));
-            out.push('\n');
+            blank(out, indent);
             return true;
         }
     }
     false
+}
+
+/// An image address the importer keeps as a remote image (`http`/`https`).
+fn allowed_image_url(u: &str) -> bool {
+    let l = u.to_ascii_lowercase();
+    (l.starts_with("http://") || l.starts_with("https://"))
+        && !u
+            .chars()
+            .any(|c| (c.is_whitespace() && c != ' ') || c.is_control())
 }
 
 fn fence_for(code: &str) -> String {
@@ -446,57 +608,148 @@ fn merged_text(nodes: &[TipTapNode]) -> Vec<TipTapNode> {
     out
 }
 
-/// Renders a block's inline content. A hard break is a backslash at the end of its line, so one right after another
-/// (or before a line of spaces) keeps the paragraph whole; breaks with nothing before or after them are left out, as
-/// Markdown has no way to write them (fix round 2B r2).
-fn render_inline(node: &TipTapNode, r: &dyn PageResolver) -> String {
-    let mut s = String::new();
+/// A mark written as delimiters around its text, outermost first (`[` … `](url)`, `**`, `*`, `~~`, `<u>`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Wrap {
+    Link(String),
+    Bold,
+    Italic,
+    Strike,
+    Underline,
+}
+
+impl Wrap {
+    fn rank(&self) -> u8 {
+        match self {
+            Wrap::Link(_) => 0,
+            Wrap::Bold => 1,
+            Wrap::Italic => 2,
+            Wrap::Strike => 3,
+            Wrap::Underline => 4,
+        }
+    }
+}
+
+/// A piece of inline content: text (with its marks), something else that is written as is (a mention, an emoji, a
+/// formula), or line breaks between them.
+enum Seg {
+    Text {
+        raw: String,
+        wraps: Vec<Wrap>,
+        code: bool,
+    },
+    Atom(String),
+    Breaks(usize),
+}
+
+/// A piece of output. `Delim`: an emphasis or strike delimiter (`*`, `**`, `~~`) that opens or closes; `Text` may be
+/// re-encoded where the delimiter rules need it; `Syntax` (code spans, link brackets, breaks) is written as is.
+enum Tok {
+    Text(String),
+    Delim { s: &'static str, open: bool },
+    Syntax(String),
+}
+
+impl Tok {
+    fn as_str(&self) -> &str {
+        match self {
+            Tok::Text(s) | Tok::Syntax(s) => s,
+            Tok::Delim { s, .. } => s,
+        }
+    }
+}
+
+fn wrap_of(m: &crate::model::TipTapMark, r: &dyn PageResolver) -> Option<Wrap> {
+    Some(match m.kind.as_str() {
+        "bold" => Wrap::Bold,
+        "italic" => Wrap::Italic,
+        "strike" => Wrap::Strike,
+        "underline" => Wrap::Underline,
+        "link" => {
+            let href = m
+                .attrs
+                .as_ref()
+                .and_then(|a| a.get("href"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            Wrap::Link(match super::parse_internal_href(href) {
+                Some((id, _)) => r.href(&id).unwrap_or_else(|| href.to_owned()),
+                None => href.to_owned(),
+            })
+        }
+        _ => return None,
+    })
+}
+
+/// The delimiter of a mark: `**`/`*` for bold/italic, or `__`/`_` (`under`) where a run of `*` would otherwise run
+/// into the one before it; `~~` for strike; `None` for marks written as brackets or tags.
+fn delim(w: &Wrap, under: bool) -> Option<&'static str> {
+    match (w, under) {
+        (Wrap::Bold, false) => Some("**"),
+        (Wrap::Bold, true) => Some("__"),
+        (Wrap::Italic, false) => Some("*"),
+        (Wrap::Italic, true) => Some("_"),
+        (Wrap::Strike, _) => Some("~~"),
+        _ => None,
+    }
+}
+
+fn opener(w: &Wrap, under: bool) -> Tok {
+    match (w, delim(w, under)) {
+        (_, Some(s)) => Tok::Delim { s, open: true },
+        (Wrap::Underline, _) => Tok::Syntax("<u>".into()),
+        _ => Tok::Syntax("[".into()),
+    }
+}
+
+fn closer(w: &Wrap, under: bool) -> Tok {
+    match (w, delim(w, under)) {
+        (_, Some(s)) => Tok::Delim { s, open: false },
+        (Wrap::Underline, _) => Tok::Syntax("</u>".into()),
+        (Wrap::Link(href), _) => Tok::Syntax(format!("]({})", url(href))),
+        _ => Tok::Syntax(String::new()),
+    }
+}
+
+/// A code span: a fence longer than any run of backticks in the code, and a space inside each fence when the code
+/// starts or ends with a backtick, or starts and ends with a space (CommonMark strips one there) (fix round 3).
+fn code_span(raw: &str) -> String {
+    let longest = raw.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest + 1);
+    let pad = raw.starts_with('`')
+        || raw.ends_with('`')
+        || (raw.starts_with(' ') && raw.ends_with(' ') && raw.bytes().any(|b| b != b' '));
+    if pad {
+        format!("{fence} {raw} {fence}")
+    } else {
+        format!("{fence}{raw}{fence}")
+    }
+}
+
+/// The pieces of a block's inline content. A hard break is kept only between two pieces: Markdown has no way to write
+/// one at the start or the end (fix round 2B r2).
+fn segments(node: &TipTapNode, r: &dyn PageResolver) -> Vec<Seg> {
+    let mut segs = Vec::new();
     let mut breaks = 0usize;
     for c in &merged_text(node.children()) {
-        let piece = match c.kind.as_str() {
+        let seg = match c.kind.as_str() {
             "text" => {
                 let raw = c.text.as_deref().unwrap_or("");
-                let mut t = if c
-                    .marks
-                    .as_ref()
-                    .is_some_and(|m| m.iter().any(|m| m.kind == "code"))
-                {
-                    let fence = if raw.contains('`') { "``" } else { "`" };
-                    format!("{fence}{raw}{fence}")
-                } else {
-                    escape(raw)
-                };
-                if let Some(marks) = &c.marks {
-                    for m in marks {
-                        t = match m.kind.as_str() {
-                            "bold" => format!("**{t}**"),
-                            "italic" => format!("*{t}*"),
-                            "strike" => format!("~~{t}~~"),
-                            "underline" => format!("<u>{t}</u>"),
-                            "link" => {
-                                let href = m
-                                    .attrs
-                                    .as_ref()
-                                    .and_then(|a| a.get("href"))
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("");
-                                let href = match super::parse_internal_href(href) {
-                                    Some((id, _)) => r.href(&id).unwrap_or_else(|| href.to_owned()),
-                                    None => href.to_owned(),
-                                };
-                                format!("[{t}]({})", url(&href))
-                            }
-                            _ => t,
-                        };
-                    }
+                let marks = c.marks.as_deref().unwrap_or_default();
+                let mut wraps: Vec<Wrap> = marks.iter().filter_map(|m| wrap_of(m, r)).collect();
+                wraps.sort_by_key(Wrap::rank);
+                wraps.dedup();
+                Seg::Text {
+                    raw: raw.to_owned(),
+                    wraps,
+                    code: marks.iter().any(|m| m.kind == "code"),
                 }
-                t
             }
             "hardBreak" => {
                 breaks += 1;
                 continue;
             }
-            "mention" => match c.attr_str("kind") {
+            "mention" => Seg::Atom(match c.attr_str("kind") {
                 Some("date") => {
                     let d = c
                         .attr("date")
@@ -506,23 +759,233 @@ fn render_inline(node: &TipTapNode, r: &dyn PageResolver) -> String {
                     format!("@{d}")
                 }
                 _ => page_link(c.attr_str("pageId").unwrap_or(""), r),
-            },
-            "emoji" => c.attr_str("native").unwrap_or("").to_owned(),
-            "mathInline" => format!("${}$", c.attr_str("latex").unwrap_or("")),
-            _ => String::new(),
+            }),
+            "emoji" => Seg::Atom(c.attr_str("native").unwrap_or("").to_owned()),
+            "mathInline" => Seg::Atom(format!("${}$", c.attr_str("latex").unwrap_or(""))),
+            _ => continue,
         };
-        if piece.is_empty() {
+        let empty = match &seg {
+            Seg::Text { raw, .. } => raw.is_empty(),
+            Seg::Atom(p) => p.is_empty(),
+            Seg::Breaks(_) => false,
+        };
+        if empty {
             continue;
         }
         let before = std::mem::take(&mut breaks);
-        if !s.is_empty() {
-            for _ in 0..before {
-                s.push_str("\\\n");
+        if before > 0 && !segs.is_empty() {
+            segs.push(Seg::Breaks(before));
+        }
+        segs.push(seg);
+    }
+    segs
+}
+
+/// Punctuation as CommonMark's delimiter rules read it, or a character that may be (anything but a letter, a digit or
+/// white space outside ASCII): deciding "may be" keeps the output right without a Unicode table.
+fn maybe_punct(c: char) -> bool {
+    c.is_ascii_punctuation() || (!c.is_ascii() && !c.is_alphanumeric() && !c.is_whitespace())
+}
+
+fn reference(c: char) -> String {
+    format!("&#x{:X};", u32::from(c))
+}
+
+fn first_char(toks: &[Tok]) -> Option<char> {
+    toks.iter().find_map(|t| t.as_str().chars().next())
+}
+
+fn last_char(toks: &[Tok]) -> Option<char> {
+    toks.iter()
+        .rev()
+        .find_map(|t| t.as_str().chars().next_back())
+}
+
+/// Writes the first character of the text after a delimiter run as a character reference (`&#x74;`); false when
+/// what follows is not text.
+fn encode_first(toks: &mut [Tok]) -> bool {
+    if let Some(Tok::Text(s)) = toks.iter_mut().find(|t| !t.as_str().is_empty())
+        && let Some(c) = s.chars().next()
+    {
+        *s = format!("{}{}", reference(c), &s[c.len_utf8()..]);
+        return true;
+    }
+    false
+}
+
+/// Writes the last character of the text before a delimiter run as a character reference.
+fn encode_last(toks: &mut [Tok]) -> bool {
+    if let Some(Tok::Text(s)) = toks.iter_mut().rev().find(|t| !t.as_str().is_empty())
+        && let Some(c) = s.chars().next_back()
+    {
+        let keep = s.len() - c.len_utf8();
+        *s = format!("{}{}", &s[..keep], reference(c));
+        return true;
+    }
+    false
+}
+
+/// A closing `*`/`~~` run right after punctuation closes only before white space or punctuation, and an opening `*` run
+/// right before punctuation opens only after white space or punctuation (CommonMark's flanking rules): `**"quoted"**text`
+/// would not be bold. Where a run would not do its job, the letter next to it is written as a character reference,
+/// which is punctuation to the rules and the same letter to a reader (fix round 3).
+fn fix_flanking(toks: &mut [Tok]) {
+    // Encoding a letter can change what the next or the previous run sees: go again until nothing changes (each
+    // letter is encoded at most once, so this ends).
+    let mut changed = true;
+    while changed {
+        changed = false;
+        // `*` delimiters opened and not closed yet, before the run being looked at.
+        let mut open_stars = 0usize;
+        let mut i = 0;
+        while i < toks.len() {
+            let Tok::Delim { s, .. } = &toks[i] else {
+                i += 1;
+                continue;
+            };
+            let ch = s.as_bytes()[0];
+            let (mut opens, mut closes) = (false, false);
+            let mut j = i;
+            let mut opened = 0usize;
+            while let Some(Tok::Delim { s, open }) = toks.get(j) {
+                if s.as_bytes()[0] != ch {
+                    break;
+                }
+                if *open {
+                    opens = true;
+                    opened += 1;
+                } else {
+                    closes = true;
+                    if ch == b'*' {
+                        open_stars = open_stars.saturating_sub(1);
+                    }
+                }
+                j += 1;
+            }
+            // Inside a word, an opening `*` can also close: with a `*` still open before it, it would close that one.
+            // Punctuation before it (the letter as a reference) leaves it opening only.
+            let nested = ch == b'*' && open_stars > 0;
+            if ch == b'*' {
+                open_stars += opened;
+            }
+            // `_` neither opens nor closes inside a word; `*` and `~~` do, unless punctuation is on their inner side.
+            let under = ch == b'_';
+            let plain = |c: char| !c.is_whitespace() && !c.is_ascii_punctuation();
+            let (p, n) = (last_char(&toks[..i]), first_char(&toks[j..]));
+            if closes && (under || p.is_some_and(maybe_punct)) && n.is_some_and(plain) {
+                changed |= encode_first(&mut toks[j..]);
+            }
+            let (p, n) = (last_char(&toks[..i]), first_char(&toks[j..]));
+            if opens
+                && ch != b'~'
+                && (under || nested || n.is_some_and(maybe_punct))
+                && p.is_some_and(plain)
+            {
+                changed |= encode_last(&mut toks[..i]);
+            }
+            i = j;
+        }
+    }
+}
+
+/// Renders a block's inline content. A hard break is a backslash at the end of its line, so one right after another
+/// (or before a line of spaces) keeps the paragraph whole (fix round 2B r2). Marks open and close where they change,
+/// with white space at a mark's edges written outside its delimiters (`**Hello world** text`, not
+/// `**Hello world **text`, which is not bold) (fix round 3).
+fn render_inline(node: &TipTapNode, r: &dyn PageResolver) -> String {
+    fn close_from(active: &mut Vec<(Wrap, bool)>, keep: usize, toks: &mut Vec<Tok>) {
+        while active.len() > keep {
+            if let Some((w, under)) = active.pop() {
+                toks.push(closer(&w, under));
             }
         }
-        s.push_str(&piece);
     }
-    s
+    fn push_text(toks: &mut Vec<Tok>, s: &mut String) {
+        if !s.is_empty() {
+            toks.push(Tok::Text(std::mem::take(s)));
+        }
+    }
+    let segs = segments(node, r);
+    let mut toks: Vec<Tok> = Vec::new();
+    let mut active: Vec<(Wrap, bool)> = Vec::new();
+    // White space after a mark's text, written once the marks that end there are closed.
+    let mut trail = String::new();
+    for (i, seg) in segs.iter().enumerate() {
+        match seg {
+            Seg::Breaks(n) => {
+                close_from(&mut active, 0, &mut toks);
+                push_text(&mut toks, &mut trail);
+                toks.push(Tok::Syntax("\\\n".repeat(*n)));
+            }
+            Seg::Atom(p) => {
+                close_from(&mut active, 0, &mut toks);
+                push_text(&mut toks, &mut trail);
+                toks.push(Tok::Text(p.clone()));
+            }
+            Seg::Text { raw, wraps, code } => {
+                let (lead, core, tail) = if *code {
+                    ("", code_span(raw), "")
+                } else {
+                    let from = raw.len() - raw.trim_start().len();
+                    let to = raw.trim_end().len();
+                    if to <= from {
+                        trail.push_str(raw);
+                        continue;
+                    }
+                    (&raw[..from], escape(&raw[from..to]), &raw[to..])
+                };
+                let keep = active.iter().take_while(|(w, _)| wraps.contains(w)).count();
+                close_from(&mut active, keep, &mut toks);
+                trail.push_str(lead);
+                push_text(&mut toks, &mut trail);
+                // Marks the next piece keeps open first (outside), so they need not close and open again.
+                let next: &[Wrap] = match segs.get(i + 1) {
+                    Some(Seg::Text { wraps, .. }) => wraps,
+                    _ => &[],
+                };
+                let mut open: Vec<Wrap> = wraps
+                    .iter()
+                    .filter(|w| !active.iter().any(|(a, _)| a == *w))
+                    .cloned()
+                    .collect();
+                open.sort_by_key(|w| (!next.contains(w), w.rank()));
+                // A bold or italic opener is written with `_` where a `*` could pair with the wrong delimiter: straight
+                // after a closing `*` run (one run would both close and open), or inside a `*` span right before
+                // punctuation (it could close that span).
+                let first = if *code {
+                    Some('`')
+                } else {
+                    core.chars().next()
+                };
+                for (k, w) in open.iter().enumerate() {
+                    let after_closer = matches!(
+                        toks.last(),
+                        Some(Tok::Delim { s, open: false }) if s.starts_with('*')
+                    );
+                    let in_star = active
+                        .iter()
+                        .any(|(a, u)| !u && matches!(a, Wrap::Bold | Wrap::Italic));
+                    let next = match open.get(k + 1) {
+                        Some(_) => Some('*'),
+                        None => first,
+                    };
+                    let under = after_closer || (in_star && next.is_some_and(maybe_punct));
+                    toks.push(opener(w, under));
+                    active.push((w.clone(), under));
+                }
+                toks.push(if *code {
+                    Tok::Syntax(core)
+                } else {
+                    Tok::Text(core)
+                });
+                trail.push_str(tail);
+            }
+        }
+    }
+    close_from(&mut active, 0, &mut toks);
+    push_text(&mut toks, &mut trail);
+    fix_flanking(&mut toks);
+    toks.iter().map(Tok::as_str).collect()
 }
 
 #[cfg(test)]
@@ -891,6 +1354,427 @@ mod tests {
                 "{md}"
             );
         }
+        assert_eq!(to_markdown(&back.doc, &NoResolver), md);
+    }
+
+    // ── Fix round 3: marks, callouts, quotes, list starts, images ─────────────────────────────────────────────────
+
+    fn marked(text: &str, marks: &[&str]) -> TipTapNode {
+        let mut n = t(text);
+        if !marks.is_empty() {
+            n.marks = Some(
+                marks
+                    .iter()
+                    .map(|m| match m.strip_prefix("link:") {
+                        Some(href) => TipTapMark {
+                            kind: "link".into(),
+                            attrs: Some(serde_json::Map::from_iter([(
+                                "href".to_owned(),
+                                json!(href),
+                            )])),
+                        },
+                        None => TipTapMark {
+                            kind: (*m).into(),
+                            attrs: None,
+                        },
+                    })
+                    .collect(),
+            );
+        }
+        n
+    }
+
+    /// Each character of a paragraph's text with its marks (sorted); white space without its marks, as the export
+    /// writes white space at a mark's edges outside the delimiters.
+    fn char_marks(nodes: &[TipTapNode]) -> Vec<(char, Vec<String>)> {
+        let mut out = Vec::new();
+        for n in nodes {
+            match n.kind.as_str() {
+                "text" => {
+                    let mut m: Vec<String> = n
+                        .marks
+                        .iter()
+                        .flatten()
+                        .map(|m| match m.kind.as_str() {
+                            "link" => format!(
+                                "link:{}",
+                                m.attrs
+                                    .as_ref()
+                                    .and_then(|a| a.get("href"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                            ),
+                            k => k.to_owned(),
+                        })
+                        .collect();
+                    m.sort();
+                    for c in n.text.as_deref().unwrap_or("").chars() {
+                        out.push((
+                            c,
+                            if c.is_whitespace() {
+                                Vec::new()
+                            } else {
+                                m.clone()
+                            },
+                        ));
+                    }
+                }
+                "hardBreak" => out.push(('\n', Vec::new())),
+                _ => out.push(('\u{fffc}', Vec::new())),
+            }
+        }
+        out
+    }
+
+    fn round_trip_paragraph(nodes: Vec<TipTapNode>) -> (String, Vec<TipTapNode>) {
+        let doc = TipTapDoc::from_blocks(vec![
+            container(TipTapNode::new("paragraph").with_content(nodes), None).unwrap(),
+        ]);
+        let md = to_markdown(&doc, &NoResolver);
+        let back = crate::import::markdown::convert(
+            &md,
+            crate::import::markdown::MdOptions::default(),
+            &mut crate::import::markdown::NoResolve,
+        )
+        .unwrap();
+        let top = back.doc.content[0].children();
+        assert_eq!(top.len(), 1, "{md:?}");
+        assert_eq!(top[0].children()[0].kind, "paragraph", "{md:?}");
+        (md, top[0].children()[0].children().to_vec())
+    }
+
+    /// Every pair of pieces with every mark comes back with the same text and the same marks: white space at a mark's
+    /// edges goes outside the delimiters, and a delimiter next to punctuation still opens and closes (fix round 3).
+    #[test]
+    fn marks_round_trip_through_markdown() {
+        let pieces = [
+            "Hello",
+            "world ",
+            " lead",
+            "\"quoted\"",
+            "(paren)",
+            "end.",
+            "x",
+            "日本",
+            "🎉",
+            "a*b",
+            "it's",
+            "--",
+            "9",
+            "~tilde~",
+        ];
+        let marks: [&[&str]; 10] = [
+            &[],
+            &["bold"],
+            &["italic"],
+            &["strike"],
+            &["bold", "italic"],
+            &["code"],
+            &["link:https://x.io/a"],
+            &["underline"],
+            &["bold", "link:https://x.io/a"],
+            &["italic", "strike"],
+        ];
+        let mut failures = Vec::new();
+        for a in pieces {
+            for ma in marks {
+                for b in pieces {
+                    for mb in marks {
+                        let nodes = vec![t("A "), marked(a, ma), marked(b, mb), t(" Z")];
+                        let want = char_marks(&nodes);
+                        let (md, back) = round_trip_paragraph(nodes);
+                        let got = char_marks(&back);
+                        if got != want {
+                            failures.push(format!("{a:?}{ma:?} + {b:?}{mb:?} → {md:?}"));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "{} of {} pairs changed: {:#?}",
+            failures.len(),
+            pieces.len().pow(2) * marks.len().pow(2),
+            &failures[..failures.len().min(20)]
+        );
+        // Three pieces in a row: marks that go on, end and start again.
+        let pieces = ["x", "\"q\"", " s ", "日本"];
+        for a in pieces {
+            for ma in marks {
+                for b in pieces {
+                    for mb in marks {
+                        for c in pieces {
+                            for mc in marks {
+                                let nodes =
+                                    vec![marked(a, ma), marked(b, mb), marked(c, mc), t(" Z")];
+                                let want = char_marks(&nodes);
+                                let (md, back) = round_trip_paragraph(nodes);
+                                // A paragraph's leading spaces are written as a reference and come back as text.
+                                if char_marks(&back) != want {
+                                    failures.push(format!(
+                                        "{a:?}{ma:?} + {b:?}{mb:?} + {c:?}{mc:?} → {md:?}"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "{} triples changed: {:#?}",
+            failures.len(),
+            &failures[..failures.len().min(20)]
+        );
+    }
+
+    #[test]
+    fn white_space_goes_outside_delimiters_and_code_spans_fit_their_code() {
+        let (md, _) = round_trip_paragraph(vec![marked("Hello world ", &["bold"]), t("text")]);
+        assert_eq!(md, "**Hello world** text\n");
+        let (md, _) = round_trip_paragraph(vec![t("a"), marked(" b", &["italic"])]);
+        assert_eq!(md, "a *b*\n");
+        let (md, _) = round_trip_paragraph(vec![marked("\"quoted\"", &["bold"]), t("text")]);
+        assert_eq!(md, "**\"quoted\"**&#x74;ext\n");
+        let (md, back) = round_trip_paragraph(vec![t("x "), marked("code `x`", &["code"])]);
+        assert_eq!(md, "x `` code `x` ``\n");
+        assert_eq!(back[1].text.as_deref(), Some("code `x`"));
+        let (md, back) = round_trip_paragraph(vec![t("x "), marked(" a ", &["code"])]);
+        assert_eq!(md, "x `  a  `\n");
+        assert_eq!(back[1].text.as_deref(), Some(" a "));
+        let (md, back) = round_trip_paragraph(vec![t("x "), marked("a``b", &["code"])]);
+        assert_eq!(md, "x ```a``b```\n");
+        assert_eq!(back[1].text.as_deref(), Some("a``b"));
+        let (md, back) = round_trip_paragraph(vec![
+            marked("bold ", &["bold"]),
+            marked("both", &["bold", "italic"]),
+            t(" plain"),
+        ]);
+        assert_eq!(md, "**bold *both*** plain\n");
+        assert_eq!(char_marks(&back)[5].1, vec!["bold", "italic"]);
+    }
+
+    fn callout(
+        icon: Value,
+        color: &str,
+        text: &str,
+        children: Option<Vec<TipTapNode>>,
+    ) -> TipTapNode {
+        container(
+            TipTapNode::new("callout")
+                .with_attr("icon", icon)
+                .with_attr("color", json!(color))
+                .with_content(vec![t(text)]),
+            children,
+        )
+        .unwrap()
+    }
+
+    /// Every callout keeps its kind (its icon and colour), and blocks nested under a quote or a callout stay under it,
+    /// through export and import (fix round 3).
+    #[test]
+    fn callouts_and_quotes_keep_their_look_and_children() {
+        use crate::icons::lucide_attr;
+        use crate::import::markdown::{MdOptions, NoResolve, convert};
+        let para = |s: &str| {
+            container(TipTapNode::new("paragraph").with_content(vec![t(s)]), None).unwrap()
+        };
+        let looks = [
+            (lucide_attr("info"), "blue"),
+            (lucide_attr("lightbulb"), "green"),
+            (lucide_attr("circle-alert"), "purple"),
+            (lucide_attr("triangle-alert"), "yellow"),
+            (lucide_attr("octagon-x"), "red"),
+            (lucide_attr("lightbulb"), "gray"),
+            (lucide_attr("clipboard-list"), "gray"),
+            (json!({"t": "emoji", "v": "🔥"}), "orange"),
+            (lucide_attr("info"), "pink"),
+        ];
+        let mut blocks: Vec<TipTapNode> = looks
+            .iter()
+            .enumerate()
+            .map(|(i, (icon, color))| callout(icon.clone(), color, &format!("Callout {i}"), None))
+            .collect();
+        blocks.push(callout(
+            lucide_attr("lightbulb"),
+            "gray",
+            "With children",
+            Some(vec![
+                para("Inside one"),
+                container(
+                    TipTapNode::new("bulletItem").with_content(vec![t("Inside item")]),
+                    None,
+                )
+                .unwrap(),
+                para("Inside two"),
+            ]),
+        ));
+        blocks.push(
+            container(
+                TipTapNode::new("quote").with_content(vec![t("Quoted")]),
+                Some(vec![
+                    para("Quote child"),
+                    container(
+                        TipTapNode::new("quote").with_content(vec![t("Nested quote")]),
+                        Some(vec![para("Deep")]),
+                    )
+                    .unwrap(),
+                ]),
+            )
+            .unwrap(),
+        );
+        blocks.push(para("After"));
+        let md = to_markdown(&TipTapDoc::from_blocks(blocks), &NoResolver);
+        assert!(
+            md.starts_with("> [!NOTE]\n> Callout 0\n\n> [!TIP]\n> Callout 1\n"),
+            "{md}"
+        );
+        assert!(md.contains("> [!CAUTION]\n> Callout 4\n"), "{md}");
+        assert!(
+            md.contains("> [!NOTE]\n> <!-- emp-callout {\"color\":\"gray\",\"icon\":{\"t\":\"lucide\",\"v\":\"lightbulb\"}} -->\n> Callout 5\n"),
+            "{md}"
+        );
+        assert!(
+            md.contains("> [!NOTE]\n> <!-- emp-callout {\"color\":\"gray\",\"icon\":{\"t\":\"lucide\",\"v\":\"lightbulb\"}} -->\n> With children\n>\n> Inside one\n>\n> - Inside item\n>\n> Inside two\n\n"),
+            "{md}"
+        );
+        assert!(
+            md.contains(
+                "> Quoted\n>\n> Quote child\n>\n> > Nested quote\n> >\n> > Deep\n\nAfter\n"
+            ),
+            "{md}"
+        );
+        let back = convert(&md, MdOptions::default(), &mut NoResolve).unwrap();
+        let top = back.doc.content[0].children();
+        assert_eq!(top.len(), looks.len() + 3, "{md}");
+        for (i, (icon, color)) in looks.iter().enumerate() {
+            let c = &top[i].children()[0];
+            assert_eq!(c.kind, "callout", "{md}");
+            assert_eq!(c.attr("icon"), Some(icon), "callout {i}: {md}");
+            assert_eq!(c.attr_str("color"), Some(*color), "callout {i}: {md}");
+        }
+        let kids = |n: &TipTapNode| -> Vec<String> {
+            n.children()
+                .get(1)
+                .map(TipTapNode::children)
+                .unwrap_or_default()
+                .iter()
+                .map(|c| {
+                    format!(
+                        "{}:{}",
+                        c.children()[0].kind,
+                        super::super::walk::inline_text(&c.children()[0])
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(
+            kids(&top[looks.len()]),
+            vec![
+                "paragraph:Inside one",
+                "bulletItem:Inside item",
+                "paragraph:Inside two"
+            ]
+        );
+        let quote = &top[looks.len() + 1];
+        assert_eq!(
+            kids(quote),
+            vec!["paragraph:Quote child", "quote:Nested quote"]
+        );
+        assert_eq!(
+            kids(&quote.children()[1].children()[1]),
+            vec!["paragraph:Deep"]
+        );
+        assert_eq!(to_markdown(&back.doc, &NoResolver), md);
+    }
+
+    /// A numbered list keeps the number it starts at; an image that was never fetched links where it lives, and an
+    /// image or a file with nothing stored is left out; a line break in a table cell comes back (fix round 3).
+    #[test]
+    fn list_starts_images_and_table_breaks_round_trip() {
+        use crate::import::markdown::{MdOptions, NoResolve, convert};
+        let item = |start: Option<u64>, s: &str, children: Option<Vec<TipTapNode>>| {
+            container(
+                TipTapNode::new("numberedItem")
+                    .with_attr("start", start.map_or(Value::Null, |n| json!(n)))
+                    .with_content(vec![t(s)]),
+                children,
+            )
+            .unwrap()
+        };
+        let para = |s: &str| {
+            container(TipTapNode::new("paragraph").with_content(vec![t(s)]), None).unwrap()
+        };
+        let cell = |nodes: Vec<TipTapNode>| TipTapNode::new("tableCell").with_content(nodes);
+        let blocks = vec![
+            item(
+                Some(3),
+                "three",
+                Some(vec![
+                    item(Some(7), "seven", None),
+                    item(Some(7), "eight", None),
+                ]),
+            ),
+            item(Some(3), "four", None),
+            container(
+                TipTapNode::new("bulletItem").with_content(vec![t("bullet")]),
+                None,
+            )
+            .unwrap(),
+            item(Some(12), "twelve", None),
+            para("Between"),
+            item(None, "one", None),
+            container(
+                TipTapNode::new("image")
+                    .with_attr("pendingUrl", json!("https://example.com/a b.png")),
+                None,
+            )
+            .unwrap(),
+            container(
+                TipTapNode::new("image").with_attr("assetId", json!("")),
+                None,
+            )
+            .unwrap(),
+            container(TipTapNode::new("file"), None).unwrap(),
+            container(
+                TipTapNode::new("table").with_content(vec![
+                    TipTapNode::new("tableRow").with_content(vec![cell(vec![t("h")])]),
+                    TipTapNode::new("tableRow").with_content(vec![cell(vec![
+                        t("line"),
+                        TipTapNode::new("hardBreak"),
+                        t("two"),
+                    ])]),
+                ]),
+                None,
+            )
+            .unwrap(),
+        ];
+        let md = to_markdown(&TipTapDoc::from_blocks(blocks), &NoResolver);
+        assert!(md.starts_with("3. three\n\n   7. seven\n   8. eight\n4. four\n- bullet\n\n12. twelve\n\nBetween\n\n1. one\n\n![](https://example.com/a%20b.png)\n\n| h |\n| --- |\n| line<br>two |\n"), "{md}");
+        let back = convert(&md, MdOptions::default(), &mut NoResolve).unwrap();
+        let top = back.doc.content[0].children();
+        let start = |n: &TipTapNode| n.children()[0].attr("start").cloned();
+        assert_eq!(start(&top[0]), Some(json!(3)), "{md}");
+        assert_eq!(
+            start(&top[0].children()[1].children()[0]),
+            Some(json!(7)),
+            "{md}"
+        );
+        assert_eq!(start(&top[1]), Some(json!(3)), "{md}");
+        assert_eq!(start(&top[3]), Some(json!(12)), "{md}");
+        assert_eq!(
+            top[6].children()[0].attr_str("pendingUrl"),
+            Some("https://example.com/a b.png")
+        );
+        let row = &top[7].children()[0].children()[1];
+        let kinds: Vec<&str> = row.children()[0]
+            .children()
+            .iter()
+            .map(|n| n.kind.as_str())
+            .collect();
+        assert_eq!(kinds, vec!["text", "hardBreak", "text"], "{md}");
         assert_eq!(to_markdown(&back.doc, &NoResolver), md);
     }
 }

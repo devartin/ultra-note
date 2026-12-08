@@ -87,7 +87,7 @@ function MoveToProjectDialog({ pageId, onClose }: { pageId: Id | null; onClose: 
       const made = await useTree.getState().createPage({ parentId: null, title, flags: { project: true } });
       await moveIntoProject(pageId, made.id, label);
     } catch (e) {
-      notify.fromError(e, "Couldn't create the project");
+      notify.fromError(e, "Couldn’t create the project");
     }
   };
 
@@ -340,7 +340,7 @@ function AddAppDialog({ projectId, onClose }: { projectId: Id | null; onClose: (
         })}
       </ul>
       {!catalog && !failed ? <p className="emp-pick-empty" role="status">Loading the apps…</p> : null}
-      {failed ? <p className="emp-pick-empty">The apps couldn't be listed. Close this and try again.</p> : null}
+      {failed ? <p className="emp-pick-empty">The apps couldn’t be listed. Close this and try again.</p> : null}
     </Dialog>
   );
 }

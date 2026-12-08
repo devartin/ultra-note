@@ -63,7 +63,7 @@ export function RecoveryCeremony({ words, onDone, allowSkip = true, footerStart,
         });
       }
     } catch (e) {
-      notify.fromError(e, "Couldn't save the recovery key");
+      notify.fromError(e, "Couldn’t save the recovery key");
     } finally {
       setSaving(false);
     }
@@ -76,12 +76,12 @@ export function RecoveryCeremony({ words, onDone, allowSkip = true, footerStart,
     try {
       const { confirmed } = await api.vault.recoveryConfirm({ positions, words: positions.map((p) => words[p]) });
       if (!confirmed) {
-        setError("Couldn't record the recovery key. Try again.");
+        setError("Couldn’t record the recovery key. Try again.");
         return;
       }
       onDone(true);
     } catch (e) {
-      setError(errorMessage(e) || "Couldn't record the recovery key");
+      setError(errorMessage(e) || "Couldn’t record the recovery key");
     } finally {
       setBusy(false);
     }
@@ -113,11 +113,11 @@ export function RecoveryCeremony({ words, onDone, allowSkip = true, footerStart,
       </div>
       <div className="emp-recovery-warn" role="note">
         <AlertTriangle size={16} className="mt-px flex-none" aria-hidden />
-        <span>Store this somewhere safe. If you lose both your password and this key, your data can't be recovered.</span>
+        <span>Store this somewhere safe. If you lose both your password and this key, your data can’t be recovered.</span>
       </div>
 
       <div className="mt-5">
-        <Checkbox checked={saved} onCheckedChange={(v) => setSaved(v === true)} label="I've saved my recovery key" />
+        <Checkbox checked={saved} onCheckedChange={(v) => setSaved(v === true)} label="I’ve saved my recovery key" />
       </div>
       <AnimatePresence initial={false}>
         {error ? (

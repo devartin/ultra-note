@@ -9,10 +9,10 @@ import {
   Maximize2,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { api } from '@/backend';
+import { api, hasCode } from '@/backend';
 import type { Layout } from '@/backend/types';
 import { navigate } from '@/app/router';
-import { ensureReauth } from '@/features/settings/reauthStore';
+import { ensureReauth, withReauth } from '@/features/settings/reauthStore';
 import { cn } from '@/lib/cn';
 import { notify } from '@/stores/toasts';
 import { Button } from '@/ui/Button';
@@ -365,11 +365,20 @@ function MoreMenu({ onImport }: { onImport: () => void }) {
       if (!(await ensureReauth('save an unencrypted copy of this database'))) return;
       const grant = await api.file.saveGrant({ purpose: 'export', suggestedName: name, filters: [{ name: format.toUpperCase(), extensions: [format] }] });
       if (!grant) return;
-      const job = await api.db.export({ databaseId, viewId: view.id, format, grantId: grant.grantId });
-      const r = await job.result;
+      // Should the 5 minutes run out while the save dialog is up, the password is asked again and the same file is
+      // written (as page exports do, r3-x-exportreauth).
+      const r = await withReauth('save an unencrypted copy of this database', async () => {
+        const job = await api.db.export({ databaseId, viewId: view.id, format, grantId: grant.grantId });
+        return job.result;
+      });
+      if (!r) return;
       notify.success(`Exported ${r.rows} ${r.rows === 1 ? 'row' : 'rows'}`, { description: name });
     } catch (e) {
-      notify.fromError(e, "Couldn't export");
+      if (hasCode(e, 'REAUTH_REQUIRED')) {
+        notify.warning('Confirm your password to export', { description: 'Exported files aren’t encrypted, so Ultranote asks for your password first. Try the export again.' });
+        return;
+      }
+      notify.fromError(e, 'Couldn’t export');
     }
   };
   return (

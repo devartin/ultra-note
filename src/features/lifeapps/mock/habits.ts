@@ -8,7 +8,7 @@ import type { DbApi } from '@/backend/mock/commands/db';
 import { HABIT_LIBRARY } from '../engine/manifests';
 import { habitColumns, type HabitDef, type HabitLogEntry } from '../engine/habitMath';
 import { md } from './content';
-import { ritualReminders, templateReminders } from './rituals';
+import { ritualReminders, ritualsFor, templateReminders } from './rituals';
 import { c, DAY, F, isoDay, lucide, P, prng, sel, cellNum, cellOpt, cellText, cellBool, cellDate, cellRel, type DbHandle, type Env, type InstanceRecord } from './env';
 
 interface PickItem {
@@ -176,7 +176,7 @@ How would you rate the week out of 5?`),
   // weekly reflection on Sunday at 6 PM (local time).
   // habits.json `habit_reminders`: one daily reminder per habit given a time, on the dashboard.
   if (templateReminders(env, 'habit_reminders', env.inst.rootPageId)) await env.step('Setting gentle reminders');
-  ritualReminders(env, [{ key: 'weekly_ritual', ritual: 'weekly', text: 'Time for your weekly habit reflection', targetId: env.inst.keyMap.weekly, fallback: { rrule: 'FREQ=WEEKLY;BYDAY=SU', time: '18:00' } }]);
+  ritualReminders(env, ritualsFor('habits', env.inst.keyMap, env.inst.rootPageId, env.now));
 
   if (env.sample) {
     await env.step('Adding 5 months of check-ins');

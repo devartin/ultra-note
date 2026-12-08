@@ -25,7 +25,7 @@ import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/ui/Pop
 import { colName } from '../engine/addr';
 import { useGridSelector, type GridController } from '../GridController';
 import { ChartBody, swatchOf } from './ChartBody';
-import { chartSummary, truncatedNote } from './chartModel';
+import { chartSummary, hasPoints, truncatedNote } from './chartModel';
 import { ChartEditor } from './ChartEditor';
 import { FilterMenu } from './FilterMenu';
 import { anchorBox, chartFit, HANDLES, isDrawn, movedAnchor, nudged, paneOf, pointerContent, resizedAnchor, sameRect, type Box, type ChartFit, type Handle, type Nudge, type Pane } from './geometry';
@@ -534,7 +534,7 @@ function ChartBox({ ctrl, chart, selected, editing, boxRef, onDragStart, onDragM
               <span className="emp-chart-anchor" aria-hidden />
             </PopoverAnchor>
             {title ? <div className="emp-chart-title">{title}</div> : null}
-            <div className="emp-chart-main" data-legend={legend}>
+            <div className="emp-chart-main" data-legend={legend} data-drawn={data && hasPoints(chart.spec.type, data) ? '' : undefined}>
               <div ref={plotRef} className="emp-chart-plot">
                 <ChartBody spec={chart.spec} data={data} width={size.w} height={size.h} fit={fit} />
               </div>

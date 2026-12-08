@@ -107,47 +107,249 @@ function mergedText(nodes: readonly TipTapNode[]): TipTapNode[] {
   return out;
 }
 
-/** Rust `render_inline`: a hard break is a backslash at the end of its line; breaks with nothing before or after them are left out. */
-function renderInline(node: TipTapNode, r: MdOut): string {
-  let s = '';
+// ── inline content (Rust `render_inline` and its helpers, fix round 3) ─────────────────────────────────────────
+
+/** A mark written as delimiters around its text, outermost first (Rust `Wrap`). */
+type Wrap = { k: 'link'; href: string } | { k: 'bold' } | { k: 'italic' } | { k: 'strike' } | { k: 'underline' };
+const RANK: Record<Wrap['k'], number> = { link: 0, bold: 1, italic: 2, strike: 3, underline: 4 };
+const sameWrap = (a: Wrap, b: Wrap) => a.k === b.k && (a.k !== 'link' || a.href === (b as { href: string }).href);
+const hasWrap = (list: readonly Wrap[], w: Wrap) => list.some((x) => sameWrap(x, w));
+
+type Seg = { k: 'text'; raw: string; wraps: Wrap[]; code: boolean } | { k: 'atom'; text: string } | { k: 'breaks'; n: number };
+type Tok = { k: 'text'; s: string } | { k: 'delim'; s: string; open: boolean } | { k: 'syntax'; s: string };
+
+function wrapOf(m: { type: string; attrs?: unknown }, r: MdOut): Wrap | null {
+  switch (m.type) {
+    case 'bold':
+    case 'italic':
+    case 'strike':
+    case 'underline':
+      return { k: m.type };
+    case 'link': {
+      const raw = (m.attrs as { href?: unknown } | undefined)?.href;
+      const href = typeof raw === 'string' ? raw : '';
+      const id = internalId(href);
+      return { k: 'link', href: id !== null ? (r.pageHref?.(id) ?? href) : href };
+    }
+    default:
+      return null;
+  }
+}
+
+/** Rust `delim`: `**`/`*`, or `__`/`_` (`under`); `~~`; null for brackets and tags. */
+function delimOf(w: Wrap, under: boolean): string | null {
+  if (w.k === 'bold') return under ? '__' : '**';
+  if (w.k === 'italic') return under ? '_' : '*';
+  if (w.k === 'strike') return '~~';
+  return null;
+}
+function opener(w: Wrap, under: boolean): Tok {
+  const d = delimOf(w, under);
+  if (d) return { k: 'delim', s: d, open: true };
+  return { k: 'syntax', s: w.k === 'underline' ? '<u>' : '[' };
+}
+function closer(w: Wrap, under: boolean): Tok {
+  const d = delimOf(w, under);
+  if (d) return { k: 'delim', s: d, open: false };
+  return { k: 'syntax', s: w.k === 'underline' ? '</u>' : w.k === 'link' ? `](${mdUrl(w.href)})` : '' };
+}
+
+/** Rust `code_span`: a fence longer than any backtick run, padded where CommonMark would strip or merge. */
+function codeSpan(raw: string): string {
+  const longest = Math.max(0, ...raw.split(/[^`]+/).map((x) => x.length));
+  const fence = '`'.repeat(longest + 1);
+  const pad = raw.startsWith('`') || raw.endsWith('`') || (raw.startsWith(' ') && raw.endsWith(' ') && /[^ ]/.test(raw));
+  return pad ? `${fence} ${raw} ${fence}` : `${fence}${raw}${fence}`;
+}
+
+/** Rust `segments`: a hard break is kept only between two pieces. */
+function segments(node: TipTapNode, r: MdOut): Seg[] {
+  const segs: Seg[] = [];
   let breaks = 0;
   for (const c of mergedText(kids(node))) {
-    let piece = '';
+    let seg: Seg;
     if (c.type === 'text') {
-      const raw = c.text ?? '';
-      let t: string;
-      if (c.marks?.some((m) => m.type === 'code')) {
-        const f = raw.includes('`') ? '``' : '`';
-        t = `${f}${raw}${f}`;
-      } else t = escapeMd(raw);
-      for (const m of c.marks ?? []) {
-        if (m.type === 'bold') t = `**${t}**`;
-        else if (m.type === 'italic') t = `*${t}*`;
-        else if (m.type === 'strike') t = `~~${t}~~`;
-        else if (m.type === 'underline') t = `<u>${t}</u>`;
-        else if (m.type === 'link') {
-          const raw = (m.attrs as { href?: unknown } | undefined)?.href;
-          const href = typeof raw === 'string' ? raw : '';
-          const id = internalId(href);
-          t = `[${t}](${mdUrl(id !== null ? (r.pageHref?.(id) ?? href) : href)})`;
-        }
+      const marks = c.marks ?? [];
+      const wraps: Wrap[] = [];
+      for (const m of marks) {
+        const w = wrapOf(m, r);
+        if (w && !hasWrap(wraps, w)) wraps.push(w);
       }
-      piece = t;
+      wraps.sort((a, b2) => RANK[a.k] - RANK[b2.k]);
+      seg = { k: 'text', raw: c.text ?? '', wraps, code: marks.some((m) => m.type === 'code') };
     } else if (c.type === 'hardBreak') {
       breaks++;
       continue;
     } else if (c.type === 'mention') {
       if (attrStr(c, 'kind') === 'date') {
         const start = (c.attrs as { date?: { start?: unknown } } | undefined)?.date?.start;
-        piece = `@${typeof start === 'string' ? start : ''}`;
-      } else piece = pageLink(attrStr(c, 'pageId') ?? '', r);
-    } else if (c.type === 'emoji') piece = attrStr(c, 'native') ?? '';
-    else if (c.type === 'mathInline') piece = `$${attrStr(c, 'latex') ?? ''}$`;
-    if (!piece) continue;
-    s += (s ? '\\\n'.repeat(breaks) : '') + piece;
+        seg = { k: 'atom', text: `@${typeof start === 'string' ? start : ''}` };
+      } else seg = { k: 'atom', text: pageLink(attrStr(c, 'pageId') ?? '', r) };
+    } else if (c.type === 'emoji') seg = { k: 'atom', text: attrStr(c, 'native') ?? '' };
+    else if (c.type === 'mathInline') seg = { k: 'atom', text: `$${attrStr(c, 'latex') ?? ''}$` };
+    else continue;
+    if ((seg.k === 'text' && !seg.raw) || (seg.k === 'atom' && !seg.text)) continue;
+    if (breaks > 0 && segs.length) segs.push({ k: 'breaks', n: breaks });
     breaks = 0;
+    segs.push(seg);
   }
-  return s;
+  return segs;
+}
+
+const isWsChar = (c: string) => /\p{White_Space}/u.test(c);
+const isAsciiPunctChar = (c: string) => c.length === 1 && /[!-/:-@[-`{-~]/.test(c);
+/** Rust `maybe_punct`: ASCII punctuation, or anything outside ASCII that is not a letter, a digit or white space. */
+const maybePunct = (c: string) => isAsciiPunctChar(c) || (c.codePointAt(0)! > 0x7f && !/[\p{Alphabetic}\p{N}]/u.test(c) && !isWsChar(c));
+const reference = (c: string) => `&#x${c.codePointAt(0)!.toString(16).toUpperCase()};`;
+const firstCh = (s: string): string | undefined => (s ? String.fromCodePoint(s.codePointAt(0)!) : undefined);
+const lastCh = (s: string): string | undefined => (s ? Array.from(s.slice(-2)).pop() : undefined);
+
+function firstOf(toks: readonly Tok[], from: number): string | undefined {
+  for (let i = from; i < toks.length; i++) if (toks[i].s) return firstCh(toks[i].s);
+  return undefined;
+}
+function lastOf(toks: readonly Tok[], to: number): string | undefined {
+  for (let i = to - 1; i >= 0; i--) if (toks[i].s) return lastCh(toks[i].s);
+  return undefined;
+}
+function encodeFirst(toks: Tok[], from: number): boolean {
+  for (let i = from; i < toks.length; i++) {
+    const t = toks[i];
+    if (!t.s) continue;
+    if (t.k !== 'text') return false;
+    const c = firstCh(t.s)!;
+    toks[i] = { k: 'text', s: reference(c) + t.s.slice(c.length) };
+    return true;
+  }
+  return false;
+}
+function encodeLast(toks: Tok[], to: number): boolean {
+  for (let i = to - 1; i >= 0; i--) {
+    const t = toks[i];
+    if (!t.s) continue;
+    if (t.k !== 'text') return false;
+    const c = lastCh(t.s)!;
+    toks[i] = { k: 'text', s: t.s.slice(0, t.s.length - c.length) + reference(c) };
+    return true;
+  }
+  return false;
+}
+
+/** Rust `fix_flanking`: where a delimiter run would not open or close as meant, the letter next to it becomes a reference. */
+function fixFlanking(toks: Tok[]): void {
+  const plainCh = (c: string) => !isWsChar(c) && !isAsciiPunctChar(c);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    let openStars = 0;
+    let i = 0;
+    while (i < toks.length) {
+      const t = toks[i];
+      if (t.k !== 'delim') {
+        i++;
+        continue;
+      }
+      const ch = t.s[0];
+      let opens = false;
+      let closes = false;
+      let opened = 0;
+      let j = i;
+      while (j < toks.length) {
+        const d = toks[j];
+        if (d.k !== 'delim' || d.s[0] !== ch) break;
+        if (d.open) {
+          opens = true;
+          opened++;
+        } else {
+          closes = true;
+          if (ch === '*') openStars = Math.max(0, openStars - 1);
+        }
+        j++;
+      }
+      const nested = ch === '*' && openStars > 0;
+      if (ch === '*') openStars += opened;
+      const under = ch === '_';
+      let p = lastOf(toks, i);
+      let n = firstOf(toks, j);
+      if (closes && (under || (p !== undefined && maybePunct(p))) && n !== undefined && plainCh(n)) changed = encodeFirst(toks, j) || changed;
+      p = lastOf(toks, i);
+      n = firstOf(toks, j);
+      if (opens && ch !== '~' && (under || nested || (n !== undefined && maybePunct(n))) && p !== undefined && plainCh(p)) changed = encodeLast(toks, i) || changed;
+      i = j;
+    }
+  }
+}
+
+/** Rust `render_inline`: marks open and close where they change, white space at a mark's edges outside its delimiters. */
+function renderInline(node: TipTapNode, r: MdOut): string {
+  const segs = segments(node, r);
+  const toks: Tok[] = [];
+  const active: { w: Wrap; under: boolean }[] = [];
+  let trail = '';
+  const closeFrom = (keep: number) => {
+    while (active.length > keep) {
+      const a = active.pop()!;
+      toks.push(closer(a.w, a.under));
+    }
+  };
+  const pushTrail = () => {
+    if (trail) toks.push({ k: 'text', s: trail });
+    trail = '';
+  };
+  segs.forEach((seg, i) => {
+    if (seg.k === 'breaks') {
+      closeFrom(0);
+      pushTrail();
+      toks.push({ k: 'syntax', s: '\\\n'.repeat(seg.n) });
+      return;
+    }
+    if (seg.k === 'atom') {
+      closeFrom(0);
+      pushTrail();
+      toks.push({ k: 'text', s: seg.text });
+      return;
+    }
+    let lead = '';
+    let core: string;
+    let tail = '';
+    if (seg.code) core = codeSpan(seg.raw);
+    else {
+      const from = seg.raw.length - seg.raw.replace(/^\p{White_Space}+/u, '').length;
+      const to = seg.raw.replace(/\p{White_Space}+$/u, '').length;
+      if (to <= from) {
+        trail += seg.raw;
+        return;
+      }
+      lead = seg.raw.slice(0, from);
+      core = escapeMd(seg.raw.slice(from, to));
+      tail = seg.raw.slice(to);
+    }
+    let keep = 0;
+    while (keep < active.length && hasWrap(seg.wraps, active[keep].w)) keep++;
+    closeFrom(keep);
+    trail += lead;
+    pushTrail();
+    const nextSeg = segs[i + 1];
+    const next = nextSeg?.k === 'text' ? nextSeg.wraps : [];
+    const open = seg.wraps.filter((w) => !active.some((a) => sameWrap(a.w, w)));
+    open.sort((a, b2) => Number(!hasWrap(next, a)) - Number(!hasWrap(next, b2)) || RANK[a.k] - RANK[b2.k]);
+    const first = seg.code ? '`' : firstCh(core);
+    open.forEach((w, k) => {
+      const last = toks[toks.length - 1];
+      const afterCloser = last?.k === 'delim' && !last.open && last.s.startsWith('*');
+      const inStar = active.some((a) => !a.under && (a.w.k === 'bold' || a.w.k === 'italic'));
+      const nx = k + 1 < open.length ? '*' : first;
+      const under = afterCloser || (inStar && nx !== undefined && maybePunct(nx));
+      toks.push(opener(w, under));
+      active.push({ w, under });
+    });
+    toks.push(seg.code ? { k: 'syntax', s: core } : { k: 'text', s: core });
+    trail += tail;
+  });
+  closeFrom(0);
+  pushTrail();
+  fixFlanking(toks);
+  return toks.map((t) => t.s).join('');
 }
 
 /**
@@ -219,20 +421,89 @@ function nodeValue(n: TipTapNode): Record<string, unknown> {
   return o;
 }
 
-/** Renders one block's content; true when the whole block was written as an `emp-block` fence. */
-function renderBlock(block: TipTapNode, content: TipTapNode, r: MdOut, indent: string, nIndex: number, out: string[]): boolean {
+/** The last `n` characters written (or fewer). */
+function tailOf(out: readonly string[], n: number): string {
+  let s = '';
+  for (let i = out.length - 1; i >= 0 && s.length < n; i--) s = out[i] + s;
+  return s;
+}
+
+/** Rust `blank`: a blank line at `indent` (a bare `>` inside a quote). */
+const blank = (out: string[], indent: string) => out.push(indent.trimEnd() + '\n');
+/** Rust `ends_blank`. */
+function endsBlank(out: readonly string[], indent: string): boolean {
+  if (!out.length) return true;
+  const want = `\n${indent.trimEnd()}\n`;
+  return tailOf(out, want.length).endsWith(want);
+}
+
+/** Rust `list_start`: the first item's `start` (up to nine digits), else 1. */
+function listStart(content: TipTapNode): number {
+  const v = (content.attrs as { start?: unknown } | undefined)?.start;
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 999_999_999 ? v : 1;
+}
+
+/** Rust `push_quoted`: every line under `> ` (a bare `>` for an empty line). */
+function pushQuoted(out: string[], indent: string, text: string) {
+  for (const line of text.split('\n')) out.push(indent + (line ? `> ${line}` : '>') + '\n');
+}
+
+const ALERTS: [string, string, string][] = [
+  ['NOTE', 'info', 'blue'],
+  ['TIP', 'lightbulb', 'green'],
+  ['IMPORTANT', 'circle-alert', 'purple'],
+  ['WARNING', 'triangle-alert', 'yellow'],
+  ['CAUTION', 'octagon-x', 'red'],
+];
+/** Rust `CALLOUT_COLORS`. */
+export const CALLOUT_COLORS = ['gray', 'brown', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'red'];
+
+/** Rust `callout_icon`: a Lucide name or an emoji the `emp-callout` comment may carry; null otherwise. */
+export function calloutIcon(icon: unknown): [string, string] | null {
+  if (!icon || typeof icon !== 'object') return null;
+  const { t, v } = icon as { t?: unknown; v?: unknown };
+  if (typeof t !== 'string' || typeof v !== 'string') return null;
+  const ok =
+    t === 'lucide'
+      ? v.length > 0 && v.length <= 64 && /^[a-z0-9-]+$/.test(v) && !v.includes('--')
+      : t === 'emoji'
+        ? v.length > 0 && Array.from(v).length <= 16 && !/[\p{Cc}\p{White_Space}]/u.test(v) && !v.includes('--') && !v.includes('>')
+        : false;
+  return ok ? [t, v] : null;
+}
+
+/** Rust `callout_head`: the alert kind, and the `emp-callout` comment for a look that is not the alert's own. */
+function calloutHead(content: TipTapNode): [string, string | null] {
+  const raw = attrStr(content, 'color');
+  const color = raw !== null && CALLOUT_COLORS.includes(raw) ? raw : 'gray';
+  const icon = calloutIcon((content.attrs as { icon?: unknown } | undefined)?.icon);
+  if (icon && icon[0] === 'lucide') {
+    const hit = ALERTS.find(([, i, c]) => i === icon[1] && c === color);
+    if (hit) return [hit[0], null];
+  }
+  const kind =
+    color === 'green' ? 'TIP' : color === 'purple' || color === 'pink' ? 'IMPORTANT' : color === 'yellow' || color === 'orange' || color === 'brown' ? 'WARNING' : color === 'red' ? 'CAUTION' : 'NOTE';
+  const json = `{"color":${JSON.stringify(color)}${icon ? `,"icon":{"t":${JSON.stringify(icon[0])},"v":${JSON.stringify(icon[1])}}` : ''}}`;
+  return [kind, `<!-- emp-callout ${json} -->`];
+}
+
+/** Rust `allowed_image_url`. */
+const allowedImageUrl = (u: string) => /^https?:\/\//i.test(u) && !Array.from(u).some((c) => /\p{Cc}/u.test(c) || (c !== ' ' && /\p{White_Space}/u.test(c)));
+
+/** Renders one block's content; true when the whole block was written as an `emp-block` fence. `num`: a numbered item's number. */
+function renderBlock(block: TipTapNode, content: TipTapNode, r: MdOut, indent: string, num: number, out: string[]): boolean {
   const inline = () => escapeLineStarts(renderInline(content, r));
   const linkOf = () => attrStr(content, 'databaseId') ?? attrStr(content, 'workbookId') ?? '';
   switch (content.type) {
     case 'paragraph':
       pushLines(out, indent, '', inline());
-      out.push('\n');
+      blank(out, indent);
       return false;
     case 'heading': {
       const raw = (content.attrs as { level?: unknown } | undefined)?.level;
       const level = Math.min(3, Math.max(1, typeof raw === 'number' && raw >= 0 ? Math.floor(raw) : 1));
       pushLines(out, indent, `${'#'.repeat(level)} `, inline());
-      out.push('\n');
+      blank(out, indent);
       return false;
     }
     case 'bulletItem':
@@ -240,63 +511,71 @@ function renderBlock(block: TipTapNode, content: TipTapNode, r: MdOut, indent: s
       pushLines(out, indent, '- ', inline());
       return false;
     case 'numberedItem':
-      pushLines(out, indent, `${Math.max(1, nIndex)}. `, inline());
+      pushLines(out, indent, `${num}. `, inline());
       return false;
     case 'todoItem':
       pushLines(out, indent, (content.attrs as { checked?: unknown } | undefined)?.checked === true ? '- [x] ' : '- [ ] ', inline());
       return false;
     case 'quote':
-      pushLines(out, indent, '> ', inline().replace(/\n/g, '\n> '));
-      out.push('\n');
+      pushQuoted(out, indent, inline());
       return false;
-    case 'callout':
-      out.push(indent, '> [!note]\n');
-      pushLines(out, indent, '> ', inline().replace(/\n/g, '\n> '));
-      out.push('\n');
+    case 'callout': {
+      const [kind, comment] = calloutHead(content);
+      pushQuoted(out, indent, `[!${kind}]`);
+      if (comment) pushQuoted(out, indent, comment);
+      const text = inline();
+      if (text) pushQuoted(out, indent, text);
       return false;
+    }
     case 'codeBlock': {
       const lang = attrStr(content, 'language');
       const code = plainText(content);
       const fence = fenceFor(code);
       pushLines(out, indent, '', `${fence}${lang !== null && lang !== 'plain' ? lang : ''}\n${code}\n${fence}`);
-      out.push('\n');
+      blank(out, indent);
       return false;
     }
     case 'divider':
       pushLines(out, indent, '', '---');
-      out.push('\n');
+      blank(out, indent);
       return false;
     case 'mathBlock':
       pushLines(out, indent, '', `$$\n${attrStr(content, 'latex') ?? ''}\n$$`);
-      out.push('\n');
+      blank(out, indent);
       return false;
     case 'image': {
+      // A stored image links its file; one never fetched links where it lives; one with neither is left out.
       const id = attrStr(content, 'assetId') ?? '';
-      const href = r.assetHref?.(id) ?? `assets/${id}`;
-      pushLines(out, indent, '', `![${escapeMd(attrStr(content, 'caption') ?? '')}](${mdUrl(href)})`);
-      out.push('\n');
+      const pending = attrStr(content, 'pendingUrl');
+      const href = id ? (r.assetHref?.(id) ?? `assets/${id}`) : pending !== null && allowedImageUrl(pending) ? pending : null;
+      if (href !== null) {
+        pushLines(out, indent, '', `![${escapeMd(attrStr(content, 'caption') ?? '')}](${mdUrl(href)})`);
+        blank(out, indent);
+      }
       return false;
     }
     case 'file': {
       const id = attrStr(content, 'assetId') ?? '';
-      const href = r.assetHref?.(id) ?? `assets/${id}`;
-      pushLines(out, indent, '', `[${escapeMd(href.split('/').pop() ?? 'file')}](${mdUrl(href)})`);
-      out.push('\n');
+      if (id) {
+        const href = r.assetHref?.(id) ?? `assets/${id}`;
+        pushLines(out, indent, '', `[${escapeMd(href.split('/').pop() ?? 'file')}](${mdUrl(href)})`);
+        blank(out, indent);
+      }
       return false;
     }
     case 'pageRef':
     case 'pageLink':
       pushLines(out, indent, '', pageLink(attrStr(content, 'pageId') ?? '', r));
-      out.push('\n');
+      blank(out, indent);
       return false;
     case 'table':
       renderTable(content, r, indent, out);
-      out.push('\n');
+      blank(out, indent);
       return false;
     case 'columnList':
       for (const col of kids(content))
         for (const g of kids(col))
-          if (renderGroup(g, r, indent, false, out)) out.push('\n');
+          if (renderGroup(g, r, indent, false, out)) blank(out, indent);
       return false;
     default:
       break;
@@ -309,19 +588,19 @@ function renderBlock(block: TipTapNode, content: TipTapNode, r: MdOut, indent: s
       // An inline database or embedded spreadsheet that is part of the export: a link to its file.
       const name = title.trim() ? title : content.type === 'databaseView' ? 'Database' : 'Spreadsheet';
       pushLines(out, indent, '', `[${escapeMd(name)}](${mdUrl(href)})`);
-      out.push('\n');
+      blank(out, indent);
       return false;
     }
     if (id && title !== null) {
       // A database or spreadsheet that is not part of the export: a readable link to it, not JSON.
       pushLines(out, indent, '', pageLink(id, r));
-      out.push('\n');
+      blank(out, indent);
       return false;
     }
   }
   // Blocks only Ultranote has: the whole block as lossless fenced JSON (the importer reads a `blockContainer`).
   pushLines(out, indent, '', '```emp-block\n' + JSON.stringify(nodeValue(block)) + '\n```');
-  out.push('\n');
+  blank(out, indent);
   return true;
 }
 
@@ -339,27 +618,47 @@ function renderTable(t: TipTapNode, r: MdOut, indent: string, out: string[]) {
 /** Renders a group's blocks; true when the last line written belongs to a list item (Rust `render_group`). */
 function renderGroup(group: TipTapNode, r: MdOut, indent: string, underItem: boolean, out: string[]): boolean {
   let nIndex = 0;
+  let num = 0;
   // A paragraph straight under an item's line would be read as more of the item's text: it needs the blank line too.
   let afterList = underItem;
-  const ends2 = () => {
-    const s = out.join('');
-    return s.endsWith('\n\n');
-  };
   for (const c of kids(group)) {
     if (c.type !== 'blockContainer') continue;
     const [content, ...parts] = kids(c);
     if (!content) continue;
-    nIndex = content.type === 'numberedItem' ? nIndex + 1 : 0;
+    if (content.type === 'numberedItem') {
+      nIndex++;
+      num = nIndex === 1 ? listStart(content) : num + 1;
+    } else nIndex = 0;
     const list = isListItem(content.type);
-    // Anything but another item straight after a list would be read as part of its last item (lazy continuation).
-    if (afterList && !list && out.length && !ends2()) out.push('\n');
-    const fenced = renderBlock(c, content, r, indent, nIndex, out);
+    // Anything but another item straight after a list would be read as part of its last item (lazy continuation); so
+    // would a numbered list that does not start at 1.
+    const lateStart = nIndex === 1 && num !== 1;
+    if (((afterList && !list) || lateStart) && !endsBlank(out, indent)) blank(out, indent);
+    const fenced = renderBlock(c, content, r, indent, num, out);
     afterList = list;
     if (fenced) continue;
+    const groups = parts.filter((p) => p.type === 'blockGroup');
+    if (content.type === 'quote' || content.type === 'callout') {
+      // Blocks nested under a quote or a callout are written inside it, each line under `> `.
+      const inner = `${indent}> `;
+      if (groups.some((g) => kids(g).length)) {
+        blank(out, inner);
+        for (const g of groups) renderGroup(g, r, inner, false, out);
+        const tail = `\n${inner.trimEnd()}\n`;
+        if (tailOf(out, tail.length).endsWith(tail)) {
+          const s = out.join('');
+          out.length = 0;
+          out.push(s.slice(0, s.length - tail.length + 1));
+        }
+      }
+      blank(out, indent);
+      afterList = false;
+      continue;
+    }
     // Nested blocks start where the item's text does: two spaces under "- ", the marker's width under "1. ".
-    const width = content.type === 'numberedItem' ? `${Math.max(1, nIndex)}. `.length : 2;
+    const width = content.type === 'numberedItem' ? `${num}. `.length : 2;
     const childIndent = indent + ' '.repeat(width);
-    for (const g of parts.filter((p) => p.type === 'blockGroup')) afterList = renderGroup(g, r, childIndent, list, out) || afterList;
+    for (const g of groups) afterList = renderGroup(g, r, childIndent, list, out) || afterList;
   }
   return afterList;
 }

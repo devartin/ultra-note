@@ -8,6 +8,7 @@ import { api } from '@/backend';
 import type { FileGrant, Id } from '@/backend/types';
 import type { AppRoute } from '@/app/router';
 import { markTried } from './checklist';
+import { useNav } from './nav';
 
 export type PaletteMode = 'all' | 'pages' | 'commands' | 'shortcuts';
 export type RightPanelTab = 'outline' | 'info' | 'guide';
@@ -184,6 +185,9 @@ function savePrefs(s: ShellPrefs) {
   }, 300);
 }
 
+/** The document a route shows (pages, databases, spreadsheets and rows share one id space), if any. */
+const docOf = (r: AppRoute): Id | null => (r.t === 'page' || r.t === 'db' || r.t === 'sheet' || r.t === 'row' ? r.id : null);
+
 export const useUi = create<UiState>()((set, get) => {
   const setPrefs = (p: Partial<ShellPrefs>) => {
     set(p);
@@ -234,7 +238,13 @@ export const useUi = create<UiState>()((set, get) => {
     setSidebarWidth: (px) => setPrefs({ sidebarWidth: clamp(Math.round(px), SIDEBAR_MIN, SIDEBAR_MAX) }),
     setSidebarPeeking: (sidebarPeeking) => set({ sidebarPeeking }),
 
-    openPeek: (peek) => set({ peek }),
+    // The document already open in the main view is not opened again beside itself: both would share its one pooled
+    // editor, and the main view would show an empty page while the peek is open.
+    openPeek: (peek) => {
+      const open = docOf(useNav.getState().route);
+      if (open && open === docOf(peek)) return;
+      set({ peek });
+    },
     closePeek: () => set({ peek: null }),
 
     toggleRightPanel(tab) {

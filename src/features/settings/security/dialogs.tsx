@@ -466,7 +466,7 @@ export function RecoveryKeyDialog({ open, onOpenChange, mode }: { open: boolean;
               <KeyRound size={24} />
             </div>
             <p className="text-title text-primary">{useVault.getState().status?.recoveryConfirmed ? "Recovery key saved" : "Recovery key not confirmed"}</p>
-            <p className="max-w-[380px] text-body-sm text-secondary">If you lose both your password and this key, your data cannot be recovered.</p>
+            <p className="max-w-[380px] text-body-sm text-secondary">If you lose both your password and this key, your data can’t be recovered.</p>
           </m.div>
         ) : null}
       </AnimatePresence>

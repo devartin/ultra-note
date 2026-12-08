@@ -43,7 +43,7 @@ import { setPaletteOrigin } from "@/features/search/origin";
 import { hubActions } from "./hubActions";
 import { lifeAppIdentity } from "./lifeAppIdentity";
 import { NewMenu } from "./NewMenu";
-import { LazyMenu, PageTree } from "./PageTree";
+import { LazyMenu, PageTree, withinRow } from "./PageTree";
 import { Section, SectionEmpty } from "./Section";
 import { useTreeDrag } from "./useTreeDrag";
 import type { SortableBits } from "./FavoritesDnd";
@@ -611,9 +611,11 @@ function FavoriteRow({ meta, ctxOpen, apps, actions, sortable }: { meta: PageMet
       data-menu-open={menuOpen || ctxOpen ? "" : undefined}
       data-fav-dragging={sortable?.dragging ? "" : undefined}
       style={sortable?.style}
-      onClick={(e) => (e.shiftKey ? useUi.getState().openPeek(target) : navigate(target))}
+      // Only the row's own presses and keys open it: its "…" menu is portaled, and React passes the menu's events up
+      // to here too (withinRow).
+      onClick={(e) => withinRow(e) && (e.shiftKey ? useUi.getState().openPeek(target) : navigate(target))}
       onKeyDown={(e) => {
-        if (e.key === "Enter") navigate(target);
+        if (e.key === "Enter" && withinRow(e)) navigate(target);
       }}
       onFocus={() => setArmed(true)}
       onPointerEnter={() => {
@@ -746,7 +748,7 @@ async function switchWorkspace(id: Id) {
     await useWorkspace.getState().open(id);
     navigate({ t: "home" }, { replace: true });
   } catch (e) {
-    notify.fromError(e, "Couldn't open that workspace");
+    notify.fromError(e, "Couldn’t open that workspace");
   }
 }
 
@@ -768,7 +770,7 @@ function WorkspaceNameDialog({ mode, onClose, current }: { mode: null | "new" | 
       }
       onClose();
     } catch (e) {
-      notify.fromError(e, mode === "rename" ? "Couldn't rename the workspace" : "Couldn't create the workspace");
+      notify.fromError(e, mode === "rename" ? "Couldn’t rename the workspace" : "Couldn’t create the workspace");
     }
   };
   return (

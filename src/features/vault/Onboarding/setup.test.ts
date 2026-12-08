@@ -51,3 +51,26 @@ describe("first-run setup", () => {
     await completeFirstRun();
   });
 });
+
+describe("resuming first-run setup says what really exists (r3-x-resume)", () => {
+  test("an app built earlier but no longer in the workspace is neither shown as done nor built again", { timeout: 30_000 }, async () => {
+    const { api } = (await import("@/backend")) as typeof import("@/backend");
+    const { resumeSetup, useSetup } = await import("./setup");
+    const [ws] = await api.workspace.list();
+    const instances = async () => (await api.lifeapp.instances({ workspaceId: ws.id })).filter((i) => !i.detached).map((i) => i.appId).sort();
+    // The first test left Tasks and Habits installed. Habits is removed by the person; Money is still to build.
+    const habits = (await api.lifeapp.instances({ workspaceId: ws.id })).find((i) => i.appId === "habits")!;
+    await api.lifeapp.uninstall({ instanceId: habits.id, keepContent: false });
+    await api.kv.set({ ns: "ui.onboarding", key: "plan", value: { apps: ["life-os", "habits", "money-hq"], name: "Sam", at: Date.now() } });
+    await api.kv.set({ ns: "ui.onboarding", key: "built", value: ["life-os", "habits"] });
+
+    await resumeSetup(ws.id);
+    const rows = useSetup.getState().rows;
+    expect(rows.map((r) => [r.appId, r.state])).toEqual([
+      ["life-os", "done"],
+      ["money-hq", "done"],
+    ]);
+    expect(rows.every((r) => !!r.instanceId)).toBe(true);
+    expect(await instances()).toEqual(["life-os", "money-hq"]);
+  });
+});

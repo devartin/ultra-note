@@ -86,15 +86,21 @@ fn months_back(d: NaiveDate, n: u32) -> NaiveDate {
     m
 }
 
-/// Runs generator `id`.
+/// Runs generator `id` for the app's resolved `answers` (Taxes outside the United States gets sample rows with no US
+/// forms or accounts).
 #[must_use]
-pub fn generate(id: &str, seed: u64, today: NaiveDate) -> Vec<ExtraRow> {
+pub fn generate(
+    id: &str,
+    seed: u64,
+    today: NaiveDate,
+    answers: &Map<String, Value>,
+) -> Vec<ExtraRow> {
     let mut rng = Rng::new(seed);
     let mut r = Rows(Vec::new());
     match id {
         "money_hq" => money_hq(&mut r, &mut rng, today),
         "portfolio" => portfolio(&mut r, &mut rng, today),
-        "tax_organizer" => tax(&mut r, today),
+        "tax_organizer" => tax(&mut r, today, in_us(answers)),
         "life_os" => life_os(&mut r, &mut rng, today),
         "habits" => habits(&mut r, &mut rng, today),
         _ => {}
@@ -319,7 +325,27 @@ fn portfolio(r: &mut Rows, rng: &mut Rng, today: NaiveDate) {
     }
 }
 
-fn tax(r: &mut Rows, today: NaiveDate) {
+/// Whether Taxes is set up for the United States (`answers.jurisdiction.country`, US when not answered, as the
+/// jurisdiction step's default).
+fn in_us(answers: &Map<String, Value>) -> bool {
+    answers
+        .get("jurisdiction")
+        .and_then(|j| j.get("country"))
+        .and_then(Value::as_str)
+        .is_none_or(|c| c.trim().eq_ignore_ascii_case("US"))
+}
+
+fn tax(r: &mut Rows, today: NaiveDate, us: bool) {
+    if !us {
+        // The Generic organizer: no US forms (W-2, 1099s) and no HSA (fix3 r3-x-taxseed).
+        r.add("documents", "income-statement", json!({"name": "Income statement from your employer", "issuer": "Former employer", "for": "self", "expected_by": day(today - Duration::days(30)), "status": "expected"}));
+        r.add("documents", "interest", json!({"name": "Bank interest statement", "issuer": "Sample Bank", "for": "self", "expected_by": day(today - Duration::days(40)), "status": "received", "amount_summary": "Interest 212"}));
+        r.add("deductions", "laptop", json!({"name": "Laptop for client work", "date": day(today - Duration::days(60)), "category": "business", "amount": 1240, "pct": 1}));
+        r.add("deductions", "charity", json!({"name": "Food bank donation", "date": day(today - Duration::days(20)), "category": "charity", "amount": 300, "pct": 1}));
+        r.add("deadlines", "property", json!({"name": "Property tax installment", "date": day(today + Duration::days(10)), "kind": "local"}));
+        r.add("deadlines", "receipts", json!({"name": "Send receipts to your accountant", "date": day(today + Duration::days(2)), "kind": "personal"}));
+        return;
+    }
     r.add("documents", "w2-late", json!({"name": "W-2 (second employer)", "issuer": "Former Employer LLC", "for": "self", "expected_by": day(today - Duration::days(30)), "status": "expected"}));
     r.add("documents", "1099int", json!({"name": "1099-INT", "issuer": "Sample Bank", "for": "self", "expected_by": day(today - Duration::days(40)), "status": "received", "amount_summary": "Interest $212"}));
     r.add("deductions", "laptop", json!({"name": "Laptop for client work", "date": day(today - Duration::days(60)), "category": "business", "amount": 1240, "pct": 1}));
@@ -385,15 +411,47 @@ mod tests {
         let t = NaiveDate::from_ymd_opt(2026, 11, 26).unwrap();
         for g in GENERATORS {
             assert!(known(g));
-            let a = generate(g, 7, t);
-            let b = generate(g, 7, t);
+            let a = generate(g, 7, t, &Map::new());
+            let b = generate(g, 7, t, &Map::new());
             assert_eq!(a.len(), b.len());
             for (x, y) in a.iter().zip(&b) {
                 assert_eq!(x.key, y.key);
                 assert_eq!(x.values, y.values);
             }
         }
-        assert!(generate("money_hq", 1, t).len() > 40);
-        assert!(generate("spreadsheet_studio", 1, t).is_empty());
+        assert!(generate("money_hq", 1, t, &Map::new()).len() > 40);
+        assert!(generate("spreadsheet_studio", 1, t, &Map::new()).is_empty());
+    }
+
+    #[test]
+    fn taxes_outside_the_us_get_no_us_sample_rows() {
+        let t = NaiveDate::from_ymd_opt(2026, 11, 26).unwrap();
+        let names = |answers: Value| -> Vec<String> {
+            generate(
+                "tax_organizer",
+                7,
+                t,
+                answers.as_object().unwrap_or(&Map::new()),
+            )
+            .iter()
+            .filter_map(|r| {
+                r.values
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .collect()
+        };
+        let us = names(json!({"jurisdiction": {"country": "US"}}));
+        assert!(us.iter().any(|n| n.contains("W-2")));
+        assert_eq!(us, names(json!({})), "US when not answered");
+        let ca = names(json!({"jurisdiction": {"country": "CA"}}));
+        assert!(!ca.is_empty());
+        for us_only in ["W-2", "1099", "HSA", "IRS"] {
+            assert!(
+                ca.iter().all(|n| !n.contains(us_only)),
+                "{us_only} in {ca:?}"
+            );
+        }
     }
 }

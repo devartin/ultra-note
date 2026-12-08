@@ -44,7 +44,7 @@ export async function copyPageLink(id: Id): Promise<void> {
     await navigator.clipboard.writeText(`emp://page/${id}`);
     notify.success("Link copied");
   } catch {
-    notify.error("Couldn't copy the link");
+    notify.error("Couldn’t copy the link");
   }
 }
 
@@ -109,7 +109,7 @@ export function pageActions(meta: PageMeta, opts: { onRename?: () => void; curre
           if (on) notify.success(`“${meta.title || "Untitled"}” is a document again`);
           else notify.success(`“${meta.title || "Untitled"}” is now a template`, { description: "Start a page from it with New, From a template…" });
         } catch (e) {
-          notify.fromError(e, "Couldn't change the template");
+          notify.fromError(e, "Couldn’t change the template");
         }
       },
     });

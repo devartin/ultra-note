@@ -496,6 +496,10 @@ pub struct OptionSpec {
     /// Status group.
     #[serde(default)]
     pub group: Option<StatusGroup>,
+    /// Only made when this answers expression holds (Taxes outside the United States gets no US-only categories). A
+    /// tune-up adds an option its new answers turn on and takes away one they turn off, unless a row uses it.
+    #[serde(default)]
+    pub when: Option<String>,
 }
 
 /// The dual side of a two-way relation.

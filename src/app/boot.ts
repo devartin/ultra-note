@@ -348,7 +348,7 @@ export function wireBackendEvents(): () => void {
     'integrity:warning': (e) =>
       void notify.error('Something changed outside Ultranote', {
         id: 'integrity-warning',
-        description: `${e.damaged} item${e.damaged === 1 ? '' : 's'} could not be verified.`,
+        description: `${e.damaged} item${e.damaged === 1 ? '' : 's'} couldn’t be verified.`,
         duration: Infinity,
         action: { label: 'See details', onClick: () => navigate({ t: 'settings', section: 'security:integrity' }) },
       }),

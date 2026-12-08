@@ -55,7 +55,7 @@ export function captionFor(reason: string | null, idleMinutes: number | null): s
 /** A sentence for an unlock that failed for a reason other than a wrong password or a lockout. */
 function friendlyUnlockError(e: unknown): string {
   const msg = errorMessage(e);
-  if (!msg) return "Ultranote couldn't unlock. Try again.";
+  if (!msg) return "Ultranote couldn’t unlock. Try again.";
   return /^[a-z]/.test(msg) ? msg.charAt(0).toUpperCase() + msg.slice(1) : msg;
 }
 
@@ -143,7 +143,7 @@ export default function LockScreen() {
       if (retry) setLockoutUntil(Date.now() + retry);
       if (hasCode(e, "BAD_PASSWORD")) {
         const tries = Math.max(attempts + 1, useVault.getState().status?.failedAttempts ?? 0);
-        setError(tries >= 3 ? `That password isn't right. After 5 tries you'll wait a little before trying again.` : "That password isn't right. Try again.");
+        setError(tries >= 3 ? `That password isn’t right. After 5 tries you’ll wait a little before trying again.` : "That password isn’t right. Try again.");
         setPassword("");
         setMarkStage("jolt");
         setMarkKey((n) => n + 1);

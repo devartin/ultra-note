@@ -126,11 +126,32 @@ describe('sheet charts (mock)', () => {
     // Deleting it again is the same refusal (the UI takes it as done).
     await expect(api.sheet.chartSet({ sheetId, chart: { id: 'b', delete: true } })).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'chart not found' });
     expect(notFoundNote(await api.sheet.chartMove({ sheetId: 'sh_nope', moves: [{ id: 'a', anchor: { r0: 3, c0: 4, r1: 14, c1: 8 } }] }).catch((e: unknown) => e))).toBe('This sheet was deleted, maybe in another window.');
-    // A spreadsheet in Trash (the mock refuses writes there) is said as such, not as a deleted chart.
+    // A spreadsheet in Trash still changes, as on desktop (r3-x-trashcode): its chart moves, and comes back with it.
     backend.ctx.pages.trash([workbookId]);
-    const trashed = await api.sheet.chartMove({ sheetId, moves: [{ id: 'a', anchor: { r0: 3, c0: 4, r1: 14, c1: 8 } }] }).catch((e: unknown) => e);
-    expect(notFoundNote(trashed)).toBe('This spreadsheet is in Trash.');
+    await api.sheet.chartMove({ sheetId, moves: [{ id: 'a', anchor: { r0: 3, c0: 4, r1: 14, c1: 8 } }] });
+    expect((await meta()).charts!.map((c) => c.anchor.r0)).toEqual([3]);
     expect(notFoundNote(new Error('boom'))).toBeNull();
+    expect(notFoundNote(Object.assign(new Error('workbook not found'), { code: 'NOT_FOUND' }))).toBe('This spreadsheet was deleted, maybe in another window.');
+  });
+
+  it('a chart changed in its popover after it was deleted elsewhere stays deleted, as on desktop (docs-sheets r3)', async () => {
+    const { api, workbookId, sheetId, meta } = await table();
+    const anchor = { r0: 1, c0: 4, r1: 12, c1: 8 };
+    const spec: SheetChartSpec = { type: 'bar', range: 'A1:C4' };
+    // Changing a chart that is not there is refused (NOT_FOUND, Rust's words) and adds nothing.
+    await expect(api.sheet.chartSet({ sheetId, chart: { id: 'c1', spec, anchor, update: true } })).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'chart not found' });
+    expect((await meta()).charts ?? []).toEqual([]);
+    await api.sheet.chartSet({ sheetId, chart: { id: 'c1', spec, anchor } });
+    await api.sheet.chartSet({ sheetId, chart: { id: 'c1', spec: { ...spec, type: 'line' }, anchor, update: true } });
+    expect((await meta()).charts!.map((c) => c.spec.type)).toEqual(['line']);
+    await api.sheet.undo({ workbookId });
+    expect((await meta()).charts!.map((c) => c.spec.type)).toEqual(['bar']);
+    // "Another window" deletes it; this window's popover changes it: refused, and it stays gone (checked before its cells).
+    await api.sheet.chartSet({ sheetId, chart: { id: 'c1', delete: true } });
+    const err = await api.sheet.chartSet({ sheetId, chart: { id: 'c1', spec: { ...spec, type: 'pie' }, anchor: { r0: 0, c0: 0, r1: 3000, c1: 4 }, update: true } }).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: 'NOT_FOUND', message: 'chart not found' });
+    expect(notFoundNote(err)).toBe('This chart was deleted, maybe in another window.');
+    expect((await meta()).charts ?? []).toEqual([]);
   });
 
   it('refuses ranges on other sheets, bad ranges and anchors off the grid', async () => {

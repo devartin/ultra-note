@@ -232,10 +232,11 @@ export default async function run({ shots }) {
     const faked = (await fakeCommand(s, 'google_status', { clientConfigured: false, accounts: [account], kept: [] })) === true && (await fakeCommand(s, 'gcal_calendars', [])) === true;
     if (faked) {
       await u.route('#/calendar');
+      // The box first shows its not-connected words while the (faked) status loads: wait for the answer itself.
       const rail = await waitFor(async () => {
         const t = await s.exec(`return document.querySelector('.cal-google')?.innerText ?? ''`);
-        return t ? t : null;
-      }, 15000, 'the Calendar Google box').catch(() => '');
+        return /sign-in client was deleted/.test(t) ? t : null;
+      }, 15000, 'the Calendar Google box').catch(async () => s.exec(`return document.querySelector('.cal-google')?.innerText ?? ''`));
       check(/sign-in client was deleted/.test(rail) && /Set up Google/.test(rail) && !/Sync now/.test(rail), `Calendar with the client deleted: ${rail}`);
       await u.shot('calendar-client-deleted');
     } else check(false, 'could not answer google_status and gcal_calendars in the page (fakeCommand)');
@@ -302,6 +303,64 @@ export default async function run({ shots }) {
       check(menu.includes('Remove sample data') && !menu.includes('Add sample data'), `Habits menu, with sample rows: ${JSON.stringify(menu)}`);
       await escape(s);
     } else await escape(s);
+
+    // r3-apps#1: a Habits tune-up that turns the weekly reflection off (then on again) names the page and its repeating
+    // reminder differently ("Weekly habit review" and "Weekly habit review reminder"), every review line and done row
+    // once, and logs no React duplicate-key error.
+    {
+      const own = `const own=e=>{const c=e.cloneNode(true);c.querySelectorAll('kbd,.emp-kbd,[class*=kbd]').forEach(k=>k.remove());return c.textContent.replace(/\\s+/g,' ').trim()};`;
+      const btn = (label) => s.exec(own + `const b=[...document.querySelectorAll('.la-wiz button')].find(e=>!e.disabled&&own(e)===arguments[0]);if(!b)return false;b.click();return true`, [label]);
+      const apply = () => s.exec(`const b=[...document.querySelectorAll('.la-wiz button')].find(b=>/^Apply tune-up/.test(b.textContent.trim())&&!b.disabled);if(!b)return false;b.click();return true`);
+      const lines = () => s.exec(`return [...document.querySelectorAll('.la-wiz .la-diff li[data-diff-line]')].map(l=>l.innerText.replace(/\\s+/g,' ').trim())`);
+      const rows = () => s.exec(`return [...document.querySelectorAll('.la-wiz .la-build-row')].map(r=>r.innerText.replace(/\\s+/g,' ').trim())`);
+      const ritual = async () => (await call(s, 'reminder_list', { from: 0, to: 8_640_000_000_000 })).filter((r) => r.text === 'Time for your weekly habit reflection').length;
+      const dupKey = async () => (await u.errors()).filter((e) => /same key/i.test(e));
+      const tuneReflection = async (on, label) => {
+        await u.route(`#/app/${habits.id}`);
+        await u.click('Tune up', { ms: 20000 });
+        let at = false;
+        for (let i = 0; i < 10 && !at; i++) {
+          await sleep(500);
+          at = await s.exec(`return /Weekly reflection/.test(document.querySelector('.la-wiz')?.innerText ?? '') && !!document.querySelector('.la-wiz .la-toggles [role=switch]')`);
+          if (!at) await btn('Continue');
+        }
+        if (!check(at, `${label}: the Habits tune-up never reached "Weekly reflection"`)) return null;
+        await s.exec(`const sw=document.querySelector('.la-wiz .la-toggles [role=switch]');if((sw.getAttribute('aria-checked')==='true')!==arguments[0])sw.click()`, [on]);
+        const want = on ? /^Add Weekly habit review reminder$/ : /^Remove Weekly habit review reminder$/;
+        const review = await waitFor(async () => {
+          const l = await lines();
+          return l.some((x) => want.test(x)) ? l : null;
+        }, 10000, `${label} review`).catch(async () => lines());
+        const dup = review.filter((l, i) => review.indexOf(l) !== i);
+        const page = on ? 'Add Weekly habit review' : 'To Trash Weekly habit review';
+        check(review.includes(page) && review.some((x) => want.test(x)) && !dup.length, `${label}: review lines ${JSON.stringify(review)}`);
+        await sleep(700);
+        await u.shot(`r3-habits-reflection-${on ? 'on' : 'off'}-review`);
+        let ready = false;
+        for (let i = 0; i < 10 && !ready; i++) {
+          ready = await s.exec(`return [...document.querySelectorAll('.la-wiz button')].some(b=>/^Apply tune-up/.test(b.textContent.trim())&&!b.disabled)`);
+          if (!ready) {
+            await btn('Continue');
+            await sleep(400);
+          }
+        }
+        check(await apply(), `${label}: no "Apply tune-up"`);
+        await u.waitText('Habits is tuned up', 30000).catch(() => check(false, `${label}: the Habits tune-up did not finish`));
+        await sleep(500);
+        const done = await rows();
+        const twice = done.filter((r, i) => done.indexOf(r) !== i);
+        const verb = on ? 'Added' : 'Removed';
+        check(done.includes(`${verb} Weekly habit review`) && done.includes(`${verb} Weekly habit review reminder`) && !twice.length, `${label}: done rows ${JSON.stringify(done)}`);
+        await u.shot(`r3-habits-reflection-${on ? 'on' : 'off'}-done`);
+        check(!(await dupKey()).length, `${label}: React duplicate-key error: ${(await dupKey()).join(' | ').slice(0, 300)}`);
+        await s.keys(KEY.escape).catch(() => undefined);
+        await sleep(500);
+        return done;
+      };
+      check((await ritual()) === 1, `Habits set up with the weekly reflection has ${await ritual()} reflection reminders`);
+      if (await tuneReflection(false, 'Habits reflection off')) check((await ritual()) === 0, `the reflection reminder is still there after turning it off (${await ritual()})`);
+      if (await tuneReflection(true, 'Habits reflection on')) check((await waitFor(async () => ((await ritual()) === 1 ? 1 : null), 10000, 'the reflection reminder').catch(ritual)) === 1, `the reflection reminder after turning it back on: ${await ritual()}`);
+    }
 
     // Money and Investments have the same app menu (they had none: no way to remove sample data or uninstall).
     for (const id of ['money-hq', 'portfolio']) {
@@ -561,6 +620,16 @@ export default async function run({ shots }) {
     check(handoff === true, `the setup hand-off still covers the Taxes hub: ${JSON.stringify(handoff)}`);
     const made1 = (await call(s, 'workspace_open', { id: ws })).pages.filter((p) => p.appInstanceId === taxes.id && !p.deletedAt).map((p) => p.title);
     check(!made1.some((t) => /Estimator|Quarterly payments|Preparer packet|Year-end planning|Record retention|Estimated payments/.test(t)), `Taxes for Canada made US pages: ${JSON.stringify(made1)}`);
+    // r3-x-taxdeduct: the Deductions categories outside the US are generic (no State & local taxes, HSA or IRA).
+    const US_ONLY_CATS = ['State & local taxes', 'HSA contribution', 'Traditional IRA contribution'];
+    const dedCats = async () => {
+      const id = (await call(s, 'workspace_open', { id: ws })).pages.find((p) => p.appInstanceId === taxes.id && !p.deletedAt && p.kind === 'database' && /Deductions & credits/.test(p.title))?.id;
+      if (!id) return null;
+      const p = (await call(s, 'db_get_schema', { id })).properties.find((x) => x.role === 'taxded.category');
+      return (p?.config?.options ?? []).map((o) => o.name);
+    };
+    const caCats = await dedCats();
+    check(!!caCats && caCats.length === 8 && !caCats.some((c) => US_ONLY_CATS.includes(c)) && caCats.includes('Charitable gifts'), `Taxes for Canada deduction categories: ${JSON.stringify(caCats)}`);
     // r1-apps-x-taxbackfill: an instance whose hub profile was never written (set up before profiles) still reads its
     // country from what setup was told.
     await call(s, 'kv_set', { ns: 'ui.tax', key: `profile:${taxes.id}`, value: null });
@@ -609,6 +678,8 @@ export default async function run({ shots }) {
       return titles.includes('Estimator') && (await taxReminders()).length && (await docTitles()).includes('W-2') ? titles : null;
     }, 30000, 'the US organizer').catch((e) => e.message);
     check(Array.isArray(usReady), `Taxes tuned up to the US: ${JSON.stringify(usReady)}`);
+    const usCats = await dedCats();
+    check(!!usCats && US_ONLY_CATS.every((c) => usCats.includes(c)) && usCats.length === 11, `deduction categories after the tune-up to the US: ${JSON.stringify(usCats)}`);
     await call(s, 'kv_set', { ns: 'ui.lifeapps', key: `answers:${taxes.id}`, value: US_ANSWERS });
     await call(s, 'kv_set', { ns: 'ui.tax', key: `profile:${taxes.id}`, value: null });
     await u.route('#/lifeapps');
@@ -638,6 +709,8 @@ export default async function run({ shots }) {
         /To Trash\s*Estimator/.test(review) && /To Trash\s*Quarterly payments/.test(review) && /Remove\s*W-2 from Document checklist/.test(review) && /Remove\s*Deadline reminders/.test(review) && /go to the Trash, where you can restore them/.test(review),
         `Taxes tune-up to Canada: the review does not say what it takes away: ${review.replace(/\s+/g, ' ').slice(0, 600)}`,
       );
+      const CHOICES = /State & local taxes, HSA contribution and Traditional IRA contribution \(choices in Deductions & credits\)/;
+      check(new RegExp(`Remove\\s*${CHOICES.source}`).test(review), `Taxes tune-up to Canada: the review does not say the US-only categories go: ${review.replace(/\s+/g, ' ').slice(0, 700)}`);
       await u.shot('fix2c-tax-us-to-canada-review');
       const applied2 = await s.exec(`const b=[...document.querySelectorAll('.la-wiz button')].find(b=>/^Apply tune-up/.test(b.textContent.trim())&&!b.disabled);if(!b)return false;b.click();return true`);
       check(applied2, 'Taxes tune-up: no "Apply tune-up"');
@@ -652,6 +725,8 @@ export default async function run({ shots }) {
       check(!(await taxReminders()).length, `US deadline reminders left after the tune-up to Canada: ${JSON.stringify((await taxReminders()).map((r) => r.text)).slice(0, 300)}`);
       const docsAfter = await docTitles();
       check(!docsAfter.includes('W-2') && docsAfter.includes("Last year's tax return"), `Document checklist after the tune-up to Canada: ${JSON.stringify(docsAfter)}`);
+      const caCats2 = await dedCats();
+      check(!!caCats2 && !caCats2.some((c) => US_ONLY_CATS.includes(c)) && caCats2.length === 8, `deduction categories after the tune-up to Canada: ${JSON.stringify(caCats2)}`);
       const deadlinesId = await taxDb(/Deadlines/);
       const dl = deadlinesId ? (await call(s, 'db_query', { databaseId: deadlinesId, window: { offset: 0, limit: 200 }, reqId: 2 })).rows.length : -1;
       check(dl === 0, `US deadline rows left after the tune-up to Canada: ${dl}`);
@@ -718,6 +793,7 @@ export default async function run({ shots }) {
         check(first > 0 && second > 0 && /Add\s*Estimator/.test(back), `Taxes tune-up back to the US: the review does not list the reminders it sets: ${back.replace(/\s+/g, ' ').slice(0, 600)}`);
         const copy = await s.exec(`return document.querySelector('.la-wiz')?.innerText ?? ''`);
         check(/These changes are made on this device/.test(copy) && !/Everything below is created/.test(copy), 'the tune-up review still says "Everything below is created on this device"');
+        check(new RegExp(`Add\\s*${CHOICES.source}`).test(back), `Taxes tune-up back to the US: the review does not say the US categories come back: ${back.replace(/\s+/g, ' ').slice(0, 700)}`);
         await u.shot('fix2c-r3-tax-canada-to-us-review');
         const applied3 = await s.exec(`const b=[...document.querySelectorAll('.la-wiz button')].find(b=>/^Apply tune-up/.test(b.textContent.trim())&&!b.disabled);if(!b)return false;b.click();return true`);
         check(applied3, 'Taxes tune-up back: no "Apply tune-up"');
@@ -730,6 +806,8 @@ export default async function run({ shots }) {
           return n === first + second ? n : null;
         }, 15000, 'the US reminders again').catch(async () => (await taxReminders()).length);
         check(remBack === first + second, `the review said ${first} + ${second} reminders; the tune-up made ${remBack}`);
+        const usCats2 = await dedCats();
+        check(JSON.stringify(usCats2) === JSON.stringify(usCats), `deduction categories back in the US: ${JSON.stringify(usCats2)} (were ${JSON.stringify(usCats)})`);
         check((await rowHits('Employers furnish')).includes('Employers furnish Form W-2'), 'search does not find the deadline row the tune-up made again');
         await s.keys(KEY.escape).catch(() => undefined);
         await sleep(400);

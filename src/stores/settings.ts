@@ -149,7 +149,7 @@ export const useSettings = create<SettingsState>()((set, get) => ({
         set({ device: back });
         applyDeviceSettings(back);
       }
-      notify.fromError(e, "Couldn't save that setting");
+      notify.fromError(e, "Couldn’t save that setting");
     }
   },
 
@@ -173,7 +173,7 @@ export const useSettings = create<SettingsState>()((set, get) => ({
         set({ vault: back });
         applyVaultSettings(back);
       }
-      notify.fromError(e, "Couldn't save that setting");
+      notify.fromError(e, "Couldn’t save that setting");
     }
   },
 

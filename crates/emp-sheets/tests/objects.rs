@@ -6,7 +6,7 @@ use emp_sheets::io::xlsx_export::export_xlsx;
 use emp_sheets::io::xlsx_import::import_xlsx;
 use emp_sheets::{
     AutoFilter, Axis, CellEdit, ChartKind, FilterColumn, LegendPos, Rect, SeriesIn, SheetChartSpec,
-    SortKey, StylePatch, Value, Workbook, parse_a1,
+    SheetError, SortKey, StylePatch, Value, Workbook, parse_a1,
 };
 use std::io::Read;
 use std::sync::Arc;
@@ -294,6 +294,41 @@ fn charts_move_together_in_one_undo_step() {
         "undo brings b back (the delete), not the move"
     );
     assert_eq!(w.charts(s)[1].anchor, before[1]);
+}
+
+/// Changing a chart's settings (the popover) only changes a chart that is there: one deleted meanwhile (in another
+/// window) is refused with `NotFound`, never brought back as an upsert would (docs-sheets r3).
+#[test]
+fn a_chart_changed_in_place_is_never_brought_back() {
+    let (mut w, s) = wb();
+    table(&mut w, s);
+    let anchor = Rect::new(1, 5, 15, 10);
+    w.upsert_chart(s, "c1", spec(ChartKind::Bar, "A1:C4"), anchor)
+        .expect("add");
+    let mut edited = w.charts(s)[0].spec.clone();
+    edited.kind = ChartKind::Line;
+    edited.title = Some(" Sales ".into());
+    w.update_chart(s, "c1", edited.clone(), anchor)
+        .expect("change");
+    assert_eq!(w.charts(s)[0].spec.kind, ChartKind::Line);
+    assert_eq!(w.charts(s)[0].spec.title.as_deref(), Some("Sales"));
+    w.undo();
+    assert_eq!(w.charts(s)[0].spec.kind, ChartKind::Bar, "one undo step");
+    w.redo();
+    w.delete_chart(s, "c1").expect("delete");
+    let err = w
+        .update_chart(s, "c1", edited, anchor)
+        .expect_err("a gone chart is refused");
+    assert!(matches!(err, SheetError::NotFound(ref what) if what == "chart"), "{err:?}");
+    assert!(w.charts(s).is_empty(), "it stays deleted");
+    // Its settings are still checked as an upsert's are.
+    w.upsert_chart(s, "c2", spec(ChartKind::Bar, "A1:C4"), anchor)
+        .expect("add c2");
+    assert!(
+        w.update_chart(s, "c2", spec(ChartKind::Bar, "Other!A1:B2"), anchor)
+            .is_err()
+    );
+    assert_eq!(w.charts(s)[0].spec.range, "A1:C4");
 }
 
 #[test]

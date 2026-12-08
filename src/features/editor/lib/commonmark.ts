@@ -199,7 +199,8 @@ const canContain = (parent: BlockType, child: BlockType) => {
 };
 const acceptsLines = (t: BlockType) => t === 'paragraph' || t === 'codeBlock' || t === 'htmlBlock' || t === 'table' || t === 'metadata';
 
-/** The cells of a table row (GFM): split at pipes that are not escaped, outer pipes dropped, cells trimmed. */
+/** The cells of a table row (GFM): split at pipes that are not escaped, outer pipes dropped, cells trimmed of spaces and
+ *  tabs only, as pulldown-cmark trims them (an ideographic or no-break space at a cell's edge is its text, r3-ds#2). */
 function splitRow(line: string, at: number): SrcLine[] {
   let s = line;
   let base = at;
@@ -218,7 +219,7 @@ function splitRow(line: string, at: number): SrcLine[] {
     if (i === s.length || (s[i] === '|' && s[i - 1] !== '\\')) {
       const raw = s.slice(start, i);
       const l = /^[ \t]*/.exec(raw)?.[0].length ?? 0;
-      cells.push({ text: raw.trim(), at: base + start + l });
+      cells.push({ text: raw.replace(/^[ \t]+|[ \t]+$/g, ''), at: base + start + l });
       start = i + 1;
     }
   }
