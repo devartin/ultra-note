@@ -570,7 +570,8 @@ function pace(ctx: MockCtx, month: string): number {
   const today = ctx.clock.today();
   if (month < today.slice(0, 7)) return 1;
   if (month > today.slice(0, 7)) return 0;
-  return Number(today.slice(8, 10)) / daysInMonth(month);
+  // To four places, as Rust (whose stored first-frame views could otherwise come back a last digit off).
+  return Math.round((Number(today.slice(8, 10)) / daysInMonth(month)) * 10_000) / 10_000;
 }
 
 // ── income / spending metrics

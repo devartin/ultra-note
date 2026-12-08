@@ -16,7 +16,7 @@
 //! Statement imports are staged in memory between `finance_import_start`, `_preview` and `_commit` (bounded, 30 min).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
@@ -798,18 +798,25 @@ fn load_rows_tracked(
     let snaps: Vec<Snap> = match fresh.iter().position(|(k, _, _)| k == "transactions") {
         Some(at) if fresh.len() > 1 => {
             let txn_id = fresh[at].1.database.id.as_str();
+            let schemas: Vec<&DbSchema> = fresh.iter().map(|(_, s, _)| s).collect();
+            let (warm, rest) = read_plan(&schemas, at);
             std::thread::scope(|sc| {
                 let read = &read;
                 let txns = sc.spawn(move || read(txn_id));
-                let mut snaps: Vec<Snap> = fresh
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| *i != at)
-                    .map(|(_, (_, s, _))| read(&s.database.id))
+                // Best effort: a database that cannot be decoded is reported by the read that needs it.
+                let warm: Vec<&str> = warm.iter().map(String::as_str).collect();
+                let t = Instant::now();
+                let _ = store.db_rows_warm(&warm);
+                let warm_ms = u64::try_from(t.elapsed().as_millis()).unwrap_or(u64::MAX);
+                ROWS_READ_MS.with(|r| r.set(ReadsMs { warm_ms, ..r.get() }));
+                let mut snaps: Vec<(usize, Snap)> = rest
+                    .into_iter()
+                    .map(|i| (i, read(&fresh[i].1.database.id)))
                     .collect();
                 // A reader that panicked loses nothing: the transactions are read again here.
-                snaps.insert(at, txns.join().unwrap_or_else(|_| read(txn_id)));
-                snaps
+                snaps.push((at, txns.join().unwrap_or_else(|_| read(txn_id))));
+                snaps.sort_unstable_by_key(|(i, _)| *i);
+                snaps.into_iter().map(|(_, snap)| snap).collect()
             })
         }
         _ => fresh.iter().map(|(_, s, _)| read(&s.database.id)).collect(),
@@ -833,6 +840,44 @@ fn load_rows_tracked(
     Ok((out, changed))
 }
 
+/// How [`load_rows_tracked`] reads the databases beside the transactions (`schemas[at]`), on the calling thread
+/// while the transactions are read on another: first it decodes the databases the transactions' rows link to,
+/// directly or through one another (the transactions' world, nearest first), which the transactions' reader would
+/// otherwise decode one after another once the transactions are decoded; then it reads the databases in the
+/// order returned, the ones whose world leaves the transactions out first, since the others wait for the
+/// transactions' decode (fix round 2C: Money's cold ledger build, on a loaded machine).
+fn read_plan(schemas: &[&DbSchema], at: usize) -> (Vec<String>, Vec<usize>) {
+    let by_id: HashMap<&str, &DbSchema> = schemas
+        .iter()
+        .map(|s| (s.database.id.as_str(), *s))
+        .collect();
+    // The databases `from`'s world takes in besides it, nearest first (as the store loads a world).
+    let linked = |from: &str| -> Vec<String> {
+        let mut seen = HashSet::from([from.to_owned()]);
+        let mut order = Vec::new();
+        let mut queue = std::collections::VecDeque::from([from.to_owned()]);
+        while let Some(id) = queue.pop_front() {
+            let Some(s) = by_id.get(id.as_str()) else {
+                continue;
+            };
+            for t in emp_store::query::compute::relation_targets(&s.properties) {
+                if seen.insert(t.clone()) {
+                    order.push(t.clone());
+                    queue.push_back(t);
+                }
+            }
+        }
+        order
+    };
+    let Some(txns) = schemas.get(at) else {
+        return (Vec::new(), (0..schemas.len()).collect());
+    };
+    let txn_id = txns.database.id.as_str();
+    let mut rest: Vec<usize> = (0..schemas.len()).filter(|i| *i != at).collect();
+    rest.sort_by_key(|i| linked(&schemas[*i].database.id).iter().any(|t| t == txn_id));
+    (linked(txn_id), rest)
+}
+
 /// One read's wall time and its thread's time on a CPU and waiting for one, in ms (diagnostics of a cold build).
 #[derive(Clone, Copy, Debug, Default)]
 struct ReadMs {
@@ -841,11 +886,13 @@ struct ReadMs {
     runq: u64,
 }
 
-/// The reads of one [`load_rows_tracked`]: the transactions' and the other databases' together.
+/// The reads of one [`load_rows_tracked`]: the transactions' and the other databases' together, and how long the
+/// databases the transactions link to took to decode beside them (wall, ms).
 #[derive(Clone, Copy, Debug, Default)]
 struct ReadsMs {
     txns: ReadMs,
     others: ReadMs,
+    warm_ms: u64,
 }
 
 thread_local! {
@@ -854,6 +901,7 @@ thread_local! {
         std::cell::Cell::new(ReadsMs {
             txns: ReadMs { wall: 0, cpu: 0, runq: 0 },
             others: ReadMs { wall: 0, cpu: 0, runq: 0 },
+            warm_ms: 0,
         })
     };
 }
@@ -1405,6 +1453,7 @@ impl Ledger {
                     other_rows_ms = reads.others.wall,
                     other_cpu_ms = reads.others.cpu,
                     other_runq_ms = reads.others.runq,
+                    warm_ms = reads.warm_ms,
                     build_ms = ms(t0.elapsed() - rows_ms),
                     total_ms = ms(started.elapsed()),
                     cpu_ms,
@@ -1599,25 +1648,48 @@ impl Ledger {
         let threads = std::thread::available_parallelism()
             .map_or(1, std::num::NonZeroUsize::get)
             .min(8);
+        // Parsed transactions by row id, in row order.
+        type Parsed = Vec<(String, (Txn, TxnMeta))>;
         // 20,000 transactions took ~80-100 ms on one thread, a third of a cold build (3c perf P1-6).
-        let parsed: Vec<Vec<(String, (Txn, TxnMeta))>> = if rows.len() < PARALLEL_TXNS_MIN
-            || threads < 2
-        {
+        let parsed: Vec<Parsed> = if rows.len() < PARALLEL_TXNS_MIN || threads < 2 {
             vec![parse(rows)]
         } else {
+            // Chunks are handed out as threads come free and this thread takes them too: on a loaded machine a
+            // thread that is run late holds up one chunk, not a fixed share of the rows (fix round 2C).
+            let chunks: Vec<&[RowDto]> = rows
+                .chunks(rows.len().div_ceil(threads * 4).max(256))
+                .collect();
+            let next = AtomicUsize::new(0);
+            let work = || {
+                let mut done = Vec::new();
+                loop {
+                    let k = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(c) = chunks.get(k) else {
+                        break;
+                    };
+                    done.push((k, parse(c)));
+                }
+                done
+            };
+            let mut parts: Vec<Option<Parsed>> = chunks.iter().map(|_| None).collect();
             std::thread::scope(|sc| {
-                let handles: Vec<_> = rows
-                    .chunks(rows.len().div_ceil(threads))
-                    .map(|c| sc.spawn(move || parse(c)))
-                    .collect();
-                // A parse thread that panicked loses nothing: its rows are parsed again here.
-                let chunks: Vec<&[RowDto]> = rows.chunks(rows.len().div_ceil(threads)).collect();
-                handles
+                let helpers: Vec<_> = (1..threads).map(|_| sc.spawn(work)).collect();
+                let mine = work();
+                let theirs = helpers
                     .into_iter()
-                    .zip(chunks)
-                    .map(|(h, c)| h.join().unwrap_or_else(|_| parse(c)))
-                    .collect()
-            })
+                    .flat_map(|h| h.join().unwrap_or_default());
+                for (k, p) in mine.into_iter().chain(theirs) {
+                    if let Some(slot) = parts.get_mut(k) {
+                        *slot = Some(p);
+                    }
+                }
+            });
+            // A parse thread that panicked loses nothing: the chunks it held are parsed again here.
+            parts
+                .into_iter()
+                .zip(&chunks)
+                .map(|(p, c)| p.unwrap_or_else(|| parse(c)))
+                .collect()
         };
         for (id, (t, m)) in parsed.into_iter().flatten() {
             self.txn_meta.insert(id, m);
@@ -2416,7 +2488,9 @@ fn overview_of(
     let nw30 = l.net_worth_point(day30, marks.map(|k| k.value_at(day30)))?;
     let bm = budget_month(store, instance_id, l, m)?;
     let period = budget_period(m, budget_config(store, instance_id).month_start_day);
-    let pace = budget::pace(&period, today);
+    // To four places (a marker's position): a longer fraction (7/31 = 0.22580645161290322) can come back from the
+    // stored first-frame view a last digit off, so the stored answer would not be the computed one.
+    let pace = (budget::pace(&period, today) * 10_000.0).round() / 10_000.0;
     let names: HashMap<&str, &Category> = l.categories.iter().map(|c| (c.id.as_str(), c)).collect();
     let budget_rows = bm
         .categories
@@ -8934,6 +9008,117 @@ mod tests {
             })
             .collect();
         Ledger::build(dbs, base_currency(store)).unwrap()
+    }
+
+    #[test]
+    fn a_cold_build_decodes_the_transactions_world_beside_them_and_reads_the_rest_first() {
+        let (_dir, store) = test_support::temp_store();
+        let inst = empty_money(&store);
+        let lay = read_instance_layout(&store, &inst).unwrap();
+        let schemas: Vec<&DbSchema> = lay.dbs.iter().map(|(_, s, _)| s).collect();
+        let key_of = |id: &str| {
+            lay.dbs
+                .iter()
+                .find(|(_, s, _)| s.database.id == id)
+                .map(|(k, _, _)| k.as_str())
+        };
+        let at = lay
+            .dbs
+            .iter()
+            .position(|(k, _, _)| k == "transactions")
+            .unwrap();
+        let (warm, rest) = read_plan(&schemas, at);
+        let warm: Vec<&str> = warm.iter().map(|id| key_of(id).unwrap()).collect();
+        // What the transactions link to, and the budget lines their categories link to: nothing else (recurring,
+        // goals, rules, ... link to the transactions' world, not the other way round).
+        let mut linked = warm.clone();
+        linked.sort_unstable();
+        assert_eq!(linked, ["accounts", "budgets", "categories", "payees"]);
+        let pos = |k: &str| warm.iter().position(|w| *w == k).unwrap();
+        assert!(
+            pos("budgets") > pos("categories"),
+            "nearest first: {warm:?}"
+        );
+        // Every other database is read once, the ones that do not wait for the transactions' decode first.
+        let mut all = rest.clone();
+        all.sort_unstable();
+        assert_eq!(
+            all,
+            (0..lay.dbs.len()).filter(|i| *i != at).collect::<Vec<_>>()
+        );
+        let read: Vec<&str> = rest.iter().map(|i| lay.dbs[*i].0.as_str()).collect();
+        if let Some(n) = read.iter().position(|k| *k == "networth") {
+            assert_eq!(n, 0, "net worth links to nothing: {read:?}");
+        }
+        // Without transactions in the layout's reach, nothing is warmed.
+        assert_eq!(read_plan(&schemas, lay.dbs.len()).0, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_large_cold_build_parses_every_transaction_once_in_row_order() {
+        let (_dir, store) = test_support::temp_store();
+        let inst = empty_money(&store);
+        let l = Ledger::load(&store, &inst).unwrap();
+        let acct = checking_of(&l);
+        let cats: Vec<String> = l
+            .categories
+            .iter()
+            .filter(|c| !c.is_income)
+            .map(|c| c.id.clone())
+            .collect();
+        let tdb = l.db("transactions").unwrap().id().to_owned();
+        drop(l);
+        for i in 0..12_i64 {
+            txn_create(
+                &store,
+                &TxnCreateReq {
+                    instance_id: inst.clone(),
+                    date: (NaiveDate::from_ymd_opt(2026, 11, 30).unwrap()
+                        - chrono::Duration::days(i * 9))
+                    .to_string(),
+                    payee: format!("Shop {}", i % 5),
+                    amount: format!("-{}.{:02}", 10 + i, i * 7 % 100),
+                    account_id: acct.clone(),
+                    category_id: Some(cats[i as usize % cats.len()].clone()),
+                    memo: None,
+                },
+            )
+            .unwrap();
+        }
+        clear_ledger_cache();
+        let small: Decimal = Ledger::load(&store, &inst)
+            .unwrap()
+            .txns
+            .iter()
+            .map(|t| t.amount)
+            .sum();
+        // 4,500 rows (12 × 375): past the parallel parse's threshold, in many chunks.
+        let seed: Vec<BTreeMap<String, CellValue>> = store
+            .db_rows_snapshot(&tdb)
+            .unwrap()
+            .0
+            .into_iter()
+            .map(|r| r.values)
+            .collect();
+        assert_eq!(seed.len(), 12);
+        let more: Vec<BTreeMap<String, CellValue>> =
+            seed.iter().cycle().take(4_500 - 12).cloned().collect();
+        for chunk in more.chunks(1_000) {
+            store
+                .db_rows_insert_bulk(&tdb, chunk.to_vec(), None)
+                .unwrap();
+        }
+        const { assert!(4_500 >= PARALLEL_TXNS_MIN) };
+        clear_ledger_cache();
+        let l = Ledger::load(&store, &inst).unwrap();
+        let rows = store.db_rows_snapshot(&tdb).unwrap().0;
+        assert_eq!(
+            l.txns.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>()
+        );
+        assert_eq!(l.txn_meta.len(), 4_500);
+        let total: Decimal = l.txns.iter().map(|t| t.amount).sum();
+        assert_eq!(total, small * Decimal::from(375));
     }
 
     #[test]

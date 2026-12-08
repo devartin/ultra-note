@@ -912,6 +912,46 @@ pub(crate) fn patch_cached_rows(
     Ok(())
 }
 
+/// Database `db_id` at `key` from the session cache, else decoded and cached. One decode of a database at a time
+/// per session (its load gate): a caller that finds it being decoded waits for that decode and takes its result.
+fn cached_or_decoded(
+    conn: &Connection,
+    s: &Arc<Session>,
+    codec: &Codec,
+    db_id: &str,
+    key: DbKey,
+) -> Result<Arc<DbData>> {
+    if let Some(d) = cached_db(s, db_id, key) {
+        return Ok(d);
+    }
+    let gate = load_gate(s, db_id);
+    let _one_at_a_time = gate.lock();
+    // Decoded by the caller this waited for.
+    if let Some(d) = cached_db(s, db_id, key) {
+        return Ok(d);
+    }
+    let d = Arc::new(load_db_data(conn, codec, db_id)?);
+    store_db(s, key, &d);
+    Ok(d)
+}
+
+/// Decodes the databases `ids` into the session cache, in order, without assembling their worlds (each is skipped
+/// when cached, missing or failing: the read that needs it reports the error). A reader that has to wait for a
+/// large database another thread is decoding decodes the others it will need meanwhile, instead of after it (fix
+/// round 2C: Money's cold ledger build, whose transactions' world otherwise decoded the accounts, payees and
+/// categories one after another once the 20,000 transactions were done).
+pub(crate) fn warm_dbs(conn: &Connection, s: &Arc<Session>, ids: &[&str]) -> Result<()> {
+    for id in ids {
+        if let Some(key) = db_key(conn, id)? {
+            match cached_or_decoded(conn, s, &s.codec, id, key) {
+                Ok(_) | Err(StoreError::NotFound(_) | StoreError::Damaged { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The database and every database reachable through relations (breadth-first, at most 16), through the session
 /// cache: unchanged databases are not decoded again, and an unchanged set of databases reuses the assembled world. Read paths only (never inside a write transaction).
 pub(crate) fn load_world_cached(
@@ -934,25 +974,10 @@ pub(crate) fn load_world_cached(
             }
             continue;
         };
-        let data = match cached_db(s, &t, key) {
-            Some(d) => d,
-            None => {
-                let gate = load_gate(s, &t);
-                let _one_at_a_time = gate.lock();
-                // Decoded by the caller this waited for.
-                match cached_db(s, &t, key) {
-                    Some(d) => d,
-                    None => match load_db_data(conn, codec, &t) {
-                        Ok(d) => {
-                            let d = Arc::new(d);
-                            store_db(s, key, &d);
-                            d
-                        }
-                        Err(StoreError::NotFound(_)) if t != db_id => continue,
-                        Err(e) => return Err(e),
-                    },
-                }
-            }
+        let data = match cached_or_decoded(conn, s, codec, &t, key) {
+            Ok(d) => d,
+            Err(StoreError::NotFound(_)) if t != db_id => continue,
+            Err(e) => return Err(e),
         };
         queue.extend(relation_targets(&data.props));
         keys.push((t, key));
