@@ -27,7 +27,7 @@ export function recoveryFileText(words: string[], created: string): string {
   return (
     `Ultranote recovery key\n\n${rows.join('\n')}\n\nCreated ${created}.\n\n` +
     `If you forget your password, choose "Use recovery key" on the lock screen and enter these 24 words.\n` +
-    `Store this somewhere safe. If you lose both your password and this key, your data cannot be recovered.\n`
+    `Store this somewhere safe. If you lose both your password and this key, your data can’t be recovered.\n`
   );
 }
 

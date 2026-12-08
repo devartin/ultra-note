@@ -33,6 +33,8 @@
 //   - An encrypted first run quit on the recovery-key screen resumes on Home after unlocking, and Home holds still once
 //     it has settled: To do and the habits line are there from the first settled frame and Recent does not move
 //     (fix1 e2e-a#6).
+//   - r3-x-resume: a first run resumed on relaunch says what really exists: an app built then removed is neither shown
+//     as done nor built again, the one still to build is built, and "Your apps are ready" names only what is there.
 //   - With E2E_OLD_HOME (an XDG data home written by Ultranote 0.3.0 with Tasks and Habits installed), the upgrade
 //     runs when the vault opens: roles and 1.0 names are in place before any app hub is opened.
 // Run: DISPLAY=:99 dbus-run-session -- node scripts/e2e/run.mjs apps-core
@@ -1105,6 +1107,7 @@ export default async function run({ shots }) {
   }
 
   failures.push(...(await resumedHome(shots)));
+  failures.push(...(await truthfulResume(shots)));
 
   // ── Optional: a workspace written by Ultranote 0.3.0 is upgraded when the vault opens.
   if (process.env.E2E_OLD_HOME) failures.push(...(await oldVault(process.env.E2E_OLD_HOME, shots)));
@@ -1173,6 +1176,79 @@ async function resumedHome(shots) {
     }
   } catch (e) {
     failures.push(`resume: ${e.message}`);
+  } finally {
+    await endSession(s);
+  }
+  return failures;
+}
+
+/**
+ * r3-x-resume: a first run cut short builds the rest on the next launch, and Home's progress says what really exists.
+ * First run built Habits and Money; Habits was removed since; the saved plan still lists Investments, Taxes, Spreadsheet
+ * Studio and Tasks (as if Ultranote quit before building them). On relaunch "Setting up your apps" shows Money as done
+ * and builds the rest, never lists Habits (not "done", and not built again), and "Your apps are ready" leaves it out.
+ */
+async function truthfulResume(shots) {
+  const failures = [];
+  let s = await desktopSession({ app: APP, port: PORT, nativePort: PORT + 1 });
+  const home = s.dataHome;
+  let u = ui(s, { shotsDir: shots, prefix: `${name}-resume-truth` });
+  let ws = null;
+  try {
+    await waitBoot(s, u);
+    await onboardPlain(s, u, { name: 'Ana', apps: ['Habits', 'Money'], tasks: false });
+    ws = (await ipc(s, 'workspace_list', {})).ok?.[0]?.id ?? null;
+    const insts = (await ipc(s, 'lifeapp_instances', { workspaceId: ws })).ok ?? [];
+    const plan = (await ipc(s, 'kv_get', { ns: 'ui.onboarding', key: 'plan' })).ok;
+    const habits = insts.find((i) => i.appId === 'habits');
+    if (!plan || !habits) throw new Error(`first run left the plan ${JSON.stringify(plan)} and apps ${JSON.stringify(insts.map((i) => i.appId))}`);
+    const off = await ipc(s, 'lifeapp_uninstall', { instanceId: habits.id, keepContent: false });
+    if (off.err) throw new Error(`removing Habits: ${off.err.message}`);
+    // Several apps still to build, so Home shows its progress rows for a while before "Your apps are ready".
+    const set = await ipc(s, 'kv_set', { ns: 'ui.onboarding', key: 'plan', value: { ...plan, apps: [...plan.apps, 'portfolio', 'tax-organizer', 'spreadsheet-studio', 'life-os'] } });
+    if (set.err) throw new Error(`saving the plan: ${set.err.message}`);
+  } catch (e) {
+    failures.push(`resume truth: first run: ${e.message}`);
+  } finally {
+    await endSession(s);
+  }
+  if (failures.length) return failures;
+  s = await desktopSession({ app: APP, port: PORT, nativePort: PORT + 1, dataHome: home });
+  u = ui(s, { shotsDir: shots, prefix: `${name}-resume-truth` });
+  try {
+    await waitBoot(s, u);
+    // Every row Home shows while it builds, as "<title>:<state>" (the first state seen per app comes first), watched
+    // from the moment the app is up (Home may still be loading).
+    const seen = [];
+    let shot = false;
+    let settled = false;
+    const t0 = Date.now();
+    while (!settled && Date.now() - t0 < 90000) {
+      const rows = await s.exec(`return [...document.querySelectorAll('.hm-setup-row')].map(r=>(r.querySelector('.hm-row-title')?.textContent.trim()??'?')+':'+r.getAttribute('data-state'))`).catch(() => []);
+      for (const r of rows) if (!seen.includes(r)) seen.push(r);
+      if (rows.length && !shot) {
+        shot = true;
+        await u.shot('90-resume-building');
+      }
+      settled = await s.exec(`return !!document.querySelector('.hm-setup-done') || !!document.querySelector('.hm-setup-row[data-state=error]')`).catch(() => false);
+      if (!settled) await sleep(50);
+    }
+    await waitHome(s, 20000);
+    const ready = await s.exec(`return document.querySelector('.hm-setup-done')?.innerText.replace(/\\s+/g,' ').trim() ?? null`);
+    await u.shot('91-resume-ready');
+    console.log(`apps-core resume truth: rows seen ${JSON.stringify(seen)}; ready ${JSON.stringify(ready)}`);
+    if (!seen.length) failures.push('resume truth: Home never showed "Setting up your apps" while the rest of the plan was built');
+    if (seen.some((r) => r.startsWith('Habits:'))) failures.push(`resume truth: Home listed Habits, which was removed, while setting up: ${JSON.stringify(seen)}`);
+    const money = seen.find((r) => r.startsWith('Money:'));
+    if (money && money !== 'Money:done') failures.push(`resume truth: Money, already built, first showed as ${money}: ${JSON.stringify(seen)}`);
+    if (seen.some((r) => r.endsWith(':error'))) failures.push(`resume truth: a row failed: ${JSON.stringify(seen)}`);
+    if (!ready || !['Money', 'Investments', 'Taxes', 'Spreadsheet Studio', 'Tasks'].every((a) => ready.includes(a)) || /Habits/.test(ready)) failures.push(`resume truth: "Your apps are ready" reads ${JSON.stringify(ready)} (rows seen ${JSON.stringify(seen)})`);
+    const after = ((await ipc(s, 'lifeapp_instances', { workspaceId: ws })).ok ?? []).filter((i) => !i.detached).map((i) => i.appId).sort();
+    if (JSON.stringify(after) !== JSON.stringify(['life-os', 'money-hq', 'portfolio', 'spreadsheet-studio', 'tax-organizer'])) failures.push(`resume truth: the workspace has ${JSON.stringify(after)} after the relaunch (Habits must not be built again)`);
+    const errs = (await u.errors()).filter((e) => !/ResizeObserver/.test(e));
+    if (errs.length) failures.push(`resume truth: console errors: ${errs.join(' | ').slice(0, 300)}`);
+  } catch (e) {
+    failures.push(`resume truth: ${e.message}`);
   } finally {
     await endSession(s);
   }

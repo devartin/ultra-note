@@ -103,6 +103,16 @@ fn taxes_outside_the_us_get_only_generic_deduction_categories() {
             "Other"
         ]
     );
+    // "Another country" (no country code) is the same Generic organizer.
+    let e3 = common::env(false);
+    register_packs(&e3.store);
+    let other = install(
+        &e3,
+        "tax-organizer",
+        json!({"jurisdiction": {"country": "OTHER", "year": 2026}}),
+    );
+    let db3 = id_of(&e3, &other.created, "Deductions & credits");
+    assert_eq!(categories(&e3, &db3), got);
     let e2 = common::env(false);
     register_packs(&e2.store);
     let us = install(

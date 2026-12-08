@@ -159,7 +159,7 @@ pub async fn app_reveal_data_dir(
     let dir = state.paths.data_dir.clone();
     app.opener()
         .open_path(dir.to_string_lossy(), None::<&str>)
-        .map_err(|_| ApiError::new(ErrorCode::Io, "Could not open the data folder"))
+        .map_err(|_| ApiError::new(ErrorCode::Io, "Couldn’t open the data folder"))
 }
 
 /// `app_reveal_logs({})`: opens the logs folder (`<data>/logs`) in the file manager. Logs hold no content, titles or
@@ -175,7 +175,7 @@ pub async fn app_reveal_logs(
     std::fs::create_dir_all(&dir)?;
     app.opener()
         .open_path(dir.to_string_lossy(), None::<&str>)
-        .map_err(|_| ApiError::new(ErrorCode::Io, "Could not open the logs folder"))
+        .map_err(|_| ApiError::new(ErrorCode::Io, "Couldn’t open the logs folder"))
 }
 
 /// `app_quit({})`: persists state, locks and exits.
@@ -352,7 +352,7 @@ fn launch(app: &AppHandle, target: &ExternalUrl) -> ApiResult<()> {
     tracing::info!(host_hash = %crate::logging::hash_for_log(&target.punycode), "opening external link");
     app.opener()
         .open_url(target.url.clone(), None::<&str>)
-        .map_err(|_| ApiError::new(ErrorCode::Io, "Could not open the link"))
+        .map_err(|_| ApiError::new(ErrorCode::Io, "Couldn’t open the link"))
 }
 
 /// Starts the `open_external` flow for an already validated URL: opens remembered https hosts directly, otherwise

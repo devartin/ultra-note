@@ -4,20 +4,19 @@ import { execSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { removeDirOnExit } from './cleanup.mjs';
+import { appPidForDataHome, removeDirOnExit } from './cleanup.mjs';
 import { KEY, sleep } from './wd.mjs';
 import { onboardPlain } from './flows.mjs';
 
 /** The app can outlive its WebDriver session; a second launch on the same data must not meet the first. */
 export function killApp(dataHome) {
   if (!dataHome) return;
-  try {
-    execSync(
-      `for p in $(pgrep -f emp-app); do if tr '\\0' '\\n' < /proc/$p/environ 2>/dev/null | grep -qx "XDG_DATA_HOME=${dataHome}"; then kill $p; fi; done`,
-      { shell: '/bin/bash', stdio: 'ignore' },
-    );
-  } catch {
-    /* nothing to kill */
+  for (let pid = appPidForDataHome(dataHome), n = 0; pid && n < 4; pid = appPidForDataHome(dataHome), n++) {
+    try {
+      process.kill(Number(pid), 'SIGTERM');
+    } catch {
+      return; // already gone
+    }
   }
 }
 

@@ -248,6 +248,10 @@ export async function webkitSession({ port = 4446, url } = {}) {
       throw e;
     }
   }
+  // A driver this call started goes when the process ends, also on Ctrl+C or `kill` (lib/cleanup.mjs), not only when
+  // the session is ended.
+  const own = driver;
+  const forget = own ? atExit(() => own.kill('SIGKILL')) : () => undefined;
   const v = await request(base, 'POST', '/session', {
     capabilities: {
       alwaysMatch: {
@@ -256,7 +260,10 @@ export async function webkitSession({ port = 4446, url } = {}) {
       },
     },
   });
-  const s = wrap(base, v.sessionId, async () => driver?.kill('SIGTERM'));
+  const s = wrap(base, v.sessionId, async () => {
+    forget();
+    driver?.kill('SIGTERM');
+  });
   if (url) await s.go(url);
   return s;
 }

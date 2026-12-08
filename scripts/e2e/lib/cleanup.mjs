@@ -66,6 +66,21 @@ export function pidsForDataHome(dataHome) {
   return out;
 }
 
+/**
+ * The pid of the app launched for `dataHome`: of the processes with that data folder, the one whose command line names
+ * `name` (tauri-driver and WebKitWebDriver share the folder but not the name). '' when it is not running.
+ */
+export function appPidForDataHome(dataHome, name = 'emp-app') {
+  for (const pid of pidsForDataHome(dataHome)) {
+    try {
+      if (readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes(name)) return String(pid);
+    } catch {
+      // Gone since the folder was matched.
+    }
+  }
+  return '';
+}
+
 /** Kill (SIGKILL) every process launched for `dataHome`, synchronously: safe inside an exit handler. */
 export function killDataHome(dataHome) {
   for (const pid of pidsForDataHome(dataHome)) {

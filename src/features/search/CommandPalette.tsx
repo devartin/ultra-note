@@ -45,6 +45,7 @@ import { useUi, type PaletteMode } from "@/stores/ui";
 import { useVault } from "@/stores/vault";
 import { useWorkspace } from "@/stores/workspace";
 import { Kbd } from "@/ui/Kbd";
+import { keepOpenForTopLayer } from "@/ui/layer";
 import { Spinner } from "@/ui/Spinner";
 import { duration, ease } from "@/ui/motion/tokens";
 import { motionMs, REGISTER } from "@/ui/motion/register";
@@ -425,6 +426,8 @@ export default function CommandPalette() {
                 onEscapeKeyDown={(e) => {
                   if (escRef.current?.()) e.preventDefault();
                 }}
+                // A press or focus in a toast is not outside the palette (ui/layer.ts, r3-sh-toastclick).
+                onInteractOutside={keepOpenForTopLayer}
               >
                 <m.div
                   ref={setPanel}

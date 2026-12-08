@@ -24,7 +24,7 @@ import { createRituals, repeatMs, ritualsFor } from '@/features/lifeapps/mock/ri
 import { createEnv, instancesTable, isoDay, lucide, type InstanceRecord, type Env } from '@/features/lifeapps/mock/env';
 import { areaNames, installLifeOs, sampleLifeOs } from '@/features/lifeapps/mock/lifeos';
 import { habitItems, installHabits, refreshHabitStats, sampleLog } from '@/features/lifeapps/mock/habits';
-import { addTaxRows, installMoneyHq, installPortfolio, installTax, taxRowTitles } from '@/features/lifeapps/mock/finance';
+import { addTaxRows, installMoneyHq, installPortfolio, installTax, moneyGroupChanges, moneyMethodOf, setMoneyGroups, taxRowTitles } from '@/features/lifeapps/mock/finance';
 import { installSheets, addStudioSpreadsheet } from '@/features/lifeapps/mock/sheets';
 import { insightsFor, metricsFor, rawMetrics } from '@/features/lifeapps/mock/metrics';
 import { habitsView, lifeosLists, lifeosToday } from '@/features/lifeapps/mock/views';
@@ -574,7 +574,7 @@ function tuneupDiff(ctx: MockCtx, inst: InstanceRecord, answers: Record<string, 
     // The hub's text names the weekly review (Rust brings the dashboard up to date when it is turned on or off).
     habits: ['habits:pick', 'weekly:identity', 'dashboard:review'],
     // The budget method changes Money's hub (its "Left to spend" / "To be assigned" tile) and its guide page; the
-    // preview's categories (the finance seed's) carry no method-dependent values, so none of them changes.
+    // categories it regroups are listed row by row below, as Rust lists them.
     'money-hq': ['hq:method', 'how:method', 'accounts:accounts', 'recurring:bills', 'goals:goals'],
     portfolio: ['targets:targets', 'ips:targets', 'ips:rebalance', 'inv_accounts:accounts'],
     'tax-organizer': ['documents:income', 'hub:jurisdiction', 'estimates:income'],
@@ -587,6 +587,11 @@ function tuneupDiff(ctx: MockCtx, inst: InstanceRecord, answers: Record<string, 
     const fields = map.filter((s) => s.startsWith(`${key}:`)).map((s) => s.split(':')[1]).filter((f) => changed.includes(f));
     if (fields.length) update.push({ key, fields, conflict: fields.some((f) => (inst.touched[key] ?? []).includes(f)) });
     else keep.push(key);
+  }
+  // Money's categories the new budget method regroups, one update per row as Rust lists them ("16 rows in Categories"
+  // in the review); a row whose group you changed is a conflict (r3-apps#2).
+  if (inst.appId === 'money-hq') {
+    for (const g of moneyGroupChanges(ctx, inst.keyMap.categories, moneyMethodOf(inst.answers), moneyMethodOf(next))) update.push({ key: g.key, fields: ['group'], conflict: g.conflict });
   }
   // What an earlier tune-up took away comes back when the answers make it again (Rust restores it from the Trash).
   const back = comingBack(ctx, inst, next, plan);
@@ -626,7 +631,7 @@ function tuneupDiff(ctx: MockCtx, inst: InstanceRecord, answers: Record<string, 
   };
 }
 
-async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<string, unknown>, progress: (d: number, t: number, l?: string) => void): Promise<Id[]> {
+async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<string, unknown>, acceptConflicts: string[], progress: (d: number, t: number, l?: string) => void): Promise<Id[]> {
   const m = requireManifest(inst.appId);
   const today = isoDay(ctx.clock.now());
   const next = resolveAnswers(m, { ...inst.answers, ...answers }, 'guided', today).answers;
@@ -639,7 +644,10 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
     ctx.pages.restore(restore);
     changed.push(...restore);
   }
-  const total = Math.max(1, diff.add.length + diff.update.length) + 1;
+  // Rows an update regroups (Money's categories) are one step, as they are one line in the review.
+  const pageUpdates = diff.update.filter((u) => !u.key.includes('.row:'));
+  const rowUpdates = diff.update.length - pageUpdates.length;
+  const total = Math.max(1, diff.add.length + pageUpdates.length + (rowUpdates ? 1 : 0)) + 1;
   let done = 0;
   const tick = async (label: string) => {
     done += 1;
@@ -649,6 +657,8 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
   // What the review listed for choices, rituals and rows, decided before anything changes (as Rust does).
   const opts = optionChanges(ctx, inst, next);
   const rituals = ritualAdds(inst, plan, comingBack(ctx, inst, next, plan), ctx.clock.now());
+  // A row whose group you changed is regrouped only when you accepted it, as Rust overwrites a conflict.
+  const regroup = inst.appId === 'money-hq' ? moneyGroupChanges(ctx, inst.keyMap.categories, moneyMethodOf(inst.answers), moneyMethodOf(next)).filter((g) => !g.conflict || acceptConflicts.includes(g.key)) : [];
   // Names a database already has (a row that stayed): a tune-up that makes it again keeps that row, as Rust does.
   const titlesIn = (dbId: Id | undefined): Set<string> => {
     if (!dbId) return new Set();
@@ -686,7 +696,12 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
       }
     }
   }
-  for (const u of diff.update) if (!changed.includes(inst.keyMap[u.key])) await tick(`Updating ${u.key.replace(/_/g, ' ')}`);
+  for (const u of pageUpdates) if (!changed.includes(inst.keyMap[u.key])) await tick(`Updating ${u.key.replace(/_/g, ' ')}`);
+  if (regroup.length && inst.keyMap.categories) {
+    await tick('Updating categories');
+    setMoneyGroups(ctx, inst.keyMap.categories, regroup);
+    changed.push(inst.keyMap.categories);
+  }
   // fix2c-apps r2 #3: take away what the new answers no longer make, and bring back what an earlier tune-up took away.
   const back = comingBack(ctx, inst, next, plan);
   const gone = outdated(ctx, inst, next, plan).filter((g) => g.how);
@@ -747,7 +762,10 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
     // What was taken away is no longer as made; what came back (or is new) counts as made from now.
     const made = { ...(x.made ?? stamps(ctx, x)) };
     for (const g of gone) delete made[g.id];
-    for (const [id, st] of Object.entries(stamps(ctx, x))) if (!(id in made)) made[id] = st;
+    const fresh = stamps(ctx, x);
+    for (const [id, st] of Object.entries(fresh)) if (!(id in made)) made[id] = st;
+    // Rows the tune-up itself regrouped are still as the app made them.
+    for (const g of regroup) if (fresh[g.rowId]) made[g.rowId] = fresh[g.rowId];
     x.made = made;
   });
   progress(total, total, 'Done');
@@ -977,7 +995,7 @@ export const handlers: MockHandlers = {
   lifeapp_tuneup_apply: async (req, ctx) => {
     const inst = requireInstance(ctx, req.instanceId);
     if (inst.detached) throw new BackendError('CONFLICT', 'This app was detached; tune-ups no longer change its content');
-    return { changed: await applyTuneup(ctx, inst, checkAnswers(req.answers ?? {}), ctx.progress) };
+    return { changed: await applyTuneup(ctx, inst, checkAnswers(req.answers ?? {}), req.acceptConflicts ?? [], ctx.progress) };
   },
   lifeapp_detach: (req, ctx) => {
     const inst = requireInstance(ctx, req.instanceId);
