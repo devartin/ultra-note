@@ -902,3 +902,92 @@ describe("reminders, declined conflicts and sample habits, as desktop (apps roun
     expect((await cells(api, ws.id, h, "Habits", ["Name"])).map((r) => r[1])).toEqual(["Floss", "Read 20 min"]);
   });
 });
+
+describe("pages a tune-up rewrites, as desktop (apps round 4 review r3)", () => {
+  type Api = Awaited<ReturnType<typeof fresh>>["api"];
+  const keys = (d: { update: { key: string; conflict: boolean }[] }) => d.update.map((u) => `${u.key}${u.conflict ? " (conflict)" : ""}`).sort();
+  const pageOf = async (api: Api, wsId: string, instanceId: string, title: string) => (await api.workspace.open({ id: wsId })).pages.find((p) => p.appInstanceId === instanceId && p.kind !== "database" && p.title === title && !p.deletedAt)!;
+  const text = async (api: Api, id: string) => JSON.stringify((await api.page.get({ id })).doc);
+  const versions = async (api: Api, id: string) => (await api.version.list({ targetId: id, targetKind: "page_doc" })).length;
+
+  test("Tasks: a ritual's time or rule lists only its reminder, and no page names the time; the way of prioritising rewrites the guide", { timeout: 60_000 }, async () => {
+    const { api, ws } = await fresh();
+    const rituals = {
+      daily: { rrule: "FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR", time: "08:30" },
+      shutdown: { rrule: "FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR", time: "17:30" },
+      weekly: { rrule: "FREQ=WEEKLY;BYDAY=FR", time: "16:00" },
+      monthly: { rrule: "FREQ=MONTHLY;BYMONTHDAY=1", time: "09:00" },
+    };
+    const a0 = { style: "simple", areas: ["work", "health"], priority: "p1_p4", rituals };
+    const l = (await (await api.lifeapp.install({ appId: "life-os", answers: a0, mode: "quick", disabledKeys: [], workspaceId: ws.id, sampleData: false })).result).instanceId;
+    const weekly = await pageOf(api, ws.id, l, "Weekly review");
+    expect(await text(api, weekly.id)).not.toMatch(/Friday|4:00/);
+    const a1 = { ...a0, rituals: { ...rituals, daily: { ...rituals.daily, time: "07:30" } } };
+    expect(keys(await api.lifeapp.tuneupPreview({ instanceId: l, answers: a1 }))).toEqual(["reminder:daily_plan"]);
+    const a2 = { ...a0, rituals: { ...rituals, weekly: { rrule: "FREQ=WEEKLY;BYDAY=SU", time: "16:00" } } };
+    expect(keys(await api.lifeapp.tuneupPreview({ instanceId: l, answers: a2 }))).toEqual(["reminder:weekly_ritual"]);
+    // The way of prioritising is in "How Tasks works" (desktop `method[content]`), never an update of the Tasks database.
+    const guide = await pageOf(api, ws.id, l, "How Tasks works");
+    expect(await text(api, guide.id)).toContain("four priority levels");
+    const top3 = { ...a0, priority: "top3" };
+    expect(keys(await api.lifeapp.tuneupPreview({ instanceId: l, answers: top3 }))).toEqual(["method"]);
+    await (await api.lifeapp.tuneupApply({ instanceId: l, answers: top3, acceptConflicts: [] })).result;
+    expect(await text(api, guide.id)).toContain("Top 3 per day");
+    expect(await versions(api, guide.id)).toBe(1);
+    expect(keys(await api.lifeapp.tuneupPreview({ instanceId: l, answers: top3 }))).toEqual([]);
+  });
+
+  test("Habits: the identity line is on the dashboard and the streak rule in the guide; Apply writes both, the old text kept as a version", { timeout: 60_000 }, async () => {
+    const { api, ws } = await fresh();
+    const a0 = { pick: [{ name: "Journal", type: "yes_no", schedule: "daily" }], identity: "a calm person", grace: "never_miss_twice", review: true };
+    const h = (await (await api.lifeapp.install({ appId: "habits", answers: a0, mode: "quick", disabledKeys: [], workspaceId: ws.id, sampleData: false })).result).instanceId;
+    const hub = await pageOf(api, ws.id, h, "Habits");
+    const weekly = await pageOf(api, ws.id, h, "Weekly habit review");
+    expect(await text(api, hub.id)).toContain("someone who a calm person");
+    expect(await text(api, weekly.id)).not.toContain("becoming");
+    const a1 = { ...a0, identity: "a reader" };
+    expect(keys(await api.lifeapp.tuneupPreview({ instanceId: h, answers: a1 }))).toEqual(["dashboard"]);
+    expect(keys(await api.lifeapp.tuneupPreview({ instanceId: h, answers: { ...a0, identity: "" } }))).toEqual(["dashboard"]);
+    await (await api.lifeapp.tuneupApply({ instanceId: h, answers: a1, acceptConflicts: [] })).result;
+    expect(await text(api, hub.id)).toContain("someone who a reader");
+    expect(await versions(api, hub.id)).toBe(1);
+    expect(keys(await api.lifeapp.tuneupPreview({ instanceId: h, answers: a1 }))).toEqual([]);
+    const strict = { ...a1, grace: "strict" };
+    expect(keys(await api.lifeapp.tuneupPreview({ instanceId: h, answers: strict }))).toEqual(["guide"]);
+    const guide = await pageOf(api, ws.id, h, "How habits stick");
+    await (await api.lifeapp.tuneupApply({ instanceId: h, answers: strict, acceptConflicts: [] })).result;
+    expect(await text(api, guide.id)).toContain("any miss resets the count");
+    expect(await versions(api, guide.id)).toBe(1);
+    // The weekly review turned off takes its page and reminder away and brings the dashboard up to date (its link goes).
+    const off = { ...strict, review: false };
+    const d = await api.lifeapp.tuneupPreview({ instanceId: h, answers: off });
+    expect(keys(d)).toEqual(["dashboard"]);
+    expect((d.remove ?? []).map((r) => `${r.kind}:${r.title}`).sort()).toEqual(["page:Weekly habit review", "reminder:Weekly habit review"]);
+    await (await api.lifeapp.tuneupApply({ instanceId: h, answers: off, acceptConflicts: [] })).result;
+    expect(await text(api, hub.id)).not.toContain("Weekly habit review");
+    expect(keys(await api.lifeapp.tuneupPreview({ instanceId: h, answers: off }))).toEqual([]);
+  });
+
+  test("Investments and Taxes: the bands rewrite the policy and the planner; the filing status the preparer packet", { timeout: 60_000 }, async () => {
+    const { api, ws } = await fresh();
+    const p0 = {
+      experience: "beginner",
+      accounts: [{ name: "Brokerage", broker: "", currency: "USD", type: "taxable", taxTreatment: "taxable" }],
+      targets: { preset: "three_fund", age: 40, custom: [] },
+    };
+    const inv = (await (await api.lifeapp.install({ appId: "portfolio", answers: p0, mode: "quick", disabledKeys: [], workspaceId: ws.id, sampleData: false })).result).instanceId;
+    const rebalance = { mode: "hybrid", calendar: "annual", bandAbs: 5, bandRel: 25, cashFlowFirst: true, avoidTaxableSells: true, minTrade: 100 };
+    expect(keys(await api.lifeapp.tuneupPreview({ instanceId: inv, answers: { ...p0, rebalance } }))).toEqual(["rebalance"]);
+    const risk = { horizon: "gt10", drop: "hold", income: "stable", goal: "growth" };
+    expect(keys(await api.lifeapp.tuneupPreview({ instanceId: inv, answers: { ...p0, risk } }))).toEqual(["ips"]);
+    const t0 = { ...US, household: { filingStatus: "single", dependents: 0, seniorOrBlind: 0 } };
+    const tax = (await (await api.lifeapp.install({ appId: "tax-organizer", answers: t0, mode: "quick", disabledKeys: [], workspaceId: ws.id, sampleData: false })).result).instanceId;
+    const mfj = { ...t0, household: { filingStatus: "mfj", dependents: 0, seniorOrBlind: 0 } };
+    expect(keys(await api.lifeapp.tuneupPreview({ instanceId: tax, answers: mfj }))).toEqual(["packet"]);
+    const packet = await pageOf(api, ws.id, tax, "Preparer packet");
+    await (await api.lifeapp.tuneupApply({ instanceId: tax, answers: mfj, acceptConflicts: [] })).result;
+    expect(await text(api, packet.id)).toContain("mfj");
+    expect(await versions(api, packet.id)).toBe(1);
+    expect(keys(await api.lifeapp.tuneupPreview({ instanceId: tax, answers: mfj }))).toEqual([]);
+  });
+});

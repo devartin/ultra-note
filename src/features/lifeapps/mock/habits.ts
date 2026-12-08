@@ -129,7 +129,9 @@ export async function installHabits(env: Env): Promise<void> {
 
   await env.step('Building your habit dashboard');
   await env.step('Writing “How habits stick”');
-  env.page('guide', { title: 'How habits stick', icon: lucide('puzzle'), blocks: md(guideText(String(answers.grace ?? 'never_miss_twice'))) });
+  // Its text (the line for your streak rule) is written from habits.json `guide` after setup, as desktop renders it
+  // (mock/rustPages), so a tune-up rewrites exactly what desktop rewrites.
+  env.page('guide', { title: 'How habits stick', icon: lucide('puzzle'), blocks: [] });
 
   await env.step('Creating the Habits database');
   const habits = env.database('habits', {
@@ -208,7 +210,6 @@ export async function installHabits(env: Env): Promise<void> {
       title: 'Weekly habit review',
       icon: lucide('scan-face'),
       blocks: md(`> [!tip] Five minutes every Sunday. Be curious, not critical.
-${typeof answers.identity === 'string' && answers.identity.trim() ? `> I’m becoming someone who ${answers.identity.trim().replace(/^who\s+/i, '')}\n` : ''}
 ## What went well?
 -
 ## What got in the way?
@@ -240,30 +241,6 @@ How would you rate the week out of 5?`),
     env.db.emitChanged(ctx, log.id);
   }
   void lucide;
-}
-
-/** habits.json `guide`, with the line for the chosen streak rule. */
-function guideText(grace: string): string {
-  const rule =
-    grace === 'strict'
-      ? 'You chose strict streaks: any miss resets the count.'
-      : grace === 'skip_days'
-        ? 'You chose skip days: mark rest or sick days as frozen and they will not break the streak.'
-        : 'Your streaks forgive a single miss but not two in a row.';
-  return `## Make it obvious
-Tie each habit to a **cue** you already have: *After I pour my coffee, I will meditate for one minute.* Put the trigger where you will see it.
-
-## Make it easy
-Every habit has a **two-minute version**: the smallest step that still counts. On a bad day, do that. Showing up matters more than intensity.
-
-## Never miss twice
-Missing once is an accident; missing twice is the start of a new habit. ${rule}
-
-## Adjust, do not quit
-If a habit stays under 40% for three weeks, make it smaller. If it stays above 90% for three weeks, raise the target. The advisor flags both.
-
-## Fewer, better
-More than five or six new habits at once tend to fail together. Add a new one when the last one feels automatic.`;
 }
 
 function setFilter(ctx: MockCtx, h: DbHandle, view: string, filter: unknown) {

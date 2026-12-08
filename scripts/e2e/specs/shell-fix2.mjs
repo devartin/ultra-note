@@ -30,7 +30,9 @@
 //     1,000 rows (Settings › Import…), shows "2 values couldn’t be converted and were left empty." in the result;
 //     the shared fixture crates/emp-store/tests/fixtures/import_mixed.csv (every column type) into a database with
 //     those properties reads "13 values couldn’t be converted…", the browser preview's count too
-//     (src/backend/mock/csvImportWarnings.test.ts), and the select options stay as they were;
+//     (src/backend/mock/csvImportWarnings.test.ts), and the select options stay as they were; a new database from
+//     ISO date-times without seconds and Unicode-minus numbers reads those columns as text (infer_type) and keeps
+//     every value with no warning, as the shared golden fixture import_parity.json says for Rust and the mock;
 //   - r4-sh-copy: the column map's choices read "Don’t import" (curly apostrophe), and Escape closes that list
 //     without closing the import dialog;
 //   - sh-mo#3: the toast Save rule raises covers none of the Rules sheet's footer buttons, at 1280 and at 900 px;
@@ -796,6 +798,31 @@ export default async function run({ shots }) {
       const summary = await runImport('CSV warnings (new database)');
       check(/with 1,?002 rows\./.test(summary) && summary.includes(UNCONVERTED), `CSV warnings (new database): "${summary.slice(0, 240)}" (want "with 1,002 rows." and "${UNCONVERTED}")`);
     } else problems.push('CSV warnings (new database): the file was not picked');
+    await closeDialogs();
+    // A new database whose columns Rust reads as text (infer_type): ISO date-times without seconds and a Unicode
+    // minus keep every value, with no warning (the IsoNoSeconds/UnicodeMinus cases of import_parity.json, which the
+    // browser preview's importParity.test.ts checks too).
+    const deltasCsv = join(scratch, 'Deltas.csv');
+    writeFileSync(deltasCsv, 'Title,When,Delta\na,2026-11-26T10:00,−5\nb,2026-11-27T11:30,10\nc,2026-11-28T09:15,−7.5\n');
+    await importFile(deltasCsv, 'CSV new database (text columns)');
+    if (await u.waitText('Deltas.csv', 15000).then(() => true, () => false)) {
+      const summary = await runImport('CSV new database (text columns)');
+      check(/with 3 rows\./.test(summary) && !/couldn.t be converted/.test(summary), `CSV new database (text columns): "${summary.slice(0, 240)}" (want "with 3 rows." and no warning)`);
+      const deltas = await until(async () => (await call(s, 'workspace_open', { id: ws.id })).pages.find((p) => !p.deletedAt && p.title === 'Deltas'), 20000);
+      check(!!deltas, 'CSV new database (text columns): no "Deltas" database');
+      if (deltas) {
+        const schema = await call(s, 'db_get_schema', { id: deltas.id });
+        const types = Object.fromEntries(schema.properties.map((p) => [p.name, p.type]));
+        check(types.When === 'text' && types.Delta === 'text', `CSV new database (text columns): columns read as ${JSON.stringify(types)} (want When and Delta as text)`);
+        const ids = Object.fromEntries(schema.properties.map((p) => [p.name, p.id]));
+        const text = (v) => (v?.t === 'text' ? v.v.map((x) => x.text).join('') : JSON.stringify(v ?? null));
+        const got = (await call(s, 'db_query', { databaseId: deltas.id, window: { offset: 0, limit: 10 }, reqId: 791 })).rows
+          .map((r) => `${text(r.values[ids.When])}|${text(r.values[ids.Delta])}`)
+          .sort();
+        const want = ['2026-11-26T10:00|−5', '2026-11-27T11:30|10', '2026-11-28T09:15|−7.5'];
+        check(JSON.stringify(got) === JSON.stringify(want), `CSV new database (text columns): kept ${JSON.stringify(got)} (want ${JSON.stringify(want)})`);
+      }
+    } else problems.push('CSV new database (text columns): the file was not picked');
     await closeDialogs();
 
     // ── sh-mo#3: Save rule's toast covers none of the Rules sheet's footer buttons.

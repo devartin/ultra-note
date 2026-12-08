@@ -141,13 +141,16 @@ export async function installLifeOs(env: Env): Promise<void> {
   });
 
   await env.step('Writing “How Tasks works”');
-  env.page('method', { title: 'How Tasks works', icon: lucide('brain'), blocks: md(methodText(priority)) });
+  // Its text (the paragraph for your way of prioritising) is written from life-os.json `method` after setup, as
+  // desktop renders it (mock/rustPages), so a tune-up rewrites exactly what desktop rewrites.
+  env.page('method', { title: 'How Tasks works', icon: lucide('brain'), blocks: [] });
 
   await env.step('Writing your weekly review');
   env.page('weekly', {
     title: 'Weekly review',
     icon: lucide('repeat'),
-    blocks: md(`> [!tip] About 30 minutes, ideally ${ritualLabel(answers, 'weekly', 'Friday 4:00 PM')}. Tick items as you go.
+    // No ritual time here: the weekly ritual's reminder carries it, so changing it changes no page (as on desktop).
+    blocks: md(`> [!tip] About 30 minutes, once a week. Tick items as you go.
 ## 1 · Get clear
 - [ ] Empty your inbox to zero: every item becomes Next, Someday, Waiting or Done
 - [ ] Clear your desk, downloads and notes
@@ -177,35 +180,6 @@ export async function installLifeOs(env: Env): Promise<void> {
   for (const h of [areasDb, projects, tasks, daily, ...(resources ? [resources] : [])]) if (!ctx.seeding) env.db.emitChanged(ctx, h.id);
 }
 
-/** life-os.json `method`: how the lists work, with the paragraph for the chosen way of prioritising. */
-function methodText(priority: string): string {
-  const prio =
-    priority === 'eisenhower'
-      ? 'You chose urgent and important: do what is both now, schedule what is important, hand off what is only urgent and drop the rest. The Tasks database has an *Urgent and important* board that groups tasks this way.'
-      : priority === 'top3'
-        ? 'You chose Top 3 per day: pick the three tasks that would make today a success in your morning plan; everything else is a bonus.'
-        : 'You chose four priority levels: 1 is for today, 2 for this week, 3 for soon and 4 for whenever. Keep level 1 to a handful.';
-  return `## Capture everything
-Anything on your mind goes to the **Inbox**. Quick add understands dates like “tomorrow 3pm” and tags like \`#home\`. Capturing is not committing; it gets things out of your head.
-
-## Clarify and organise
-When you process the inbox, decide for each item:
-- **Is it actionable?** No → delete it, file it as a resource, or move it to *Someday*.
-- **Takes under two minutes?** Do it now.
-- **Waiting on someone?** Status *Waiting*, and note who.
-- **Has a date?** Give it a *Due* date only when there is a real deadline; use *Scheduled* for when you plan to do it.
-- **More than one step?** It is a **list**: give it an outcome and one *Next* action.
-
-## Prioritise
-${prio}
-
-## Plan the day, then shut down
-Each morning look at **Due** in Tasks, choose your top 3 and give focus work a time block. At the end of the day run the shutdown checklist so work stays at work.
-
-## Weekly review
-Once a week: get clear (inbox to zero), get current (calendar, lists without a next action, waiting list) and get creative (someday list). This is what keeps the system trusted.`;
-}
-
 function setViewFilter(env: Env, h: DbHandle, viewName: string, filter: ReturnType<typeof F.eq>, sorts: ReturnType<typeof F.sort>[]) {
   const id = h.views[viewName];
   if (!id) return;
@@ -213,17 +187,6 @@ function setViewFilter(env: Env, h: DbHandle, viewName: string, filter: ReturnTy
     v.filter = filter;
     v.sorts = sorts;
   });
-}
-
-function ritualLabel(answers: Record<string, unknown>, key: string, fallback: string): string {
-  const r = answers.rituals as Record<string, { rrule?: string; time?: string }> | undefined;
-  const rr = r?.[key];
-  if (!rr?.rrule) return fallback;
-  const day = /BYDAY=([A-Z,]+)/.exec(rr.rrule)?.[1]?.split(',')[0];
-  const names: Record<string, string> = { MO: 'Monday', TU: 'Tuesday', WE: 'Wednesday', TH: 'Thursday', FR: 'Friday', SA: 'Saturday', SU: 'Sunday' };
-  const [h, m] = (rr.time ?? '16:00').split(':').map(Number);
-  const hh = ((h + 11) % 12) + 1;
-  return `${day ? names[day] ?? 'Friday' : 'Friday'} ${hh}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
 }
 
 // ───────────────────────────────────────────────────────────────────────────── sample data

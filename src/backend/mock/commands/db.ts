@@ -16,7 +16,7 @@ import type {
 } from '../../types';
 import type { MockCtx, MockHandlers } from '../ctx';
 import { mockDayFirst } from '../lib/settings';
-import { importCell, type ImportCell } from '../lib/tableImport';
+import { eqIgnoreAsciiCase, importCell, importSpecs, inferColumnType, MAX_COLUMNS, rustTrim, SAMPLE_ROWS } from '../lib/tableImport';
 import { fnv1a } from '@/lib/hash';
 import { compareKeys, generateNKeysBetween } from '@/lib/fractional-index';
 import { aggregate, aggregateNumber } from '@/features/databases/engine/aggregate';
@@ -33,7 +33,7 @@ import { makeComparator } from '@/features/databases/engine/sort';
 import {
   cellDateRange, isEmptyCell, isReadOnlyType, optionsOf, plainText, rt, type SelectOption,
 } from '@/features/databases/engine/values';
-import { inferType, parseBool, parseCsv, parseDateInput, parseMoney, parseNumber, detectDelimiter, toCsv } from '@/features/databases/engine/csv';
+import { parseBool, parseCsv, parseDateInput, parseMoney, parseNumber, detectDelimiter, toCsv } from '@/features/databases/engine/csv';
 import { readXlsx, writeXlsx } from '@/features/databases/engine/xlsx';
 import { nextTagColor } from '@/ui/Tag';
 
@@ -693,7 +693,8 @@ function sanitizeValue(ctx: MockCtx, p: PropRecord, v: CellValue | null, rowId: 
     case 'title':
     case 'text':
       if (v.t !== 'text' || !Array.isArray(v.v)) bad();
-      if (plainText((v as { v: RichText }).v).length > 100_000) fail('TOO_LARGE', 'Text is too long', p.id);
+      // Rust MAX_TEXT_CHARS: 200,000 characters (code points).
+      if ([...plainText((v as { v: RichText }).v)].length > 200_000) fail('TOO_LARGE', 'Text is too long', p.id);
       return v;
     case 'number':
       if (v.t !== 'number' || (v.v !== null && !Number.isFinite(v.v))) bad();
@@ -724,7 +725,7 @@ function sanitizeValue(ctx: MockCtx, p: PropRecord, v: CellValue | null, rowId: 
       return { t: 'check', v: !!(v as { v: boolean }).v };
     case 'url': {
       if (v.t !== 'url') bad();
-      const s = ((v as { v: string | null }).v ?? '').trim();
+      const s = rustTrim((v as { v: string | null }).v ?? '');
       if (!s) return { t: 'url', v: null };
       if (s.length > 4096) fail('TOO_LARGE', 'That link is too long', p.id);
       const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(s) ? s : `https://${s}`;
@@ -734,7 +735,7 @@ function sanitizeValue(ctx: MockCtx, p: PropRecord, v: CellValue | null, rowId: 
     case 'email':
     case 'phone':
       if (v.t !== p.type) bad();
-      return { t: p.type, v: ((v as { v: string | null }).v ?? '').trim() || null };
+      return { t: p.type, v: rustTrim((v as { v: string | null }).v ?? '') || null };
     case 'files':
       if (v.t !== 'files') bad();
       return v;
@@ -761,9 +762,10 @@ function sanitizeValue(ctx: MockCtx, p: PropRecord, v: CellValue | null, rowId: 
     }
     case 'ticker': {
       if (v.t !== 'ticker') bad();
-      const s = ((v as { v: string | null }).v ?? '').trim().toUpperCase();
+      // Stored as written, ASCII upper case (Rust validate): no exchange suffix is added.
+      const s = rustTrim((v as { v: string | null }).v ?? '').replace(/[a-z]+/g, (m) => m.toUpperCase());
       if (!s) return { t: 'ticker', v: null };
-      return { t: 'ticker', v: s.includes(':') ? s : `${s}:XNAS` };
+      return { t: 'ticker', v: s };
     }
     case 'recurrence': {
       if (v.t !== 'recurrence') bad();
@@ -1012,10 +1014,11 @@ function insertProp(ctx: MockCtx, dbId: Id, np: NewProp, afterId?: Id): PropReco
   const props = propsOf(ctx, dbId);
   if (np.type === 'title' && props.some((p) => p.type === 'title')) fail('INVALID', 'A database has exactly one title property');
   if (!TYPE_META[np.type]) fail('INVALID', 'Unknown property type', 'type');
-  const name = np.name.trim().slice(0, 200) || TYPE_META[np.type].label;
+  // Rust `unique_name`: trimmed (str::trim), titles up to 1,024 characters, duplicates compared in ASCII case only.
+  const name = [...rustTrim(np.name)].slice(0, 1024).join('') || TYPE_META[np.type].label;
   let unique = name;
   let n = 2;
-  while (props.some((p) => p.name.toLowerCase() === unique.toLowerCase())) unique = `${name} ${n++}`;
+  while (props.some((p) => eqIgnoreAsciiCase(p.name, unique))) unique = `${name} ${n++}`;
   const i = afterId ? props.findIndex((p) => p.id === afterId) : props.length - 1;
   const sortKey = ctx.keyBetween(props[i]?.sortKey ?? null, i >= 0 ? (props[i + 1]?.sortKey ?? null) : (props[0]?.sortKey ?? null));
   const rec: PropRecord = {
@@ -1369,43 +1372,21 @@ async function readImport(ctx: MockCtx, grantId: Id): Promise<{ rows: string[][]
   }
   const text = await file.text();
   const delimiter = name.endsWith('.tsv') ? '\t' : detectDelimiter(text);
-  return { rows: parseCsv(text, delimiter), delimiter };
+  // Every column, as the Rust reader (16,384 per record): the new-database import keeps 200 and warns.
+  return { rows: parseCsv(text, delimiter, undefined, 16_384), delimiter };
 }
 
 // Import grants are single-use; preview keeps the parsed file for the follow-up import.
 const previewCache = new Map<Id, { rows: string[][]; delimiter: string; sheets?: string[]; at: number }>();
 
+/** Rust `preview` (import/table.rs): the first 200 columns under their header text, typed from the first 1,000 rows. */
 function columnsOf(rows: string[][]) {
   const header = rows[0] ?? [];
   const body = rows.slice(1);
-  return header.map((name, i) => {
-    const vals = body.slice(0, 200).map((r) => r[i] ?? '');
-    return { name: name.trim() || `Column ${i + 1}`, inferred: inferType(vals, i === 0), sample: vals.slice(0, 5) };
+  return header.slice(0, MAX_COLUMNS).map((name, i) => {
+    const vals = body.slice(0, SAMPLE_ROWS).map((r) => r[i] ?? '');
+    return { name, inferred: i === 0 ? ('title' as const) : inferColumnType(vals), sample: vals.filter(Boolean).slice(0, 5) };
   });
-}
-
-/**
- * One imported cell, read as Rust reads it (lib/tableImport.ts): 'bad' is text the property can't hold, left empty and
- * counted in the warning. `created`: the column was made by this import, so its options come from the file (Rust's
- * `specs_for` makes them before the rows go in, at most 200); an existing column keeps the options it has.
- */
-function importValue(ctx: MockCtx, p: PropRecord, raw: string, optCache: Map<Id, Map<string, Id>>, created: boolean): ImportCell {
-  const option = (name: string): Id | null => {
-    let m = optCache.get(p.id);
-    if (!m) optCache.set(p.id, (m = new Map(optionsOf(p).map((o) => [o.name.toLowerCase(), o.id] as const))));
-    let id = m.get(name.toLowerCase());
-    if (!id && created) {
-      const opts = optionsOf(T.props(ctx).require(p.id));
-      if (opts.length >= 200) return null;
-      id = optionId(ctx);
-      const opt: SelectOption = { id, name: name.slice(0, 200), color: nextTagColor(name, opts.map((o) => o.color)) };
-      if (p.type === 'status') opt.group = 'todo';
-      T.props(ctx).update(p.id, (x) => void (x.config = { ...x.config, options: [...optionsOf(x), opt] }));
-      m.set(name.toLowerCase(), id);
-    }
-    return id ?? null;
-  };
-  return importCell(p, raw, mockDayFirst(ctx), option);
 }
 
 // ───────────────────────────────────────────────────────────────────────────── handlers
@@ -2020,25 +2001,25 @@ export const handlers: MockHandlers = {
     if (rows.length < 1) fail('INVALID', 'That file has no rows');
     const header = rows[0];
     const body = rows.slice(1);
-    const cols = columnsOf(rows);
     let dbId: Id;
     const mapping = new Map<number, PropRecord>();
-    /** Columns this import makes: their select options come from the file. */
-    const createdProps = new Set<Id>();
+    const warnings: string[] = [];
+    /** Rust `infer_type` over a column's first 1,000 values. */
+    const inferAt = (i: number) => inferColumnType(body.slice(0, SAMPLE_ROWS).map((r) => r[i] ?? ''));
     ctx.progress(0, body.length, 'Preparing');
     if ('databaseId' in req.target) {
       dbId = req.target.databaseId;
       requireDb(ctx, dbId);
       const m = req.target.mapping;
       for (let i = 0; i < header.length; i++) {
-        const name = cols[i].name;
-        const to = m[name] ?? m[header[i]] ?? 'skip';
+        // Keyed by the header text, as the preview names columns (Rust `mapping.get(h)`).
+        const to = m[header[i]] ?? 'skip';
         if (to === 'skip') continue;
         if (to === 'new') {
-          const t = cols[i].inferred === 'title' ? 'text' : cols[i].inferred;
-          const made = createProperty(ctx, dbId, { name, type: t }, undefined, { silent: true });
-          mapping.set(i, made);
-          createdProps.add(made.id);
+          // A new column is typed and named from its own values, options included (Rust `specs_for` on one column).
+          const type = inferAt(i);
+          const [spec] = importSpecs([header[i]], body.map((r) => [r[i] ?? '']), [type]);
+          mapping.set(i, createProperty(ctx, dbId, { name: spec.name, type, config: spec.config }, undefined, { silent: true }));
         } else {
           const p = requireProp(ctx, to);
           if (p.databaseId !== dbId) fail('INVALID', 'Mapping points at another database');
@@ -2046,33 +2027,32 @@ export const handlers: MockHandlers = {
         }
       }
     } else {
+      // Rust `import_rows` into a new database: the first column is the title, the others typed by `infer_type`,
+      // named and given their options by `specs_for`; at most 200 columns.
+      const specs = importSpecs(header, body, header.slice(0, MAX_COLUMNS).map((_, i) => (i === 0 ? 'title' : inferAt(i))));
+      const ids = specs.map(() => ctx.id());
       const created = createDatabase(ctx, {
         workspaceId: req.target.workspaceId,
         parentId: req.target.parentId,
         title: req.target.title || 'Imported data',
         icon: { t: 'lucide', v: 'inbox' },
-        properties: cols.map((c) => ({ name: c.name, type: c.inferred })),
+        properties: specs.map((sp, i) => ({ id: ids[i], name: sp.name, type: sp.type, config: sp.config })),
       });
       dbId = created.db.id;
-      const props = propsOf(ctx, dbId);
-      cols.forEach((c, i) => {
-        const p = props.find((x) => x.name === c.name || (i === 0 && x.type === 'title'));
-        if (p) {
-          mapping.set(i, p);
-          createdProps.add(p.id);
-        }
-      });
+      ids.forEach((id, i) => mapping.set(i, T.props(ctx).require(id)));
+      if (header.length > MAX_COLUMNS) warnings.push(`Only the first ${MAX_COLUMNS} columns were imported.`);
     }
-    const optCache = new Map<Id, Map<string, Id>>();
+    // "3/12/2026" is read in the date format setting's day/month order, as on desktop.
+    const dayFirst = mockDayFirst(ctx);
+    const props = [...mapping].map(([i, p]) => [i, T.props(ctx).require(p.id)] as const);
     let inserted = 0;
     // r4-sh-csvwarn: text that doesn't read as its column's type is left empty and counted, worded as Rust words it.
     let skipped = 0;
     for (const line of body) {
       ctx.checkCancelled();
       const values: Record<Id, CellValue> = {};
-      for (const [i, p] of mapping) {
-        const prop = T.props(ctx).require(p.id);
-        const v = importValue(ctx, prop, line[i] ?? '', optCache, createdProps.has(p.id));
+      for (const [i, p] of props) {
+        const v = importCell(p, line[i] ?? '', dayFirst);
         if (v === 'bad') skipped++;
         else if (v !== 'skip') values[p.id] = v.value;
       }
@@ -2086,7 +2066,7 @@ export const handlers: MockHandlers = {
     refreshResultTypes(ctx, dbId);
     if (inserted) edited(ctx, dbId);
     bump(ctx, dbId, 'both');
-    const warnings = skipped ? [skipped === 1 ? '1 value couldn’t be converted and was left empty.' : `${skipped} values couldn’t be converted and were left empty.`] : [];
+    if (skipped) warnings.push(skipped === 1 ? '1 value couldn’t be converted and was left empty.' : `${skipped} values couldn’t be converted and were left empty.`);
     return { databaseId: dbId, inserted, warnings };
   },
 

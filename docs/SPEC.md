@@ -3260,9 +3260,20 @@ then `validate` read it: checkbox yes/no words only, links that start with http:
 status names that are existing options (a column the import creates gets its options from the file first, at most 200),
 multi-select text with at least one known option, tickers of letters, digits and `: . - ^ =`, ratings within the
 property's maximum; files, relations and repeat rules never convert from text. Read-only properties, secrets and blank
-cells are skipped without a warning. The browser preview reads text the same way (`src/backend/mock/lib/tableImport.ts`),
-so the same file gives the same count and the same kept values (fixture `crates/emp-store/tests/fixtures/import_mixed.csv`,
-checked on both sides). `page:changed` gains `byApp?:{ baseRev:Rev; tickedBlockId:string }`
+cells are skipped without a warning. A new database reads every column of the file, keeps the first 200, and takes its
+column types from `infer_type` over the first 1,000 rows (checkbox words, numbers or money, dates in either day order,
+links, emails, then multi-select and select by their distinct values, else text) and its names and options from
+`specs_for`. The browser preview reads text the same way (`src/backend/mock/lib/tableImport.ts`: the same Unicode trim,
+first ASCII-case-insensitive option match, UTF-8 byte limits for emails 320, phones 64, links 4,096 and tickers 32,
+ASCII-only ticker upper-casing with no exchange added, chrono's date formats, RFC 3339 output with `+00:00`) and builds
+new databases with the same `infer_type`/`specs_for` port, so for a UTF-8 comma-separated file the same file gives the
+same count and the same kept values. The shared golden fixture `crates/emp-store/tests/fixtures/import_parity.json`
+(per-type cell cases, inference cases, and whole files into new and existing databases, among them ISO date-times
+without seconds, a Unicode minus, a 1,001-row file and a 201-column file) is written from Rust
+(`UPDATE_IMPORT_PARITY=1 cargo test -p emp-store --test shell_round4`) and checked by `shell_round4.rs` and
+`src/backend/mock/importParity.test.ts`; `import_mixed.csv` stays the end-to-end file. Deferred: the preview's own file
+reading (delimiter sniffing on 5 lines, non-UTF-8 encodings, XLSX cells, its 100,000-row cap) is not held to Rust's
+reader. `page:changed` gains `byApp?:{ baseRev:Rev; tickedBlockId:string }`
 when the app itself made `docRev` by ticking one to-do of the document at `baseRev` (Getting Started ticks its own
 to-dos as you try each thing). An editor at `baseRev` ticks that to-do in its copy, outside undo history, and carries on
 from `docRev`; a `page_save_doc` based on a rev that only such ticks have passed is saved on top of them (each ticked
