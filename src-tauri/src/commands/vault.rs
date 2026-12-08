@@ -200,14 +200,32 @@ pub async fn vault_unlock(app: AppHandle, req: PasswordReq) -> ApiResult<VaultSt
         if store.is_unlocked() {
             return state.status();
         }
-        let status = if store.is_encrypted()? {
+        let at = std::time::Instant::now();
+        let encrypted = store.is_encrypted()?;
+        let status = if encrypted {
             store.unlock(&req.password)?
         } else {
             store.unlock_device()?
         };
         drop(req);
+        let after_at = std::time::Instant::now();
         state.after_unlock(&store);
-        Ok(with_keychain(&state, status))
+        let status = with_keychain(&state, status);
+        // Timings only, for the perf spec's unlock breakdown (r5-perf-unlock): key derivation, store opening, the
+        // app's own follow-up, and the whole command.
+        let (kdf_ms, open_ms) = if encrypted {
+            Store::last_unlock_timings()
+        } else {
+            (0, 0)
+        };
+        tracing::info!(
+            kdf_ms,
+            open_ms,
+            after_ms = after_at.elapsed().as_millis() as u64,
+            total_ms = at.elapsed().as_millis() as u64,
+            "vault unlocked"
+        );
+        Ok(status)
     })
     .await
 }

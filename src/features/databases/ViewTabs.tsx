@@ -99,7 +99,7 @@ export function ViewTabs({ schema, activeId, onSelect, readOnly, compact }: View
       if (cur) useSchemas.getState().set({ ...cur, views: [...cur.views, v] });
       onSelect(v.id);
     } catch (e) {
-      notify.fromError(e, "Couldn't add the view");
+      notify.fromError(e, "Couldn’t add the view");
     }
   };
   const duplicate = async (v: View) => {
@@ -109,7 +109,7 @@ export function ViewTabs({ schema, activeId, onSelect, readOnly, compact }: View
       if (cur) useSchemas.getState().set({ ...cur, views: [...cur.views, nv] });
       onSelect(nv.id);
     } catch (e) {
-      notify.fromError(e, "Couldn't duplicate the view");
+      notify.fromError(e, "Couldn’t duplicate the view");
     }
   };
   const remove = async (v: View) => {
@@ -123,7 +123,7 @@ export function ViewTabs({ schema, activeId, onSelect, readOnly, compact }: View
       notify.success(`Deleted “${v.name}”`);
     } catch (e) {
       if (cur) useSchemas.getState().set(cur);
-      notify.fromError(e, "Couldn't delete the view");
+      notify.fromError(e, "Couldn’t delete the view");
     }
   };
   const rename = async (v: View, name: string) => {
@@ -149,7 +149,7 @@ export function ViewTabs({ schema, activeId, onSelect, readOnly, compact }: View
       await api.db.viewReorder(side === 'before' ? { id, beforeId: targetId } : { id, afterId: targetId });
     } catch (e) {
       if (cur) useSchemas.getState().set(cur);
-      notify.fromError(e, "Couldn't reorder");
+      notify.fromError(e, "Couldn’t reorder");
     }
   };
 

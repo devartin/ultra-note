@@ -49,7 +49,7 @@ export default function RowPage({ rowId }: RowPageProps) {
       setMissing(false);
     } catch (e) {
       if (hasCode(e, 'NOT_FOUND')) setMissing(true);
-      else notify.fromError(e, "Couldn't open the row");
+      else notify.fromError(e, "Couldn’t open the row");
     }
   }, [rowId]);
   useEffect(() => {
@@ -85,7 +85,7 @@ export default function RowPage({ rowId }: RowPageProps) {
       try {
         await undoable({ label, do: () => apply(values), undo: () => apply(prev) });
       } catch (e) {
-        notify.fromError(e, "Couldn't save");
+        notify.fromError(e, "Couldn’t save");
         void load();
       }
     },
@@ -171,7 +171,7 @@ export default function RowPage({ rowId }: RowPageProps) {
   if (missing) {
     return (
       <div className="flex h-full min-h-[360px] items-center justify-center p-8">
-        <EmptyState icon={Database} title="This row doesn't exist" body="It may have been deleted. Rows deleted from a database can be restored with Undo." actions={<Button variant="secondary" onClick={() => (useUi.getState().closePeek(), navigate({ t: 'home' }))}>Open Home</Button>} />
+        <EmptyState icon={Database} title="This row doesn’t exist" body="It may have been deleted. Rows deleted from a database can be restored with Undo." actions={<Button variant="secondary" onClick={() => (useUi.getState().closePeek(), navigate({ t: 'home' }))}>Open Home</Button>} />
       </div>
     );
   }

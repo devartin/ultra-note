@@ -587,6 +587,16 @@ impl LotCols {
     }
 }
 
+/// A lot's holding term on `today`: "Long" once it has been held more than a year (the US rule the realised gains use),
+/// "Short" until then.
+fn lot_term(acquired: NaiveDate, today: NaiveDate) -> &'static str {
+    if (today - acquired).num_days() > emp_finance::portfolio::US_LONG_TERM_DAYS {
+        "Long"
+    } else {
+        "Short"
+    }
+}
+
 /// One row of the Lots database: what [`write_lots`] writes for a lot, and what an existing row reads back as.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct LotRow {
@@ -612,7 +622,7 @@ fn lot_rows(cols: &LotCols, data: &PortfolioData, book: &LotBook, today: NaiveDa
     book.lots
         .iter()
         .map(|l| {
-            let long = (today - l.acquired).num_days() > emp_finance::portfolio::US_LONG_TERM_DAYS;
+            let term = lot_term(l.acquired, today);
             LotRow {
                 security: cols
                     .sec
@@ -649,7 +659,7 @@ fn lot_rows(cols: &LotCols, data: &PortfolioData, book: &LotBook, today: NaiveDa
                 term: cols
                     .term
                     .as_ref()
-                    .map(|_| if long { "Long" } else { "Short" }.to_owned())
+                    .map(|_| term.to_owned())
                     .unwrap_or_default(),
                 // The ticker without its market ("VTI", not "VTI:XNAS").
                 title: format!(
@@ -780,6 +790,59 @@ pub fn sync_lots(store: &Store, instance_id: &str) -> ApiResult<bool> {
     }
     write_lots(store, db, &data, &book, today)?;
     Ok(true)
+}
+
+/// Daily upkeep of the Lots databases (r5-fin-lotsterm): a lot turns long-term the day after it has been held a year,
+/// with no write to anything the lots are made from, so app upkeep calls this on its first pass of a session and on its
+/// first pass of each new day (its existing idle wake-up; no timer of its own). Each row whose Term no longer matches
+/// its Acquired date gets the right one in place (the rows, their ids and the rest of their cells stay); nothing is
+/// written while every Term is current. Returns how many rows changed.
+pub fn refresh_lot_terms(store: &Store) -> usize {
+    let Ok(workspaces) = store.workspace_list() else {
+        return 0;
+    };
+    let mut changed = 0;
+    for w in workspaces {
+        let Ok(Some(id)) = store.lifeapp_installed(&w.id, "portfolio") else {
+            continue;
+        };
+        match lot_terms(store, &id) {
+            Ok(n) => changed += n,
+            Err(e) => tracing::warn!(code = e.code.as_str(), "Lots terms not refreshed"),
+        }
+    }
+    changed
+}
+
+/// Sets the Term of every Lots row of Portfolio `instance_id` to what its Acquired date makes it today.
+fn lot_terms(store: &Store, instance_id: &str) -> ApiResult<usize> {
+    let _writing = LOTS_WRITE.lock();
+    let data = PortfolioData::load(store, instance_id)?;
+    let Some(db) = &data.lots_db else {
+        return Ok(0);
+    };
+    let cols = LotCols::of(db);
+    let Some(term_col) = &cols.term else {
+        return Ok(0);
+    };
+    let today = local_today(store);
+    let mut changed = 0;
+    for r in &db.rows {
+        let row = read_lot_row(&cols, r);
+        let Some(acquired) = row.acquired else {
+            continue;
+        };
+        let want = lot_term(acquired, today);
+        if row.term != want {
+            store.db_row_set_computed(
+                &r.id,
+                term_col,
+                computed(ComputedKind::Text, json!(want), want.to_owned()),
+            )?;
+            changed += 1;
+        }
+    }
+    Ok(changed)
 }
 
 /// Portfolio databases whose writes can change the lots (the Lots database's own rewrite is not among them).
@@ -3075,5 +3138,99 @@ mod tests {
             before,
             "a second pass leaves the rows alone"
         );
+    }
+
+    /// r5-fin-lotsterm: a lot's Term turns "Long" on the day it has been held more than a year, with no write to
+    /// anything the lots are made from: the daily upkeep sets it in place, on the same rows.
+    #[test]
+    fn lot_terms_turn_long_on_the_day() {
+        use std::sync::atomic::{AtomicI64, Ordering};
+        struct Manual(Arc<AtomicI64>);
+        impl emp_store::Clock for Manual {
+            fn now_ms(&self) -> i64 {
+                self.0.load(Ordering::SeqCst)
+            }
+        }
+        // Local noon of `d`, the day `local_today` reads.
+        let noon = |d: &str| {
+            NaiveDate::parse_from_str(d, "%Y-%m-%d")
+                .unwrap()
+                .and_hms_opt(12, 0, 0)
+                .unwrap()
+                .and_local_timezone(chrono::Local)
+                .unwrap()
+                .timestamp_millis()
+        };
+        let now = Arc::new(AtomicI64::new(noon("2026-12-07")));
+        let dir = tempfile::tempdir().unwrap();
+        let mut opts = emp_store::StoreOptions::new(dir.path().join("device.key"));
+        opts.background_indexing = false;
+        opts.clock = Arc::new(Manual(now.clone()));
+        let store = emp_store::Store::create(
+            dir.path(),
+            emp_store::CreateOptions {
+                password: None,
+                kdf: emp_crypto::KdfParams::INSECURE_TEST,
+                auto_lock: emp_store::model::AutoLock::default(),
+                workspace_name: Some("Terms".into()),
+            },
+            opts,
+        )
+        .unwrap()
+        .store;
+        let inst = empty_portfolio(&store);
+        trade(&store, &trade_req(json!({ "instanceId": inst, "date": "2025-12-07", "type": "buy", "symbol": "VTI", "name": "Total market", "qty": "10", "price": "200" }))).unwrap();
+        trade(&store, &trade_req(json!({ "instanceId": inst, "date": "2026-06-01", "type": "buy", "symbol": "VTI", "qty": "5", "price": "220" }))).unwrap();
+        // (row id, acquired, term) of every Lots row, sorted by date.
+        let terms = |store: &Store| {
+            let data = PortfolioData::load(store, &inst).unwrap();
+            let db = data.lots_db.as_ref().unwrap();
+            let cols = LotCols::of(db);
+            let mut out: Vec<(String, String, String)> =
+                super::super::db::all_rows(store, db.id(), None)
+                    .unwrap()
+                    .iter()
+                    .map(|r| {
+                        let l = read_lot_row(&cols, r);
+                        let acq = l.acquired.map(|d| d.to_string()).unwrap_or_default();
+                        (acq, l.term, r.id.clone())
+                    })
+                    .collect();
+            out.sort();
+            out
+        };
+        let before = terms(&store);
+        assert_eq!(
+            before
+                .iter()
+                .map(|(a, t, _)| (a.as_str(), t.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("2025-12-07", "Short"), ("2026-06-01", "Short")],
+            "held exactly a year: still short-term"
+        );
+        assert_eq!(refresh_lot_terms(&store), 0, "nothing to change today");
+
+        now.store(noon("2026-12-08"), Ordering::SeqCst);
+        assert_eq!(terms(&store), before, "no write has happened yet");
+        assert_eq!(refresh_lot_terms(&store), 1, "the day's upkeep");
+        let after = terms(&store);
+        assert_eq!(
+            after
+                .iter()
+                .map(|(a, t, _)| (a.as_str(), t.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("2025-12-07", "Long"), ("2026-06-01", "Short")],
+            "a year and a day: long-term"
+        );
+        assert_eq!(
+            after.iter().map(|(_, _, id)| id).collect::<Vec<_>>(),
+            before.iter().map(|(_, _, id)| id).collect::<Vec<_>>(),
+            "the same rows, changed in place"
+        );
+        assert!(
+            !sync_lots(&store, &inst).unwrap(),
+            "the refreshed rows are what the lots make them"
+        );
+        assert_eq!(refresh_lot_terms(&store), 0, "a second pass writes nothing");
     }
 }

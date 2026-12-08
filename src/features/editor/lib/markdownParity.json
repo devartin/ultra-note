@@ -2990,11 +2990,16 @@
             "type": "callout"
           },
           {
+            "children": [
+              {
+                "text": [
+                  "Only children"
+                ],
+                "type": "paragraph"
+              }
+            ],
             "color": "gray",
             "icon": "lightbulb",
-            "text": [
-              "Only children"
-            ],
             "type": "callout"
           }
         ],
@@ -3332,7 +3337,7 @@
         ],
         "type": "doc"
       },
-      "md": "> [!NOTE]\n> Note kind\n\n> [!TIP]\n> Tip kind\n\n> [!IMPORTANT]\n> Important kind\n\n> [!WARNING]\n> Warning kind\n\n> [!CAUTION]\n> Caution kind\n\n> [!NOTE]\n> <!-- emp-callout {\"color\":\"gray\",\"icon\":{\"t\":\"lucide\",\"v\":\"lightbulb\"}} -->\n> Default look\n\n> [!NOTE]\n> <!-- emp-callout {\"color\":\"gray\",\"icon\":{\"t\":\"lucide\",\"v\":\"clipboard-list\"}} -->\n> tags: a, b\n\n> [!WARNING]\n> <!-- emp-callout {\"color\":\"orange\",\"icon\":{\"t\":\"emoji\",\"v\":\"🔥\"}} -->\n> Emoji\n\n> [!IMPORTANT]\n> <!-- emp-callout {\"color\":\"pink\"} -->\n> Asset icon\n\n> [!NOTE]\n> <!-- emp-callout {\"color\":\"gray\",\"icon\":{\"t\":\"lucide\",\"v\":\"info\"}} -->\n> Unknown colour\n\n> [!NOTE]\n> <!-- emp-callout {\"color\":\"gray\",\"icon\":{\"t\":\"lucide\",\"v\":\"lightbulb\"}} -->\n>\n> Only children\n",
+      "md": "> [!NOTE]\n> Note kind\n\n> [!TIP]\n> Tip kind\n\n> [!IMPORTANT]\n> Important kind\n\n> [!WARNING]\n> Warning kind\n\n> [!CAUTION]\n> Caution kind\n\n> [!NOTE]\n> <!-- emp-callout {\"color\":\"gray\",\"icon\":{\"t\":\"lucide\",\"v\":\"lightbulb\"}} -->\n> Default look\n\n> [!NOTE]\n> <!-- emp-callout {\"color\":\"gray\",\"icon\":{\"t\":\"lucide\",\"v\":\"clipboard-list\"}} -->\n> tags: a, b\n\n> [!WARNING]\n> <!-- emp-callout {\"color\":\"orange\",\"icon\":{\"t\":\"emoji\",\"v\":\"🔥\"}} -->\n> Emoji\n\n> [!IMPORTANT]\n> <!-- emp-callout {\"color\":\"pink\"} -->\n> Asset icon\n\n> [!NOTE]\n> <!-- emp-callout {\"color\":\"gray\",\"icon\":{\"t\":\"lucide\",\"v\":\"info\"}} -->\n> Unknown colour\n\n> [!NOTE]\n> <!-- emp-callout {\"color\":\"gray\",\"icon\":{\"t\":\"lucide\",\"v\":\"lightbulb\"}} -->\n>\n> <br>\n>\n> Only children\n",
       "name": "callouts keep their kind and look (fix round 3)"
     },
     {
@@ -5695,13 +5700,16 @@
             "children": [
               {
                 "text": [
+                  "world world"
+                ],
+                "type": "paragraph"
+              },
+              {
+                "text": [
                   "more"
                 ],
                 "type": "paragraph"
               }
-            ],
-            "text": [
-              "world world"
             ],
             "type": "bulletItem"
           },
@@ -5786,8 +5794,13 @@
           {
             "children": [
               {
-                "text": [
-                  "kid"
+                "children": [
+                  {
+                    "text": [
+                      "kid"
+                    ],
+                    "type": "paragraph"
+                  }
                 ],
                 "type": "bulletItem"
               }
@@ -6552,7 +6565,7 @@
         ],
         "type": "doc"
       },
-      "md": "- \n  3. three\n  4. four\n\nBetween one\n\n7. \n   7. x\n\nBetween two\n\n- \n  world world\n\n  more\n\nBetween three\n\n- [ ] \n  3. three\n\nBetween four\n\n- \n  - \n    3. deep\n\nBetween five\n\n- foo\n\n  - \n- bar\n\n  1. \n  2. b\n- baz\n\n  - \n    kid\n\n- qux\n\n  4. four\n\nBetween six\n\n- \n  5. five\n\nEnd\n",
+      "md": "- \n  3. three\n  4. four\n\nBetween one\n\n7. \n   7. x\n\nBetween two\n\n- \n  <br>\n\n  world world\n\n  more\n\nBetween three\n\n- [ ] \n  3. three\n\nBetween four\n\n- \n  - \n    3. deep\n\nBetween five\n\n- foo\n\n  - \n- bar\n\n  1. \n  2. b\n- baz\n\n  - \n    <br>\n\n    kid\n\n- qux\n\n  4. four\n\nBetween six\n\n- \n  5. five\n\nEnd\n",
       "name": "items with nothing after the marker keep the blocks under them (fix round 3 r3)"
     },
     {
@@ -7125,6 +7138,1543 @@
       },
       "md": "## Two<br>lines\n\n- item\n\n  ### Under<br><br>[Read more](https://x.io)\n\nAfter\n",
       "name": "a line break in a heading (fix round 3 r3)"
+    },
+    {
+      "back": {
+        "blocks": [
+          {
+            "children": [
+              {
+                "type": "paragraph"
+              },
+              {
+                "text": [
+                  "Second child"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "Between"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "children": [
+              {
+                "type": "paragraph"
+              },
+              {
+                "text": [
+                  "Item"
+                ],
+                "type": "bulletItem"
+              }
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "Between"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "children": [
+              {
+                "type": "paragraph"
+              },
+              {
+                "text": [
+                  "Second child"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "start": 1,
+            "type": "numberedItem"
+          },
+          {
+            "text": [
+              "Between"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "children": [
+              {
+                "type": "paragraph"
+              },
+              {
+                "text": [
+                  "Item"
+                ],
+                "type": "bulletItem"
+              }
+            ],
+            "start": 1,
+            "type": "numberedItem"
+          },
+          {
+            "text": [
+              "Between"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "checked": false,
+            "children": [
+              {
+                "type": "paragraph"
+              },
+              {
+                "text": [
+                  "Second child"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "todoItem"
+          },
+          {
+            "text": [
+              "Between"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "checked": false,
+            "children": [
+              {
+                "type": "paragraph"
+              },
+              {
+                "text": [
+                  "Item"
+                ],
+                "type": "bulletItem"
+              }
+            ],
+            "type": "todoItem"
+          },
+          {
+            "text": [
+              "Between"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "children": [
+              {
+                "type": "paragraph"
+              },
+              {
+                "text": [
+                  "Second child"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "Between"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "children": [
+              {
+                "type": "paragraph"
+              },
+              {
+                "text": [
+                  "Item"
+                ],
+                "type": "bulletItem"
+              }
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "Between"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "children": [
+              {
+                "type": "paragraph"
+              },
+              {
+                "text": [
+                  "Second child"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "quote"
+          },
+          {
+            "text": [
+              "Between"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "children": [
+              {
+                "type": "paragraph"
+              },
+              {
+                "text": [
+                  "Item"
+                ],
+                "type": "bulletItem"
+              }
+            ],
+            "type": "quote"
+          },
+          {
+            "text": [
+              "Between"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "children": [
+              {
+                "type": "paragraph"
+              },
+              {
+                "text": [
+                  "Second child"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "color": "blue",
+            "icon": "info",
+            "type": "callout"
+          },
+          {
+            "text": [
+              "Between"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "children": [
+              {
+                "type": "paragraph"
+              },
+              {
+                "text": [
+                  "Item"
+                ],
+                "type": "bulletItem"
+              }
+            ],
+            "color": "blue",
+            "icon": "info",
+            "type": "callout"
+          },
+          {
+            "text": [
+              "Between"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "children": [
+              {
+                "type": "paragraph"
+              },
+              {
+                "text": [
+                  "Second child"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "color": "orange",
+            "icon": "🔥",
+            "type": "callout"
+          },
+          {
+            "text": [
+              "Between"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "children": [
+              {
+                "type": "paragraph"
+              },
+              {
+                "text": [
+                  "Item"
+                ],
+                "type": "bulletItem"
+              }
+            ],
+            "color": "orange",
+            "icon": "🔥",
+            "type": "callout"
+          },
+          {
+            "text": [
+              "Between"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "Text first"
+                ],
+                "type": "paragraph"
+              },
+              {
+                "text": [
+                  "Then more"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "End"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "doc": {
+        "attrs": {
+          "schemaVersion": 1
+        },
+        "content": [
+          {
+            "content": [
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b50000000003"
+                },
+                "content": [
+                  {
+                    "content": [],
+                    "type": "bulletItem"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b50000000001"
+                        },
+                        "content": [
+                          {
+                            "content": [],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      },
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b50000000002"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "Second child",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b50000000004"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Between",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b50000000007"
+                },
+                "content": [
+                  {
+                    "content": [],
+                    "type": "bulletItem"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b50000000005"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "type": "hardBreak"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      },
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b50000000006"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "Item",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "bulletItem"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b50000000008"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Between",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b50000000011"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "start": null
+                    },
+                    "content": [],
+                    "type": "numberedItem"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b50000000009"
+                        },
+                        "content": [
+                          {
+                            "content": [],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      },
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b50000000010"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "Second child",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b50000000012"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Between",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b50000000015"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "start": null
+                    },
+                    "content": [],
+                    "type": "numberedItem"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b50000000013"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "type": "hardBreak"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      },
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b50000000014"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "Item",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "bulletItem"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b50000000016"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Between",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b50000000019"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "checked": false
+                    },
+                    "content": [],
+                    "type": "todoItem"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b50000000017"
+                        },
+                        "content": [
+                          {
+                            "content": [],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      },
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b50000000018"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "Second child",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b50000000020"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Between",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b50000000023"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "checked": false
+                    },
+                    "content": [],
+                    "type": "todoItem"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b50000000021"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "type": "hardBreak"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      },
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b50000000022"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "Item",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "bulletItem"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b50000000024"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Between",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b50000000027"
+                },
+                "content": [
+                  {
+                    "content": [],
+                    "type": "toggle"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b50000000025"
+                        },
+                        "content": [
+                          {
+                            "content": [],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      },
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b50000000026"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "Second child",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b50000000028"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Between",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b50000000031"
+                },
+                "content": [
+                  {
+                    "content": [],
+                    "type": "toggle"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b50000000029"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "type": "hardBreak"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      },
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b50000000030"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "Item",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "bulletItem"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b50000000032"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Between",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b50000000035"
+                },
+                "content": [
+                  {
+                    "content": [],
+                    "type": "quote"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b50000000033"
+                        },
+                        "content": [
+                          {
+                            "content": [],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      },
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b50000000034"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "Second child",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b50000000036"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Between",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b50000000039"
+                },
+                "content": [
+                  {
+                    "content": [],
+                    "type": "quote"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b50000000037"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "type": "hardBreak"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      },
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b50000000038"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "Item",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "bulletItem"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b50000000040"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Between",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b50000000043"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "color": "blue",
+                      "icon": {
+                        "t": "lucide",
+                        "v": "info"
+                      }
+                    },
+                    "content": [],
+                    "type": "callout"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b50000000041"
+                        },
+                        "content": [
+                          {
+                            "content": [],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      },
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b50000000042"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "Second child",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b50000000044"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Between",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b50000000047"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "color": "blue",
+                      "icon": {
+                        "t": "lucide",
+                        "v": "info"
+                      }
+                    },
+                    "content": [],
+                    "type": "callout"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b50000000045"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "type": "hardBreak"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      },
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b50000000046"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "Item",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "bulletItem"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b50000000048"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Between",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b50000000051"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "color": "orange",
+                      "icon": {
+                        "t": "emoji",
+                        "v": "🔥"
+                      }
+                    },
+                    "content": [],
+                    "type": "callout"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b50000000049"
+                        },
+                        "content": [
+                          {
+                            "content": [],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      },
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b50000000050"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "Second child",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b50000000052"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Between",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b50000000055"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "color": "orange",
+                      "icon": {
+                        "t": "emoji",
+                        "v": "🔥"
+                      }
+                    },
+                    "content": [],
+                    "type": "callout"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b50000000053"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "type": "hardBreak"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      },
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b50000000054"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "Item",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "bulletItem"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b50000000056"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Between",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b50000000059"
+                },
+                "content": [
+                  {
+                    "content": [],
+                    "type": "bulletItem"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b50000000057"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "Text first",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      },
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b50000000058"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "Then more",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b50000000060"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "End",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              }
+            ],
+            "type": "blockGroup"
+          }
+        ],
+        "type": "doc"
+      },
+      "md": "- \n  <br>\n\n  <br>\n\n  Second child\n\nBetween\n\n- \n  <br>\n\n  <br>\n\n  - Item\n\nBetween\n\n1. \n   <br>\n\n   <br>\n\n   Second child\n\nBetween\n\n1. \n   <br>\n\n   <br>\n\n   - Item\n\nBetween\n\n- [ ] \n  <br>\n\n  <br>\n\n  Second child\n\nBetween\n\n- [ ] \n  <br>\n\n  <br>\n\n  - Item\n\nBetween\n\n- \n  <br>\n\n  <br>\n\n  Second child\n\nBetween\n\n- \n  <br>\n\n  <br>\n\n  - Item\n\nBetween\n\n>\n>\n> <br>\n>\n> <br>\n>\n> Second child\n\nBetween\n\n>\n>\n> <br>\n>\n> <br>\n>\n> - Item\n\nBetween\n\n> [!NOTE]\n>\n> <br>\n>\n> <br>\n>\n> Second child\n\nBetween\n\n> [!NOTE]\n>\n> <br>\n>\n> <br>\n>\n> - Item\n\nBetween\n\n> [!WARNING]\n> <!-- emp-callout {\"color\":\"orange\",\"icon\":{\"t\":\"emoji\",\"v\":\"🔥\"}} -->\n>\n> <br>\n>\n> <br>\n>\n> Second child\n\nBetween\n\n> [!WARNING]\n> <!-- emp-callout {\"color\":\"orange\",\"icon\":{\"t\":\"emoji\",\"v\":\"🔥\"}} -->\n>\n> <br>\n>\n> <br>\n>\n> - Item\n\nBetween\n\n- \n  <br>\n\n  Text first\n\n  Then more\n\nEnd\n",
+      "name": "containers with no text keep an empty or line-break first block and the blocks after it (fix round 5)"
     }
   ],
   "import": [
@@ -11182,9 +12732,6 @@
             "type": "paragraph"
           },
           {
-            "text": [
-              "<br>"
-            ],
             "type": "paragraph"
           },
           {
@@ -11867,6 +13414,157 @@
       },
       "md": "- [ ] \n\n  para\n\n- [x]\n\n  - x\n\n1. [ ] \n\n   after\n\n> - [ ] \n>\n>   quoted\n\n- [ ] a\n\n  kept under a\n\n- [ ] \n  joined\n",
       "name": "a task item with only its marker ends at a blank line (fix round 3 r3)"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "children": [
+              {
+                "text": [
+                  "Kid"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Text"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "Under the note"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "color": "blue",
+            "icon": "info",
+            "type": "callout"
+          },
+          {
+            "checked": false,
+            "children": [
+              {
+                "type": "paragraph"
+              },
+              {
+                "text": [
+                  "Under the task"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "todoItem"
+          },
+          {
+            "type": "paragraph"
+          },
+          {
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "md": "- \n  <br>\n\n  Kid\n\n<br>\n\nText\n\n> [!NOTE]\n>\n> <br>\n>\n> Under the note\n\n- [ ] \n  <br>\n\n  <br>\n\n  Under the task\n\n<br><br>\n\n<BR />\n",
+      "name": "an HTML line of only <br> is an empty line (fix round 5)"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "text": [
+              "See ",
+              {
+                "mention": "pgknown"
+              },
+              " now"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Read ",
+              {
+                "marks": [
+                  "link:emp://page/pgknown"
+                ],
+                "text": "this part"
+              },
+              " too"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "A ",
+              {
+                "mention": "pgknown"
+              },
+              " link"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "To a block ",
+              {
+                "marks": [
+                  "link:emp://page/pgknown#blk1"
+                ],
+                "text": "Known page"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Blank ",
+              {
+                "mention": "pgblank"
+              },
+              " page"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Nowhere lost here"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Bad id here"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              {
+                "mention": "pgknown"
+              }
+            ],
+            "type": "bulletItem"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "md": "See [Known page](emp://page/pgknown) now\n\nRead [this part](emp://page/pgknown) too\n\nA [Linked page](emp://page/pgknown) link\n\nTo a block [Known page](emp://page/pgknown#blk1)\n\nBlank [Untitled](emp://page/pgblank) page\n\nNowhere [lost](emp://page/pgmissing) here\n\nBad [id](emp://page/BAD) here\n\n- [Known page](emp://page/pgknown)\n",
+      "name": "links to pages of the workspace come back as mentions or links (fix round 5)"
     }
   ],
   "note": "Markdown parity between the desktop importer/exporter (Rust) and the browser preview (fix round 2B). Inputs are hand-written; every `expect` is written by the Rust test `markdown_parity_fixture` (UPDATE_MD_PARITY=1 cargo test -p emp-store markdown_parity) and checked by markdownParity.test.ts."

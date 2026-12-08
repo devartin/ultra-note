@@ -111,6 +111,39 @@ function coldBuild(dataHome, offset) {
   }
 }
 
+/**
+ * Where unlock → Home went (r5-perf-unlock), not a check of its own: Rust's `vault unlocked` log line (the password
+ * check, Argon2id at its stored cost; the store open; the app's after-unlock wiring) and the page's marks from the
+ * Enter press: `call` is the rest of the unlock call (IPC both ways, the lock screen's own work), `shell` the settings
+ * and workspace reads before the shell renders, `homeReads` when Home's first-frame reads (asked ahead while the shell
+ * renders) were all answered, from `shell:ready`, and `render` from `shell:ready` to Home's settle.
+ */
+async function unlockParts(s, dataHome, offset, unlockAt) {
+  let rust = {};
+  try {
+    const text = readFileSync(logFile(dataHome)).subarray(offset).toString('utf8');
+    const line = text.split('\n').find((l) => l.includes('vault unlocked'));
+    if (line) rust = Object.fromEntries([...line.matchAll(/(\w+_ms)=(\d+)/g)].map((m) => [m[1], Number(m[2])]));
+  } catch {
+    /* no log: the page's part only */
+  }
+  const m = await s.exec(
+    `const t0=arguments[0];const at=(n)=>{const e=performance.getEntriesByName('emp:'+n).filter(x=>x.startTime>t0);return e.length?e[0].startTime-t0:null};
+     return {enter:at('shell:enter'),ready:at('shell:ready'),reads:at('home:reads'),home:at('route-ready')}`,
+    [unlockAt],
+  );
+  const r = (v) => (Number.isFinite(v) ? Math.round(v) : NaN);
+  return {
+    argon2: rust.kdf_ms ?? NaN,
+    open: rust.open_ms ?? NaN,
+    afterUnlock: rust.after_ms ?? NaN,
+    call: r(m.enter - (rust.total_ms ?? NaN)),
+    shell: r(m.ready - m.enter),
+    homeReads: r(m.reads - m.ready),
+    render: r(m.home - m.ready),
+  };
+}
+
 /** Raise WebDriver's script timeout (seeding runs minutes-long loops inside the page). */
 async function longScripts(s) {
   await fetch(`http://127.0.0.1:${PORT}/session/${s.id}/timeouts`, {
@@ -560,6 +593,7 @@ async function measureLaunches(dataHome, shots, log, { encrypted = false, seeded
           if (!Number.isFinite(home)) await sleep(100);
         }
         row.unlockToHome = Number.isFinite(home) ? Math.round(home - unlockAt) : NaN;
+        row.unlockParts = await unlockParts(s, dataHome, logAt, unlockAt).catch(() => ({}));
       } else Object.assign(row, await marks(s, dataHome));
       if (prompting) {
         // How long after Home's settle the visit really started (scheduled in the page: ~150 ms).
@@ -660,6 +694,12 @@ async function measureLaunches(dataHome, shots, log, { encrypted = false, seeded
   return rows;
 }
 
+/** The unlock → Home parts (see `unlockParts`), each the median over the launches. */
+function unlockSummary(rows) {
+  const p = (k) => med(rows.map((r) => r.unlockParts?.[k]));
+  return `Argon2 ${p('argon2')} ms, store open ${p('open')} ms + after-unlock ${p('afterUnlock')} ms, rest of the unlock call ${p('call')} ms, settings and workspace ${p('shell')} ms, Home's reads answered ${p('homeReads')} ms and Home settled ${p('render')} ms after the shell's first render began`;
+}
+
 export default async function run({ shots }) {
   const failures = [];
   const out = [];
@@ -679,7 +719,7 @@ export default async function run({ shots }) {
     const list = (k) => later.map((r) => r[k]).join('/') || '—';
     log(
       `${label} (${RELEASE ? 'release' : 'debug'} limits, median of ${rows.length}): window ${p('window')} ms, ` +
-        (enc ? `unlock→Home ${p('unlockToHome')} ms` : `Home ${p('home')} ms`) +
+        (enc ? `unlock→Home ${p('unlockToHome')} ms (${rows.map((r) => r.unlockToHome).join('/')}; parts, median: ${unlockSummary(rows)})` : `Home ${p('home')} ms`) +
         `, warm query ${first.queryWarm} ms, scroll window ${first.scrollWindow} ms (painted ${first.scrollPaint} ms), ` +
         `Money Overview right after Home ${p('moneyPrompt')} ms (${list('moneyPrompt')}; opened ${list('promptAfter')} ms after Home settled; its first-frame reads took ${list('promptReads')} ms in Rust, the last answered at ${list('promptReadsAt')} ms from the route change, asked again by the visit ${later.map((r) => r.promptAskedAgain?.length ?? '—').join('/') || '—'} of ${later.map((r) => r.promptIpc ?? '—').join('/') || '—'} calls; cold ledger build ${p('coldBuild')} ms: ${list('coldBuild')}; parts ${later.map((r) => JSON.stringify(r.coldParts ?? {})).join(' ')}), ` +
         `after Home's warm-up ${first.moneyOverview} ms, repeat ${first.moneyOverviewAgain} ms, after an edit elsewhere ${first.moneyAfterOtherEdit} ms ` +

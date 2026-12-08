@@ -193,7 +193,8 @@ const unfired = (ctx: MockCtx) => {
   return resolve(ctx, reminders(ctx).filter((r) => !r.fired), true);
 };
 
-function tick(ctx: MockCtx): void {
+/** Fires the reminders due by now and re-arms the repeating ones (the preview's scheduler; tests call it directly). */
+export function tick(ctx: MockCtx): void {
   if (!ctx.vault.isUnlocked()) return;
   const now = ctx.clock.now();
   const due = new Set(unfired(ctx).filter((r) => r.fireAt <= now).map((r) => r.id));

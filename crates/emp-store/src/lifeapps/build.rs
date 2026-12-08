@@ -48,6 +48,11 @@ pub struct BuildCtx {
     /// The spreadsheet number format for dates in the workspace's date format setting (`mmm d, yyyy`,
     /// `mm/dd/yyyy`, `dd/mm/yyyy` or `yyyy-mm-dd`): Spreadsheet Studio's date cells use it ([`sheet_date_format`]).
     pub date_fmt: String,
+    /// The day each record was first made (record id → local day), for the values an app fills from "today": a
+    /// habit's Started, a scheduled bill's or paycheck's first day, a repeating reminder's first day. A rebuild on a
+    /// later day reads them from that day, so it makes the same record and a tune-up neither lists it nor re-stamps
+    /// it (r5-apps-today). Records not listed are made today ([`Build::dated`] says which ones read the day).
+    pub made_on: BTreeMap<String, NaiveDate>,
 }
 
 /// The spreadsheet number format for dates that matches a `dateFormat` setting (`full`, `mdy`, `dmy`, `ymd`), so
@@ -228,6 +233,46 @@ pub struct Build {
     pub children: BTreeMap<String, Vec<String>>,
     /// Non-fatal problems (skipped rows, past dates).
     pub warnings: Vec<String>,
+    /// Records whose values read the day they were made (rows with an `@today` date or a schedule starting today,
+    /// repeating reminders starting today or `@today+…`): record id → the day used and, for a row, the properties
+    /// filled from it. What the instance keeps as `madeOn`, and what a tune-up leaves as the row has it.
+    pub dated: BTreeMap<String, Dated>,
+}
+
+/// A record whose generated values read the day it was made ([`Build::dated`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Dated {
+    /// The day used.
+    pub day: NaiveDate,
+    /// Row properties filled from it (none for a reminder).
+    pub props: Vec<String>,
+}
+
+/// Whether a template value reads the day it is built (`@today`, `@today+3d`, …).
+fn relative_day(s: &str) -> bool {
+    s.trim().starts_with("@today")
+}
+
+/// Whether a seed value of a property reads the day it is built: a date written `@today…`, or a schedule whose
+/// first day is `@today…` or not given (it then starts today).
+fn reads_day(kind: PropType, v: &Value) -> bool {
+    match kind {
+        PropType::Date => match v {
+            Value::Object(o) => ["start", "end"]
+                .iter()
+                .any(|k| o.get(*k).is_some_and(|x| relative_day(&text_of(x)))),
+            other => relative_day(&text_of(other)),
+        },
+        PropType::Recurrence => match v {
+            Value::Object(o) => o.get("dtstart").is_none_or(|x| {
+                let t = text_of(x);
+                t.trim().is_empty() || relative_day(&t)
+            }),
+            Value::Null => false,
+            _ => true,
+        },
+        _ => false,
+    }
 }
 
 /// Record fingerprints: record id → field → hash.
@@ -241,13 +286,39 @@ fn hash<T: Serialize>(v: &T) -> String {
 /// A row's values as a tune-up compares them: without its calculated cells (`computed`), which upkeep writes after
 /// setup (a recurring item's "Next date", a habit's streaks, a budget line's activity) and nobody edits by hand. A
 /// scheduled bill nobody touched is still as the app made it, and a tune-up that drops it takes it away (apps round 3
-/// review #2). No manifest seeds a computed cell, and a row without one hashes as it always did.
+/// review #2). No manifest seeds a computed cell. A money cell counts by its amount only: its currency is its
+/// column's (no app makes a per-row currency column), and a tune-up to another currency moves the column and every
+/// cell in it at once, so it is no change of a row of the app's or of yours (r5-apps-currency).
 fn row_values_hash(values: &BTreeMap<String, CellValue>) -> String {
-    let own: BTreeMap<&String, &CellValue> = values
+    let own: BTreeMap<&String, std::borrow::Cow<'_, CellValue>> = values
         .iter()
         .filter(|(_, v)| !matches!(v, CellValue::Computed { .. }))
+        .map(|(k, v)| {
+            let v = match v {
+                CellValue::Money { v, .. } => std::borrow::Cow::Owned(CellValue::Money {
+                    v: v.clone(),
+                    cur: String::new(),
+                }),
+                other => std::borrow::Cow::Borrowed(other),
+            };
+            (k, v)
+        })
         .collect();
     hash(&own)
+}
+
+impl DbRec {
+    /// The `schema` fingerprint of the database's properties as this build makes them: a tune-up compares it with
+    /// the one the app holds to tell whether this build is what the app made.
+    #[must_use]
+    pub fn schema_hash(&self) -> String {
+        let props: Vec<(&str, &PropertyPayload)> = self
+            .props
+            .iter()
+            .map(|p| (p.id.as_str(), &p.payload))
+            .collect();
+        hash(&props)
+    }
 }
 
 impl Build {
@@ -277,11 +348,6 @@ impl Build {
             );
         }
         for d in &self.dbs {
-            let props: Vec<(&str, &PropertyPayload)> = d
-                .props
-                .iter()
-                .map(|p| (p.id.as_str(), &p.payload))
-                .collect();
             let views: Vec<(&str, &ViewPayload)> = d
                 .views
                 .iter()
@@ -291,7 +357,7 @@ impl Build {
                 d.id.clone(),
                 BTreeMap::from([
                     ("title".to_owned(), hash(&d.page.title)),
-                    ("schema".to_owned(), hash(&props)),
+                    ("schema".to_owned(), d.schema_hash()),
                     ("views".to_owned(), hash(&views)),
                 ]),
             );
@@ -1148,6 +1214,7 @@ pub fn build_with(
     let answers_map = &sel.resolved.answers;
     let mut actx = AnswerContext::new(answers_map, today);
     actx.pack = cx.pack.clone();
+    actx.set_currency(answers_map, &cx.currency);
     let scope = Scope::new(answers_map, cx.pack.as_ref());
     let enabled = &sel.enabled;
     let root_key = m
@@ -1252,8 +1319,36 @@ pub fn build_with(
             _ => {}
         }
     }
+    // A sample row named like a row the app already makes from your answers (the "Roth IRA" you listed) is not
+    // added a second time: its key points at yours, so sample trades and links land on your row (r5-apps-sample).
+    let title_key_of = |db: &str| {
+        props
+            .get(db)
+            .and_then(|ps| ps.iter().find(|p| p.spec.kind == PropType::Title))
+            .map(|p| p.spec.key.clone())
+            .unwrap_or_default()
+    };
+    let mut aliases: Vec<(String, String, String)> = Vec::new();
     for e in extra {
         if props.contains_key(&e.db) {
+            let tk = title_key_of(&e.db);
+            let title = e.values.get(&tk).map(text_of).unwrap_or_default();
+            let mine = (!title.trim().is_empty())
+                .then(|| {
+                    seeds.iter().find(|s| {
+                        s.db == e.db
+                            && s.source != "sample"
+                            && s.values
+                                .get(&tk)
+                                .map(text_of)
+                                .is_some_and(|t| t.trim().eq_ignore_ascii_case(title.trim()))
+                    })
+                })
+                .flatten();
+            if let Some(s) = mine {
+                aliases.push((e.db.clone(), e.key.clone(), s.key.clone()));
+                continue;
+            }
             seeds.push(SeedOut {
                 db: e.db.clone(),
                 key: e.key.clone(),
@@ -1279,6 +1374,15 @@ pub fn build_with(
             ids.id(&format!("{}.row:{}", s.db, s.key)),
             title,
         ));
+    }
+    for (db, alias, key) in aliases {
+        let hit = index
+            .get(&db)
+            .and_then(|rows| rows.iter().find(|(k, _, _)| *k == key))
+            .map(|(_, id, t)| (id.clone(), t.clone()));
+        if let Some((id, t)) = hit {
+            index.entry(db).or_default().push((alias, id, t));
+        }
     }
 
     // Database records.
@@ -1359,16 +1463,32 @@ pub fn build_with(
         let mut rows = Vec::new();
         let mut uid_seq = 0i64;
         for (s, sk) in mine.into_iter().zip(rkeys) {
+            let id = ids.id(&format!("{}.row:{}", t.key, s.key));
+            // A value filled from "today" reads the day the row was first made (r5-apps-today).
+            let day = cx.made_on.get(&id).copied().unwrap_or(today);
             let mut values = BTreeMap::new();
+            let mut day_props = Vec::new();
             for (k, v) in &s.values {
                 match ps.iter().find(|p| &p.spec.key == k) {
                     Some(p) => {
-                        if let Some(c) = cell(p, v, today, &index) {
+                        if let Some(c) = cell(p, v, day, &index) {
+                            if reads_day(p.spec.kind, v) {
+                                day_props.push(p.id.clone());
+                            }
                             values.insert(p.id.clone(), c);
                         }
                     }
                     None => b.warnings.push(format!("{}: unknown property {k}", t.key)),
                 }
+            }
+            if !day_props.is_empty() {
+                b.dated.insert(
+                    id.clone(),
+                    Dated {
+                        day,
+                        props: day_props,
+                    },
+                );
             }
             if let Some(u) = &uid_prop {
                 uid_seq += 1;
@@ -1377,7 +1497,6 @@ pub fn build_with(
                     crate::repo::databases::uid_value(u.spec.prefix.as_deref(), uid_seq),
                 );
             }
-            let id = ids.id(&format!("{}.row:{}", t.key, s.key));
             rows.push(RowRec {
                 key: format!("{}.row:{}", t.key, s.key),
                 id,
@@ -1689,10 +1808,17 @@ fn reminders(
             .map_or(0, |d| d.round() as i64)
             .clamp(0, 365);
         let time = parse_time(r.time.as_deref().map(|t| subst_str(t, &sc)).as_deref());
-        let at =
-            r.at.as_ref()
-                .map(|a| subst_str(a, &sc))
-                .and_then(|a| parse_day(&a, cx.today()));
+        let rkey = if r.for_each.is_some() {
+            format!("{key}:{i}")
+        } else {
+            key.to_owned()
+        };
+        let id = ids.id(&format!("reminder:{rkey}"));
+        // `@today…` and a repeating reminder's first day read the day the reminder was first made (r5-apps-today).
+        let day = cx.made_on.get(&id).copied().unwrap_or_else(|| cx.today());
+        let at_text = r.at.as_ref().map(|a| subst_str(a, &sc));
+        let at = at_text.as_deref().and_then(|a| parse_day(a, day));
+        let mut reads_day = at_text.as_deref().is_some_and(relative_day);
         let (occurrence, schedule) = match r
             .rrule
             .as_ref()
@@ -1700,7 +1826,8 @@ fn reminders(
             .filter(|x| !x.trim().is_empty())
         {
             Some(rule) => {
-                let start = at.unwrap_or_else(|| cx.today()).and_time(time);
+                reads_day |= at.is_none();
+                let start = at.unwrap_or(day).and_time(time);
                 let dtstart = start.format("%Y-%m-%dT%H:%M").to_string();
                 let Ok(parsed) = Rule::parse(&rule, &dtstart, Some(cx.tz.name())) else {
                     skipped.unreadable += 1;
@@ -1742,12 +1869,15 @@ fn reminders(
         let Some(fire_at) = cx.to_ms(fire_local) else {
             continue;
         };
-        let rkey = if r.for_each.is_some() {
-            format!("{key}:{i}")
-        } else {
-            key.to_owned()
-        };
-        let id = ids.id(&format!("reminder:{rkey}"));
+        if reads_day {
+            b.dated.insert(
+                id.clone(),
+                Dated {
+                    day,
+                    props: Vec::new(),
+                },
+            );
+        }
         b.key_map.insert(format!("reminder:{rkey}"), id.clone());
         b.reminders.push(RemRec {
             key: rkey,
@@ -1875,6 +2005,7 @@ mod tests {
             currency: "USD".into(),
             pack,
             date_fmt: "mmm d, yyyy".into(),
+            made_on: BTreeMap::new(),
         }
     }
 

@@ -94,7 +94,7 @@ export default function DebtPlanner() {
           setError(null);
         }
       } catch (e) {
-        if (live) setError(e instanceof Error ? e.message : "Couldn't compute the plan");
+        if (live) setError(e instanceof Error ? e.message : "Couldn’t compute the plan");
       }
     }, 120);
     return () => {
@@ -243,7 +243,7 @@ export default function DebtPlanner() {
             {minNever ? (
               // Minimums that never clear a balance have no finish line to compare with: say that, not a 50-year sum.
               <>
-                <BigFact label="At minimum payments" value="Never" sub="The minimums don't cover the interest, so the balance never reaches zero" />
+                <BigFact label="At minimum payments" value="Never" sub="The minimums don’t cover the interest, so the balance never reaches zero" />
                 <BigFact label="This plan" value={sel ? `${sel.months} months` : "—"} sub="Paying extra is what clears it" />
               </>
             ) : (

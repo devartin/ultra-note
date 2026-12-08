@@ -275,7 +275,7 @@ function PickTimeDialog({ open, onOpenChange, initialMs, onSave }: { open: boole
       open={open}
       onOpenChange={onOpenChange}
       title="Remind me"
-      description="Ultranote reminds you with a notification while it's open."
+      description="Ultranote reminds you with a notification while it’s open."
       size="sm"
       footer={
         <>

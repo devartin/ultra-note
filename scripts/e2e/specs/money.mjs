@@ -38,6 +38,7 @@ import { fileURLToPath } from 'node:url';
 import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
 import { endSession, waitBoot } from '../lib/flows.mjs';
+import { appPidsForDataHome } from '../lib/cleanup.mjs';
 
 export const name = 'money';
 const here = dirname(fileURLToPath(import.meta.url));
@@ -53,13 +54,9 @@ function xdo(cmd) {
   }
 }
 
-/** The app process whose XDG_DATA_HOME is this session's. */
+/** The app process whose XDG_DATA_HOME is this session's ('' when it is not running; shared helper, fix round 5). */
 function appPid(dataHome) {
-  try {
-    return execSync(`for p in $(pgrep -f emp-app); do if tr '\\0' '\\n' < /proc/$p/environ 2>/dev/null | grep -qx "XDG_DATA_HOME=${dataHome}"; then echo $p; fi; done 2>/dev/null`, { shell: '/bin/bash', encoding: 'utf8' }).trim().split('\n')[0];
-  } catch {
-    return '';
-  }
+  return String(appPidsForDataHome(dataHome)[0] ?? '');
 }
 
 /** Fill the app's GTK open dialog with `path` (Ctrl+L, type, Return). */

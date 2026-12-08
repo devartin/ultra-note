@@ -32,7 +32,7 @@ export const handlers: MockHandlers = {
       throw new BackendError('INVALID', 'That is not a valid link', { field: 'url' });
     }
     if (!['https:', 'http:', 'mailto:'].includes(parsed.protocol)) {
-      throw new BackendError('INVALID', `Links of type ${parsed.protocol} can't be opened`, { field: 'url' });
+      throw new BackendError('INVALID', `Links of type ${parsed.protocol} can’t be opened`, { field: 'url' });
     }
     const host = parsed.protocol === 'mailto:' ? 'mail' : parsed.hostname;
     const remembered = new Set(ctx.db.meta<string[]>('open.rememberedHosts') ?? []);

@@ -79,7 +79,7 @@ function useTxnPage(instanceId: Id, dbIds: Id[], filter: Filter, accountId: stri
         setPage({ rows: res.rows.map(toTxn), total: res.total, inflow: res.inflow, outflow: res.outflow, counts: res.counts });
         setError(null);
       } catch (e) {
-        if (id === seq.current) setError(errorMessage(e) || "Couldn't load the transactions");
+        if (id === seq.current) setError(errorMessage(e) || "Couldn’t load the transactions");
       } finally {
         if (id === seq.current) setLoading(false);
       }
@@ -110,7 +110,7 @@ function useTxnPage(instanceId: Id, dbIds: Id[], filter: Filter, accountId: stri
           if (id !== seq.current) return;
           setPage((p) => (p ? { ...p, rows: [...p.rows, ...res.rows.map(toTxn)], total: res.total } : p));
         })
-        .catch((e) => id === seq.current && setError(errorMessage(e) || "Couldn't load more"))
+        .catch((e) => id === seq.current && setError(errorMessage(e) || "Couldn’t load more"))
         .finally(() => id === seq.current && setLoading(false));
       return;
     }
@@ -266,7 +266,7 @@ export default function Transactions() {
       l.reload();
       reloadOverview();
     } catch (e) {
-      notify.fromError(e, "Couldn't create the rule");
+      notify.fromError(e, "Couldn’t create the rule");
     }
   };
 
@@ -277,7 +277,7 @@ export default function Transactions() {
       l.reload();
       reloadOverview();
     } catch (e) {
-      notify.fromError(e, "Couldn't apply rules");
+      notify.fromError(e, "Couldn’t apply rules");
     }
   };
 
@@ -360,7 +360,7 @@ export default function Transactions() {
         </div>
         <div ref={scrollRef} className="fh-txn-scroll" role="grid" aria-rowcount={total} aria-label="Transactions">
           {txq.error && !txq.page ? (
-            <Quiet title="Couldn't load the transactions" body={txq.error} action={<Button size="sm" onClick={txq.reload}>Try again</Button>} />
+            <Quiet title="Couldn’t load the transactions" body={txq.error} action={<Button size="sm" onClick={txq.reload}>Try again</Button>} />
           ) : !txq.page ? (
             <div className="p-4 flex flex-col gap-4">
               {Array.from({ length: 10 }, (_, k) => (

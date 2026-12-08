@@ -187,7 +187,7 @@ export function BoardView() {
         patchView({ groupBy: { prop: p.id } });
         await reloadSchema(schema.database.id);
       } catch (e) {
-        notify.fromError(e, "Couldn't add the Status property");
+        notify.fromError(e, "Couldn’t add the Status property");
       }
     };
     return (

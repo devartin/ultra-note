@@ -77,7 +77,7 @@ describe("ritual names", () => {
     const job = await api.lifeapp.install({ appId: "life-os", answers: {}, mode: "quick", disabledKeys: ["shutdown"], workspaceId: ws.id, sampleData: false });
     await job.result;
     const texts = (await api.reminder.list({ from: 0, to: Date.now() + 400 * 86_400_000 })).map((r) => r.text).sort();
-    expect(texts).toEqual(["Monthly reset: review areas and lists", "Plan your day: pick today's top 3", "Time for your weekly review"]);
+    expect(texts).toEqual(["Monthly reset: review areas and lists", "Plan your day: pick today’s top 3", "Time for your weekly review"]);
   });
 
   test("the desktop manifests name their rituals as their previews do", () => {

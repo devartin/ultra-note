@@ -58,7 +58,7 @@ function TitleInput({ id, title }: { id: Id; title: string }) {
       void api.page
         .updateMeta({ id, patch: { title: t } })
         .then((m) => useTree.getState().upsert([m]))
-        .catch((e: unknown) => notify.fromError(e, "Couldn't rename the database"));
+        .catch((e: unknown) => notify.fromError(e, "Couldn’t rename the database"));
   };
   return (
     <textarea
@@ -97,7 +97,7 @@ function Description({ id, value }: { id: Id; value?: RichText }) {
           const s = await api.db.update({ id, patch: { description: rt(v.trim()) } });
           useSchemas.getState().set(s);
         } catch (e) {
-          notify.fromError(e, "Couldn't save the description");
+          notify.fromError(e, "Couldn’t save the description");
         }
       }}
       onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}

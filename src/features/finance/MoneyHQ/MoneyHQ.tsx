@@ -181,7 +181,7 @@ export default function MoneyHQ({ instanceId, tab }: MoneyHQProps) {
   if (ledger.error && !ledger.loading && !ledger.dbs.transactions) {
     return (
       <HubPage icon={Wallet} tone="jade" title={appName("money-hq")} menu={<AppMenuFor instanceId={instanceId} title={appName("money-hq")} />}>
-        <Quiet title="This app's databases are missing" body="Restore them from Trash, or set the app up again from the app gallery." action={<Button variant="primary" onClick={() => navigate({ t: "lifeapps", appId: "money-hq" })}>Open the app gallery</Button>} />
+        <Quiet title="This app’s databases are missing" body="Restore them from Trash, or set the app up again from the app gallery." action={<Button variant="primary" onClick={() => navigate({ t: "lifeapps", appId: "money-hq" })}>Open the app gallery</Button>} />
       </HubPage>
     );
   }
@@ -199,7 +199,7 @@ export default function MoneyHQ({ instanceId, tab }: MoneyHQProps) {
               {/* The month applies to Overview and Budget; the other tabs show everything, so they don't offer it. */}
               {current === "overview" || current === "budget" ? monthSwitcher : null}
               {status ? (
-                <Tooltip content={[toReview ? "To review: transactions you haven't looked over since they came in." : null, uncategorized ? "Uncategorised: transactions without a category, so they count in no budget figure." : null].filter(Boolean).join(" ")}>
+                <Tooltip content={[toReview ? "To review: transactions you haven’t looked over since they came in." : null, uncategorized ? "Uncategorised: transactions without a category, so they count in no budget figure." : null].filter(Boolean).join(" ")}>
                   <span className="text-tertiary" tabIndex={0}>
                     {status}
                   </span>

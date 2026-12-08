@@ -84,7 +84,7 @@ const QUICK_REFERENCE = `# Ultranote quick reference
 
 ## Everyday
 - ⌘K: command palette · ⌘P: quick find · ⌘N: new page
-- ⌘⌥D: today's daily note · ⌘[ / ⌘]: back / forward
+- ⌘⌥D: today’s daily note · ⌘[ / ⌘]: back / forward
 - ⌘⇧H: hide numbers · ⌘⇧L: lock now · ⌘⇧D: light/dark
 
 ## Writing

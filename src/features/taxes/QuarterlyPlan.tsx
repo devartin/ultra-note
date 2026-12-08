@@ -22,8 +22,8 @@ import { noPaymentNeeded, safeHarbourKnown } from "../finance/shared/definitions
 import { checklistEvent } from "../finance/shared/checklist";
 
 const METHODS = [
-  { value: "safe_harbor", label: "Safe harbor", help: "Pay 100% of last year's tax (110% above $150k AGI). No underpayment penalty even if this year is higher." },
-  { value: "current_90", label: "90% of this year", help: "Pay 90% of this year's estimated tax. Lower if income fell, but relies on the estimate." },
+  { value: "safe_harbor", label: "Safe harbor", help: "Pay 100% of last year’s tax (110% above $150k AGI). No underpayment penalty even if this year is higher." },
+  { value: "current_90", label: "90% of this year", help: "Pay 90% of this year’s estimated tax. Lower if income fell, but relies on the estimate." },
   { value: "even_split", label: "Even split", help: "Spread the estimated balance due evenly over the remaining periods." },
 ] as const;
 
@@ -62,8 +62,8 @@ export default function QuarterlyPlan() {
     <div className="flex flex-col gap-4">
       <Section title="How to size payments" subtitle={method.help} actions={<Segmented size="sm" className="fh-seg-wrap" value={p.method} onValueChange={(v) => tx.setProfile({ method: v })} options={METHODS.map(({ value, label }) => ({ value, label }))} aria-label="Method" />}>
         <div className="tx-q-grid">
-          <MoneyField label="Last year's total tax" currency={tx.currency} value={p.priorYearTax} onChange={(v) => tx.setProfile({ priorYearTax: v ?? "0" })} helper="From your prior-year return" />
-          <MoneyField label="Last year's AGI" currency={tx.currency} value={p.priorYearAgi} onChange={(v) => tx.setProfile({ priorYearAgi: v ?? "0" })} />
+          <MoneyField label="Last year’s total tax" currency={tx.currency} value={p.priorYearTax} onChange={(v) => tx.setProfile({ priorYearTax: v ?? "0" })} helper="From your prior-year return" />
+          <MoneyField label="Last year’s AGI" currency={tx.currency} value={p.priorYearAgi} onChange={(v) => tx.setProfile({ priorYearAgi: v ?? "0" })} />
           <div className="tx-next">
             <span className="text-caption text-secondary" style={{ fontWeight: 500 }}>Next payment</span>
             {next ? (

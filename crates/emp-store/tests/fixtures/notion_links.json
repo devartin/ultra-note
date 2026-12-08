@@ -1,0 +1,88 @@
+{
+ "files": {
+  "Home 11111111111111111111111111111111.md": "# Home\n\nSee [Gone](Gone%20aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.md) and [the tasks](Tasks%2033333333333333333333333333333333.csv).\n",
+  "People 22222222222222222222222222222222.csv": "Name,Role\nAnn,Lead\nBea,Design\n",
+  "People 22222222222222222222222222222222/Ann 44444444444444444444444444444444.md": "# Ann\n\nRole: Lead\n\nAnn’s notes\n",
+  "Tasks 33333333333333333333333333333333.csv": "Name,Owner,Refs,Notes\nTask A,Ann (People%2022222222222222222222222222222222/Ann%2044444444444444444444444444444444.md),Nope (Nope%2077777777777777777777777777777777.md),x\nTask B,\"Bea (People%2022222222222222222222222222222222/Bea%2055555555555555555555555555555555.md), Zed (People%2022222222222222222222222222222222/Zed%2066666666666666666666666666666666.md)\",,y\nTask C,Ghost (Ghost%2088888888888888888888888888888888.md),Lost (Lost%2099999999999999999999999999999999.md),z\n"
+ },
+ "note": "Shared by crates/emp-store/tests/notion_links.rs and src/backend/mock/notionLinks.test.ts (fix round 5, r5-notion-links). A Notion export whose database cells link to rows: links that match become a relation, the rest are counted in one warning per column (\"2 links in Owner couldn’t be matched.\"), and a column none of whose links match is kept as text with one warning. Inputs are hand-written; out is filled from the real Rust import with UPDATE_NOTION_LINKS=1 cargo test -p emp-store --test notion_links. The browser mock must give the same out.",
+ "out": {
+  "databases": {
+   "People": {
+    "columns": [
+     {
+      "name": "Name",
+      "type": "title"
+     },
+     {
+      "name": "Role",
+      "type": "text"
+     }
+    ],
+    "rows": [
+     {
+      "Name": "Ann",
+      "Role": "Lead"
+     },
+     {
+      "Name": "Bea",
+      "Role": "Design"
+     }
+    ]
+   },
+   "Tasks": {
+    "columns": [
+     {
+      "name": "Name",
+      "type": "title"
+     },
+     {
+      "name": "Notes",
+      "type": "text"
+     },
+     {
+      "name": "Owner",
+      "target": "People",
+      "type": "relation"
+     },
+     {
+      "name": "Refs",
+      "type": "text"
+     }
+    ],
+    "rows": [
+     {
+      "Name": "Task A",
+      "Notes": "x",
+      "Owner": [
+       "Ann"
+      ],
+      "Refs": "Nope"
+     },
+     {
+      "Name": "Task B",
+      "Notes": "y",
+      "Owner": [
+       "Bea"
+      ]
+     },
+     {
+      "Name": "Task C",
+      "Notes": "z",
+      "Refs": "Lost"
+     }
+    ]
+   }
+  },
+  "unresolved": [
+   {
+    "ref": "Gone aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.md",
+    "title": "Home"
+   }
+  ],
+  "warnings": [
+   "2 links in Owner couldn’t be matched.",
+   "The links in Refs couldn’t be matched and were kept as text."
+  ]
+ }
+}

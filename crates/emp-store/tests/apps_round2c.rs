@@ -108,7 +108,7 @@ fn taxes_outside_the_us_build_the_generic_organizer() {
         let ids: std::collections::BTreeMap<String, String> =
             made(&e, &res.created).into_iter().collect();
         let docs = ids.get("Document checklist").expect("documents");
-        assert_eq!(row_titles(&e, docs), vec!["Last year's tax return"]);
+        assert_eq!(row_titles(&e, docs), vec!["Last year’s tax return"]);
         let deadlines = ids.get("Deadlines").expect("deadlines");
         assert!(
             row_titles(&e, deadlines).is_empty(),
@@ -309,7 +309,7 @@ fn a_tune_up_to_another_country_takes_away_the_us_records() {
         "search still finds a deleted row: {:?}",
         row_hits(&e, "Employers furnish")
     );
-    assert_eq!(row_titles(&e, &docs), vec!["Last year's tax return"]);
+    assert_eq!(row_titles(&e, &docs), vec!["Last year’s tax return"]);
     for gone in [
         "Estimator",
         "Quarterly payments",

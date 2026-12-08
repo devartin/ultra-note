@@ -302,6 +302,32 @@ impl AnswerContext {
             today,
         }
     }
+
+    /// Sets `answers.currency` (what a one-argument `fmt_money` prints in) to the currency the person chose in
+    /// `answers`, else the workspace's `base` currency.
+    pub fn set_currency(&mut self, answers: &Map<String, Value>, base: &str) {
+        let code = chosen_currency(answers).or_else(|| currency_code(base));
+        if let Some(code) = code {
+            self.answers
+                .insert("currency".to_owned(), RowValue::Text(code));
+        }
+    }
+}
+
+/// A three-letter currency code, upper-cased.
+fn currency_code(s: &str) -> Option<String> {
+    let c = s.trim();
+    (c.len() == 3 && c.chars().all(|ch| ch.is_ascii_alphabetic())).then(|| c.to_ascii_uppercase())
+}
+
+/// The currency the person chose in an app's answers: `currency.code` (Money's currency step) or a bare code.
+#[must_use]
+pub fn chosen_currency(answers: &Map<String, Value>) -> Option<String> {
+    match answers.get("currency")? {
+        Value::Object(o) => currency_code(o.get("code")?.as_str()?),
+        Value::String(s) => currency_code(s),
+        _ => None,
+    }
 }
 
 impl MetricContext for AnswerContext {

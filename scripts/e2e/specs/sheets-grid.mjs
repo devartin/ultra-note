@@ -28,7 +28,7 @@
 //
 // Needs xdotool for the GTK file choosers. Port from E2E_PORT (default 5200).
 import { execSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,6 +36,7 @@ import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
 import { endSession, onboardPlain, waitBoot } from '../lib/flows.mjs';
 import { setWindowSize } from '../lib/shell.mjs';
+import { appPidsForDataHome } from '../lib/cleanup.mjs';
 
 export const name = 'sheets-grid';
 const here = dirname(fileURLToPath(import.meta.url));
@@ -139,15 +140,9 @@ function x(cmd) {
     return '';
   }
 }
+/** The app launched for `dataHome`, '' when it is not running (the shared helper, fix round 5 r5-specs-pids). */
 function appPid(dataHome) {
-  for (const p of readdirSync('/proc').filter((d) => /^\d+$/.test(d))) {
-    try {
-      if (readFileSync(`/proc/${p}/cmdline`, 'utf8').includes('emp-app') && readFileSync(`/proc/${p}/environ`, 'utf8').includes(`XDG_DATA_HOME=${dataHome}\0`)) return p;
-    } catch {
-      /* gone */
-    }
-  }
-  return '';
+  return String(appPidsForDataHome(dataHome)[0] ?? '');
 }
 /** Answer this app's GTK file chooser (open or save) with `path`. Keys are sent only while the chooser is shown and
  *  has the focus: typed into the app instead they would land in a cell (a path in A1) and Return would commit it. */

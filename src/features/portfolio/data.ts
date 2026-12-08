@@ -117,7 +117,7 @@ export function basisSaleNote(methods: Iterable<CostBasisMethod>, fallback: Cost
   if (set.size === 0) set.add(fallback);
   const fifo = "your oldest shares are sold first (first in, first out)";
   const average = "each share sold costs the average price you paid (average cost)";
-  if (set.has("fifo") && set.has("average")) return `The tax estimate follows each account's method: ${fifo}, or ${average}.`;
+  if (set.has("fifo") && set.has("average")) return `The tax estimate follows each account’s method: ${fifo}, or ${average}.`;
   return `The tax estimate assumes ${set.has("average") ? average : fifo}.`;
 }
 

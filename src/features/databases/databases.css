@@ -297,6 +297,11 @@ textarea.edb-input { height: auto; padding: 6px 8px; resize: none; line-height: 
 .edb-has-body { width: 4px; height: 4px; border-radius: 9999px; background: var(--text-disabled); flex: none; }
 .edb-open { margin-left: auto; padding-left: 4px; flex: none; opacity: 0; transition: opacity var(--dur-fast) var(--ease-out); }
 .edb-tr:hover .edb-open { opacity: 1; }
+/* A row's controls mount on its first hover (TableView, r5-perf-scroll) and arrive with the hover fade. */
+.edb-tr :is(.edb-drag, .edb-rowcheck, .edb-open) { animation: emp-fade-in var(--dur-fast) var(--ease-out); }
+/* A pooled row element that just started showing another row (TableView Row `data-swap`): its cells change state in
+   place, which must not play as a change (no tick drawing in while rows scroll by). */
+.edb-tr[data-swap] * { transition: none; }
 .edb-open-btn {
   display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 6px; border-radius: var(--radius-xs); font-size: 12px; font-weight: 500;
   border: 1px solid var(--border); background: var(--bg-overlay); color: var(--text-secondary);
@@ -404,8 +409,16 @@ textarea.edb-input { height: auto; padding: 6px 8px; resize: none; line-height: 
 /* ─── Editors ────────────────────────────────────────────────────────────────────────────────────────── */
 .edb-editor { outline: none; }
 .edb-editor-overlay {
-  background: var(--bg-overlay); border-radius: var(--radius-xs); box-shadow: var(--elev-2);
+  position: relative; background: var(--bg-overlay); border-radius: var(--radius-xs); box-shadow: var(--elev-2);
   outline: 2px solid var(--ring); outline-offset: -2px;
+}
+/* A refused number or amount (fix round 5): the overlay's own ring paints over its children, so it is the one that turns
+   red, and the hint hangs under the cell without widening the editor. */
+.edb-editor-overlay:has(.is-error) { outline-color: var(--loss); }
+.edb-editor-hint {
+  position: absolute; top: calc(100% + 4px); left: 0; z-index: 1; width: max-content; max-width: 280px; margin: 0; padding: 5px 8px;
+  border-radius: var(--radius-sm); background: var(--bg-overlay); box-shadow: var(--elev-2); color: var(--loss-text);
+  font-size: 12px; line-height: 16px; animation: emp-fade-in var(--dur-fast) var(--ease-out);
 }
 .edb-editor-pop { padding: 0; border-radius: var(--radius-lg); background: var(--bg-overlay); box-shadow: var(--elev-2); overflow: hidden; }
 .edb-text-editor {

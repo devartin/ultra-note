@@ -107,10 +107,42 @@ async function waitForPort(base, ms = 15000) {
   throw new Error(`WebDriver at ${base} did not start${last?.cause?.code ? ` (${last.cause.code})` : ''}`);
 }
 
+// Environment events seen by sessions of this process (r5-harness-reload): the dev server reloading or dropping the
+// page mid-spec. `run.mjs` takes them after each spec, labels a failure that came with one as an environment problem
+// and runs that spec once more.
+const envEvents = [];
+
+/** The environment events recorded since the last call (and forgets them). */
+export function takeEnvEvents() {
+  return envEvents.splice(0);
+}
+
+/**
+ * Reads the dev-server evidence `holdDevReloads` (flows.mjs) leaves in sessionStorage, and whether the page is still the
+ * one it hooked (`s.bootOrigin`). Best effort: a session whose window is already gone records nothing.
+ */
+async function collectEnvEvents(s, q) {
+  const v = await Promise.race([
+    q('POST', '/execute/sync', {
+      script: `try{const k='__e2eDevReload';const a=JSON.parse(sessionStorage.getItem(k)||'[]');sessionStorage.removeItem(k);return {a,origin:performance.timeOrigin}}catch(e){return null}`,
+      args: [],
+    }).catch(() => null),
+    sleep(2000).then(() => null),
+  ]);
+  if (!v || !Array.isArray(v.a) || !v.a.length) return;
+  const reloaded = typeof s.bootOrigin === 'number' && typeof v.origin === 'number' ? v.origin !== s.bootOrigin : null;
+  const notes = v.a.map((n) => String(n?.why ?? n));
+  // Only Vite's own events show the dev server acted. Tauri's "Couldn't find callback id" also happens without one (the
+  // app reloading itself on a lock, a listener torn down while Rust answers), and a changed page can be the app's own
+  // reload: both are supporting detail, never enough on their own to call a failure an environment problem.
+  const devServer = notes.some((n) => !n.startsWith('Tauri:'));
+  envEvents.push({ session: s.id, notes, reloaded, devServer });
+}
+
 function wrap(base, id, cleanup) {
   const q = (m, p, b) => request(base, m, `/session/${id}${p}`, b);
   const el = (v) => Object.values(v)[0];
-  return {
+  const s = {
     id,
     exec: (script, args = []) => q('POST', '/execute/sync', { script, args }),
     execAsync: (script, args = []) => q('POST', '/execute/async', { script, args }),
@@ -146,10 +178,12 @@ function wrap(base, id, cleanup) {
     actions: (actions) => q('POST', '/actions', { actions }).then(() => q('DELETE', '/actions')),
     source: () => q('GET', '/source'),
     end: async () => {
+      await collectEnvEvents(s, q);
       await request(base, 'DELETE', `/session/${id}`).catch(() => undefined);
       await cleanup?.();
     },
   };
+  return s;
 }
 
 export const KEY = { enter: '', escape: '', tab: '', backspace: '', ctrl: '', shift: '', alt: '', meta: '', down: '', up: '', left: '', right: '' };

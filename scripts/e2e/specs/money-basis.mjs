@@ -14,13 +14,19 @@
 //             and FIFO again after a tune-up that changes the setup's method; its page shows the new costs.
 //   tuneup    the tune-up (through its wizard: Cost-basis method FIFO) reviews "Update Lots" and ends with "Updated
 //             Lots", never "No changes yet" / "Nothing needed changing" (review#2); unchanged answers list no Lots.
+//   terms     r5-fin-lotsterm: the Lots database's Term is "Long" for a lot held a year and a day and "Short" for one
+//             held exactly a year (the rule the realised gains use); encrypted, after a lock and an unlock (app
+//             upkeep's first pass of a session refreshes the Terms) the same rows read the same.
+//
+// Two passes (r5-fin-basisenc): a plain workspace, then an encrypted one (first run with a password; everything above
+// runs on it too). E2E_BASIS_PASSES=plain or =encrypted runs one of them.
 //
 // Port from E2E_PORT (default 5200).
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
-import { endSession, waitBoot } from '../lib/flows.mjs';
+import { endSession, holdDevReloads, onboardEncrypted, waitBoot, waitHome } from '../lib/flows.mjs';
 import { onboard, press, setInput } from './money.mjs';
 
 export const name = 'money-basis';
@@ -28,11 +34,24 @@ const here = dirname(fileURLToPath(import.meta.url));
 const norm = (t) => String(t ?? '').replace(/[‘’]/g, "'").replace(/ /g, ' ').replace(/\s+/g, ' ').trim();
 const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
+const PASSWORD = 'plinth-ocelot-marzipan-quaver-87';
+
 export default async function run({ shots }) {
+  const which = (process.env.E2E_BASIS_PASSES || 'plain,encrypted').split(',').map((x) => x.trim());
+  const problems = [];
+  for (const kind of ['plain', 'encrypted']) {
+    if (!which.includes(kind)) continue;
+    const found = await pass({ shots, encrypted: kind === 'encrypted' });
+    problems.push(...found.map((x) => `${kind}: ${x}`));
+  }
+  return problems;
+}
+
+async function pass({ shots, encrypted }) {
   const port = Number(process.env.E2E_PORT || 5200);
   if (process.env.E2E_DBUS) process.env.DBUS_SESSION_BUS_ADDRESS = process.env.E2E_DBUS;
   const s = await desktopSession({ app: process.env.ULTRANOTE_BIN || resolve(here, '..', '..', '..', 'target', 'devurl', 'debug', 'emp-app'), port, nativePort: port + 1 });
-  const u = ui(s, { shotsDir: shots, prefix: name });
+  const u = ui(s, { shotsDir: shots, prefix: encrypted ? `${name}-enc` : name });
   const problems = [];
   const expect = (ok, what) => {
     if (!ok) problems.push(what);
@@ -74,7 +93,8 @@ export default async function run({ shots }) {
 
   try {
     await waitBoot(s, u);
-    await onboard(s, u, []);
+    if (encrypted) await onboardEncrypted(s, u, { apps: [], tasks: false, password: PASSWORD });
+    else await onboard(s, u, []);
     await sleep(1500);
     const ws = (await inv('workspace_list', {}))[0].id;
     let pf = null;
@@ -88,7 +108,8 @@ export default async function run({ shots }) {
       await sleep(600);
       let chose = false;
       let created = false;
-      for (let i = 0; i < 30 && !created; i++) {
+      // By time, not by tries: an encrypted workspace on a loaded machine answers each step more slowly.
+      for (const t0 = Date.now(); Date.now() - t0 < 90000 && !created; ) {
         const t = norm(await u.text('.la-wiz').catch(() => ''));
         if (!chose && t.includes('Cost-basis method')) {
           chose = (await wizButton('Average cost', true)) || (await s.exec(`const c=[...document.querySelectorAll('.la-wiz [role=radio], .la-wiz button, .la-wiz label')].find(e=>/^Average cost/.test(e.textContent.trim()));if(!c)return false;c.click();return true`));
@@ -321,6 +342,52 @@ export default async function run({ shots }) {
       await lotsPage('tuneup', ['$500', '$2,000']);
       const r = await inv('portfolio_realized', { instanceId: pf, year });
       expect(Number(r.totals.short) === 1000, `after the tune-up the realised gain reads ${r.totals.short}, expected 1000`);
+    });
+
+    await step('terms', async () => {
+      if (!pf || !acct) throw new Error('no Investments account');
+      // r5-fin-lotsterm: a lot held a year and a day is long-term, one held exactly a year is not yet.
+      await inv('portfolio_trade', { instanceId: pf, date: day(366), type: 'buy', symbol: 'BND', name: 'Total bond market', qty: '2', price: '70', accountId: acct });
+      await inv('portfolio_trade', { instanceId: pf, date: day(365), type: 'buy', symbol: 'BND', qty: '3', price: '72', accountId: acct });
+      // "<acquired> <term>" of the BND rows, sorted, and their row ids in that order.
+      const terms = async () => {
+        if (!lotsId) await lotsDb();
+        const schema = await inv('db_get_schema', { id: lotsId });
+        const col = (n) => schema.properties.find((p) => p.name === n)?.id;
+        const [acqCol, termCol, titleCol] = [col('Acquired'), col('Term'), schema.database.primaryPropId];
+        const res = await inv('db_query', { databaseId: lotsId, window: { offset: 0, limit: 200 }, reqId: 2 });
+        const text = (v) => (v?.t === 'computed' ? String(v.v.display ?? v.v.value ?? '') : v?.t === 'text' ? v.v.map((x) => x.text).join('') : '');
+        const rows = res.rows
+          .filter((r) => text(r.values[titleCol]).startsWith('BND'))
+          .map((r) => ({ id: r.id, line: `${r.values[acqCol]?.v?.start ?? '?'} ${text(r.values[termCol])}` }))
+          .sort((a, b) => (a.line < b.line ? -1 : 1));
+        return { lines: rows.map((r) => r.line), ids: rows.map((r) => r.id) };
+      };
+      const want = [`${day(366)} Long`, `${day(365)} Short`].sort();
+      const got = await waitFor(async () => {
+        const t = await terms();
+        return JSON.stringify(t.lines) === JSON.stringify(want) ? t : null;
+      }, 15000, 'the BND lots').catch(async () => terms());
+      expect(JSON.stringify(got.lines) === JSON.stringify(want), `the Lots database's terms read ${JSON.stringify(got.lines)}, expected ${JSON.stringify(want)}`);
+      if (!encrypted) return;
+      // Locked and opened again: app upkeep's first pass of the session refreshes the Terms, in place and only when
+      // one is out of date, so the same rows read the same.
+      // From Home, so the unlock lands there (it reopens where you were).
+      await u.route('#/');
+      await waitHome(s, 30000);
+      const before = await s.exec('return performance.timeOrigin');
+      await s.chord([KEY.ctrl, KEY.shift], 'l');
+      await waitFor(async () => ((await s.exec('return document.readyState==="complete" ? performance.timeOrigin : null').catch(() => null)) !== before ? true : null), 10000, 'the lock to reload the page');
+      await u.hookErrors();
+      await holdDevReloads(s);
+      await u.waitText('Enter your password to unlock', 15000);
+      await u.fill('Password', PASSWORD);
+      await s.keys(KEY.enter);
+      await waitHome(s, 60000);
+      await sleep(3000);
+      const after = await terms();
+      expect(JSON.stringify(after) === JSON.stringify(got), `after a lock and an unlock the BND lots read ${JSON.stringify(after)}, before ${JSON.stringify(got)}`);
+      await lotsPage('terms', ['Long', 'Short']);
     });
 
     const errs = await u.errors();

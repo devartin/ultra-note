@@ -139,7 +139,7 @@ function AddRecurring({ initialKind, currency, onClose, onAdded }: { initialKind
       onAdded();
       onClose();
     } catch (e) {
-      notify.fromError(e, "Couldn't add it");
+      notify.fromError(e, "Couldn’t add it");
     } finally {
       setBusy(false);
     }
@@ -348,7 +348,7 @@ function Detected({ list, onAccepted }: { list: RecurringCandidate[]; onAccepted
       if (kind === "subscription") checklistEvent("subscriptions.reviewed");
       onAccepted();
     } catch (e) {
-      notify.fromError(e, "Couldn't add it");
+      notify.fromError(e, "Couldn’t add it");
     } finally {
       setBusy(null);
     }
@@ -362,7 +362,7 @@ function Detected({ list, onAccepted }: { list: RecurringCandidate[]; onAccepted
   const dismiss = (c: RecurringCandidate) => {
     const next = [...new Set([...(dismissed.data ?? []), c.payee])].slice(-500);
     setGone((s) => new Set(s).add(c.payee));
-    void api.kv.set({ ns: "ui.money", key: kvKey, value: next }).catch((e) => notify.fromError(e, "Couldn't save that"));
+    void api.kv.set({ ns: "ui.money", key: kvKey, value: next }).catch((e) => notify.fromError(e, "Couldn’t save that"));
   };
   const visible = list.filter((c) => !gone.has(c.payee) && !(dismissed.data ?? []).includes(c.payee));
   if (!dismissed.data || !visible.length) return null;

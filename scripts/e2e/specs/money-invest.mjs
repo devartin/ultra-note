@@ -155,7 +155,7 @@ export default async function run({ shots }) {
         expect(vti && vti[1] === '—' && vti[4] === '—', `Overview holdings row without a price: ${JSON.stringify(vti)}`);
         expect(!/\$0\.0000|\$0 0%/.test(t), `zero prices on the Overview: ${(t.match(/.{0,40}\$0\.0000.{0,40}|.{0,40}\$0 0%.{0,20}/) || [''])[0]}`);
         expect(/No prices yet, valued at cost · click a holding/.test(t) && !/Live prices/.test(t), 'the Holdings table claims live prices offline');
-        expect(/Holdings by value/.test(t) && !/Today's heat map/.test(t), 'the heat map shows moves without prices');
+        expect(/Holdings by value/.test(t) && !/Today['’]s heat map/.test(t), 'the heat map shows moves without prices');
         expect(!/Tax-loss harvesting check/.test(t), 'a tax-loss insight judges holdings that have no price');
         // The holding page: a plain "no price" line, not a skeleton that never resolves.
         await s.exec(`const r=[...document.querySelectorAll('main tr[data-clickable]')].find(x=>x.textContent.trim().startsWith('VTI'));r&&r.click()`);

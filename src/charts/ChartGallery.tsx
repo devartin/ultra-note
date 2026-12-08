@@ -164,7 +164,7 @@ export default function ChartGallery() {
         <Card title="Spending by category" subtitle="November · top 7 + Other">
           <Donut data={spending} size={196} summaryLabel="Spending by category" centerLabel="Spent" />
         </Card>
-        <Card title="Cash flow" subtitle="Where November's income went">
+        <Card title="Cash flow" subtitle="Where November’s income went">
           <Sankey
             height={260}
             nodes={[
@@ -201,7 +201,7 @@ export default function ChartGallery() {
             ]}
           />
         </Card>
-        <Card title="Holdings" subtitle="Allocation · coloured by today's change">
+        <Card title="Holdings" subtitle="Allocation · coloured by today’s change">
           <Treemap data={holdings} colorBy="change" height={240} summaryLabel="Holdings" />
         </Card>
         <Card title="Allocation" subtitle="Categorical">

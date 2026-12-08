@@ -6,7 +6,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { api, listen } from "@/backend";
-import type { CalendarEvent, FinanceGlance, Id, PageMeta, TipTapDoc, TipTapNode } from "@/backend/types";
+import type { CalendarEvent, FinanceGlance, Id, PageGetResult, PageMeta, TipTapDoc, TipTapNode } from "@/backend/types";
+import { firstReadKey, takeFirstRead } from "@/app/firstReads";
 import { ROUTE_READY_EVENT } from "@/app/routeReady";
 import { preloadRoute } from "@/app/routes";
 import { zonedDay } from "@/lib/dates";
@@ -15,6 +16,7 @@ import { useTree } from "@/stores/tree";
 import { useWorkspace } from "@/stores/workspace";
 import { localDay } from "@/features/lifeapps/cells";
 import { useDbEvents, useInstanceDbIds } from "@/features/lifeapps/data";
+import { todayNoteIn } from "./prime";
 
 export function useAppInstance(appId: string) {
   return useWorkspace((s) => s.lifeapps.find((i) => i.appId === appId && !i.detached));
@@ -124,8 +126,8 @@ export function nextAgendaChange(events: readonly CalendarEvent[], t: number): n
 export function useTodayEvents(today: string): CalendarEvent[] | null {
   const [events, setEvents] = useState<CalendarEvent[] | null>(null);
   useRefetch(() => {
-    api.calendar
-      .events({ from: today, to: today })
+    // The first answer may have been asked ahead, while the shell rendered (prime.ts).
+    (takeFirstRead<CalendarEvent[]>(firstReadKey.events(today)) ?? api.calendar.events({ from: today, to: today }))
       .then((list) => {
         const own = list.filter((e) => !(e.source === "db" && e.allDay));
         own.sort((a, b) => Number(b.allDay) - Number(a.allDay) || a.start.localeCompare(b.start));
@@ -138,29 +140,11 @@ export function useTodayEvents(today: string): CalendarEvent[] | null {
 
 // ───────────────────────────────────────────────────────────────────────────── today's note
 
-/** The title both backends give today's note ("Thursday, Nov 26, 2026", en-US), under the "Journal" page. */
-export function dailyNoteTitle(day: string): string {
-  const [y, m, d] = day.split("-").map(Number);
-  const dt = new Date(y, m - 1, d);
-  const wd = dt.toLocaleDateString("en-US", { weekday: "long" });
-  const short = dt.toLocaleDateString("en-US", { month: "short" });
-  return `${wd}, ${short} ${d}, ${y}`;
-}
-
-const NOTE_FOLDER = "Journal";
+export { dailyNoteTitle } from "./prime";
 
 /** Today's note if it already exists (Home never creates it just by being looked at). */
 export function useTodayNoteMeta(today: string): PageMeta | null {
-  const title = useMemo(() => dailyNoteTitle(today), [today]);
-  return useTree(
-    useShallow((s) => {
-      for (const p of s.byId.values()) {
-        if (p.deletedAt || p.kind !== "doc" || !p.parentId || p.title !== title) continue;
-        if (s.byId.get(p.parentId)?.title === NOTE_FOLDER) return p;
-      }
-      return null;
-    }),
-  );
+  return useTree(useShallow((s) => todayNoteIn(s.byId, today)));
 }
 
 export interface NoteTodo {
@@ -206,8 +190,7 @@ export function useNoteTodos(note: PageMeta | null) {
       return;
     }
     let live = true;
-    api.page
-      .get({ id: noteId })
+    (takeFirstRead<PageGetResult>(firstReadKey.page(noteId)) ?? api.page.get({ id: noteId }))
       .then((r) => live && setTodos(todosIn(r.doc)))
       .catch(() => live && setTodos([]));
     return () => {
@@ -281,36 +264,45 @@ export function useMoneyGlance(today: string): MoneyGlance | null | undefined {
   const instanceId = money?.id ?? null;
   const [state, setState] = useState<{ id: Id; g: FinanceGlance | null } | null>(null);
   const seq = useRef(0);
+  /** Asks the glance; resolves to whether one is shown. */
   const load = useCallback(
-    (fresh: boolean): Promise<void> => {
-      if (!instanceId) return Promise.resolve();
+    (fresh: boolean): Promise<boolean> => {
+      if (!instanceId) return Promise.resolve(false);
       const n = ++seq.current;
-      return api.finance
-        .glance({ instanceId, fresh })
+      return ((fresh ? undefined : takeFirstRead<FinanceGlance>(firstReadKey.glance(instanceId))) ?? api.finance.glance({ instanceId, fresh }))
         .then((g) => {
           if (n === seq.current) setState((prev) => (prev?.id === instanceId && prev.g && JSON.stringify(prev.g) === JSON.stringify(g) ? prev : { id: instanceId, g }));
+          return true;
         })
         .catch(() => {
           if (n === seq.current) setState((prev) => (prev?.id === instanceId && prev.g ? prev : { id: instanceId, g: null }));
+          return false;
         });
     },
     [instanceId],
   );
-  useEffect(() => void load(false), [load, today]);
-  const stale = state?.id === instanceId && !!state.g?.stale;
-  // Money's code as soon as Home shows its glance, before Home settles: `emp:route-ready` comes 100–170 ms after
-  // Home's last paint and the hub's chunks take ~35 ms more, so a visit right after Home met them still loading, showed
-  // the route skeleton and had React hold the reveal for its ~300 ms Suspense throttle (3d M1). Then the reads behind
-  // the Overview's first frame (cheap: Rust answers them from stored views or the ledger in memory), so that visit
-  // renders its numbers on its first frame. A read already remembered is not asked again (finance shared/hooks).
-  const glanced = state?.id === instanceId && !!state.g;
+  const glanceIn = useRef<Promise<boolean>>(Promise.resolve(false));
   useEffect(() => {
-    if (!glanced || !instanceId) return;
+    glanceIn.current = load(false);
+  }, [load, today]);
+  const stale = state?.id === instanceId && !!state.g?.stale;
+  // Money's code before Home settles: `emp:route-ready` comes 100–170 ms after Home's last paint and the hub's chunks
+  // take ~35 ms more, so a visit right after Home met them still loading, showed the route skeleton and had React hold
+  // the reveal for its ~300 ms Suspense throttle (3d M1). Then, once the glance is in, the reads behind the Overview's
+  // first frame (cheap: Rust answers them from stored views or the ledger in memory), so that visit renders its numbers
+  // on its first frame. A read already remembered is not asked again (finance shared/hooks). Both start as Home mounts
+  // (a Home start asked for the code even earlier, while the shell rendered: prime.ts), not once the glance has
+  // rendered: with Home's reads asked ahead (src/app/firstReads.ts) Home settles about a frame after its glance, and a
+  // visit 150 ms after that met these reads still in flight (r5 release A/B: 106–146 → 226–371 ms).
+  useEffect(() => {
+    if (!instanceId) return;
     preloadRoute({ t: "app", instanceId });
-    void import("@/features/finance/MoneyHQ/Overview")
-      .then((m) => m.primeOverview(instanceId))
+    void Promise.all([import("@/features/finance/MoneyHQ/Overview"), glanceIn.current])
+      .then(([m, shown]) => {
+        if (shown) m.primeOverview(instanceId);
+      })
       .catch(() => undefined);
-  }, [glanced, instanceId]);
+  }, [instanceId]);
   useEffect(() => {
     if (!instanceId || (ledgerWarmed && !stale)) return;
     const first = !ledgerWarmed;

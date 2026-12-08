@@ -517,7 +517,7 @@ pub fn tax(c: &TaxContext) -> Vec<Finding> {
             "doc-late",
             doc,
             Severity::Tip,
-            format!("{doc} hasn't arrived"),
+            format!("{doc} hasn’t arrived"),
             "More than 14 days past its usual issue date. Most issuers offer a download.".into(),
             vec![],
         ));

@@ -105,7 +105,7 @@ pub async fn import_document(session: &GoogleSession, url: &str) -> Result<Impor
             let mut doc = import_document_export(session, &id, DocFormat::Html).await?;
             doc.warnings.insert(
                 0,
-                "The document was imported from Google's HTML export.".to_string(),
+                "The document was imported from Google’s HTML export.".to_string(),
             );
             Ok(doc)
         }

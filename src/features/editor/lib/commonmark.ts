@@ -166,6 +166,8 @@ interface Block {
   list?: ListData;
   tight?: boolean;
   task?: boolean | null;
+  /** The item's first line was only its task marker: pulldown-cmark puts the marker before the item's blocks. */
+  taskAlone?: boolean;
   fenced?: boolean;
   fenceChar?: string;
   fenceLength?: number;
@@ -708,7 +710,10 @@ class BlockParser {
           item.task = m[1] === 'x' || m[1] === 'X';
           this.advanceOffset(m[0].length, false);
           this.findNextNonspace();
-          if (this.blank) return 1;
+          if (this.blank) {
+            item.taskAlone = true;
+            return 1;
+          }
           this.advanceNextNonspace();
           this.addChild('paragraph');
           return 2;
@@ -1665,6 +1670,12 @@ function emitBlock(b: Block, p: BlockParser, out: MdEvent[], tight: boolean) {
         const it: MdTag = { k: 'item' };
         out.push({ t: 'start', tag: it });
         let marker = item.task !== undefined && item.task !== null;
+        if (marker && item.taskAlone) {
+          // A first line with only the task marker: pulldown-cmark adds the marker to the item before its first block,
+          // so the item is a task before an empty first block is read as its text (fix round 5).
+          out.push({ t: 'taskListMarker', checked: !!item.task });
+          marker = false;
+        }
         for (const c of item.children) {
           if (marker && c.type === 'paragraph') {
             // The marker is the first thing in the item's first paragraph.

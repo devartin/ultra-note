@@ -42,7 +42,7 @@
       "title": "Which investment accounts do you have?",
       "quick": true,
       "skippable": false,
-      "help": "Account types come from your country's account pack (US: 401(k), IRA, Roth IRA, HSA, taxable, 529, crypto).",
+      "help": "Account types come from your country’s account pack (US: 401(k), IRA, Roth IRA, HSA, taxable, 529, crypto).",
       "default": [
         {
           "name": "Brokerage",
@@ -87,7 +87,7 @@
       "quick": false,
       "skippable": true,
       "default": "fifo",
-      "help": "Used to compute realised gains when you sell.",
+      "help": "Used to compute realised gains when you sell. You can change it for one account later in Investment accounts → Basis method.",
       "options": [
         {
           "value": "fifo",
@@ -96,7 +96,8 @@
         },
         {
           "value": "average",
-          "label": "Average cost"
+          "label": "Average cost",
+          "description": "Each sale uses the average price you paid."
         }
       ]
     },

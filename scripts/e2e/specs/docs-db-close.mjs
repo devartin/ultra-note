@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import { desktopSession, sleep } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
 import { waitBoot, onboardEncrypted, endSession } from '../lib/flows.mjs';
+import { appPidsForDataHome } from '../lib/cleanup.mjs';
 
 export const name = 'docs-db-close';
 
@@ -70,13 +71,11 @@ const xdoText = (...args) => {
   }
 };
 
-/** The pid of the app launched for `dataHome` (its XDG_DATA_HOME). */
+/** The pid of the app launched for `dataHome` (its XDG_DATA_HOME), '' when it is not running. The shared helper reads
+ * /proc and matches the app by name, so a WebKitWebDriver or tauri-driver for the same folder, or another lane's app
+ * whose command line merely mentions emp-app, is never taken for it (fix round 5, r5-specs-pids). */
 function appPidOf(dataHome) {
-  try {
-    return execFileSync('bash', ['-c', `for p in $(pgrep -f emp-app); do if tr '\\0' '\\n' < /proc/$p/environ 2>/dev/null | grep -qx "XDG_DATA_HOME=${dataHome}"; then echo $p; fi; done`], { encoding: 'utf8' }).trim().split('\n')[0];
-  } catch {
-    return '';
-  }
+  return String(appPidsForDataHome(dataHome)[0] ?? '');
 }
 
 /** The app's native save dialog, if one is shown. */

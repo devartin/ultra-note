@@ -5,11 +5,11 @@
  * ⌥⇧N → new), checkbox selection with bulk edit/duplicate/delete, manual drag reorder, footer calculations,
  * and grouped sections when the view has a group-by.
  */
-import { useVirtualizer } from '@tanstack/react-virtual';
+import { useVirtualizer, type VirtualItem } from '@tanstack/react-virtual';
 import { AnimatePresence, m } from 'motion/react';
 import { Copy, GripVertical, PanelRight, Plus, Trash2, X } from 'lucide-react';
 import {
-  memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent as ReactFocusEvent, type KeyboardEvent as RKeyboardEvent,
+  memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type FocusEvent as ReactFocusEvent, type KeyboardEvent as RKeyboardEvent,
   type PointerEvent as RPointerEvent,
 } from 'react';
 import { api } from '@/backend';
@@ -37,6 +37,7 @@ import { CellView, isRightAligned, MiniCheck, RowIcon } from '../properties/Cell
 import { TypeIcon } from '../properties/meta';
 import { AddPropertyMenu, PropertyMenu } from '../properties/PropertyMenu';
 import { useController, type ControllerSnapshot } from '../ViewController';
+import { HOLD_MS, holdRows, rowSlots, visibleRows } from '../windowing';
 import { EmptyRows } from './EmptyRows';
 import { RollText } from './RollText';
 import { revealScrollLeft } from './tableScroll';
@@ -44,6 +45,9 @@ import { swallowDragClick } from '@/lib/swallowClick';
 import { markUserEdit, RollingNumber } from '@/ui/motion/RollingNumber';
 
 const GUTTER = 44;
+/** Rows rendered above and below the scroller (the virtualiser's overscan). */
+const OVERSCAN = 8;
+const NO_ROWS: RowDTO[] = [];
 const MIN_W = 64;
 const MAX_W = 900;
 
@@ -167,6 +171,34 @@ interface RowProps {
 }
 
 const Row = memo(function Row({ row, index, cols, title, range, padLeft, padRight, active, selected, wrap, readOnly, canDrag, top, height, wrapRows, measure, onCell, onSelect, onOpen, onToggle, onDragHandle, dropLine }: RowProps) {
+  // The hover controls (drag handle, row checkbox, Open) mount the first time the row is pointed at or focused, and
+  // whenever it is selected or holds the keyboard cell: a jump through a long table lays out forty fresh rows, and
+  // their invisible controls (three icons each) were a third of that layout (r5-perf-scroll). Once mounted they stay
+  // for that row, so the hover fade still runs both ways; a pooled row element showing another row starts without
+  // them (a pointer resting on it arms it again on its next move).
+  const [armedFor, setArmedFor] = useState<Id | null>(null);
+  const armed = !!row && armedFor === row.id;
+  const controls = armed || selected || active >= 0;
+  const arm = armed || !row ? undefined : () => setArmedFor(row.id);
+  const el = useRef<HTMLDivElement | null>(null);
+  const setEl = useCallback((n: HTMLDivElement | null) => {
+    el.current = n;
+    measure?.(n);
+  }, [measure]);
+  const rowId = row?.id;
+  // This element showed another row until this render (pooled slots): its cells change state in place, and that must
+  // not play as a change (a checkbox tick drawing in, a cap fading) while rows scroll by. `data-swap` turns the
+  // row's transitions off for that one style change (databases.css); the row's next render (an edit, a hover arming
+  // its controls) drops it, so a person's own change still animates.
+  const shownId = useRef(rowId);
+  const swapped = shownId.current !== rowId;
+  useLayoutEffect(() => {
+    shownId.current = rowId;
+    // A row element that now shows another row (pooled slots, or a move/delete shifting rows under it) lets go of
+    // focus its old row held, as an unmounted row did: a key press must never act on a row the person did not pick.
+    const a = document.activeElement;
+    if (a instanceof HTMLElement && el.current?.contains(a)) a.blur();
+  }, [rowId]);
   const style: CSSProperties = top === null ? { position: 'relative', height } : { transform: `translateY(${top}px)`, height: wrapRows ? undefined : height, minHeight: height };
   if (!row) {
     // Static placeholders (no shimmer): fast scrolling through 10k rows shouldn't repaint animated gradients.
@@ -210,11 +242,13 @@ const Row = memo(function Row({ row, index, cols, title, range, padLeft, padRigh
               {plainText(v?.t === 'text' ? v.v : []) || 'Untitled'}
             </span>
             {row.hasBody ? <span className="edb-has-body" title="Has page content" /> : null}
-            <span className="edb-open">
-              <button type="button" className="edb-open-btn" onClick={(e) => (e.stopPropagation(), onOpen(row.id))} title="Open in side peek">
-                <PanelRight size={12} aria-hidden /> Open
-              </button>
-            </span>
+            {controls ? (
+              <span className="edb-open">
+                <button type="button" className="edb-open-btn" onClick={(e) => (e.stopPropagation(), onOpen(row.id))} title="Open in side peek">
+                  <PanelRight size={12} aria-hidden /> Open
+                </button>
+              </span>
+            ) : null}
           </>
         ) : (
           <CellView prop={p} cell={v} wrap={wrap[p.id]} onChange={ro ? undefined : (nv) => onToggle(row, p, nv)} readOnly={ro} />
@@ -223,16 +257,31 @@ const Row = memo(function Row({ row, index, cols, title, range, padLeft, padRigh
     );
   };
   return (
-    <div ref={measure} data-index={index} className={cn('edb-tr', selected && 'is-selected', row.sample && 'is-sample')} style={style} role="row" aria-rowindex={index + 2} aria-selected={selected || undefined} data-drop={dropLine ?? undefined}>
+    <div
+      ref={setEl}
+      data-index={index}
+      className={cn('edb-tr', selected && 'is-selected', row.sample && 'is-sample')}
+      style={style}
+      role="row"
+      aria-rowindex={index + 2}
+      aria-selected={selected || undefined}
+      data-drop={dropLine ?? undefined}
+      data-swap={swapped ? '' : undefined}
+      onPointerEnter={arm}
+      onPointerMove={arm}
+      onFocus={arm}
+    >
       <div className="edb-gutter">
-        {canDrag && onDragHandle ? (
+        {controls && canDrag && onDragHandle ? (
           <span className="edb-drag" onPointerDown={(e) => onDragHandle(e, row, index)} aria-label="Drag to reorder" role="button" tabIndex={-1}>
             <GripVertical size={14} aria-hidden />
           </span>
         ) : null}
-        <span className="edb-rowcheck" onClick={(e) => e.stopPropagation()}>
-          <MiniCheck checked={selected} onChange={(on) => onSelect(row.id, on, false)} label={`Select ${rowTitle(row, title.prop.id) || 'row'}`} />
-        </span>
+        {controls ? (
+          <span className="edb-rowcheck" onClick={(e) => e.stopPropagation()}>
+            <MiniCheck checked={selected} onChange={(on) => onSelect(row.id, on, false)} label={`Select ${rowTitle(row, title.prop.id) || 'row'}`} />
+          </span>
+        ) : null}
       </div>
       {cell(title, 0, true)}
       <div className="edb-pad" style={{ width: padLeft }} />
@@ -358,7 +407,7 @@ export function TableView() {
     count: grouped ? 0 : snap.total,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => rowH,
-    overscan: 8,
+    overscan: OVERSCAN,
     measureElement: wrapAny ? (el) => (el as HTMLElement).getBoundingClientRect().height : undefined,
   });
   const items = virtualizer.getVirtualItems();
@@ -368,16 +417,54 @@ export function TableView() {
     if (!grouped && snap.ready) void controller.ensureRange(first, last);
   }, [first, last, grouped, controller, snap.ready]);
 
+  // r5-perf-scroll: a jump onto rows that are still loading keeps the rows already in the DOM (out of view now) for up
+  // to HOLD_MS instead of mounting placeholders, and row elements are pooled (keyed by slot), so the rows that arrive
+  // replace the text of row elements already there and paint once (windowing.ts holdRows, rowSlots). Flat tables with
+  // fixed row heights only: grouped tables and wrapped (measured) rows keep per-row keys and placeholders.
+  const pooled = !grouped && !wrapAny;
+  const shownRef = useRef<VirtualItem[]>([]);
+  const holdSince = useRef<number | null>(null);
+  const [holdTick, rehold] = useReducer((n: number) => n + 1, 0);
+  let shown = items;
+  if (pooled && items.length) {
+    const prev = shownRef.current;
+    const h = holdRows(prev.length ? [prev[0].index, prev[prev.length - 1].index] : null, [first, last], () => items.some((it) => !controller.rowAt(it.index)), holdSince.current, performance.now());
+    holdSince.current = h.since;
+    if (h.hold) shown = prev;
+  } else holdSince.current = null;
+  const holding = shown !== items;
+  useLayoutEffect(() => {
+    shownRef.current = shown;
+  });
+  useEffect(() => {
+    const since = holdSince.current;
+    if (!holding || since === null) return;
+    // Placeholders after HOLD_MS if the rows are slow (a re-render re-checks; the hold ends earlier when they land).
+    const t = window.setTimeout(rehold, Math.max(0, since + HOLD_MS - performance.now()) + 1);
+    return () => window.clearTimeout(t);
+  }, [holding, holdTick]);
+  const slots = useRef(0);
+  slots.current = rowSlots(slots.current, shown.length);
+  const rowKey = (it: VirtualItem) => (pooled ? `s${it.index % slots.current}` : it.key);
+
+  // Flat tables keep one empty list, so `rowAtIndex` and the row callbacks built on it stay the same while windows
+  // arrive and memoised rows skip those renders (a new `[]` per snapshot re-rendered every row on every window).
   const rowList: RowDTO[] = useMemo(() => {
     if (snap.groups) return snap.groups.flatMap((g) => g.ids.map((id) => snap.rows.get(id)).filter((r): r is RowDTO => !!r));
-    return [];
-  }, [snap]);
+    return NO_ROWS;
+  }, [snap.groups, snap.rows]);
   const rowAtIndex = useCallback((i: number): RowDTO | undefined => (grouped ? rowList[i] : controller.rowAt(i)), [grouped, rowList, controller]);
   const rowCount = grouped ? rowList.length : snap.total;
 
   const onScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
+    // The rows a scroll lands on are asked for here, before the virtualiser's own listener (added after this one)
+    // renders their placeholders, rather than from the effect above once that render has committed (r5-perf-scroll).
+    if (!grouped && !wrapAny && snap.ready) {
+      const span = visibleRows(el.scrollTop, el.clientHeight, rowH, snap.total, OVERSCAN);
+      if (span) void controller.ensureRange(span[0], span[1]);
+    }
     const top = el.scrollTop > 0;
     const left = el.scrollLeft > 0;
     setScrolled((s) => (s.top === top && s.left === left ? s : { top, left }));
@@ -587,7 +674,7 @@ export function TableView() {
   };
 
   // ── column drag-reorder
-  const startColDrag = (e: RPointerEvent, col: Col, el: HTMLElement) => {
+  const startColDrag = useCallback((e: RPointerEvent, col: Col, el: HTMLElement) => {
     if (readOnly) return;
     const x0 = e.clientX;
     const rect = el.getBoundingClientRect();
@@ -625,7 +712,7 @@ export function TableView() {
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
-  };
+  }, [readOnly, cols, patchView, titleProp.id]);
 
   // ── row drag-reorder (manual order only)
   const canDrag = !readOnly && !grouped && view.sorts.length === 0 && !snap.groups;
@@ -658,28 +745,19 @@ export function TableView() {
   }, [controller, rowH]);
 
   // ── selection helpers
-  const loadedIds = grouped ? rowList.map((r) => r.id) : controller.orderedIds();
-  const allSel = loadedIds.length > 0 && loadedIds.every((id) => selected.has(id));
+  const loadedIds = useCallback(() => (grouped ? rowList.map((r) => r.id) : controller.orderedIds()), [grouped, rowList, controller]);
+  // Sorting the loaded rows' ids only matters with a selection, not on every scroll frame.
+  const allSel = useMemo(() => {
+    if (!selected.size) return false;
+    const ids = loadedIds();
+    return ids.length > 0 && ids.every((id) => selected.has(id));
+    // snap.index: the loaded rows behind `loadedIds` for a flat table
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected, loadedIds, snap.index]);
   const someSel = selected.size > 0 && !allSel;
   useEffect(() => {
     lastSel.current = null;
   }, [view.id]);
-
-  const footerFor = (c: Col, sticky?: boolean) => (
-    <FooterCell
-      key={c.prop.id}
-      col={c}
-      sticky={sticky}
-      fn={view.footerAggs[c.prop.id]}
-      value={snap.aggs[c.prop.id]}
-      onChange={(fn) => {
-        const next = { ...view.footerAggs };
-        if (fn) next[c.prop.id] = fn;
-        else delete next[c.prop.id];
-        patchView({ footerAggs: next });
-      }}
-    />
-  );
 
   const rowProps = (row: RowDTO | undefined, index: number, top: number | null, measure?: (el: HTMLElement | null) => void): RowProps => ({
     row,
@@ -709,11 +787,13 @@ export function TableView() {
   const editingRow = editing ? rowAtIndex(editing.r) : undefined;
   const editingProp = editing ? propAt(editing.c) : undefined;
 
-  const header = (
+  // The header and footer only change with the columns, the selection and the view, not with the rows: scrolling
+  // re-renders this component every frame, and their cells (a menu each) were rebuilt every time (r5-perf-scroll).
+  const header = useMemo(() => (
     <div className={cn('edb-thead', scrolled.top && 'is-scrolled')} role="row" style={{ width: totalW + 120 }}>
       <div className="edb-gutter is-head">
         <span className="edb-rowcheck is-head" data-visible={selected.size ? '' : undefined}>
-          <MiniCheck checked={allSel} indeterminate={someSel} onChange={(on) => setSelected(on && !someSel ? new Set(loadedIds) : new Set())} label="Select all rows" />
+          <MiniCheck checked={allSel} indeterminate={someSel} onChange={(on) => setSelected(on && !someSel ? new Set(loadedIds()) : new Set())} label="Select all rows" />
         </span>
       </div>
       <HeaderCell col={title} sticky onOpen={(el) => setMenu({ prop: title.prop, el })} onResize={(w) => setWidths((x) => ({ ...x, [title.prop.id]: w }))} onResizeEnd={(w) => patchView({ propWidths: { ...view.propWidths, [title.prop.id]: w } })} sort={view.sorts.find((s) => s.prop === title.prop.id)?.dir} />
@@ -741,18 +821,35 @@ export function TableView() {
         <span className="edb-col-drop" style={{ left: colDrag.target < cols.length ? cols[colDrag.target].left : (cols[cols.length - 1]?.left ?? 0) + (cols[cols.length - 1]?.width ?? 0) }} aria-hidden />
       ) : null}
     </div>
-  );
+  ), [scrolled.top, totalW, selected.size, allSel, someSel, loadedIds, title, cols, range, padLeft, padRight, view.sorts, view.propWidths, patchView, colDrag, startColDrag, readOnly]);
 
-  const footer = (
-    <div className="edb-tfoot" style={{ width: totalW + 120 }}>
-      <div className="edb-gutter" />
-      {footerFor(title, true)}
-      <div className="edb-pad" style={{ width: padLeft }} />
-      {cols.slice(range[0], range[1]).map((c) => footerFor(c))}
-      <div className="edb-pad" style={{ width: padRight }} />
-      <div className="edb-th-fill" />
-    </div>
-  );
+  const footer = useMemo(() => {
+    const footerFor = (c: Col, sticky?: boolean) => (
+      <FooterCell
+        key={c.prop.id}
+        col={c}
+        sticky={sticky}
+        fn={view.footerAggs[c.prop.id]}
+        value={snap.aggs[c.prop.id]}
+        onChange={(fn) => {
+          const next = { ...view.footerAggs };
+          if (fn) next[c.prop.id] = fn;
+          else delete next[c.prop.id];
+          patchView({ footerAggs: next });
+        }}
+      />
+    );
+    return (
+      <div className="edb-tfoot" style={{ width: totalW + 120 }}>
+        <div className="edb-gutter" />
+        {footerFor(title, true)}
+        <div className="edb-pad" style={{ width: padLeft }} />
+        {cols.slice(range[0], range[1]).map((c) => footerFor(c))}
+        <div className="edb-pad" style={{ width: padRight }} />
+        <div className="edb-th-fill" />
+      </div>
+    );
+  }, [totalW, title, cols, range, padLeft, padRight, view.footerAggs, snap.aggs, patchView]);
 
   const empty = !grouped && snap.ready && snap.total === 0;
   return (
@@ -779,8 +876,8 @@ export function TableView() {
             <GroupedBody snap={snap} rowProps={rowProps} onNew={(g, values) => void newRow(g, values)} totalW={totalW} />
           ) : (
             <div className="edb-tbody" style={{ height: virtualizer.getTotalSize(), width: totalW + 120 }}>
-              {items.map((it) => (
-                <Row key={it.key} {...rowProps(controller.rowAt(it.index), it.index, it.start, wrapAny ? virtualizer.measureElement : undefined)} />
+              {shown.map((it) => (
+                <Row key={rowKey(it)} {...rowProps(controller.rowAt(it.index), it.index, it.start, wrapAny ? virtualizer.measureElement : undefined)} />
               ))}
             </div>
           )}
@@ -898,7 +995,7 @@ export function TableView() {
               void api.db
                 .rowsUpdate({ updates: ids.map((id) => ({ id, values: { [bulkEdit.prop.id]: v } })) })
                 .then(() => notify.success(`Updated ${ids.length} ${ids.length === 1 ? 'row' : 'rows'}`))
-                .catch((e) => notify.fromError(e, "Couldn't update rows"));
+                .catch((e) => notify.fromError(e, "Couldn’t update rows"));
             }}
             onClose={() => setBulkEdit(null)}
           />

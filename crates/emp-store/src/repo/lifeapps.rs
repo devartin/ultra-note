@@ -201,6 +201,12 @@ pub struct InstancePayload {
     /// and its "Fill in the inputs" checklist item.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workbooks: Vec<String>,
+    /// Record id → the local day (`YYYY-MM-DD`) the app first made it, for the records whose values read the day
+    /// ([`build::Build::dated`]: a habit's Started, a scheduled bill's first day, a repeating reminder's first day).
+    /// Rebuilds read those values from that day, so a tune-up on a later day neither lists the record nor re-stamps
+    /// it (r5-apps-today). A record the app made before this was kept reads the day the app was set up.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub made_on: BTreeMap<String, String>,
 }
 
 /// The next occurrence created when a recurring task was completed.
@@ -613,6 +619,84 @@ fn reminder_insert(tx: &Connection, codec: &Codec, r: &build::RemRec) -> Result<
     )?
     .execute(params![r.id, r.fire_at, e.enc, e.payload])?;
     Ok(())
+}
+
+/// The days the dated records of `b` were made, as the instance keeps them (`madeOn`).
+fn made_on_of(b: &Build) -> BTreeMap<String, String> {
+    b.dated
+        .iter()
+        .map(|(id, d)| (id.clone(), d.day.format("%Y-%m-%d").to_string()))
+        .collect()
+}
+
+/// The day each record of `inst` was first made, for a rebuild ([`BuildCtx::made_on`]): the day the instance kept,
+/// else (a record made before the days were kept) the day the app was set up.
+fn made_on_for(inst: &InstanceRow, tz: chrono_tz::Tz) -> BTreeMap<String, chrono::NaiveDate> {
+    let installed = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(inst.installed_at)
+        .map(|d| d.with_timezone(&tz).date_naive());
+    inst.payload
+        .fingerprints
+        .keys()
+        .filter_map(|id| {
+            let day = inst
+                .payload
+                .made_on
+                .get(id)
+                .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+                .or(installed)?;
+            Some((id.clone(), day))
+        })
+        .collect()
+}
+
+/// Whether `fire_at` is where schedule `s` puts its reminder in `tz` (an occurrence of its rule less its lead days,
+/// within the hour a daylight-saving change can shift it): a repeating reminder that fired and was re-armed is
+/// still as the app made it, never a change of yours.
+fn on_schedule(s: &build::ReminderSchedule, fire_at: i64, tz: chrono_tz::Tz) -> bool {
+    const HOUR: i64 = 3_600_000;
+    let Ok(rule) = crate::life::recurrence::Rule::parse(&s.rrule, &s.dtstart, Some(tz.name()))
+    else {
+        return false;
+    };
+    let occ = fire_at + s.days_before * 86_400_000;
+    crate::life::recurrence::next_after_ms(
+        &rule,
+        occ - 2 * HOUR,
+        crate::query::model::RecurrenceMode::Schedule,
+    )
+    .is_some_and(|n| (n - occ).abs() <= HOUR)
+}
+
+/// A row's values as a tune-up writes them over `cur`: the generated `values`, but the cells filled from the day
+/// the row was made (`day_props`) stay as the row has them (a habit's Started; a schedule keeps its first day and
+/// takes the new rule), so a tune-up never re-stamps them (r5-apps-today).
+fn merge_row_values(
+    cur: &mut BTreeMap<String, crate::query::CellValue>,
+    values: &BTreeMap<String, crate::query::CellValue>,
+    day_props: &[String],
+) {
+    use crate::query::CellValue;
+    for (k, v) in values {
+        let kept = if day_props.contains(k) {
+            match (cur.get(k), v) {
+                (Some(CellValue::Date { v: Some(d) }), CellValue::Date { .. }) => {
+                    Some(CellValue::Date { v: Some(d.clone()) })
+                }
+                (
+                    Some(CellValue::Recurrence { v: Some(old) }),
+                    CellValue::Recurrence { v: Some(new) },
+                ) => {
+                    let mut r = new.clone();
+                    r.dtstart.clone_from(&old.dtstart);
+                    Some(CellValue::Recurrence { v: Some(r) })
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        cur.insert(k.clone(), kept.unwrap_or_else(|| v.clone()));
+    }
 }
 
 fn schedules_of(b: &Build) -> BTreeMap<String, StoredSchedule> {
@@ -1322,12 +1406,200 @@ fn apply_option_changes(
     Ok(touched)
 }
 
+/// The settings of a property that a tune-up keeps up to date, by name: its name, whether it is hidden, its description
+/// and each configuration key but its choices (`options`, which [`option_changes`] merges choice by choice). A
+/// tune-up never changes a property's type or role.
+fn prop_settings(p: &crate::query::model::PropertyPayload) -> BTreeMap<String, Value> {
+    let mut m = BTreeMap::from([
+        ("name".to_owned(), Value::from(p.name.as_str())),
+        ("hidden".to_owned(), Value::from(p.hidden)),
+        (
+            "description".to_owned(),
+            p.description.as_deref().map_or(Value::Null, Value::from),
+        ),
+    ]);
+    for (k, v) in &p.config {
+        if k != "options" {
+            m.insert(format!("config.{k}"), v.clone());
+        }
+    }
+    m
+}
+
+/// Sets one of [`prop_settings`] on a property (`null` takes a configuration key away).
+fn set_prop_setting(p: &mut crate::query::model::PropertyPayload, key: &str, v: &Value) {
+    match key {
+        "name" => {
+            if let Some(s) = v.as_str() {
+                s.clone_into(&mut p.name);
+            }
+        }
+        "hidden" => p.hidden = v.as_bool().unwrap_or(false),
+        "description" => p.description = v.as_str().map(str::to_owned),
+        k => {
+            if let Some(c) = k.strip_prefix("config.") {
+                if v.is_null() {
+                    p.config.remove(c);
+                } else {
+                    p.config.insert(c.to_owned(), v.clone());
+                }
+            }
+        }
+    }
+}
+
+/// A setting a tune-up changes on one of a database's generated properties: what the app made (`was`), what it makes
+/// now (`now`) and what the property has (`disk`).
+struct SettingMove {
+    prop: String,
+    key: String,
+    was: Value,
+    now: Value,
+    disk: Value,
+}
+
+impl SettingMove {
+    /// You changed this setting yourself (to something else than the app now makes).
+    fn yours(&self) -> bool {
+        self.disk != self.was
+    }
+}
+
+/// The settings of a database's generated properties that a tune-up changes (r5-apps-currency: Money moved from
+/// pounds to euros changes each money column's currency): with the build the app made for the answers it has
+/// (`old`), each setting the new answers give another value that the property does not have yet; without it, each
+/// setting of the new build the property does not have. A property the old answers did not make, or one you deleted,
+/// is left as it is. A tune-up writes these (and only these), so a database it says it updates is updated, and its
+/// fingerprint then matches what is on disk.
+fn setting_moves(
+    tx: &Connection,
+    codec: &Codec,
+    db: &DbRec,
+    old: Option<&DbRec>,
+) -> Result<Vec<SettingMove>> {
+    let disk = load_props(tx, codec, &db.id, false)?;
+    let mut out = Vec::new();
+    for p in &db.props {
+        let Some(dp) = disk.iter().find(|x| x.id == p.id) else {
+            continue;
+        };
+        let was = match old {
+            Some(o) => match o.props.iter().find(|x| x.id == p.id) {
+                Some(op) => Some(prop_settings(&op.payload)),
+                None => continue,
+            },
+            None => None,
+        };
+        let now = prop_settings(&p.payload);
+        let have = prop_settings(&dp.payload);
+        let keys: BTreeSet<&String> = now
+            .keys()
+            .chain(have.keys())
+            .chain(was.iter().flat_map(BTreeMap::keys))
+            .collect();
+        for k in keys {
+            let n = now.get(k).unwrap_or(&Value::Null);
+            let d = have.get(k).unwrap_or(&Value::Null);
+            if n == d {
+                continue;
+            }
+            let w = was.as_ref().map_or(d, |w| w.get(k).unwrap_or(&Value::Null));
+            if was.is_some() && w == n {
+                // The app makes it as it did: a difference is yours, and stays.
+                continue;
+            }
+            out.push(SettingMove {
+                prop: p.id.clone(),
+                key: k.clone(),
+                was: w.clone(),
+                now: n.clone(),
+                disk: d.clone(),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Database `id` of the build for the answers the app has (`old`), when that is what the app made of it: its schema
+/// is the one the app holds. It is not after a tune-up whose change to the database you turned down (the answers moved
+/// on, the database did not), or a manifest update; the tune-up then knows only that you changed something.
+fn made_db<'a>(old: Option<&'a Build>, held: &Fingerprints, id: &str) -> Option<&'a DbRec> {
+    let od = old?.dbs.iter().find(|d| d.id == id)?;
+    let schema = held.get(id)?.get("schema")?;
+    (*schema == od.schema_hash()).then_some(od)
+}
+
+/// Writes a database's [`setting_moves`]; a money column whose currency moves takes every cell in it along (a cell
+/// keeps its own currency, which is how it reads), unless each row picks its own. Whether rows changed.
+fn apply_setting_moves(
+    tx: &Connection,
+    codec: &Codec,
+    db_id: &str,
+    moves: &[SettingMove],
+    now: i64,
+) -> Result<bool> {
+    use crate::query::PropType;
+    use crate::query::config::HasConfig;
+    use crate::query::model::CellValue;
+    if moves.is_empty() {
+        return Ok(false);
+    }
+    let disk = load_props(tx, codec, db_id, false)?;
+    let mut currencies: Vec<(String, String)> = Vec::new();
+    for row in &disk {
+        let mine: Vec<&SettingMove> = moves.iter().filter(|m| m.prop == row.id).collect();
+        if mine.is_empty() {
+            continue;
+        }
+        let mut payload = row.payload.clone();
+        for m in &mine {
+            set_prop_setting(&mut payload, &m.key, &m.now);
+        }
+        crate::repo::databases::save_prop(tx, codec, row, &payload)?;
+        let money = payload.money();
+        if payload.kind == PropType::Money
+            && !money.per_row_currency
+            && mine.iter().any(|m| m.key == "config.currency")
+            && let Some(c) = money.currency.filter(|c| !c.trim().is_empty())
+        {
+            currencies.push((row.id.clone(), c));
+        }
+    }
+    if currencies.is_empty() {
+        return Ok(false);
+    }
+    let mut changed = false;
+    for r in load_rows(tx, codec, db_id)? {
+        let mut p = r.payload.clone();
+        let mut hit = false;
+        for (pid, c) in &currencies {
+            if let Some(CellValue::Money { cur, .. }) = p.values.get_mut(pid)
+                && cur != c
+            {
+                cur.clone_from(c);
+                hit = true;
+            }
+        }
+        if hit {
+            save_row_payload(tx, codec, &r.id, r.rev, &p, now)?;
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
+/// Compares what is on disk with what the app made (`inst.fingerprints`) and makes now (`b`). `old`, the build the
+/// app made for the answers it has, tells which settings of a database's properties the app changes, so a schema
+/// change conflicts only when you changed one of those settings yourself (renaming a column does not stop a
+/// currency change).
 fn diff(
     tx: &Connection,
     codec: &Codec,
     m: &LifeAppManifest,
     inst: &InstancePayload,
     b: &Build,
+    old: Option<&Build>,
+    tz: chrono_tz::Tz,
 ) -> Result<Diff> {
     let new_fp = b.fingerprints();
     let mut out = Diff {
@@ -1358,9 +1630,34 @@ fn diff(
         };
         let generated = inst.fingerprints.get(&id).cloned().unwrap_or_default();
         let fresh = new_fp.get(&id).cloned().unwrap_or_default();
+        // A repeating reminder's time is its schedule (rule, first day and time, lead days), not the moment it
+        // fires next: that moves on each time it fires and with the time zone, and neither is a change of the app's
+        // or of yours (r5-apps-today). It is moved only when the schedule changes, and counts as yours only when it
+        // is off its schedule (snoozed or edited).
+        let schedule = b
+            .reminders
+            .iter()
+            .find(|r| r.id == id)
+            .and_then(|r| r.schedule.as_ref())
+            .zip(inst.schedules.get(&id).map(|s| &s.schedule));
+        let fire_on_schedule = match schedule {
+            Some((_, kept)) => {
+                let at: Option<i64> = tx
+                    .prepare_cached("SELECT fire_at FROM reminders WHERE id = ?1")?
+                    .query_row([&id], |r| r.get(0))
+                    .optional()?;
+                at.is_some_and(|at| on_schedule(kept, at, tz))
+            }
+            None => false,
+        };
+        let app_moves = |f: &str| match schedule {
+            Some((now, kept)) if f == "fireAt" => now != kept,
+            _ => generated.get(f) != fresh.get(f),
+        };
         let touched: Vec<String> = generated
             .iter()
             .filter(|(f, h)| disk.get(*f).is_some_and(|d| d != *h))
+            .filter(|(f, _)| !(f.as_str() == "fireAt" && fire_on_schedule))
             .map(|(f, _)| f.clone())
             .collect();
         if !touched.is_empty() {
@@ -1372,14 +1669,29 @@ fn diff(
             .map(|(f, _)| f.clone())
             .collect();
         // Only fields the app itself changes count; a field the user edited and the app did not change is kept.
-        let app_changed: Vec<String> = changed
-            .into_iter()
-            .filter(|f| generated.get(f) != fresh.get(f))
-            .collect();
+        let app_changed: Vec<String> = changed.into_iter().filter(|f| app_moves(f)).collect();
         if app_changed.is_empty() {
             out.keep.push(key);
         } else {
-            let conflict = app_changed.iter().any(|f| touched.contains(f));
+            let schema_yours = || -> Result<bool> {
+                let Some(db) = b.dbs.iter().find(|d| d.id == id) else {
+                    return Ok(true);
+                };
+                Ok(match made_db(old, &inst.fingerprints, &id) {
+                    Some(od) => setting_moves(tx, codec, db, Some(od))?
+                        .iter()
+                        .any(SettingMove::yours),
+                    // Without what the app made, any change of yours counts.
+                    None => true,
+                })
+            };
+            let mut conflict = false;
+            for f in app_changed.iter().filter(|f| touched.contains(f)) {
+                if f != "schema" || schema_yours()? {
+                    conflict = true;
+                    break;
+                }
+            }
             out.changes.push(Change {
                 key,
                 id,
@@ -1406,6 +1718,7 @@ impl Store {
             currency: vs.base_currency.clone(),
             pack,
             date_fmt: crate::lifeapps::build::sheet_date_format(&vs.date_format).to_owned(),
+            made_on: BTreeMap::new(),
         })
     }
 
@@ -1615,6 +1928,7 @@ impl Store {
             upgraded: crate::lifeapps::upkeep::UPGRADE_LEVEL,
             respawns: BTreeMap::new(),
             workbooks: Vec::new(),
+            made_on: made_on_of(&b),
         };
         let now = self.now();
         let ws = req.workspace_id.clone();
@@ -1643,7 +1957,7 @@ impl Store {
                 }
                 let app_parent = decode_page(codec, &row)?.app_instance_id.is_some();
                 if app_parent {
-                    return Err(StoreError::invalid_field("parentId", "apps can't be added inside another app"));
+                    return Err(StoreError::invalid_field("parentId", "apps can’t be added inside another app"));
                 }
             }
             // One attached instance per app and workspace, checked again inside the write.
@@ -1790,7 +2104,8 @@ impl Store {
     ) -> Result<(Selection, Build, &'static LifeAppManifest, BuildCtx)> {
         let m = manifest_of(&inst.app_id)?;
         let (_, pack) = pack_for(m, answers, inst.payload.mode, self.local_today()?);
-        let cx = self.build_ctx(&inst.id, pack)?;
+        let mut cx = self.build_ctx(&inst.id, pack)?;
+        cx.made_on = made_on_for(inst, cx.tz);
         let sel = plan::select(
             m,
             answers,
@@ -1814,11 +2129,11 @@ impl Store {
         if inst.payload.detached {
             return Err(StoreError::invalid("this app was detached"));
         }
-        let (sel, b, m, _) = self.rebuild(&inst, answers)?;
+        let (sel, b, m, cx) = self.rebuild(&inst, answers)?;
         // What the app made for the answers it has, to find what the new answers no longer make.
         let before = self.rebuild(&inst, &inst.payload.answers).ok().map(|x| x.1);
         let (d, gone, opts) = self.read(|c| {
-            let d = diff(c, &s.codec, m, &inst.payload, &b)?;
+            let d = diff(c, &s.codec, m, &inst.payload, &b, before.as_ref(), cx.tz)?;
             let (gone, opts) = match &before {
                 Some(old) => (
                     outdated(c, &s.codec, m, &inst.payload, old, &b)?,
@@ -1926,7 +2241,8 @@ impl Store {
         if inst.payload.detached {
             return Err(StoreError::invalid("this app was detached"));
         }
-        let (_, b, m, _) = self.rebuild(&inst, answers)?;
+        let (_, b, m, cx) = self.rebuild(&inst, answers)?;
+        let tz = cx.tz;
         // What the app made for the answers it has, to take away what the new answers no longer make.
         let before = self.rebuild(&inst, &inst.payload.answers).ok().map(|x| x.1);
         progress.progress(0, 2, "Comparing with what you have");
@@ -1939,7 +2255,7 @@ impl Store {
                 .filter(|(_, _, trashed)| *trashed)
                 .map(|(_, id, _)| id)
                 .collect();
-            let d = diff(c, &s.codec, m, &inst.payload, &b)?;
+            let d = diff(c, &s.codec, m, &inst.payload, &b, before.as_ref(), tz)?;
             for (key, id) in record_ids(&b) {
                 if d.add.contains(&key)
                     && !ids.contains(&id)
@@ -1966,7 +2282,7 @@ impl Store {
         let b2 = b.clone();
         let (changed, metas, wb_changed, to_trash, dropped_rows) = self.write(move |tx| {
             let codec = &sess.codec;
-            let d = diff(tx, codec, m, &inst.payload, &b2)?;
+            let d = diff(tx, codec, m, &inst.payload, &b2, before.as_ref(), tz)?;
             let gone: Vec<Outdated> = match &before {
                 Some(old) => outdated(tx, codec, m, &inst.payload, old, &b2)?
                     .into_iter()
@@ -2119,12 +2435,22 @@ impl Store {
                         payload.title.clone_from(&db.page.title);
                         write_payload(tx, codec, &row, &payload, row.rev + 1, now)?;
                     }
+                    // The settings of its properties the new answers change (a money column's currency, with its
+                    // cells): what the review lists as an update of the database is written, not only stamped
+                    // (r5-apps-currency). Here it is not a conflict, or you chose the app's version.
+                    if c.fields.iter().any(|f| f == "schema") {
+                        let od = made_db(before.as_ref(), &inst.payload.fingerprints, &db.id);
+                        let moves = setting_moves(tx, codec, db, od)?;
+                        if !moves.is_empty() {
+                            let rows = apply_setting_moves(tx, codec, &db.id, &moves, now)?;
+                            crate::repo::databases::bump(tx, &db.id, true, rows)?;
+                        }
+                    }
                 } else if let Some((db, r)) = b2.dbs.iter().find_map(|d| d.rows.iter().find(|r| r.id == c.id).map(|r| (d, r))) {
                     if let Some((cur, _, _)) = crate::repo::rows::load_row(tx, codec, &r.id)? {
                         let mut p = cur.payload.clone();
-                        for (k, v) in &r.payload.values {
-                            p.values.insert(k.clone(), v.clone());
-                        }
+                        let day_props = b2.dated.get(&r.id).map(|d| d.props.as_slice()).unwrap_or_default();
+                        merge_row_values(&mut p.values, &r.payload.values, day_props);
                         save_row_payload(tx, codec, &r.id, cur.rev, &p, now)?;
                         crate::repo::databases::bump(tx, &db.id, false, true)?;
                     }
@@ -2163,12 +2489,19 @@ impl Store {
             for (k, v) in schedules_of(&b2) {
                 p.schedules.insert(k, v);
             }
+            // The day each dated record the app holds was made (a record it adds now: today).
+            for (id, day) in made_on_of(&b2) {
+                if p.fingerprints.contains_key(&id) {
+                    p.made_on.entry(id).or_insert(day);
+                }
+            }
             // The app no longer holds what it took away: a later tune-up that makes it again adds it afresh (or
             // restores it from the Trash) instead of taking it for something the user deleted.
             for o in &gone {
                 p.fingerprints.remove(&o.id);
                 p.touched.remove(&o.id);
                 p.schedules.remove(&o.id);
+                p.made_on.remove(&o.id);
                 p.key_map.remove(&o.item.key);
                 if o.item.kind == "database" {
                     let inner = format!("{}.", o.item.key);
@@ -2243,7 +2576,7 @@ impl Store {
         if FINANCE_HUBS.contains(&inst.app_id.as_str()) {
             let name = manifest_of(&inst.app_id).map_or("This app", |m| m.title.as_str());
             return Err(StoreError::invalid(format!(
-                "{name} can't be detached. To keep its pages and databases without the app, uninstall it and keep them."
+                "{name} can’t be detached. To keep its pages and databases without the app, uninstall it and keep them."
             )));
         }
         let now = self.now();
@@ -2543,6 +2876,9 @@ impl Store {
                 }
             }
         }
+        // Figures in the currency the person chose for the app, else the workspace's (r5-apps-currency).
+        let currency = crate::lifeapps::answers::chosen_currency(&resolved.answers)
+            .unwrap_or_else(|| cx.currency.clone());
         let data = Arc::new(MetricData {
             app_id: m.id.clone(),
             instance_id: inst.id.clone(),
@@ -2551,7 +2887,7 @@ impl Store {
             tz: cx.tz,
             now_ms: cx.now_ms,
             installed_at: inst.installed_at,
-            currency: cx.currency,
+            currency,
             pack,
             dbs,
             others,

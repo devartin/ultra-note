@@ -77,7 +77,7 @@ export default function ImportWizard({ instanceId, open, onOpenChange, initialFi
       // A known CSV layout skips the mapping, but only when the account is known too.
       setStep(s.profileMatch && s.accountGuess ? "review" : "map");
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Couldn't read that file");
+      setError(e instanceof Error ? e.message : "Couldn’t read that file");
     } finally {
       setBusy(false);
     }
@@ -89,7 +89,7 @@ export default function ImportWizard({ instanceId, open, onOpenChange, initialFi
       if (!grants.length) return;
       await startWith({ grantId: grants[0].grantId, displayName: grants[0].displayName });
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Couldn't read that file");
+      setError(e instanceof Error ? e.message : "Couldn’t read that file");
     }
   };
   // Opened from the shell's Import (or ⌘K) with a file already chosen: start from it.
@@ -116,7 +116,7 @@ export default function ImportWizard({ instanceId, open, onOpenChange, initialFi
         setSkip(new Set(p.rows.filter((r) => r.duplicateOf || r.possibleDuplicate).map((r) => r.idx)));
         setError(null);
       } catch (e) {
-        if (live) setError(e instanceof Error ? e.message : "Couldn't parse with this mapping");
+        if (live) setError(e instanceof Error ? e.message : "Couldn’t parse with this mapping");
       } finally {
         if (live) setPreviewing(false);
       }
@@ -533,7 +533,7 @@ function ReviewStep({ preview, skip, setSkip, overrides, setOverrides, ledger }:
                   Already imported
                 </Badge>
               ) : r.possibleDuplicate ? (
-                <Tooltip content="Same amount within 3 days and a near-identical payee. Include it only if it's a separate purchase.">
+                <Tooltip content="Same amount within 3 days and a near-identical payee. Include it only if it’s a separate purchase.">
                   <span tabIndex={0}>
                     <Badge tone="warning" icon={AlertTriangle}>
                       Possible duplicate
@@ -606,7 +606,7 @@ function RuleSuggestions({ preview, instanceId, ledger, overrides }: { preview: 
       await api.finance.ruleUpsert({ instanceId, rule: { name: `${s.payee} → ${ledger.cat.get(s.categoryId)?.name ?? ""}`, priority: 20, when: { all: [{ field: "payee", op: "equals", value: s.payee }] }, then: { categoryId: s.categoryId }, continue: false } });
       setMade((x) => new Set(x).add(s.payee));
     } catch (e) {
-      notify.fromError(e, "Couldn't create the rule");
+      notify.fromError(e, "Couldn’t create the rule");
     }
   };
   return (

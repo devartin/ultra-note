@@ -243,6 +243,20 @@ impl Resolve for FolderResolver<'_, '_> {
         }
         self.assets.import(&p)
     }
+
+    /// An `emp://page/<id>` link (as the export writes pages outside it) names a page of this workspace that is not in
+    /// the trash (fix round 5).
+    fn page_by_id(&mut self, id: &str) -> Option<String> {
+        let meta = self
+            .assets
+            .store
+            .page_get_meta(&[id.to_owned()])
+            .ok()?
+            .into_iter()
+            .next()?;
+        (meta.deleted_at.is_none() && meta.workspace_id == self.assets.workspace_id)
+            .then_some(meta.title)
+    }
 }
 
 impl Store {

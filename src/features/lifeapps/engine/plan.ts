@@ -94,7 +94,7 @@ const RECOMMENDERS: Record<string, (a: Record<string, unknown>, today: string) =
     const bills = monthlyBills(a);
     const stab = stabilityOf(a);
     if (stab === 'irregular' || stab === 'variable')
-      return rec('zero_based', "Your income varies, so each dollar is assigned as it arrives, with last month's income as a buffer.", 'Irregular income');
+      return rec('zero_based', "Your income varies, so each dollar is assigned as it arrives, with last month’s income as a buffer.", 'Irregular income');
     const apr = maxDebtApr(a);
     if (apr !== null && apr >= 10) return rec('zero_based', 'You carry high-interest debt. Assigning every dollar makes room for extra payments.', 'Debt above about 10% APR');
     if (income > 0 && bills / income >= 0.8) return rec('zero_based', 'Fixed bills take most of your income, so a zero-based plan shows where every dollar goes.', 'Your answers');
@@ -125,7 +125,7 @@ const RECOMMENDERS: Record<string, (a: Record<string, unknown>, today: string) =
   recommend_tax_year(_a, today) {
     const [y, m, d] = today.split('-').map(Number);
     const beforeDeadline = m < 4 || (m === 4 && d < 16);
-    return rec({ year: beforeDeadline ? y - 1 : y }, beforeDeadline ? "Before April 16 most people are still preparing last year's return." : 'After the April deadline, organise the current tax year.', 'Filing calendar');
+    return rec({ year: beforeDeadline ? y - 1 : y }, beforeDeadline ? "Before April 16 most people are still preparing last year’s return." : 'After the April deadline, organise the current tax year.', 'Filing calendar');
   },
   recommend_risk_range(a) {
     const score = riskScore(a);

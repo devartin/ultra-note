@@ -140,7 +140,7 @@ fn recommend_budget_method(a: &Map<String, Value>) -> Recommendation {
     if stab == "irregular" || stab == "variable" {
         return rec(
             json!("zero_based"),
-            "Your income varies, so each dollar is assigned as it arrives, with last month's income as a buffer.",
+            "Your income varies, so each dollar is assigned as it arrives, with last month’s income as a buffer.",
             "Irregular income",
         );
     }
@@ -224,7 +224,7 @@ fn recommend_tax_year(_a: &Map<String, Value>, today: NaiveDate) -> Recommendati
     rec(
         json!({ "year": year }),
         if before_deadline {
-            "Before April 16 most people are still preparing last year's return."
+            "Before April 16 most people are still preparing last year’s return."
         } else {
             "After the April deadline, organise the current tax year."
         },

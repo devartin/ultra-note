@@ -30,7 +30,7 @@ export const FIGURES = {
   "budget.toAssign": { label: "To be assigned", definition: "Money you have that no category has been given yet this month." },
   "budget.spent": { label: "Spent in budget", definition: "Net outflow this month in spending categories (refunds reduce it). Savings, debt payments, transfers and uncategorised rows are not counted." },
   "budget.left": { label: "Left this month", definition: "Assigned to spending categories this month minus spent in budget, never below zero." },
-  "budget.leftToSpend": { label: "Left to spend", definition: "What your budget method lets you spend this month minus what you have spent against it. 50/30/20: needs and wants get 80% of this month's income. Pay yourself first: income less your savings target. Track only: all of this month's income. Below zero means you spent more than that." },
+  "budget.leftToSpend": { label: "Left to spend", definition: "What your budget method lets you spend this month minus what you have spent against it. 50/30/20: needs and wants get 80% of this month’s income. Pay yourself first: income less your savings target. Track only: all of this month’s income. Below zero means you spent more than that." },
   "spending.all": { label: "All spending", definition: "Spent in budget plus uncategorised outflow and spending in categories without an assignment. Transfers, savings and debt payments are not counted." },
   "budget.activity": { label: "Activity", definition: "Net movement this month in every non-income category, savings and debt payments included." },
   savingsRate3m: { label: "Kept from income · 3 months", definition: "Income minus spending, divided by income, over the 3 months up to today. Transfers, savings and debt payments are not spending." },
@@ -44,23 +44,23 @@ export const FIGURES = {
   // ── Portfolio
   "pf.value": { label: "Total value", definition: "Quantity times the last price, summed over every holding, plus any uninvested cash the portfolio records." },
   "pf.day": { label: "Today", definition: "Change in value since the previous close." },
-  "pf.unrealised": { label: "Unrealised gain", definition: "The value of your holdings minus the cost basis of the shares you still hold, by each account's cost-basis method (first in, first out unless you chose average cost). Uninvested cash is not counted." },
-  "pf.mwr.all": { label: "Money-weighted · since first buy", definition: "The yearly rate that turns every deposit and withdrawal since your first purchase into today's value (XIRR), annualised." },
-  "pf.mwr.ytd": { label: "Money-weighted · this year", definition: "The money-weighted return from January 1 to today: the YTD range's XIRR, turned into this year's own return. Not annualised." },
+  "pf.unrealised": { label: "Unrealised gain", definition: "The value of your holdings minus the cost basis of the shares you still hold, by each account’s cost-basis method (first in, first out unless you chose average cost). Uninvested cash is not counted." },
+  "pf.mwr.all": { label: "Money-weighted · since first buy", definition: "The yearly rate that turns every deposit and withdrawal since your first purchase into today’s value (XIRR), annualised." },
+  "pf.mwr.ytd": { label: "Money-weighted · this year", definition: "The money-weighted return from January 1 to today: the YTD range’s XIRR, turned into this year’s own return. Not annualised." },
   "pf.mwr.range": { label: "Money-weighted · range", definition: "The money-weighted return (XIRR) over the selected range. Annualised only when the range is a year or longer." },
   "pf.twr": { label: "Time-weighted · range", definition: "Growth over the selected range with the timing of your deposits removed, so it compares fairly with an index. Cumulative." },
-  "pf.vsBench": { label: "Versus benchmark", definition: "Your time-weighted return minus the benchmark's return over the same range, in percentage points." },
-  "pf.drift": { label: "Off target", definition: "How far an asset class's share of your portfolio is from its target, in percentage points (pts): 35% now against a 30% target is +5 pts. More than 5 pts, or a quarter of the target, away is off target; a rebalance moves it back." },
+  "pf.vsBench": { label: "Versus benchmark", definition: "Your time-weighted return minus the benchmark’s return over the same range, in percentage points." },
+  "pf.drift": { label: "Off target", definition: "How far an asset class’s share of your portfolio is from its target, in percentage points (pts): 35% now against a 30% target is +5 pts. More than 5 pts, or a quarter of the target, away is off target; a rebalance moves it back." },
   "acct.cleared": { label: "Cleared balance", definition: "The balance counting only transactions marked cleared, the ones your bank has processed. Pending ones are left out, so it matches what your bank shows now." },
-  "acct.reconciled": { label: "Last reconciled", definition: "When you last checked this account against a bank statement. To reconcile, enter the statement's ending balance and tick the transactions on it; the app confirms your cleared balance matches the bank's." },
+  "acct.reconciled": { label: "Last reconciled", definition: "When you last checked this account against a bank statement. To reconcile, enter the statement’s ending balance and tick the transactions on it; the app confirms your cleared balance matches the bank’s." },
   "pf.div12": { label: "Dividends · last 12 months", definition: "Dividends paid in the trailing 12 months." },
   // ── Taxes
   "tax.due": { label: "Due at filing", definition: "Estimated total tax minus withholding and estimated payments. A negative amount is a refund." },
   "tax.effective": { label: "Effective rate", definition: "Total tax divided by adjusted gross income." },
   "tax.marginal": { label: "Marginal rate", definition: "The rate on the next dollar of ordinary income." },
-  "tax.itemised": { label: "Itemised would be", definition: "Your itemised deductions after the pack's floors and caps (medical above 7.5% of AGI, the SALT cap, charity above 0.5% of AGI), as the estimator applies them." },
+  "tax.itemised": { label: "Itemised would be", definition: "Your itemised deductions after the pack’s floors and caps (medical above 7.5% of AGI, the SALT cap, charity above 0.5% of AGI), as the estimator applies them." },
   "tax.logged": { label: "Logged so far", definition: "Itemisable entries in your organiser before floors and caps. The estimator applies those when it compares with the standard deduction." },
-  "tax.standard": { label: "Standard deduction", definition: "The pack's standard deduction for your filing status, plus the cash-gift deduction non-itemisers get when the pack has one. This is what itemising has to beat." },
+  "tax.standard": { label: "Standard deduction", definition: "The pack’s standard deduction for your filing status, plus the cash-gift deduction non-itemisers get when the pack has one. This is what itemising has to beat." },
 } as const satisfies Record<string, FigureDef>;
 
 export type FigureId = keyof typeof FIGURES;
@@ -304,5 +304,5 @@ export function safeHarbourKnown(p: { method: string; priorYearTax: string; prio
 export function noPaymentNeeded(balanceDue: number, dueText: string, known: boolean): { label: string; short: string; needsInput: boolean } {
   if (balanceDue <= 0.5) return { label: "No payment needed", short: "None needed", needsInput: false };
   if (known) return { label: `No penalty expected · ${dueText}`, short: "No penalty", needsInput: false };
-  return { label: "Enter last year's tax and AGI to check the safe harbor", short: "Check safe harbor", needsInput: true };
+  return { label: "Enter last year’s tax and AGI to check the safe harbor", short: "Check safe harbor", needsInput: true };
 }

@@ -1,6 +1,7 @@
 //! Typed dates follow the date format setting's day/month order everywhere (brief: "everywhere"): CSV values imported
 //! into a date column read "3/12/2026" as 3 December with Day / month / year and as 12 March with Month / day / year.
-//! Unambiguous dates read the same either way. (Text → date is not a supported property conversion in Rust.)
+//! Unambiguous dates read the same either way. (Changing a text property to a date reads its values the same way:
+//! tests/type_convert.rs.)
 
 mod common;
 

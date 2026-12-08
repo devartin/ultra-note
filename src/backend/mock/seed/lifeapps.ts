@@ -52,8 +52,8 @@ const DEMO: { appId: string; answers: Record<string, unknown>; daysAgo: number; 
     appId: 'tax-organizer',
     daysAgo: 70,
     // The household, deduction choice and payments the demo's Taxes profile holds (src/backend/mock/seed/finance.ts
-    // `ui.tax` / `profile`), so the hub reads the same figures from these answers (r4-apps#3). The year is the one
-    // the demo's tables are for (set in `seed`).
+    // `ui.tax` / `profile:<instance>`), so the hub reads the same figures from these answers (r4-apps#3). The year is
+    // the one the demo's tables are for (set in `seed`).
     answers: {
       jurisdiction: { country: 'US', region: 'CA', year: 2026, residency: 'resident' },
       household: { filingStatus: 'single', dependents: 0, seniorOrBlind: 0 },

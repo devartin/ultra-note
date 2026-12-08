@@ -51,7 +51,7 @@ export function localInsights(instanceId: Id, ov: FinanceOverview | undefined, l
   }
   const checking = l.accounts.find((a: Account) => a.type === "checking");
   if (checking?.reconciled && daysBetween(checking.reconciled, today) > 30) {
-    add({ ruleId: "reconcile-30d", severity: "tip", title: `${checking.name} hasn't been reconciled in ${daysBetween(checking.reconciled, today)} days`, body: "The cleared balance has not been checked against a statement since then.", math: [{ label: "Cleared balance", value: fmtMoney(checking.cleared) }], actions: [{ label: "Open accounts", route: tab("accounts") }] });
+    add({ ruleId: "reconcile-30d", severity: "tip", title: `${checking.name} hasn’t been reconciled in ${daysBetween(checking.reconciled, today)} days`, body: "The cleared balance has not been checked against a statement since then.", math: [{ label: "Cleared balance", value: fmtMoney(checking.cleared) }], actions: [{ label: "Open accounts", route: tab("accounts") }] });
   }
   for (const a of l.accounts) {
     if (a.type !== "credit_card" || !a.limit) continue;

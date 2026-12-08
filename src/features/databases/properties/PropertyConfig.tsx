@@ -90,7 +90,7 @@ export async function savePropConfig(schema: DbSchema, prop: Property, patch: Re
     useSchemas.getState().patchProp(dbId, prop.id, p);
   } catch (e) {
     useSchemas.getState().patchProp(dbId, prop.id, { config: prop.config });
-    notify.fromError(e, "Couldn't update the property");
+    notify.fromError(e, "Couldn’t update the property");
   }
 }
 

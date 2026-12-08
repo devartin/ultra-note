@@ -143,7 +143,7 @@ function Overview({ go, instanceId }: { go: (t: TTab) => void; instanceId: Id })
     if (next && nextDays !== null && nextDays <= 14) out.push({ id: "dl", appInstanceId: instanceId, ruleId: nextDays <= 3 ? "deadline-3" : "deadline-14", severity: nextDays <= 3 ? "warn" : "tip", title: `${next.name} in ${nextDays} days`, body: `Due ${dayLabel(next.date, true)}.`, actions: [{ label: "See plan", route: tab("quarterly") }] });
     // Whole cents (decimal strings summed without float drift, 3c perf P2-13).
     const se = tx.input?.incomes.filter((i) => i.kind === "self_employment").reduce((a, i) => a + Math.round(num(i.amount) * 100), 0) ?? 0;
-    if (se > 0 && !tx.payments.some((p) => p.paidOn)) out.push({ id: "se", appInstanceId: instanceId, ruleId: "se-no-estimates", severity: "warn", title: "Self-employment income but no estimated payments yet", body: "The US pack expects quarterly payments when you'll owe $1,000 or more beyond withholding.", actions: [{ label: "Plan payments", route: tab("quarterly") }] });
+    if (se > 0 && !tx.payments.some((p) => p.paidOn)) out.push({ id: "se", appInstanceId: instanceId, ruleId: "se-no-estimates", severity: "warn", title: "Self-employment income but no estimated payments yet", body: "The US pack expects quarterly payments when you’ll owe $1,000 or more beyond withholding.", actions: [{ label: "Plan payments", route: tab("quarterly") }] });
     if (std && itemized >= std * 0.9 && itemized < std) out.push({ id: "item", appInstanceId: instanceId, ruleId: "itemize-close", severity: "info", title: "Itemised deductions are close to the standard deduction", body: `${fmtWhole(itemized)} itemised against ${fmtWhole(std)} standard.`, math: [{ label: cmp ? figureLabel(cmp.id) : "Itemised", value: fmtWhole(itemized) }, { label: "Standard deduction", value: fmtWhole(std) }], actions: [{ label: "Open deductions", route: tab("deductions") }] });
     const noReceipt = tx.deductions.filter((d) => d.amount > 250 && !d.receipt);
     if (noReceipt.length) out.push({ id: "rcpt", appInstanceId: instanceId, ruleId: "receipt-missing", severity: "tip", title: `${noReceipt.length} ${noReceipt.length === 1 ? "deduction over $250 has" : "deductions over $250 have"} no receipt`, body: noReceipt.map((d) => d.desc).slice(0, 3).join(", "), actions: [{ label: "Open deductions", route: tab("deductions") }] });
@@ -308,7 +308,7 @@ function Documents() {
                     ))}
                     <span className="tx-step-label">{DOC_LABEL[d.status] ?? d.status}</span>
                   </div>
-                  <Button size="xs" variant="ghost" title={d.status === "n_a" ? "Move back to the checklist" : "This form doesn't apply to me this year"} onClick={() => void tx.setDocStatus(d.id, d.status === "n_a" ? "expected" : "n_a")}>
+                  <Button size="xs" variant="ghost" title={d.status === "n_a" ? "Move back to the checklist" : "This form doesn’t apply to me this year"} onClick={() => void tx.setDocStatus(d.id, d.status === "n_a" ? "expected" : "n_a")}>
                     {d.status === "n_a" ? "Needed after all" : "Not needed"}
                   </Button>
                 </m.div>

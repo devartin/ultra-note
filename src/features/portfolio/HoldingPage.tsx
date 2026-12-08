@@ -108,7 +108,7 @@ export default function HoldingPage({ instanceId, symbol, summary }: { instanceI
                 <Sensitive>{fmtQty(h.qty)} shares</Sensitive> · {(h.weight * 100).toFixed(1)}% of portfolio
               </div>
             ) : (
-              <div className="text-body-sm text-tertiary">You don't hold this right now.</div>
+              <div className="text-body-sm text-tertiary">You don’t hold this right now.</div>
             )}
             {h ? (
               <div className="grid grid-cols-2 gap-3 mt-4 pt-3 border-t border-subtle">
@@ -204,7 +204,7 @@ function ResearchNote({ symbol }: { symbol: string }) {
       <div className="flex flex-col gap-2.5">
         <Textarea placeholder="Thesis: why I own this" value={note.thesis} onChange={(e) => update({ thesis: e.target.value })} aria-label="Thesis" />
         <Textarea placeholder="What would change my mind" value={note.change} onChange={(e) => update({ change: e.target.value })} aria-label="What would change my mind" />
-        <Textarea placeholder="Risks I'm accepting" value={note.risks} onChange={(e) => update({ risks: e.target.value })} aria-label="Risks" />
+        <Textarea placeholder="Risks I’m accepting" value={note.risks} onChange={(e) => update({ risks: e.target.value })} aria-label="Risks" />
         <Input type="date" label="Review by" value={note.review} onChange={(e) => update({ review: e.target.value })} />
       </div>
     </Section>

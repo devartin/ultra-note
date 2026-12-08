@@ -135,7 +135,7 @@ const OUTRO: &str = "
 
 ---
 
-*Everything here is a normal page. Edit it, move it, or send it to Trash when you're done.*
+*Everything here is a normal page. Edit it, move it, or send it to Trash when you’re done.*
 ";
 
 const WRITING: &str = "Everything in a page is a **block**. Type `/` to add one, drag the `⋮⋮` handle to move it, or \
@@ -264,7 +264,7 @@ Turn on full-disk encryption (FileVault, BitLocker or LUKS) to cover the rest. R
 
 ## Questions
 
-- **What if I forget my password?** Choose \"Use recovery key\" on the lock screen and enter your 24 words. You'll \
+- **What if I forget my password?** Choose \"Use recovery key\" on the lock screen and enter your 24 words. You’ll \
 set a new password straight away.
 - **Does Ultranote connect to the internet?** Only for connections you turn on: market data, Google, update checks. \
 Every request is listed in Settings, and Offline mode (`⌘⇧O`) blocks them all.

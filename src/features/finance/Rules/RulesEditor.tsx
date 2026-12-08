@@ -97,7 +97,7 @@ export default function RulesEditor({ instanceId, open, onOpenChange }: { instan
       setSel(saved.id);
       return true;
     } catch (e) {
-      notify.fromError(e, "Couldn't save the rule");
+      notify.fromError(e, "Couldn’t save the rule");
       return false;
     } finally {
       setBusy(null);
@@ -116,7 +116,7 @@ export default function RulesEditor({ instanceId, open, onOpenChange }: { instan
         rules.reload();
       });
     } catch (e) {
-      notify.fromError(e, "Couldn't delete the rule");
+      notify.fromError(e, "Couldn’t delete the rule");
     }
   };
   const move = async (r: Rule, dir: -1 | 1) => {
@@ -127,7 +127,7 @@ export default function RulesEditor({ instanceId, open, onOpenChange }: { instan
       await api.finance.ruleUpsert({ instanceId, rule: ruleInput({ ...r, priority: other.priority }) });
       await api.finance.ruleUpsert({ instanceId, rule: ruleInput({ ...other, priority: r.priority === other.priority ? r.priority + dir : r.priority }) });
     } catch (e) {
-      notify.fromError(e, "Couldn't reorder the rules");
+      notify.fromError(e, "Couldn’t reorder the rules");
     }
     rules.reload();
   };
@@ -140,7 +140,7 @@ export default function RulesEditor({ instanceId, open, onOpenChange }: { instan
       setBusy("test");
       setDry(await runJob(api.finance.rulesApply({ instanceId, scope: "uncategorized", dryRun: true })));
     } catch (e) {
-      notify.fromError(e, "Couldn't test the rules");
+      notify.fromError(e, "Couldn’t test the rules");
     } finally {
       setBusy(null);
     }
@@ -154,7 +154,7 @@ export default function RulesEditor({ instanceId, open, onOpenChange }: { instan
       l.reload();
       setDry(null);
     } catch (e) {
-      notify.fromError(e, "Couldn't apply the rules");
+      notify.fromError(e, "Couldn’t apply the rules");
     } finally {
       setBusy(null);
     }
@@ -250,7 +250,7 @@ export default function RulesEditor({ instanceId, open, onOpenChange }: { instan
                     label="Set category"
                     value={draft.then.categoryId ?? "__none"}
                     onValueChange={(v) => setDraft({ ...draft, then: { ...draft.then, categoryId: v === "__none" ? undefined : v } })}
-                    options={[{ value: "__none", label: "Don't change" }, ...l.categories.map((c) => ({ value: c.id, label: c.name, group: c.group, icon: <Glyph name={c.icon} color={c.color} size={18} /> }))]}
+                    options={[{ value: "__none", label: "Don’t change" }, ...l.categories.map((c) => ({ value: c.id, label: c.name, group: c.group, icon: <Glyph name={c.icon} color={c.color} size={18} /> }))]}
                     searchable
                   />
                   <Input label="Rename payee to" value={draft.then.renamePayee ?? ""} placeholder="Keep as is" onChange={(e) => setDraft({ ...draft, then: { ...draft.then, renamePayee: e.target.value || undefined } })} />

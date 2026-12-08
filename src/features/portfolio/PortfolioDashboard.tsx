@@ -73,7 +73,7 @@ export default function PortfolioDashboard({ instanceId, tab }: PortfolioDashboa
       notify.success("Cost basis recalculated", { description: `${plural(r.lots, "open lot")} · ${plural(r.realizedEvents, "sale")} matched` });
       summary.reload();
     } catch (e) {
-      notify.fromError(e, "Couldn't recalculate the cost basis");
+      notify.fromError(e, "Couldn’t recalculate the cost basis");
     } finally {
       setRebuilding(false);
     }
@@ -194,13 +194,13 @@ function Overview({ instanceId, summary: s, go }: { instanceId: Id; summary?: Po
         {/* Without today's prices (offline, never fetched) there is no move to colour by: the tiles show each holding's
             share instead of a row of "0.0%" moves. */}
         {s && !s.holdings.some((h) => h.dayPct !== undefined && h.dayPct !== null) ? (
-          <Section title="Holdings by value" subtitle="Tile size is value · today's moves appear once prices load">
+          <Section title="Holdings by value" subtitle="Tile size is value · today’s moves appear once prices load">
             <Treemap data={s.holdings.map((h) => ({ id: h.symbol, label: ticker(h.symbol), value: num(h.value.amount) }))} currency={s.totalValue.currency} height={268} summaryLabel="Holdings by value" />
           </Section>
         ) : (
           // A holding without today's price (some priced, some not) gets a neutral tile reading "—", never "0.0%".
-          <Section title="Today's heat map" subtitle="Tile size is value · colour is today's move">
-            <Treemap data={(s?.holdings ?? []).map((h) => ({ id: h.symbol, label: ticker(h.symbol), value: num(h.value.amount), change: h.dayPct ?? undefined, sub: h.dayPct !== undefined ? `${h.dayPct >= 0 ? "+" : "−"}${Math.abs(h.dayPct * 100).toFixed(2)}%` : undefined }))} colorBy="change" changeScale={0.03} height={268} loading={!s} summaryLabel="Holdings by value, coloured by today's change" />
+          <Section title="Today’s heat map" subtitle="Tile size is value · colour is today’s move">
+            <Treemap data={(s?.holdings ?? []).map((h) => ({ id: h.symbol, label: ticker(h.symbol), value: num(h.value.amount), change: h.dayPct ?? undefined, sub: h.dayPct !== undefined ? `${h.dayPct >= 0 ? "+" : "−"}${Math.abs(h.dayPct * 100).toFixed(2)}%` : undefined }))} colorBy="change" changeScale={0.03} height={268} loading={!s} summaryLabel="Holdings by value, coloured by today’s change" />
           </Section>
         )}
       </div>
@@ -327,7 +327,7 @@ function HeroReadout({ scrub, data, summary: s, xf }: { scrub: ScrubStore; data:
           <Delta money={s.dayChange} percent={s.dayChangePct} digits={2} label="today" />
         ) : s?.holdings.length ? (
           // Nothing priced yet (offline, or before the first quotes): no change is claimed for today (fix1 review).
-          <span className="text-tertiary">Today's change appears once prices arrive</span>
+          <span className="text-tertiary">Today’s change appears once prices arrive</span>
         ) : null}
       </div>
     </div>

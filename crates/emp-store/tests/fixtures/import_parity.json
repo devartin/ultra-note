@@ -309,16 +309,12 @@
      {
       "cur": "USD",
       "t": "money",
-      "v": "12"
+      "v": "-12"
      }
     ],
     [
      "1e3",
-     {
-      "cur": "USD",
-      "t": "money",
-      "v": "13"
-     }
+     "bad"
     ],
     [
      "€-3",
@@ -442,6 +438,134 @@
     ],
     [
      "5.5.5",
+     "bad"
+    ],
+    [
+     "($1,234.50)",
+     {
+      "cur": "USD",
+      "t": "money",
+      "v": "-1234.50"
+     }
+    ],
+    [
+     "$ 1 234",
+     {
+      "cur": "USD",
+      "t": "money",
+      "v": "1234"
+     }
+    ],
+    [
+     "1 000",
+     {
+      "cur": "USD",
+      "t": "money",
+      "v": "1000"
+     }
+    ],
+    [
+     "12 €",
+     {
+      "cur": "USD",
+      "t": "money",
+      "v": "12"
+     }
+    ],
+    [
+     "−5",
+     {
+      "cur": "USD",
+      "t": "money",
+      "v": "-5"
+     }
+    ],
+    [
+     "+5",
+     {
+      "cur": "USD",
+      "t": "money",
+      "v": "5"
+     }
+    ],
+    [
+     "(-5)",
+     "bad"
+    ],
+    [
+     "-(5)",
+     "bad"
+    ],
+    [
+     "( 7 )",
+     {
+      "cur": "USD",
+      "t": "money",
+      "v": "-7"
+     }
+    ],
+    [
+     "(7",
+     "bad"
+    ],
+    [
+     "7)",
+     "bad"
+    ],
+    [
+     "12abc",
+     "bad"
+    ],
+    [
+     "5%",
+     "bad"
+    ],
+    [
+     "1,23",
+     "bad"
+    ],
+    [
+     "12,50",
+     "bad"
+    ],
+    [
+     "1,234,567.8",
+     {
+      "cur": "USD",
+      "t": "money",
+      "v": "1234567.8"
+     }
+    ],
+    [
+     "12,345,6",
+     "bad"
+    ],
+    [
+     "1e-3",
+     "bad"
+    ],
+    [
+     "0x10",
+     "bad"
+    ],
+    [
+     "£1,000",
+     {
+      "cur": "USD",
+      "t": "money",
+      "v": "1000"
+     }
+    ],
+    [
+     "USD 5",
+     "bad"
+    ],
+    [
+     "€ 1 000,50",
+     "bad"
+    ],
+    [
+     "$1,2345",
      "bad"
     ]
    ],
@@ -2665,7 +2789,7 @@
       "Amount": {
        "cur": "USD",
        "t": "money",
-       "v": "3"
+       "v": "-3"
       },
       "Title": {
        "t": "text",
@@ -2674,11 +2798,6 @@
      },
      {
       "#": 1,
-      "Amount": {
-       "cur": "USD",
-       "t": "money",
-       "v": "13"
-      },
       "Title": {
        "t": "text",
        "v": "b"
@@ -2697,7 +2816,9 @@
       }
      }
     ],
-    "warnings": []
+    "warnings": [
+     "1 value couldn’t be converted and was left empty."
+    ]
    },
    "target": "new"
   },
@@ -2905,7 +3026,7 @@
       "Price": {
        "cur": "USD",
        "t": "money",
-       "v": "7"
+       "v": "-7"
       },
       "Tags": {
        "t": "multi",
@@ -6284,7 +6405,7 @@
       "Cash": {
        "cur": "USD",
        "t": "money",
-       "v": "12"
+       "v": "-12"
       },
       "Link": {
        "t": "url",
@@ -6374,11 +6495,6 @@
      },
      {
       "#": 5,
-      "Cash": {
-       "cur": "USD",
-       "t": "money",
-       "v": "13"
-      },
       "Done": {
        "t": "check",
        "v": false
@@ -6901,11 +7017,6 @@
      },
      {
       "#": 18,
-      "Cash": {
-       "cur": "USD",
-       "t": "money",
-       "v": "7"
-      },
       "Done": {
        "t": "check",
        "v": true
@@ -6954,7 +7065,7 @@
      }
     ],
     "warnings": [
-     "41 values couldn’t be converted and were left empty."
+     "43 values couldn’t be converted and were left empty."
     ]
    },
    "target": {
@@ -7204,6 +7315,204 @@
      [
       "Score",
       "text"
+     ]
+    ]
+   }
+  },
+  {
+   "csv": "Title,Amount\nA,$1.00\nB,(12)\nC,1e3\nD,\"$1,234.50\"\nE,$ 5\nF,\"$ 1 234\"\nG,( $7.25 )\n",
+   "name": "MoneyText.csv",
+   "out": {
+    "columns": [
+     {
+      "name": "Title",
+      "type": "title"
+     },
+     {
+      "name": "Amount",
+      "type": "money"
+     }
+    ],
+    "inserted": 7,
+    "rows": 7,
+    "sample": [
+     {
+      "#": 0,
+      "Amount": {
+       "cur": "USD",
+       "t": "money",
+       "v": "1.00"
+      },
+      "Title": {
+       "t": "text",
+       "v": "A"
+      }
+     },
+     {
+      "#": 1,
+      "Amount": {
+       "cur": "USD",
+       "t": "money",
+       "v": "-12"
+      },
+      "Title": {
+       "t": "text",
+       "v": "B"
+      }
+     },
+     {
+      "#": 2,
+      "Title": {
+       "t": "text",
+       "v": "C"
+      }
+     },
+     {
+      "#": 3,
+      "Amount": {
+       "cur": "USD",
+       "t": "money",
+       "v": "1234.50"
+      },
+      "Title": {
+       "t": "text",
+       "v": "D"
+      }
+     },
+     {
+      "#": 4,
+      "Amount": {
+       "cur": "USD",
+       "t": "money",
+       "v": "5"
+      },
+      "Title": {
+       "t": "text",
+       "v": "E"
+      }
+     },
+     {
+      "#": 5,
+      "Amount": {
+       "cur": "USD",
+       "t": "money",
+       "v": "1234"
+      },
+      "Title": {
+       "t": "text",
+       "v": "F"
+      }
+     },
+     {
+      "#": 6,
+      "Amount": {
+       "cur": "USD",
+       "t": "money",
+       "v": "-7.25"
+      },
+      "Title": {
+       "t": "text",
+       "v": "G"
+      }
+     }
+    ],
+    "warnings": [
+     "1 value couldn’t be converted and was left empty."
+    ]
+   },
+   "target": "new"
+  },
+  {
+   "csv": "Name,Amount\nA,(12)\nB,12abc\nC,1e3\nD,\"£1,000\"\nE,5%\nF,12 €\n",
+   "name": "MoneyTyped.csv",
+   "out": {
+    "columns": [
+     {
+      "name": "Name",
+      "type": "title"
+     },
+     {
+      "name": "Amount",
+      "type": "money"
+     }
+    ],
+    "inserted": 6,
+    "rows": 6,
+    "sample": [
+     {
+      "#": 0,
+      "Amount": {
+       "cur": "USD",
+       "t": "money",
+       "v": "-12"
+      },
+      "Name": {
+       "t": "text",
+       "v": "A"
+      }
+     },
+     {
+      "#": 1,
+      "Name": {
+       "t": "text",
+       "v": "B"
+      }
+     },
+     {
+      "#": 2,
+      "Name": {
+       "t": "text",
+       "v": "C"
+      }
+     },
+     {
+      "#": 3,
+      "Amount": {
+       "cur": "USD",
+       "t": "money",
+       "v": "1000"
+      },
+      "Name": {
+       "t": "text",
+       "v": "D"
+      }
+     },
+     {
+      "#": 4,
+      "Name": {
+       "t": "text",
+       "v": "E"
+      }
+     },
+     {
+      "#": 5,
+      "Amount": {
+       "cur": "USD",
+       "t": "money",
+       "v": "12"
+      },
+      "Name": {
+       "t": "text",
+       "v": "F"
+      }
+     }
+    ],
+    "warnings": [
+     "3 values couldn’t be converted and were left empty."
+    ]
+   },
+   "target": {
+    "mapping": {
+     "Amount": "Amount",
+     "Name": "title"
+    },
+    "properties": [
+     [
+      "Amount",
+      "money",
+      {
+       "currency": "USD"
+      }
      ]
     ]
    }

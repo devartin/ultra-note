@@ -14,7 +14,7 @@ describe("cost-basis copy", () => {
   it("says in plain words which shares a sale counts", () => {
     expect(basisSaleNote(["fifo"])).toBe("The tax estimate assumes your oldest shares are sold first (first in, first out).");
     expect(basisSaleNote(["average"])).toBe("The tax estimate assumes each share sold costs the average price you paid (average cost).");
-    expect(basisSaleNote(["fifo", "average"])).toContain("each account's method");
+    expect(basisSaleNote(["fifo", "average"])).toContain("each account’s method");
     // No taxable account: the method chosen in setup, not FIFO.
     expect(basisSaleNote([], "average")).toContain("average price you paid");
   });

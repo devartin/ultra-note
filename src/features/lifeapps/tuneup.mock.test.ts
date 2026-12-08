@@ -283,7 +283,7 @@ describe("tune-up reviews match desktop (apps round 3)", () => {
     };
     const all = [...(await titles(made.find((p) => p.title === "Document checklist")!.id)), ...(await titles(ded.id)), ...(await titles(made.find((p) => p.title === "Deadlines")!.id))];
     for (const us of ["W-2", "1099", "HSA", "IRS", "Form "]) expect(all.filter((t) => t.includes(us)), us).toEqual([]);
-    expect(all).toEqual(expect.arrayContaining(["Last year's tax return", "Bank interest statement", "Laptop for client work", "Property tax installment"]));
+    expect(all).toEqual(expect.arrayContaining(["Last year’s tax return", "Bank interest statement", "Laptop for client work", "Property tax installment"]));
   });
 
   test("Taxes for another country (no country code) is the same Generic organizer, as on desktop", { timeout: 60_000 }, async () => {
@@ -496,7 +496,7 @@ describe("set up with sample data (apps round 3 review #2)", () => {
 
     const tax = (await (await api.lifeapp.install({ appId: "tax-organizer", answers: US, mode: "quick", disabledKeys: [], workspaceId: ws.id, sampleData: true })).result).instanceId;
     const docs = (await dbOf(api, ws.id, tax, "Document checklist")).id;
-    expect((await titles(api, docs)).filter((t) => t === "W-2" || t === "Last year's tax return").sort()).toEqual(["Last year's tax return", "W-2"]);
+    expect((await titles(api, docs)).filter((t) => t === "W-2" || t === "Last year’s tax return").sort()).toEqual(["Last year’s tax return", "W-2"]);
     await nothing(api, tax, "tax-organizer with sample data");
     // Self-employment adds its forms and payment periods, as desktop lists them.
     const se = await api.lifeapp.tuneupPreview({ instanceId: tax, answers: { ...US, income: ["employment", "self_employment"] } });
@@ -506,7 +506,7 @@ describe("set up with sample data (apps round 3 review #2)", () => {
     for (const id of [money, tax]) await api.lifeapp.sampleData({ instanceId: id, on: false });
     expect(await titles(api, goals)).toEqual(["Emergency fund"]);
     expect(await titles(api, accounts)).toContain("Checking");
-    expect(await titles(api, docs)).toEqual(["W-2", "Last year's tax return"]);
+    expect(await titles(api, docs)).toEqual(["W-2", "Last year’s tax return"]);
     await nothing(api, money, "money-hq after removing the sample data");
     await nothing(api, tax, "tax-organizer after removing the sample data");
   });
@@ -601,12 +601,12 @@ describe("your answers, as desktop writes them (apps round 4)", () => {
     expect(await periods()).toEqual(desktop);
     // The forms the answers make, each once as yours, next to sample forms.
     const yours = async () => (await table(api, docs)).filter((r) => !r.sample).map((r) => r.title);
-    expect(await yours()).toEqual(["W-2", "1099-NEC", "1099-K", "Last year's tax return"]);
+    expect(await yours()).toEqual(["W-2", "1099-NEC", "1099-K", "Last year’s tax return"]);
     expect((await table(api, docs)).some((r) => r.sample)).toBe(true);
 
     await api.lifeapp.sampleData({ instanceId: tax, on: false });
     expect(await periods()).toEqual(desktop);
-    expect((await table(api, docs)).map((r) => r.title)).toEqual(["W-2", "1099-NEC", "1099-K", "Last year's tax return"]);
+    expect((await table(api, docs)).map((r) => r.title)).toEqual(["W-2", "1099-NEC", "1099-K", "Last year’s tax return"]);
     const after = await api.lifeapp.tuneupPreview({ instanceId: tax, answers });
     expect({ add: after.add, update: after.update, remove: after.remove ?? [], stay: after.stay ?? [] }).toEqual({ add: [], update: [], remove: [], stay: [] });
   });
@@ -705,10 +705,12 @@ describe("your answers, as desktop writes them (apps round 4)", () => {
       expect({ app: inst.appId, add: d.add, update: d.update, remove: d.remove ?? [], stay: d.stay ?? [] }).toEqual({ app: inst.appId, add: [], update: [], remove: [], stay: [] });
       if (inst.appId === "money-hq") expect((stored!.accounts as { name: string }[]).map((a) => a.name)).toContain("Everyday Checking");
       if (inst.appId === "tax-organizer") {
-        // The Taxes hub lays these over the demo's profile: they say what it says, so no figure moves.
-        const shared = (await api.kv.get({ ns: "ui.tax", key: "profile" })) as Record<string, unknown>;
+        // The Taxes hub lays the demo's own profile (`profile:<instance>`, r5-fin-seed) over these: they say what it
+        // says, so no figure moves.
+        const own = (await api.kv.get({ ns: "ui.tax", key: `profile:${inst.id}` })) as Record<string, unknown>;
+        expect(await api.kv.get({ ns: "ui.tax", key: "profile" })).toBeNull();
         const fromSetup = taxProfileFromAnswers(stored!);
-        for (const [k, v] of Object.entries(fromSetup)) if (k !== "country") expect([k, shared[k]]).toEqual([k, v]);
+        for (const [k, v] of Object.entries(fromSetup)) if (k !== "country") expect([k, own[k]]).toEqual([k, v]);
         expect(fromSetup).toMatchObject({ filingStatus: "single", deductions: "auto", withheld: "15890", priorYearTax: "16420", priorYearAgi: "118300" });
       }
     }

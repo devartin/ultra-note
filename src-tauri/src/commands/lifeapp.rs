@@ -839,6 +839,10 @@ fn upkeep_pass(
     if new_day && let Err(e) = store.lifeapp_upkeep_all() {
         tracing::warn!(code = e.code(), "app upkeep failed");
     }
+    // A lot turns long-term on the day its year is up, with no write to any input (r5-fin-lotsterm).
+    if new_day || last_day.is_none() {
+        super::portfolio::refresh_lot_terms(store);
+    }
     *last_day = Some(today);
     let refresh_money =
         new_day || (status && money_at.is_none_or(|t| t.elapsed() >= MONEY_REFRESH));
@@ -1210,7 +1214,7 @@ pub fn portfolio_metric_overrides(
         },
     );
     for (id, key, label) in [
-        ("port.day_change", "dayChange", "Today's change"),
+        ("port.day_change", "dayChange", "Today’s change"),
         ("port.div_ttm", "divTtm", "Dividends, last 12 months"),
         ("port.div_fwd_12m", "divFwd12m", "Dividends, next 12 months"),
         ("port.fees_per_year", "feesPerYear", "Fund fees a year"),
@@ -1449,6 +1453,62 @@ mod tests {
             !ins.iter()
                 .any(|i| i.rule_id == "harvest-review" || i.rule_id == "stale-prices")
         );
+    }
+
+    /// r5-apps-currency (review D1): Money set up in pounds reads in pounds everywhere the desktop shows its figures —
+    /// Overview, Home's glance and the headline metrics — and a tune-up to euros moves all of them, with no relabelling
+    /// of amounts kept in another currency.
+    #[test]
+    fn money_figures_follow_the_currency_you_chose() {
+        use super::super::finance;
+        use emp_finance::period::YearMonth;
+        let (_dir, store) = finance::test_support::temp_store();
+        finance::register_metric_provider(&store);
+        let ws = store.workspace_list().unwrap().remove(0).id;
+        let cur =
+            |code: &str, fmt: &str| json!({"code": code, "numberFormat": fmt, "monthStartDay": 1});
+        let req: emp_store::LifeappInstall = serde_json::from_value(json!({
+            "appId": "money-hq", "answers": {"currency": cur("GBP", "en-GB")}, "mode": "quick",
+            "disabledKeys": [], "workspaceId": ws, "sampleData": true
+        }))
+        .unwrap();
+        let inst = store
+            .lifeapp_install(&req, &emp_store::NoProgress)
+            .unwrap()
+            .instance_id;
+        let check = |code: &str, sign: char| {
+            let today = finance::local_today(&store);
+            let o = serde_json::to_value(
+                finance::overview(&store, &inst, YearMonth::of(today), None).unwrap(),
+            )
+            .unwrap();
+            for k in ["netWorth", "assets", "liabilities", "netWorthDelta30d"] {
+                assert_eq!(o[k]["currency"], json!(code), "Overview {k}: {}", o[k]);
+            }
+            let g = serde_json::to_value(finance::glance(&store, &inst, true).unwrap()).unwrap();
+            assert_eq!(g["currency"], json!(code), "Home glance: {g}");
+            let m = finance::money_metric_overrides(&store, &inst, None).unwrap();
+            let math: Vec<String> = m
+                .values()
+                .flat_map(|v| v.math.iter().map(|l| l.value.clone()))
+                .collect();
+            assert!(
+                math.iter().any(|v| v.contains(sign)),
+                "no figure in {sign}: {math:?}"
+            );
+            assert!(
+                math.iter()
+                    .all(|v| !v.contains('$') && (sign == '£' || !v.contains('£'))),
+                "a figure in another currency: {math:?}"
+            );
+        };
+        check("GBP", '£');
+        let mut a = store.lifeapp_raw_answers(&inst).unwrap();
+        a.insert("currency".into(), cur("EUR", "de-DE"));
+        store
+            .lifeapp_tuneup_apply(&inst, &a, &[], &emp_store::NoProgress)
+            .unwrap();
+        check("EUR", '€');
     }
 
     #[test]

@@ -1,0 +1,2222 @@
+{
+ "_doc": [
+  "Fix round 5 (docs-5 r2): which property types change in place to which, and what the values become.",
+  "Inputs by hand; 'matrix' and every 'out' are written by crates/emp-store/tests/type_convert.rs",
+  "(UPDATE_TYPE_CONVERT=1 cargo test -p emp-store --test type_convert). src/backend/mock/typeConvert.test.ts checks",
+  "src/features/databases/engine/convert.ts and the browser mock against the same file.",
+  "A string value is read into the 'from' property as an import reads it (month first); an object is the stored value.",
+  "out: 'INVALID' (refused), or the new options (name, color, group), the money currency and each row's value",
+  "(option ids as names, rich text as plain text; null = cleared).",
+  "Choice inputs name their colours: a new property's default option colours are not part of this check."
+ ],
+ "cases": [
+  {
+   "dayFirst": false,
+   "from": "text",
+   "fromConfig": {},
+   "note": "text reads as dates the way an import reads them (month first)",
+   "out": {
+    "type": "date",
+    "values": [
+     {
+      "t": "date",
+      "v": {
+       "start": "2026-12-01",
+       "time": false
+      }
+     },
+     {
+      "t": "date",
+      "v": {
+       "start": "2026-03-12",
+       "time": false
+      }
+     },
+     {
+      "t": "date",
+      "v": {
+       "start": "2026-12-13",
+       "time": false
+      }
+     },
+     {
+      "t": "date",
+      "v": {
+       "start": "2026-12-13",
+       "time": false
+      }
+     },
+     {
+      "t": "date",
+      "v": {
+       "start": "2026-12-05",
+       "time": false
+      }
+     },
+     {
+      "t": "date",
+      "v": {
+       "start": "2026-12-01T09:30:00Z",
+       "time": true
+      }
+     },
+     null,
+     null
+    ]
+   },
+   "to": "date",
+   "toConfig": {},
+   "values": [
+    "2026-12-01",
+    "3/12/2026",
+    "12/13/2026",
+    "13/12/2026",
+    "Dec 5, 2026",
+    "2026-12-01 09:30",
+    "tomorrow",
+    ""
+   ]
+  },
+  {
+   "dayFirst": true,
+   "from": "text",
+   "fromConfig": {},
+   "note": "day first (date format setting dmy)",
+   "out": {
+    "type": "date",
+    "values": [
+     {
+      "t": "date",
+      "v": {
+       "start": "2026-12-01",
+       "time": false
+      }
+     },
+     {
+      "t": "date",
+      "v": {
+       "start": "2026-12-03",
+       "time": false
+      }
+     },
+     {
+      "t": "date",
+      "v": {
+       "start": "2026-12-13",
+       "time": false
+      }
+     },
+     {
+      "t": "date",
+      "v": {
+       "start": "2026-12-13",
+       "time": false
+      }
+     },
+     {
+      "t": "date",
+      "v": {
+       "start": "2026-12-05",
+       "time": false
+      }
+     },
+     {
+      "t": "date",
+      "v": {
+       "start": "2026-12-01T09:30:00Z",
+       "time": true
+      }
+     },
+     null,
+     null
+    ]
+   },
+   "to": "date",
+   "toConfig": {},
+   "values": [
+    "2026-12-01",
+    "3/12/2026",
+    "12/13/2026",
+    "13/12/2026",
+    "Dec 5, 2026",
+    "2026-12-01 09:30",
+    "tomorrow",
+    ""
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "text",
+   "fromConfig": {},
+   "out": {
+    "currency": "USD",
+    "type": "money",
+    "values": [
+     {
+      "cur": "USD",
+      "t": "money",
+      "v": "-12"
+     },
+     {
+      "cur": "USD",
+      "t": "money",
+      "v": "1234.50"
+     },
+     null,
+     null,
+     null,
+     null,
+     null,
+     {
+      "cur": "USD",
+      "t": "money",
+      "v": "-7.5"
+     },
+     null,
+     null,
+     {
+      "cur": "USD",
+      "t": "money",
+      "v": "7"
+     },
+     null
+    ]
+   },
+   "to": "money",
+   "toConfig": {
+    "currency": "USD",
+    "decimals": 2,
+    "perRowCurrency": false
+   },
+   "values": [
+    "(12)",
+    "$1,234.50",
+    "1,23",
+    "12 USD",
+    "USD 12",
+    "0.123456789",
+    "1e3",
+    "-7.5",
+    "5%",
+    "abc",
+    "€ 7",
+    ""
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "text",
+   "fromConfig": {},
+   "note": "no config: USD",
+   "out": {
+    "currency": "USD",
+    "type": "money",
+    "values": [
+     {
+      "cur": "USD",
+      "t": "money",
+      "v": "12"
+     },
+     {
+      "cur": "USD",
+      "t": "money",
+      "v": "-3"
+     }
+    ]
+   },
+   "to": "money",
+   "values": [
+    "12",
+    "(3)"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "text",
+   "fromConfig": {},
+   "out": {
+    "currency": "EUR",
+    "type": "money",
+    "values": [
+     null,
+     {
+      "cur": "EUR",
+      "t": "money",
+      "v": "12"
+     },
+     null
+    ]
+   },
+   "to": "money",
+   "toConfig": {
+    "currency": "EUR",
+    "decimals": 2,
+    "perRowCurrency": false
+   },
+   "values": [
+    "€1.234,50",
+    "12",
+    "1.234,50"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "text",
+   "fromConfig": {},
+   "out": {
+    "type": "number",
+    "values": [
+     {
+      "t": "number",
+      "v": 1234.5
+     },
+     {
+      "t": "number",
+      "v": 12.0
+     },
+     {
+      "t": "number",
+      "v": 0.45
+     },
+     {
+      "t": "number",
+      "v": -3.0
+     },
+     {
+      "t": "number",
+      "v": 1000.0
+     },
+     null,
+     {
+      "t": "number",
+      "v": -0.0
+     },
+     {
+      "t": "number",
+      "v": 0.1
+     },
+     null
+    ]
+   },
+   "to": "number",
+   "toConfig": {
+    "display": "number",
+    "format": "comma"
+   },
+   "values": [
+    "1,234.5",
+    "$12",
+    "45%",
+    "(3)",
+    "1e3",
+    "abc",
+    "-0",
+    "0.1",
+    ""
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "text",
+   "fromConfig": {},
+   "out": {
+    "type": "checkbox",
+    "values": [
+     {
+      "t": "check",
+      "v": true
+     },
+     {
+      "t": "check",
+      "v": false
+     },
+     {
+      "t": "check",
+      "v": true
+     },
+     {
+      "t": "check",
+      "v": false
+     },
+     {
+      "t": "check",
+      "v": true
+     },
+     {
+      "t": "check",
+      "v": true
+     },
+     null,
+     {
+      "t": "check",
+      "v": true
+     },
+     null
+    ]
+   },
+   "to": "checkbox",
+   "toConfig": {},
+   "values": [
+    "yes",
+    "No",
+    "true",
+    "0",
+    "x",
+    "Y",
+    "done",
+    "1",
+    "off"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "text",
+   "fromConfig": {},
+   "out": {
+    "options": [
+     {
+      "color": "gray",
+      "group": null,
+      "name": "Bill"
+     },
+     {
+      "color": "brown",
+      "group": null,
+      "name": "Receipt"
+     },
+     {
+      "color": "orange",
+      "group": null,
+      "name": "Tax"
+     },
+     {
+      "color": "yellow",
+      "group": null,
+      "name": "a, b"
+     }
+    ],
+    "type": "select",
+    "values": [
+     {
+      "t": "select",
+      "v": "Bill"
+     },
+     {
+      "t": "select",
+      "v": "Bill"
+     },
+     {
+      "t": "select",
+      "v": "Receipt"
+     },
+     {
+      "t": "select",
+      "v": "Receipt"
+     },
+     null,
+     {
+      "t": "select",
+      "v": "Tax"
+     },
+     {
+      "t": "select",
+      "v": "a, b"
+     }
+    ]
+   },
+   "to": "select",
+   "values": [
+    "Bill",
+    "bill",
+    "Receipt",
+    " Receipt ",
+    "",
+    "Tax",
+    "a, b"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "text",
+   "fromConfig": {},
+   "out": {
+    "options": [
+     {
+      "color": "gray",
+      "group": null,
+      "name": "a"
+     },
+     {
+      "color": "brown",
+      "group": null,
+      "name": "b"
+     },
+     {
+      "color": "orange",
+      "group": null,
+      "name": "c"
+     }
+    ],
+    "type": "multi_select",
+    "values": [
+     {
+      "t": "multi",
+      "v": [
+       "a",
+       "b"
+      ]
+     },
+     {
+      "t": "multi",
+      "v": [
+       "b",
+       "c"
+      ]
+     },
+     null,
+     {
+      "t": "multi",
+      "v": [
+       "c"
+      ]
+     },
+     null
+    ]
+   },
+   "to": "multi_select",
+   "values": [
+    "a, b",
+    "B, c",
+    "",
+    "c",
+    ",,"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "text",
+   "fromConfig": {},
+   "out": {
+    "options": [
+     {
+      "color": "gray",
+      "group": "todo",
+      "name": "Doing"
+     },
+     {
+      "color": "brown",
+      "group": "todo",
+      "name": "Done"
+     }
+    ],
+    "type": "status",
+    "values": [
+     {
+      "t": "status",
+      "v": "Doing"
+     },
+     {
+      "t": "status",
+      "v": "Done"
+     },
+     {
+      "t": "status",
+      "v": "Doing"
+     }
+    ]
+   },
+   "to": "status",
+   "values": [
+    "Doing",
+    "Done",
+    "doing"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "text",
+   "fromConfig": {},
+   "note": "no values: the default three",
+   "out": {
+    "options": [
+     {
+      "color": "gray",
+      "group": "todo",
+      "name": "Not started"
+     },
+     {
+      "color": "blue",
+      "group": "in_progress",
+      "name": "In progress"
+     },
+     {
+      "color": "green",
+      "group": "complete",
+      "name": "Done"
+     }
+    ],
+    "type": "status",
+    "values": [
+     null,
+     null
+    ]
+   },
+   "to": "status",
+   "values": [
+    "",
+    " "
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "text",
+   "fromConfig": {},
+   "out": {
+    "type": "url",
+    "values": [
+     {
+      "t": "url",
+      "v": "https://x.com"
+     },
+     null,
+     {
+      "t": "url",
+      "v": "mailto:a@b.c"
+     },
+     null,
+     {
+      "t": "url",
+      "v": "HTTP://Y.ORG"
+     }
+    ]
+   },
+   "to": "url",
+   "toConfig": {},
+   "values": [
+    "https://x.com",
+    "x.com",
+    "mailto:a@b.c",
+    "javascript:alert(1)",
+    " HTTP://Y.ORG "
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "text",
+   "fromConfig": {},
+   "out": {
+    "type": "email",
+    "values": [
+     {
+      "t": "email",
+      "v": "a@b.co"
+     },
+     {
+      "t": "email",
+      "v": "not an email"
+     },
+     {
+      "t": "email",
+      "v": "c@d.io"
+     }
+    ]
+   },
+   "to": "email",
+   "toConfig": {},
+   "values": [
+    "a@b.co",
+    "not an email",
+    " c@d.io "
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "text",
+   "fromConfig": {},
+   "out": {
+    "type": "phone",
+    "values": [
+     {
+      "t": "phone",
+      "v": "+1 555 0100"
+     },
+     {
+      "t": "phone",
+      "v": "abc"
+     }
+    ]
+   },
+   "to": "phone",
+   "toConfig": {},
+   "values": [
+    "+1 555 0100",
+    "abc"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "text",
+   "fromConfig": {},
+   "out": {
+    "type": "rating",
+    "values": [
+     {
+      "t": "rating",
+      "v": 4.0
+     },
+     null,
+     {
+      "t": "rating",
+      "v": 1.0
+     },
+     {
+      "t": "rating",
+      "v": 5.0
+     },
+     null,
+     {
+      "t": "rating",
+      "v": 1.0
+     }
+    ]
+   },
+   "to": "rating",
+   "toConfig": {
+    "icon": "star",
+    "max": 5
+   },
+   "values": [
+    "4",
+    "7",
+    "0",
+    "4.6",
+    "x",
+    "-2"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "text",
+   "fromConfig": {},
+   "out": {
+    "type": "progress",
+    "values": [
+     {
+      "t": "progress",
+      "v": 0.5
+     },
+     {
+      "t": "progress",
+      "v": 0.5
+     },
+     {
+      "t": "progress",
+      "v": 1.0
+     },
+     {
+      "t": "progress",
+      "v": 0.5
+     },
+     null,
+     {
+      "t": "progress",
+      "v": 1.0
+     }
+    ]
+   },
+   "to": "progress",
+   "toConfig": {
+    "display": "bar"
+   },
+   "values": [
+    "50",
+    "0.5",
+    "120",
+    "50%",
+    "x",
+    "1"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "text",
+   "fromConfig": {},
+   "out": {
+    "type": "ticker",
+    "values": [
+     {
+      "t": "ticker",
+      "v": "AAPL"
+     },
+     {
+      "t": "ticker",
+      "v": "MSFT"
+     },
+     {
+      "t": "ticker",
+      "v": "BRK.B"
+     },
+     {
+      "t": "ticker",
+      "v": "TOOLONG123456"
+     },
+     null
+    ]
+   },
+   "to": "ticker",
+   "toConfig": {
+    "showQuote": true
+   },
+   "values": [
+    "aapl",
+    " msft ",
+    "BRK.B",
+    "toolong123456",
+    "a b"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "number",
+   "fromConfig": {},
+   "out": {
+    "type": "text",
+    "values": [
+     {
+      "t": "text",
+      "v": "1234.5"
+     },
+     {
+      "t": "text",
+      "v": "-0"
+     },
+     {
+      "t": "text",
+      "v": "1000000000000000000000"
+     },
+     {
+      "t": "text",
+      "v": "0.1"
+     },
+     {
+      "t": "text",
+      "v": "12"
+     },
+     {
+      "t": "text",
+      "v": "-3.25"
+     },
+     {
+      "t": "text",
+      "v": "0.0000001"
+     },
+     null
+    ]
+   },
+   "to": "text",
+   "toConfig": {},
+   "values": [
+    {
+     "t": "number",
+     "v": 1234.5
+    },
+    {
+     "t": "number",
+     "v": -0.0
+    },
+    {
+     "t": "number",
+     "v": 1e+21
+    },
+    {
+     "t": "number",
+     "v": 0.1
+    },
+    {
+     "t": "number",
+     "v": 12
+    },
+    {
+     "t": "number",
+     "v": -3.25
+    },
+    {
+     "t": "number",
+     "v": 1e-7
+    },
+    null
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "number",
+   "fromConfig": {},
+   "out": {
+    "currency": "GBP",
+    "type": "money",
+    "values": [
+     {
+      "cur": "GBP",
+      "t": "money",
+      "v": "12.5"
+     },
+     {
+      "cur": "GBP",
+      "t": "money",
+      "v": "-3"
+     },
+     null,
+     null,
+     null,
+     {
+      "cur": "GBP",
+      "t": "money",
+      "v": "0"
+     }
+    ]
+   },
+   "to": "money",
+   "toConfig": {
+    "currency": "GBP",
+    "decimals": 2,
+    "perRowCurrency": false
+   },
+   "values": [
+    {
+     "t": "number",
+     "v": 12.5
+    },
+    {
+     "t": "number",
+     "v": -3
+    },
+    {
+     "t": "number",
+     "v": 0.123456789
+    },
+    {
+     "t": "number",
+     "v": 1e+21
+    },
+    {
+     "t": "number",
+     "v": 1000000000000000.0
+    },
+    {
+     "t": "number",
+     "v": -0.0
+    }
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "number",
+   "fromConfig": {},
+   "out": {
+    "options": [
+     {
+      "color": "gray",
+      "group": null,
+      "name": "1"
+     },
+     {
+      "color": "brown",
+      "group": null,
+      "name": "2"
+     },
+     {
+      "color": "orange",
+      "group": null,
+      "name": "1.5"
+     },
+     {
+      "color": "yellow",
+      "group": null,
+      "name": "-0"
+     }
+    ],
+    "type": "select",
+    "values": [
+     {
+      "t": "select",
+      "v": "1"
+     },
+     {
+      "t": "select",
+      "v": "2"
+     },
+     {
+      "t": "select",
+      "v": "1"
+     },
+     {
+      "t": "select",
+      "v": "1.5"
+     },
+     {
+      "t": "select",
+      "v": "-0"
+     }
+    ]
+   },
+   "to": "select",
+   "values": [
+    {
+     "t": "number",
+     "v": 1
+    },
+    {
+     "t": "number",
+     "v": 2
+    },
+    {
+     "t": "number",
+     "v": 1
+    },
+    {
+     "t": "number",
+     "v": 1.5
+    },
+    {
+     "t": "number",
+     "v": -0.0
+    }
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "number",
+   "fromConfig": {},
+   "out": {
+    "type": "rating",
+    "values": [
+     {
+      "t": "rating",
+      "v": 3.0
+     },
+     null,
+     {
+      "t": "rating",
+      "v": 1.0
+     },
+     {
+      "t": "rating",
+      "v": 3.0
+     },
+     {
+      "t": "rating",
+      "v": 1.0
+     }
+    ]
+   },
+   "to": "rating",
+   "toConfig": {
+    "icon": "star",
+    "max": 5
+   },
+   "values": [
+    {
+     "t": "number",
+     "v": 3
+    },
+    {
+     "t": "number",
+     "v": 7
+    },
+    {
+     "t": "number",
+     "v": 0
+    },
+    {
+     "t": "number",
+     "v": 2.5
+    },
+    {
+     "t": "number",
+     "v": -1
+    }
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "number",
+   "fromConfig": {},
+   "out": {
+    "type": "progress",
+    "values": [
+     {
+      "t": "progress",
+      "v": 0.5
+     },
+     {
+      "t": "progress",
+      "v": 0.5
+     },
+     {
+      "t": "progress",
+      "v": 1.0
+     },
+     {
+      "t": "progress",
+      "v": 0.0
+     },
+     {
+      "t": "progress",
+      "v": 1.0
+     }
+    ]
+   },
+   "to": "progress",
+   "toConfig": {
+    "display": "bar"
+   },
+   "values": [
+    {
+     "t": "number",
+     "v": 0.5
+    },
+    {
+     "t": "number",
+     "v": 50
+    },
+    {
+     "t": "number",
+     "v": 150
+    },
+    {
+     "t": "number",
+     "v": -1
+    },
+    {
+     "t": "number",
+     "v": 1
+    }
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "money",
+   "fromConfig": {
+    "currency": "USD",
+    "decimals": 2,
+    "perRowCurrency": false
+   },
+   "out": {
+    "type": "number",
+    "values": [
+     {
+      "t": "number",
+      "v": 1234.5
+     },
+     {
+      "t": "number",
+      "v": -12.0
+     },
+     {
+      "t": "number",
+      "v": 0.1
+     },
+     {
+      "t": "number",
+      "v": -7.0
+     }
+    ]
+   },
+   "to": "number",
+   "toConfig": {
+    "display": "number",
+    "format": "comma"
+   },
+   "values": [
+    {
+     "cur": "USD",
+     "t": "money",
+     "v": "1234.50"
+    },
+    {
+     "cur": "USD",
+     "t": "money",
+     "v": "-12"
+    },
+    {
+     "cur": "EUR",
+     "t": "money",
+     "v": "0.10"
+    },
+    "(7)"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "money",
+   "fromConfig": {
+    "currency": "USD",
+    "decimals": 2,
+    "perRowCurrency": false
+   },
+   "out": {
+    "type": "text",
+    "values": [
+     {
+      "t": "text",
+      "v": "1234.50"
+     },
+     {
+      "t": "text",
+      "v": "-12"
+     },
+     {
+      "t": "text",
+      "v": "0.10"
+     }
+    ]
+   },
+   "to": "text",
+   "toConfig": {},
+   "values": [
+    {
+     "cur": "USD",
+     "t": "money",
+     "v": "1234.50"
+    },
+    {
+     "cur": "USD",
+     "t": "money",
+     "v": "-12"
+    },
+    {
+     "cur": "EUR",
+     "t": "money",
+     "v": "0.10"
+    }
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "select",
+   "fromConfig": {
+    "options": [
+     {
+      "color": "gray",
+      "name": "Bill"
+     },
+     {
+      "color": "red",
+      "name": "Receipt"
+     },
+     {
+      "color": "orange",
+      "name": "Tax"
+     }
+    ]
+   },
+   "out": {
+    "type": "text",
+    "values": [
+     {
+      "t": "text",
+      "v": "Bill"
+     },
+     {
+      "t": "text",
+      "v": "Receipt"
+     },
+     null
+    ]
+   },
+   "to": "text",
+   "toConfig": {},
+   "values": [
+    "Bill",
+    "Receipt",
+    ""
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "select",
+   "fromConfig": {
+    "options": [
+     {
+      "color": "gray",
+      "name": "Bill"
+     },
+     {
+      "color": "red",
+      "name": "Receipt"
+     },
+     {
+      "color": "orange",
+      "name": "Tax"
+     }
+    ]
+   },
+   "out": {
+    "options": [
+     {
+      "color": "gray",
+      "group": null,
+      "name": "Bill"
+     },
+     {
+      "color": "red",
+      "group": null,
+      "name": "Receipt"
+     },
+     {
+      "color": "orange",
+      "group": null,
+      "name": "Tax"
+     }
+    ],
+    "type": "multi_select",
+    "values": [
+     {
+      "t": "multi",
+      "v": [
+       "Bill"
+      ]
+     },
+     {
+      "t": "multi",
+      "v": [
+       "Receipt"
+      ]
+     },
+     {
+      "t": "multi",
+      "v": [
+       "Tax"
+      ]
+     }
+    ]
+   },
+   "to": "multi_select",
+   "values": [
+    "Bill",
+    "Receipt",
+    "Tax"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "select",
+   "fromConfig": {
+    "options": [
+     {
+      "color": "gray",
+      "name": "Bill"
+     },
+     {
+      "color": "red",
+      "name": "Receipt"
+     },
+     {
+      "color": "orange",
+      "name": "Tax"
+     }
+    ]
+   },
+   "out": {
+    "options": [
+     {
+      "color": "gray",
+      "group": "todo",
+      "name": "Bill"
+     },
+     {
+      "color": "red",
+      "group": "todo",
+      "name": "Receipt"
+     },
+     {
+      "color": "orange",
+      "group": "todo",
+      "name": "Tax"
+     }
+    ],
+    "type": "status",
+    "values": [
+     {
+      "t": "status",
+      "v": "Bill"
+     },
+     {
+      "t": "status",
+      "v": "Receipt"
+     }
+    ]
+   },
+   "to": "status",
+   "values": [
+    "Bill",
+    "Receipt"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "multi_select",
+   "fromConfig": {
+    "options": [
+     {
+      "color": "gray",
+      "name": "a"
+     },
+     {
+      "color": "blue",
+      "name": "b"
+     },
+     {
+      "color": "orange",
+      "name": "c"
+     }
+    ]
+   },
+   "out": {
+    "options": [
+     {
+      "color": "gray",
+      "group": null,
+      "name": "a"
+     },
+     {
+      "color": "blue",
+      "group": null,
+      "name": "b"
+     },
+     {
+      "color": "orange",
+      "group": null,
+      "name": "c"
+     }
+    ],
+    "type": "select",
+    "values": [
+     {
+      "t": "select",
+      "v": "a"
+     },
+     {
+      "t": "select",
+      "v": "b"
+     },
+     {
+      "t": "select",
+      "v": "c"
+     },
+     null
+    ]
+   },
+   "to": "select",
+   "values": [
+    "a, b",
+    "b",
+    "c, a",
+    ""
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "multi_select",
+   "fromConfig": {
+    "options": [
+     {
+      "color": "gray",
+      "name": "a"
+     },
+     {
+      "color": "blue",
+      "name": "b"
+     },
+     {
+      "color": "orange",
+      "name": "c"
+     }
+    ]
+   },
+   "out": {
+    "type": "text",
+    "values": [
+     {
+      "t": "text",
+      "v": "a, b"
+     },
+     {
+      "t": "text",
+      "v": "b"
+     }
+    ]
+   },
+   "to": "text",
+   "toConfig": {},
+   "values": [
+    "a, b",
+    "b"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "multi_select",
+   "fromConfig": {
+    "options": [
+     {
+      "color": "gray",
+      "name": "a"
+     },
+     {
+      "color": "blue",
+      "name": "b"
+     },
+     {
+      "color": "orange",
+      "name": "c"
+     }
+    ]
+   },
+   "out": {
+    "options": [
+     {
+      "color": "gray",
+      "group": "todo",
+      "name": "a"
+     },
+     {
+      "color": "blue",
+      "group": "todo",
+      "name": "b"
+     },
+     {
+      "color": "orange",
+      "group": "todo",
+      "name": "c"
+     }
+    ],
+    "type": "status",
+    "values": [
+     {
+      "t": "status",
+      "v": "b"
+     },
+     {
+      "t": "status",
+      "v": "a"
+     }
+    ]
+   },
+   "to": "status",
+   "values": [
+    "b, c",
+    "a"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "status",
+   "fromConfig": {
+    "options": [
+     {
+      "color": "gray",
+      "group": "todo",
+      "name": "Not started"
+     },
+     {
+      "color": "blue",
+      "group": "in_progress",
+      "name": "Doing"
+     },
+     {
+      "color": "green",
+      "group": "complete",
+      "name": "Done"
+     }
+    ]
+   },
+   "out": {
+    "options": [
+     {
+      "color": "gray",
+      "group": null,
+      "name": "Not started"
+     },
+     {
+      "color": "blue",
+      "group": null,
+      "name": "Doing"
+     },
+     {
+      "color": "green",
+      "group": null,
+      "name": "Done"
+     }
+    ],
+    "type": "select",
+    "values": [
+     {
+      "t": "select",
+      "v": "Doing"
+     },
+     {
+      "t": "select",
+      "v": "Done"
+     },
+     {
+      "t": "select",
+      "v": "Not started"
+     }
+    ]
+   },
+   "to": "select",
+   "values": [
+    "Doing",
+    "Done",
+    "Not started"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "status",
+   "fromConfig": {
+    "options": [
+     {
+      "color": "gray",
+      "group": "todo",
+      "name": "Not started"
+     },
+     {
+      "color": "blue",
+      "group": "in_progress",
+      "name": "Doing"
+     },
+     {
+      "color": "green",
+      "group": "complete",
+      "name": "Done"
+     }
+    ]
+   },
+   "out": {
+    "options": [
+     {
+      "color": "gray",
+      "group": null,
+      "name": "Not started"
+     },
+     {
+      "color": "blue",
+      "group": null,
+      "name": "Doing"
+     },
+     {
+      "color": "green",
+      "group": null,
+      "name": "Done"
+     }
+    ],
+    "type": "multi_select",
+    "values": [
+     {
+      "t": "multi",
+      "v": [
+       "Doing"
+      ]
+     },
+     {
+      "t": "multi",
+      "v": [
+       "Done"
+      ]
+     }
+    ]
+   },
+   "to": "multi_select",
+   "values": [
+    "Doing",
+    "Done"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "status",
+   "fromConfig": {
+    "options": [
+     {
+      "color": "gray",
+      "group": "todo",
+      "name": "Not started"
+     },
+     {
+      "color": "blue",
+      "group": "in_progress",
+      "name": "Doing"
+     },
+     {
+      "color": "green",
+      "group": "complete",
+      "name": "Done"
+     }
+    ]
+   },
+   "out": {
+    "type": "text",
+    "values": [
+     {
+      "t": "text",
+      "v": "Doing"
+     },
+     {
+      "t": "text",
+      "v": "Done"
+     }
+    ]
+   },
+   "to": "text",
+   "toConfig": {},
+   "values": [
+    "Doing",
+    "Done"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "rating",
+   "fromConfig": {
+    "icon": "star",
+    "max": 5
+   },
+   "out": {
+    "type": "number",
+    "values": [
+     {
+      "t": "number",
+      "v": 3.0
+     },
+     {
+      "t": "number",
+      "v": 5.0
+     }
+    ]
+   },
+   "to": "number",
+   "toConfig": {
+    "display": "number",
+    "format": "comma"
+   },
+   "values": [
+    "3",
+    "5"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "rating",
+   "fromConfig": {
+    "icon": "star",
+    "max": 5
+   },
+   "out": {
+    "type": "text",
+    "values": [
+     {
+      "t": "text",
+      "v": "3"
+     },
+     {
+      "t": "text",
+      "v": "5"
+     }
+    ]
+   },
+   "to": "text",
+   "toConfig": {},
+   "values": [
+    "3",
+    "5"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "progress",
+   "fromConfig": {
+    "display": "bar"
+   },
+   "out": {
+    "type": "number",
+    "values": [
+     {
+      "t": "number",
+      "v": 0.25
+     },
+     {
+      "t": "number",
+      "v": 1.0
+     },
+     {
+      "t": "number",
+      "v": 0.5
+     }
+    ]
+   },
+   "to": "number",
+   "toConfig": {
+    "display": "number",
+    "format": "comma"
+   },
+   "values": [
+    "0.25",
+    "1",
+    "50"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "progress",
+   "fromConfig": {
+    "display": "bar"
+   },
+   "out": {
+    "type": "text",
+    "values": [
+     {
+      "t": "text",
+      "v": "0.25"
+     },
+     {
+      "t": "text",
+      "v": "1"
+     }
+    ]
+   },
+   "to": "text",
+   "toConfig": {},
+   "values": [
+    "0.25",
+    "1"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "date",
+   "fromConfig": {},
+   "out": {
+    "type": "text",
+    "values": [
+     {
+      "t": "text",
+      "v": "2026-12-01"
+     },
+     {
+      "t": "text",
+      "v": "2026-12-01 → 2026-12-05"
+     },
+     {
+      "t": "text",
+      "v": "2026-03-12"
+     }
+    ]
+   },
+   "to": "text",
+   "toConfig": {},
+   "values": [
+    "2026-12-01",
+    {
+     "t": "date",
+     "v": {
+      "end": "2026-12-05",
+      "start": "2026-12-01",
+      "time": false
+     }
+    },
+    "3/12/2026"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "checkbox",
+   "fromConfig": {},
+   "out": {
+    "type": "text",
+    "values": [
+     {
+      "t": "text",
+      "v": "Yes"
+     },
+     {
+      "t": "text",
+      "v": "No"
+     }
+    ]
+   },
+   "to": "text",
+   "toConfig": {},
+   "values": [
+    "true",
+    "false"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "url",
+   "fromConfig": {},
+   "out": {
+    "type": "text",
+    "values": [
+     {
+      "t": "text",
+      "v": "https://x.com/a?b=1"
+     }
+    ]
+   },
+   "to": "text",
+   "toConfig": {},
+   "values": [
+    "https://x.com/a?b=1"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "email",
+   "fromConfig": {},
+   "out": {
+    "type": "text",
+    "values": [
+     {
+      "t": "text",
+      "v": "a@b.co"
+     }
+    ]
+   },
+   "to": "text",
+   "toConfig": {},
+   "values": [
+    "a@b.co"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "phone",
+   "fromConfig": {},
+   "out": {
+    "type": "text",
+    "values": [
+     {
+      "t": "text",
+      "v": "+1 555 0100"
+     }
+    ]
+   },
+   "to": "text",
+   "toConfig": {},
+   "values": [
+    "+1 555 0100"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "ticker",
+   "fromConfig": {},
+   "out": {
+    "type": "text",
+    "values": [
+     {
+      "t": "text",
+      "v": "AAPL"
+     }
+    ]
+   },
+   "to": "text",
+   "toConfig": {
+    "showQuote": true
+   },
+   "values": [
+    "aapl"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "date",
+   "fromConfig": {},
+   "note": "not offered: refused",
+   "out": "INVALID",
+   "to": "checkbox",
+   "toConfig": {},
+   "values": [
+    "2026-12-01"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "text",
+   "fromConfig": {},
+   "note": "not offered: refused",
+   "out": "INVALID",
+   "to": "relation",
+   "toConfig": {},
+   "values": [
+    "x"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "number",
+   "fromConfig": {},
+   "note": "not offered: refused",
+   "out": "INVALID",
+   "to": "date",
+   "toConfig": {},
+   "values": [
+    {
+     "t": "number",
+     "v": 1
+    }
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "select",
+   "fromConfig": {
+    "options": [
+     {
+      "color": "gray",
+      "name": "Bill"
+     },
+     {
+      "color": "red",
+      "name": "Receipt"
+     },
+     {
+      "color": "orange",
+      "name": "Tax"
+     }
+    ]
+   },
+   "note": "not offered: refused",
+   "out": "INVALID",
+   "to": "number",
+   "toConfig": {
+    "display": "number",
+    "format": "comma"
+   },
+   "values": [
+    "Bill"
+   ]
+  }
+ ],
+ "matrix": [
+  {
+   "from": "title",
+   "keeps": [],
+   "targets": []
+  },
+  {
+   "from": "text",
+   "keeps": [
+    "select",
+    "multi_select",
+    "status"
+   ],
+   "targets": [
+    "number",
+    "money",
+    "select",
+    "multi_select",
+    "status",
+    "date",
+    "checkbox",
+    "url",
+    "email",
+    "phone",
+    "rating",
+    "progress",
+    "ticker"
+   ]
+  },
+  {
+   "from": "number",
+   "keeps": [
+    "text",
+    "select"
+   ],
+   "targets": [
+    "text",
+    "money",
+    "select",
+    "rating",
+    "progress"
+   ]
+  },
+  {
+   "from": "money",
+   "keeps": [
+    "text",
+    "number"
+   ],
+   "targets": [
+    "text",
+    "number"
+   ]
+  },
+  {
+   "from": "select",
+   "keeps": [
+    "text",
+    "multi_select",
+    "status"
+   ],
+   "targets": [
+    "text",
+    "multi_select",
+    "status"
+   ]
+  },
+  {
+   "from": "multi_select",
+   "keeps": [
+    "text"
+   ],
+   "targets": [
+    "text",
+    "select",
+    "status"
+   ]
+  },
+  {
+   "from": "status",
+   "keeps": [
+    "text",
+    "select",
+    "multi_select"
+   ],
+   "targets": [
+    "text",
+    "select",
+    "multi_select"
+   ]
+  },
+  {
+   "from": "date",
+   "keeps": [
+    "text"
+   ],
+   "targets": [
+    "text"
+   ]
+  },
+  {
+   "from": "checkbox",
+   "keeps": [
+    "text"
+   ],
+   "targets": [
+    "text"
+   ]
+  },
+  {
+   "from": "url",
+   "keeps": [
+    "text"
+   ],
+   "targets": [
+    "text"
+   ]
+  },
+  {
+   "from": "email",
+   "keeps": [
+    "text"
+   ],
+   "targets": [
+    "text"
+   ]
+  },
+  {
+   "from": "phone",
+   "keeps": [
+    "text"
+   ],
+   "targets": [
+    "text"
+   ]
+  },
+  {
+   "from": "files",
+   "keeps": [],
+   "targets": []
+  },
+  {
+   "from": "relation",
+   "keeps": [],
+   "targets": []
+  },
+  {
+   "from": "rollup",
+   "keeps": [],
+   "targets": []
+  },
+  {
+   "from": "formula",
+   "keeps": [],
+   "targets": []
+  },
+  {
+   "from": "created_time",
+   "keeps": [],
+   "targets": []
+  },
+  {
+   "from": "updated_time",
+   "keeps": [],
+   "targets": []
+  },
+  {
+   "from": "unique_id",
+   "keeps": [],
+   "targets": []
+  },
+  {
+   "from": "rating",
+   "keeps": [
+    "text",
+    "number"
+   ],
+   "targets": [
+    "text",
+    "number"
+   ]
+  },
+  {
+   "from": "progress",
+   "keeps": [
+    "text",
+    "number"
+   ],
+   "targets": [
+    "text",
+    "number"
+   ]
+  },
+  {
+   "from": "ticker",
+   "keeps": [
+    "text"
+   ],
+   "targets": [
+    "text"
+   ]
+  },
+  {
+   "from": "recurrence",
+   "keeps": [],
+   "targets": []
+  },
+  {
+   "from": "secret",
+   "keeps": [],
+   "targets": []
+  },
+  {
+   "from": "computed",
+   "keeps": [],
+   "targets": []
+  }
+ ]
+}

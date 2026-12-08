@@ -37,6 +37,13 @@ pub trait Resolve {
         let _ = src;
         None
     }
+    /// The title of the page an `emp://page/<id>` link names, when it is a page of the workspace being imported into
+    /// and not in the trash: the link comes back as a mention of it (or a link to it). `None` keeps only the link's
+    /// text (fix round 5).
+    fn page_by_id(&mut self, id: &str) -> Option<String> {
+        let _ = id;
+        None
+    }
 }
 
 /// A resolver that resolves nothing.
@@ -187,6 +194,14 @@ enum LinkState {
     Image {
         src: String,
     },
+    /// `emp://page/<id>[#block]` to a page that is there: a link mark while its text is read; a mention when the text
+    /// is the page's name (as the export writes a mention) and the link names no block (fix round 5).
+    Internal {
+        id: String,
+        title: String,
+        block: bool,
+        start: usize,
+    },
     /// `[[ ]]`: a wikilink with nothing in it is no link; it stays as written, `|` and label included (fix round 3).
     EmptyWiki {
         start: usize,
@@ -331,6 +346,27 @@ fn trim_edges(nodes: &mut Vec<TipTapNode>, keep_lead: bool) {
     }
 }
 
+/// Adjacent text nodes with the same marks become one, as the editor keeps them: the parser hands an escaped
+/// character over as text of its own (`Hi\!` is "Hi" then "!"), which must not split the stored text (fix round 5).
+fn join_texts(nodes: &mut Vec<TipTapNode>) {
+    let mut out: Vec<TipTapNode> = Vec::with_capacity(nodes.len());
+    for n in nodes.drain(..) {
+        if n.kind == "text"
+            && let Some(prev) = out.last_mut()
+            && prev.kind == "text"
+            && prev.marks == n.marks
+            && prev.attrs == n.attrs
+        {
+            let mut t = prev.text.take().unwrap_or_default();
+            t.push_str(n.text.as_deref().unwrap_or(""));
+            prev.text = Some(t);
+            continue;
+        }
+        out.push(n);
+    }
+    *nodes = out;
+}
+
 fn plain(nodes: &[TipTapNode]) -> String {
     nodes
         .iter()
@@ -464,6 +500,7 @@ impl Builder<'_> {
             return self.flush_pending();
         }
         let mut nodes = std::mem::take(&mut self.inline);
+        join_texts(&mut nodes);
         trim_edges(&mut nodes, keep_lead);
         self.place(TipTapNode::new("paragraph").with_content(nodes))?;
         self.flush_pending()
@@ -649,7 +686,13 @@ impl Builder<'_> {
                 if !first {
                     self.inline.push(TipTapNode::new("hardBreak"));
                 }
-                self.text(line);
+                // A line that is only `<br>` is a line break, as the export writes an empty line where Markdown has
+                // none (the first block under an item with nothing after its marker) (fix round 5).
+                if is_br(line) {
+                    self.inline.push(TipTapNode::new("hardBreak"));
+                } else {
+                    self.text(line);
+                }
             }
             Event::InlineHtml(t) => {
                 if t.trim_start().starts_with("<!--") {
@@ -810,6 +853,24 @@ impl Builder<'_> {
                         )])),
                     });
                     self.links.push(LinkState::Href);
+                } else if let Some((id, block)) = crate::doc::parse_internal_href(&dest)
+                    && let Some(title) = self.r.page_by_id(&id)
+                {
+                    // A link to a page of this workspace (as the export writes pages outside it): kept as a link to
+                    // the page, or a mention of it (fix round 5). One to a page that isn't there keeps its text only.
+                    self.marks.push(TipTapMark {
+                        kind: "link".into(),
+                        attrs: Some(serde_json::Map::from_iter([(
+                            "href".to_owned(),
+                            json!(dest),
+                        )])),
+                    });
+                    self.links.push(LinkState::Internal {
+                        id,
+                        title,
+                        block: block.is_some(),
+                        start: self.inline.len(),
+                    });
                 } else {
                     // Disallowed schemes (javascript:, data:, …) and in-page anchors become plain text.
                     self.links.push(LinkState::Page {
@@ -854,7 +915,8 @@ impl Builder<'_> {
                 let level = self.heading.take().unwrap_or(1);
                 self.ref_lead = false;
                 self.end_underline();
-                let nodes = std::mem::take(&mut self.inline);
+                let mut nodes = std::mem::take(&mut self.inline);
+                join_texts(&mut nodes);
                 let text = plain(&nodes).trim().to_owned();
                 if level == 1 && self.title.is_none() {
                     self.title = Some(text.clone());
@@ -947,7 +1009,8 @@ impl Builder<'_> {
             TagEnd::TableCell => {
                 self.ref_lead = false;
                 self.end_underline();
-                let cell = std::mem::take(&mut self.inline);
+                let mut cell = std::mem::take(&mut self.inline);
+                join_texts(&mut cell);
                 if let Some(t) = &mut self.table
                     && let Some(row) = t.last_mut()
                 {
@@ -1005,6 +1068,32 @@ impl Builder<'_> {
                             let t = if label.is_empty() { target } else { label };
                             self.text(&t);
                         }
+                    }
+                }
+                Some(LinkState::Internal {
+                    id,
+                    title,
+                    block,
+                    start,
+                }) => {
+                    if let Some(i) = self.marks.iter().rposition(|m| m.kind == "link") {
+                        self.marks.remove(i);
+                    }
+                    let start = start.min(self.inline.len());
+                    let label = plain(&self.inline[start..]);
+                    let label = label.trim();
+                    // The export writes a mention as the page's name (`Untitled` for a page with none, `Linked page`
+                    // when the name was not known): that text is the mention again.
+                    let named = label == title.trim()
+                        || (title.trim().is_empty() && label == "Untitled")
+                        || label == "Linked page";
+                    if !block && named {
+                        self.inline.truncate(start);
+                        self.inline.push(
+                            TipTapNode::new("mention")
+                                .with_attr("kind", json!("page"))
+                                .with_attr("pageId", json!(id)),
+                        );
                     }
                 }
                 Some(LinkState::EmptyWiki {
@@ -1542,6 +1631,14 @@ mod tests {
         }
         fn asset(&mut self, s: &str) -> Option<String> {
             (s == "img.png").then(|| "asset1".to_owned())
+        }
+        /// Pages of the workspace (fix round 5): `pgknown` is “Known page”, `pgblank` has no title.
+        fn page_by_id(&mut self, id: &str) -> Option<String> {
+            match id {
+                "pgknown" => Some("Known page".to_owned()),
+                "pgblank" => Some(String::new()),
+                _ => None,
+            }
         }
     }
 

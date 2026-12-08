@@ -368,7 +368,7 @@ pub fn find_instance(store: &Store, instance_id: &str) -> ApiResult<(String, Str
     // Plain words (1.0 brief §1): the person knows it as an app, not an "instance".
     Err(ApiError::new(
         ErrorCode::NotFound,
-        "This app isn't in your workspace any more",
+        "This app isn’t in your workspace any more",
     ))
 }
 
@@ -499,7 +499,7 @@ fn layout_at_epoch(store: &Store, instance_id: &str, epoch: u64) -> ApiResult<La
         return Ok(e.clone());
     }
     let lay = read_instance_layout(store, instance_id)?;
-    let currency = base_currency(store);
+    let currency = app_currency(store, instance_id);
     let key: LedgerKey = (
         lay.dbs
             .iter()
@@ -1168,6 +1168,18 @@ fn base_currency(store: &Store) -> String {
         .ok()
         .filter(|c| Currency::new(c).is_ok())
         .unwrap_or_else(|| "USD".into())
+}
+
+/// The currency a Money app's figures are in: the one the person chose in its setup (`answers.currency`, as its pages,
+/// insights and money columns read it), else the vault's base currency (r5-apps-currency). The ledger, the Overview,
+/// Home's glance and budgets all read it, so none of them stays in dollars after a setup or tune-up in pounds.
+fn app_currency(store: &Store, instance_id: &str) -> String {
+    store
+        .lifeapp_answers(instance_id)
+        .ok()
+        .and_then(|a| emp_store::lifeapps::answers::chosen_currency(&a))
+        .filter(|c| Currency::new(c).is_ok())
+        .unwrap_or_else(|| base_currency(store))
 }
 
 /// The transaction columns [`Ledger::build_txns`] reads, resolved once per database.
@@ -6945,7 +6957,7 @@ pub fn txns_update(store: &Store, instance_id: &str, updates: &[TxnPatch]) -> Ap
             if t.split_parent.is_some() && day != t.date {
                 return Err(ApiError::invalid(
                     "date",
-                    "this is part of a split: change the transaction's date instead",
+                    "this is part of a split: change the transaction’s date instead",
                 ));
             }
             if let Some(p) = &dt {
@@ -7317,7 +7329,7 @@ pub fn txn_split(store: &Store, req: &TxnSplitReq) -> ApiResult<usize> {
         if a.is_zero() || a.is_sign_negative() != parent.amount.is_sign_negative() {
             return Err(ApiError::invalid(
                 "parts.amount",
-                "each part must have the transaction's sign",
+                "each part must have the transaction’s sign",
             ));
         }
         parts.push((p.category_id.clone(), a));

@@ -21,7 +21,7 @@ use crate::model::{
     BlockColor, PageKind, PageMeta, PagePayload, VersionReason, VersionTargetKind, ids::new_id,
     validate_title,
 };
-use crate::query::cells::{self, from_text};
+use crate::query::cells;
 use crate::query::compute::{DbData, Evaluator, MAX_WORLD_DBS, World, relation_targets};
 use crate::query::config::{self, DualRef, HasConfig, RelationConfig, SelectConfig};
 use crate::query::dates::DateCtx;
@@ -1361,52 +1361,160 @@ pub(crate) fn uid_value(prefix: Option<&str>, seq: i64) -> CellValue {
 
 // ───────────────────────────────────────────────────────────────────────────── conversions
 
-/// Whether a conversion is supported (SPEC §8.2), plus identical-shape renames among text-like types.
+/// The types a property of type `from` can change to in place (SPEC §8.2, widened in fix round 5 so that the "Change
+/// type" menu offers exactly what this accepts): every value type reads as text, and text reads as every value type
+/// the way a table import reads it ([`cells::from_text_order`] + [`cells::validate`]); numbers become money, choices,
+/// ratings or progress; choices move between select, multi-select and status keeping their options. Anything else
+/// (files, relations, computed types, repeat rules, secrets, the title) has no in-place conversion: add a new property
+/// instead. src/features/databases/engine/convert.ts holds the same table for the menu and the browser preview;
+/// tests/fixtures/type_convert.json checks both against this code.
 #[must_use]
-pub fn conversion_supported(from: PropType, to: PropType) -> bool {
+pub fn conversion_targets(from: PropType) -> &'static [PropType] {
     use PropType as T;
-    matches!(
-        (from, to),
-        (T::Text, T::Select)
-            | (T::Select, T::Text)
-            | (T::Number, T::Text)
-            | (T::Text, T::Number)
-            | (T::Date, T::Text)
-            | (T::Checkbox, T::Text)
-            | (T::MultiSelect, T::Text)
-            | (T::Number, T::Money)
-            | (T::Money, T::Number)
-            | (T::Select, T::MultiSelect)
-            | (T::Text, T::Url | T::Email | T::Phone)
-            | (T::Url | T::Email | T::Phone, T::Text)
-    )
+    match from {
+        T::Text => &[
+            T::Number,
+            T::Money,
+            T::Select,
+            T::MultiSelect,
+            T::Status,
+            T::Date,
+            T::Checkbox,
+            T::Url,
+            T::Email,
+            T::Phone,
+            T::Rating,
+            T::Progress,
+            T::Ticker,
+        ],
+        T::Number => &[T::Text, T::Money, T::Select, T::Rating, T::Progress],
+        T::Money => &[T::Text, T::Number],
+        T::Select => &[T::Text, T::MultiSelect, T::Status],
+        T::MultiSelect => &[T::Text, T::Select, T::Status],
+        T::Status => &[T::Text, T::Select, T::MultiSelect],
+        T::Rating | T::Progress => &[T::Text, T::Number],
+        T::Date | T::Checkbox | T::Url | T::Email | T::Phone | T::Ticker => &[T::Text],
+        _ => &[],
+    }
 }
 
-fn convert_value(from: &Property, to: &Property, v: &CellValue) -> Option<CellValue> {
+/// Whether `from` can change to `to` in place (see [`conversion_targets`]).
+#[must_use]
+pub fn conversion_supported(from: PropType, to: PropType) -> bool {
+    conversion_targets(from).contains(&to)
+}
+
+/// Whether a supported conversion keeps every value (the menu says "keeps values" and the dialog "Every value is
+/// kept"): anything to text, text or numbers to choices (options are made from the values), choices among themselves
+/// except many to one, money, ratings and progress to numbers. Numbers to money is not one of them: a number with more
+/// than 8 decimals, or from a quadrillion up, doesn't fit a money value and is cleared.
+#[must_use]
+pub fn conversion_keeps_values(from: PropType, to: PropType) -> bool {
     use PropType as T;
-    let text = cells::display(v, from);
-    match (from.kind, to.kind) {
-        (T::Checkbox, T::Text) => Some(CellValue::text(if cells::boolean(Some(v)) {
-            "Yes"
-        } else {
-            "No"
-        })),
+    conversion_supported(from, to)
+        && matches!(
+            (from, to),
+            (_, T::Text)
+                | (T::Text | T::Number, T::Select)
+                | (T::Text, T::MultiSelect | T::Status)
+                | (T::Select, T::MultiSelect | T::Status)
+                | (T::Status, T::Select | T::MultiSelect)
+                | (T::Money | T::Rating | T::Progress, T::Number)
+        )
+}
+
+/// One value converted for [`Store::db_property_convert`]; `None` clears it (it doesn't fit the new type). Choices
+/// keep their option ids, numbers and money convert directly; everything else goes through its text
+/// ([`cells::display`]) and is read as an import reads it, in the date format setting's day/month order.
+#[must_use]
+pub fn convert_value(
+    from: &Property,
+    to: &Property,
+    v: &CellValue,
+    day_first: bool,
+) -> Option<CellValue> {
+    use PropType as T;
+    let id = match v {
+        CellValue::Select { v } | CellValue::Status { v } => v.clone(),
+        CellValue::Multi { v } => v.first().cloned(),
+        _ => None,
+    };
+    let out = match (from.kind, to.kind) {
         (T::Number, T::Money) => cells::number(Some(v)).and_then(|n| {
-            let s = cells::fmt_num(n);
-            cells::check_money(&s).ok().map(|m| CellValue::Money {
-                v: Some(m),
-                cur: to.money().currency.unwrap_or_else(|| "USD".into()),
-            })
+            cells::check_money(&cells::fmt_num(n))
+                .ok()
+                .map(|m| CellValue::Money {
+                    v: Some(m),
+                    cur: to.money().currency.unwrap_or_else(|| "USD".into()),
+                })
         }),
-        (T::Money, T::Number) => cells::number(Some(v)).map(CellValue::number),
-        (T::Select, T::MultiSelect) => match v {
-            CellValue::Select { v: Some(id) } => Some(CellValue::Multi {
-                v: vec![id.clone()],
-            }),
-            _ => None,
-        },
-        _ => from_text(to, &text),
+        (T::Money | T::Rating | T::Progress, T::Number) => {
+            cells::number(Some(v)).map(CellValue::number)
+        }
+        (T::Select | T::Status, T::MultiSelect) => id.map(|id| CellValue::Multi { v: vec![id] }),
+        (T::Select | T::Status | T::MultiSelect, T::Select) => {
+            id.map(|id| CellValue::Select { v: Some(id) })
+        }
+        (T::Select | T::Status | T::MultiSelect, T::Status) => {
+            id.map(|id| CellValue::Status { v: Some(id) })
+        }
+        _ => cells::from_text_order(to, &cells::display(v, from), day_first),
+    }?;
+    cells::validate(to, out).ok().flatten()
+}
+
+/// The options a conversion to a choice type starts with: the old ones when converting between choices, else one
+/// per distinct value (split at commas for a multi-select, compared ignoring ASCII case, at most
+/// [`CONVERT_MAX_OPTIONS`]), coloured from the palette in order. Status options sit in "To do" unless they had a
+/// group; other options lose theirs. A status with no values gets the default three.
+fn conversion_options(
+    from: &Property,
+    to: PropType,
+    values: impl Iterator<Item = CellValue>,
+) -> Result<Vec<SelectOption>> {
+    let mut opts: Vec<SelectOption> = from.select_options();
+    if opts.is_empty() {
+        let mut seen: Vec<String> = Vec::new();
+        for v in values {
+            let text = cells::display(&v, from);
+            let names: Vec<&str> = if to == PropType::MultiSelect {
+                cells::split_list(&text).collect()
+            } else {
+                vec![text.trim()]
+            };
+            for n in names {
+                if !n.is_empty()
+                    && !seen.iter().any(|x| x.eq_ignore_ascii_case(n))
+                    && seen.len() < CONVERT_MAX_OPTIONS
+                {
+                    seen.push(n.to_owned());
+                }
+            }
+        }
+        opts = seen
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| SelectOption {
+                id: new_id(),
+                name,
+                color: OPTION_PALETTE[i % OPTION_PALETTE.len()],
+                group: None,
+            })
+            .collect();
     }
+    if to == PropType::Status {
+        if opts.is_empty() {
+            return default_status_options();
+        }
+        for o in &mut opts {
+            o.group.get_or_insert(StatusGroup::Todo);
+        }
+    } else {
+        for o in &mut opts {
+            o.group = None;
+        }
+    }
+    Ok(opts)
 }
 
 /// Target database id → databases with a live relation property pointing at it.
@@ -1958,6 +2066,8 @@ impl Store {
         let now = self.now();
         let sess = Arc::clone(&s);
         let id_owned = id.to_owned();
+        // Text reads as dates in the date format setting's day/month order, as a table import reads it.
+        let day_first = self.vault_settings().is_ok_and(|v| v.day_first());
         progress.progress(0, 1, "convert");
         let (prop, db) = self.write(move |tx| {
             let codec = &sess.codec;
@@ -1967,8 +2077,9 @@ impl Store {
                 return Ok((from, row.database_id));
             }
             if !conversion_supported(from.kind, to) {
-                return Err(StoreError::Unsupported(
-                    "this type conversion is not supported",
+                return Err(StoreError::invalid_field(
+                    "to",
+                    "This property can’t change to that type. Add a new property instead.",
                 ));
             }
             let rows = load_rows(tx, codec, &row.database_id)?;
@@ -1997,33 +2108,16 @@ impl Store {
                 now,
             )?;
             let mut cfg = config.unwrap_or_default();
-            if matches!(to, PropType::Select | PropType::MultiSelect) {
-                // Options from distinct values (max 200), keeping existing options when converting select → multi.
-                let mut opts: Vec<SelectOption> = from.select_options();
-                if opts.is_empty() {
-                    let mut seen: Vec<String> = Vec::new();
-                    for r in &rows {
-                        if let Some(v) = r.payload.values.get(&row.id) {
-                            let t = cells::display(v, &from).trim().to_owned();
-                            if !t.is_empty()
-                                && !seen.iter().any(|x| x.eq_ignore_ascii_case(&t))
-                                && seen.len() < CONVERT_MAX_OPTIONS
-                            {
-                                seen.push(t);
-                            }
-                        }
-                    }
-                    opts = seen
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, name)| SelectOption {
-                            id: new_id(),
-                            name,
-                            color: OPTION_PALETTE[i % OPTION_PALETTE.len()],
-                            group: None,
-                        })
-                        .collect();
-                }
+            if matches!(
+                to,
+                PropType::Select | PropType::MultiSelect | PropType::Status
+            ) {
+                let opts = conversion_options(
+                    &from,
+                    to,
+                    rows.iter()
+                        .filter_map(|r| r.payload.values.get(&row.id).cloned()),
+                )?;
                 config::set(&mut cfg, "options", &opts);
             }
             if to == PropType::Money && !cfg.contains_key("currency") {
@@ -2039,7 +2133,7 @@ impl Store {
                     continue;
                 };
                 let mut p = r.payload.clone();
-                match convert_value(&from, &target, v) {
+                match convert_value(&from, &target, v, day_first) {
                     Some(nv) => p.values.insert(row.id.clone(), nv),
                     None => p.values.remove(&row.id),
                 };

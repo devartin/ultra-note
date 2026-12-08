@@ -22,6 +22,7 @@ import type { MockCtx, MockHandlers } from '../ctx';
 import { TAX_DEDUCTION_CATEGORIES, taxDeductionCategory } from '../../taxDeductions';
 import { taxSets } from '../seed/finance';
 import { liveRows, type DbApi, type DbRecord, type PropRecord } from './db';
+import { vaultSettings } from '../lib/settings';
 import usFederal2026 from '../../../../crates/emp-finance/packs/tax/us-federal-2026.json';
 import genericPack from '../../../../crates/emp-finance/packs/tax/generic.json';
 
@@ -510,8 +511,12 @@ function taxRecords(ctx: MockCtx, instanceId: Id, year: number): TaxRecords {
     // assumed); a qualified amount the user enters comes out of this figure in the estimator.
     if (fig.dividends) pulled.push({ label: 'Dividends (as ordinary)', kind: 'ordinary_dividends', amount: c2(fig.dividends), source: 'Investments · taxable accounts, paid so far' });
   }
+  // Rust `records`: the Deductions Amount column's currency (fixed when the organizer was made), else the base one.
+  const amountId = t.deductions?.roles['taxded.amount'];
+  const amountProp = amountId ? ctx.db.table<PropRecord>('db_properties').get(amountId) : undefined;
+  const currency = String(amountProp?.config.currency ?? '').trim() || vaultSettings(ctx).baseCurrency || 'USD';
   return {
-    currency: 'USD',
+    currency,
     dbs: { documents: t.documents?.id ?? null, deductions: t.deductions?.id ?? null, payments: t.payments?.id ?? null },
     receiptField,
     docs,
@@ -657,10 +662,10 @@ export const handlers: MockHandlers = {
       const high = agi > p.safeHarbor.highAgi['*'];
       const pct = high ? p.safeHarbor.high : p.safeHarbor.prior;
       required = Math.max(0, pct * n(req.priorYearTax) - withheld - already);
-      note = `Safe harbor: ${Math.round(pct * 100)}% of last year's tax, minus expected withholding and payments made.`;
+      note = `Safe harbor: ${Math.round(pct * 100)}% of last year’s tax, minus expected withholding and payments made.`;
     } else if (req.method === 'current_90') {
       required = Math.max(0, p.safeHarbor.current * total - withheld - already);
-      note = `${Math.round(p.safeHarbor.current * 100)}% of this year's estimated tax, minus expected withholding and payments made.`;
+      note = `${Math.round(p.safeHarbor.current * 100)}% of this year’s estimated tax, minus expected withholding and payments made.`;
     } else {
       required = Math.max(0, n(est.balance));
       note = 'The estimated balance due, split evenly over the remaining periods.';

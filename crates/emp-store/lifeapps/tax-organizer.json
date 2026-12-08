@@ -289,7 +289,7 @@
       "title": "Payments so far",
       "quick": false,
       "skippable": true,
-      "help": "Withholding to date, expected remaining withholding, estimated payments made, and last year's total tax and AGI.",
+      "help": "Withholding to date, expected remaining withholding, estimated payments made, and last year’s total tax and AGI.",
       "default": {
         "withholdingYtd": 0,
         "withholdingRemaining": 0,
@@ -509,7 +509,7 @@
           },
           {
             "t": "md",
-            "md": "## How the estimate works\n1. **Total tax** starts from last year's total tax as a baseline (safe-harbor style) until income for this year is entered.\n2. **Minus** withholding so far and expected remaining withholding.\n3. **Minus** estimated payments recorded on the Estimated payments page.\n4. A positive result is an estimated balance due; a negative one an estimated refund.\n\nClick any figure to see every line of the working.\n\n## Scenarios\n- *+$5,000 self-employment income:* adds income tax at your marginal rate plus about 14.1% self-employment tax (15.3% × 92.35%).\n- *+$X retirement contribution:* a traditional (pre-tax) contribution lowers taxable income by X; a Roth contribution does not.\n\n## Standard vs itemized\nItemizing helps only when mortgage interest, state and local taxes (capped), charitable gifts and large medical costs add up to more than the standard deduction. The advisor tells you when you get within 10%."
+            "md": "## How the estimate works\n1. **Total tax** starts from last year’s total tax as a baseline (safe-harbor style) until income for this year is entered.\n2. **Minus** withholding so far and expected remaining withholding.\n3. **Minus** estimated payments recorded on the Estimated payments page.\n4. A positive result is an estimated balance due; a negative one an estimated refund.\n\nClick any figure to see every line of the working.\n\n## Scenarios\n- *+$5,000 self-employment income:* adds income tax at your marginal rate plus about 14.1% self-employment tax (15.3% × 92.35%).\n- *+$X retirement contribution:* a traditional (pre-tax) contribution lowers taxable income by X; a Roth contribution does not.\n\n## Standard vs itemized\nItemizing helps only when mortgage interest, state and local taxes (capped), charitable gifts and large medical costs add up to more than the standard deduction. The advisor tells you when you get within 10%."
           },
           {
             "t": "disclaimer"
@@ -528,7 +528,7 @@
         "blocks": [
           {
             "t": "md",
-            "md": "## Who pays estimated tax\nIf tax is not withheld from some income (self-employment, rentals, large investment gains), quarterly estimated payments cover it. In the US the penalty generally applies when you owe **$1,000 or more** at filing.\n\n## Deadlines (US federal)\n| Period | Income earned | Due |\n|---|---|---|\n| Q1 | Jan 1 – Mar 31 | April 15 |\n| Q2 | Apr 1 – May 31 | June 15 |\n| Q3 | Jun 1 – Aug 31 | September 15 |\n| Q4 | Sep 1 – Dec 31 | January 15 (next year) |\n\nDeadlines that fall on a weekend or holiday move to the next business day.\n\n## Safe harbor\nYou generally avoid the underpayment penalty if withholding plus estimates cover at least:\n- **100% of last year's total tax** (110% if last year's AGI was over $150,000), or\n- **90% of this year's tax**.\n\nThe suggested amounts below split the prior-year safe harbor, minus withholding, into four payments."
+            "md": "## Who pays estimated tax\nIf tax is not withheld from some income (self-employment, rentals, large investment gains), quarterly estimated payments cover it. In the US the penalty generally applies when you owe **$1,000 or more** at filing.\n\n## Deadlines (US federal)\n| Period | Income earned | Due |\n|---|---|---|\n| Q1 | Jan 1 – Mar 31 | April 15 |\n| Q2 | Apr 1 – May 31 | June 15 |\n| Q3 | Jun 1 – Aug 31 | September 15 |\n| Q4 | Sep 1 – Dec 31 | January 15 (next year) |\n\nDeadlines that fall on a weekend or holiday move to the next business day.\n\n## Safe harbor\nYou generally avoid the underpayment penalty if withholding plus estimates cover at least:\n- **100% of last year’s total tax** (110% if last year’s AGI was over $150,000), or\n- **90% of this year’s tax**.\n\nThe suggested amounts below split the prior-year safe harbor, minus withholding, into four payments."
           },
           {
             "t": "database",
@@ -902,7 +902,7 @@
           {
             "key": "prior-return",
             "values": {
-              "name": "Last year's tax return",
+              "name": "Last year’s tax return",
               "status": "expected",
               "for": "self",
               "notes": "Handy for comparing years and for anything carried over."
@@ -1660,7 +1660,7 @@
       "when": "coalesce(metrics.taxes_fund, -1) >= 0 and metrics.taxes_fund < metrics.est_balance",
       "severity": "info",
       "title": "Taxes fund is below the estimated balance due",
-      "body": "Money's Taxes fund holds {{fmt_money(metrics.taxes_fund)}}; the estimate is {{fmt_money(metrics.est_balance)}}.",
+      "body": "Money’s Taxes fund holds {{fmt_money(metrics.taxes_fund)}}; the estimate is {{fmt_money(metrics.est_balance)}}.",
       "mathMetrics": [
         "taxes_fund",
         "est_balance"

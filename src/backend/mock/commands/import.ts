@@ -10,17 +10,20 @@
  *   mentions resolved in pass 2, `#tags` read from the source (not escaped `\#`, not numbers) → a "Tags" line.
  *   markdownParity.json (written by the Rust test) checks both against the same files.
  * - Notion zips (nested Part-N.zip, limits from §9.16): HTML is preferred when present (details → toggle, aside →
- *   callout, column-list → columns, block colours, equations), databases come from CSV (preferring `_all.csv`) with
- *   inferred property types and row bodies from the sibling folder, attachments become assets, links between pages
- *   become mentions (unresolved ones are reported). The whole import is one `import_undo` unit.
+ *   callout, column-list → columns, block colours, equations), databases come from CSV (preferring `_all.csv`) through
+ *   the table import (`importRows`, as Rust's `import_rows`) with row bodies from the sibling folder, columns that link
+ *   to rows become relations (what matches nothing is counted per column, as on desktop), attachments become assets,
+ *   links between pages become mentions (unresolved ones are reported with the page they are on). The whole import is
+ *   one `import_undo` unit.
  */
 import { BackendError } from '../../errors';
-import type { BlockColor, CellValue, Id, ImportKind, PropType, TipTapDoc, TipTapNode } from '../../types';
+import type { BlockColor, CellValue, Id, ImportKind, TipTapDoc, TipTapNode } from '../../types';
 import type { GrantsService, MockCallCtx, MockCtx, MockHandlers } from '../ctx';
 import { b, makeDoc, SCHEMA_VERSION } from '../lib/doc';
 import { iconOf, lucide } from '../lib/icons';
 import type { DbApi } from './db';
-import { inferType, parseBool, parseCsv, parseDateInput, parseNumber } from '@/features/databases/engine/csv';
+import { cleanTitle, eqIgnoreAsciiCase, rustTrim, splitList } from '../lib/tableImport';
+import { detectDelimiter, parseCsv } from '@/features/databases/engine/csv';
 import { unzip } from '@/features/sheets/engine/xlsx';
 import { mdEvents, type AlertKind, type MdEvent, type MdTag } from '@/features/editor/lib/commonmark';
 import { CALLOUT_COLORS, calloutIcon } from './export';
@@ -100,6 +103,9 @@ export interface MdContext {
   resolvePage?: (target: string) => Id | undefined;
   /** Resolve an image path to an asset id. */
   resolveAsset?: (path: string) => Id | undefined;
+  /** The title of a live (not trashed) page of the workspace with this id, for `emp://page/<id>` links (Rust
+   *  `Resolve::page_by_id`, fix round 5); `undefined` when there is none. */
+  resolvePageId?: (id: Id) => string | undefined;
   /** `#tags` found in the text; when given, a "Tags: …" line is added at the end (as Rust's `tags_line`). */
   tags?: Set<string>;
   unresolved?: { title: string; ref: string }[];
@@ -249,7 +255,19 @@ type LinkState =
   | { k: 'href' }
   | { k: 'page'; id: Id | undefined; target: string; start: number }
   | { k: 'image'; src: string }
-  | { k: 'emptyWiki'; start: number; target: string; pothole: boolean };
+  | { k: 'emptyWiki'; start: number; target: string; pothole: boolean }
+  /** An `emp://page/<id>` link to a page of the workspace (Rust `Internal`, fix round 5). */
+  | { k: 'internal'; id: Id; title: string; block: boolean; start: number };
+
+/** Rust `parse_internal_href`: the page id and block of an `emp://page/<id>[#block]` link (an id is a record id). */
+function internalTarget(href: string): { id: Id; block: boolean } | null {
+  if (!href.startsWith('emp://page/')) return null;
+  const rest = href.slice('emp://page/'.length);
+  const at = rest.indexOf('#');
+  const id = at < 0 ? rest : rest.slice(0, at);
+  if (!id || id.length > 64 || !/^[0-9a-z:_-]+$/.test(id)) return null;
+  return { id, block: at >= 0 && at < rest.length - 1 };
+}
 
 const isCode = (n: TipTapNode) => !!n.marks?.some((m) => m.type === 'code');
 
@@ -271,6 +289,21 @@ function trimEdges(nodes: TipTapNode[], keepLead: boolean): void {
   if (first && !keepLead && first.type === 'text' && !isCode(first) && first.text !== undefined) nodes[0] = { ...first, text: first.text.replace(/^[ \t\n\r]+/, '') };
   const last = nodes[nodes.length - 1];
   if (last && last.type === 'text' && !isCode(last) && last.text !== undefined) nodes[nodes.length - 1] = { ...last, text: last.text.replace(/[ \t\n\r]+$/, '') };
+}
+
+/** Adjacent text nodes with the same marks become one, as the editor keeps them: the parser hands an escaped character
+ *  over as text of its own (`Hi\!` is “Hi” then “!”), which must not split the stored text (Rust `join_texts`, fix round 5). */
+function joinTexts(nodes: TipTapNode[]): TipTapNode[] {
+  const out: TipTapNode[] = [];
+  for (const n of nodes) {
+    const prev = out[out.length - 1];
+    if (n.type === 'text' && prev?.type === 'text' && JSON.stringify(prev.marks ?? null) === JSON.stringify(n.marks ?? null) && JSON.stringify(prev.attrs ?? null) === JSON.stringify(n.attrs ?? null)) {
+      out[out.length - 1] = { ...prev, text: (prev.text ?? '') + (n.text ?? '') };
+      continue;
+    }
+    out.push(n);
+  }
+  return out;
 }
 
 /** Removes the first `n` characters of leading text nodes (Rust `strip_chars`). */
@@ -427,7 +460,7 @@ class MdBuilder {
       this.flushPending();
       return;
     }
-    const nodes = this.inline;
+    const nodes = joinTexts(this.inline);
     this.inline = [];
     trimEdges(nodes, keepLead);
     this.place({ type: 'paragraph', content: nodes });
@@ -534,7 +567,10 @@ class MdBuilder {
           return;
         }
         if (!first) this.inline.push({ type: 'hardBreak' });
-        this.text(ev.text.replace(/[\r\n]+$/, ''));
+        // A line of only `<br>` is a line break, as inline (the export writes an empty paragraph so; Rust, fix round 5).
+        const line = ev.text.replace(/[\r\n]+$/, '');
+        if (isBr(line)) this.inline.push({ type: 'hardBreak' });
+        else this.text(line);
         return;
       }
       case 'inlineHtml':
@@ -621,6 +657,8 @@ class MdBuilder {
         const dest = tag.dest;
         const decoded = percentDecode(dest);
         const local = !tag.wiki && !allowedHref(dest) && !dest.includes('://') && !dest.startsWith('#');
+        const internal = tag.wiki || local || allowedHref(dest) ? null : internalTarget(dest);
+        const internalTitle = internal ? this.cx.resolvePageId?.(internal.id) : undefined;
         if (tag.wiki && !trimWs(decoded)) this.links.push({ k: 'emptyWiki', start: this.inline.length, target: dest, pothole: !!tag.pothole });
         else if (tag.wiki || local) {
           const target = decoded.split('#')[0];
@@ -628,6 +666,11 @@ class MdBuilder {
         } else if (allowedHref(dest)) {
           this.marks.push({ type: 'link', attrs: { href: dest } });
           this.links.push({ k: 'href' });
+        } else if (internal && internalTitle !== undefined) {
+          // A link to a page of this workspace (as the export writes pages outside it): kept as a link to the page, or
+          // a mention of it (Rust, fix round 5). One to a page that isn't there keeps its text only.
+          this.marks.push({ type: 'link', attrs: { href: dest } });
+          this.links.push({ k: 'internal', id: internal.id, title: internalTitle, block: internal.block, start: this.inline.length });
         } else {
           // Disallowed schemes (javascript:, data:, …) and in-page anchors become plain text.
           this.links.push({ k: 'page', id: undefined, target: '', start: this.inline.length });
@@ -663,7 +706,7 @@ class MdBuilder {
         this.heading = null;
         this.refLead = false;
         this.endUnderline();
-        const nodes = this.inline;
+        const nodes = joinTexts(this.inline);
         this.inline = [];
         const text = trimWs(plain(nodes));
         if (level === 1 && this.title === null) {
@@ -717,7 +760,7 @@ class MdBuilder {
       case 'tableCell': {
         this.refLead = false;
         this.endUnderline();
-        const cell = this.inline;
+        const cell = joinTexts(this.inline);
         this.inline = [];
         const rows = this.table;
         if (rows && rows.length) rows[rows.length - 1].push(cell);
@@ -755,6 +798,22 @@ class MdBuilder {
               this.marks.splice(i, 1);
               break;
             }
+        } else if (l?.k === 'internal') {
+          for (let i = this.marks.length - 1; i >= 0; i--)
+            if (this.marks[i].type === 'link') {
+              this.marks.splice(i, 1);
+              break;
+            }
+          const start = Math.min(l.start, this.inline.length);
+          const label = trimWs(plain(this.inline.slice(start)));
+          // The export writes a mention as the page's name (`Untitled` for a page with none, `Linked page` when the name
+          // was not known): that text is the mention again.
+          const title = trimWs(l.title);
+          const named = label === title || (title === '' && label === 'Untitled') || label === 'Linked page';
+          if (!l.block && named) {
+            this.inline.length = start;
+            this.inline.push({ type: 'mention', attrs: { kind: 'page', pageId: l.id } });
+          }
         } else if (l?.k === 'emptyWiki') {
           const label = plain(this.inline.splice(Math.min(l.start, this.inline.length)));
           this.text(l.pothole ? `[[${l.target}|${label}]]` : `[[${label}]]`);
@@ -902,7 +961,8 @@ function htmlInline(node: Node, cx: HtmlCx, marks: Mark[] = []): TipTapNode[] {
       if (target) return void out.push({ type: 'mention', attrs: { kind: 'page', pageId: target } });
       const safe = safeHref(href);
       if (safe) next = [...next, { type: 'link', attrs: { href: safe } }];
-      else if (/\.(md|html)(#.*)?$/i.test(href)) cx.unresolved?.push({ title: (el.textContent ?? '').trim() || href, ref: decodeURIComponent(href) });
+      // Rust lists the target as written, %-decoded and without its #fragment.
+      else if (/\.(md|html)(#.*)?$/i.test(href)) cx.unresolved?.push({ title: (el.textContent ?? '').trim() || href, ref: pctDecode(href).split('#')[0] });
     }
     if (tag === 'span' && cls) {
       const c = colorFromClass(cls);
@@ -1018,7 +1078,7 @@ function htmlBlocks(el: Element, cx: HtmlCx): TipTapNode[] {
         const a = el.querySelector('a');
         const target = a ? cx.linkTarget(a.getAttribute('href') ?? '') : undefined;
         if (target) return [b.pageLink(target)];
-        if (a) cx.unresolved?.push({ title: (a.textContent ?? '').trim(), ref: decodeURIComponent(a.getAttribute('href') ?? '') });
+        if (a) cx.unresolved?.push({ title: (a.textContent ?? '').trim(), ref: pctDecode(a.getAttribute('href') ?? '').split('#')[0] });
         return a ? [b.p(trimInline(htmlInline(a, cx)))] : [];
       }
       const img = el.querySelector('img');
@@ -1109,6 +1169,15 @@ const stripId = (seg: string) => {
   const base = seg.replace(/\.[a-z0-9]+$/i, '');
   const m = NOTION_ID.exec(base);
   return { title: (m ? base.slice(0, m.index) : base).trim(), id: m?.[1]?.toLowerCase() };
+};
+
+/** Rust `percent_decode`: a link target with its %-escapes decoded (kept as written when they are malformed). */
+const pctDecode = (s: string) => {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
 };
 
 function isNotion(files: Files): boolean {
@@ -1229,6 +1298,11 @@ async function importMarkdownFiles(ctx: MockCallCtx, files: Files, workspaceId: 
         const key = clean.split('/').pop()?.toLowerCase() ?? '';
         return folderPage.get(joinPath(dirOf(path), clean)) ?? pageByTitle.get(key) ?? pageByPath.get(joinPath(dirOf(path), `${clean}.md`)) ?? existingByTitle(ctx, workspaceId, key);
       },
+      // `emp://page/<id>`: a live page of this workspace (Rust `FolderResolver::page_by_id`, fix round 5).
+      resolvePageId: (pid) => {
+        const page = ctx.pages.get(pid);
+        return page && !page.deletedAt && page.workspaceId === workspaceId ? page.title : undefined;
+      },
       resolveAsset: (p) => {
         const full = files.has(p) ? p : joinPath(dirOf(path), p);
         const hit = files.get(full) ?? Array.from(files.entries()).find(([k]) => k.endsWith(`/${p}`) || k === p)?.[1];
@@ -1265,45 +1339,81 @@ function parseHtml(text: string): Document | null {
   return new DOMParser().parseFromString(text, 'text/html');
 }
 
-const NOTION_DATE = /^([A-Z][a-z]+ \d{1,2}, \d{4})(?: (\d{1,2}:\d{2} ?[AP]M))?(?: → (.+))?$/;
-
-function notionValue(type: PropType, raw: string, optionIds: Map<string, Id>): CellValue | null {
-  const s = raw.trim();
-  if (!s) return null;
-  switch (type) {
-    case 'number': {
-      const n = parseNumber(s);
-      return n === null ? null : { t: 'number', v: n };
+/** Rust `relation_refs` (import/notion.rs): a Notion relation cell, `Title (Title%20id.md), Other (…)` or plain titles
+ *  separated by commas, as (title, lower-case Notion id) pairs. */
+function relationRefs(cell: string): [string, string | undefined][] {
+  const out: [string, string | undefined][] = [];
+  let rest = cell;
+  while (rustTrim(rest)) {
+    const open = rest.indexOf(' (');
+    const close = open >= 0 ? rest.indexOf(')', open) : -1;
+    if (close >= 0) {
+      const title = rustTrim(rustTrim(rest.slice(0, open)).replace(/^,+/, ''));
+      const target = pctDecode(rest.slice(open + 2, close));
+      out.push([title, stripId(target.split('/').pop() ?? '').id]);
+      rest = rest.slice(close + 1);
+      continue;
     }
-    case 'checkbox':
-      return { t: 'check', v: parseBool(s) };
-    case 'date': {
-      const m = NOTION_DATE.exec(s);
-      if (m) {
-        const start = new Date(`${m[1]}${m[2] ? ` ${m[2]}` : ''}`);
-        if (!Number.isNaN(start.getTime())) {
-          const iso = m[2] ? start.toISOString() : `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, '0')}-${String(start.getDate()).padStart(2, '0')}`;
-          return { t: 'date', v: { start: iso, time: !!m[2] } };
-        }
-      }
-      const d = parseDateInput(s);
-      return d ? { t: 'date', v: d } : null;
-    }
-    case 'url':
-    case 'email':
-    case 'phone':
-      return { t: type, v: s };
-    case 'select':
-      return optionIds.has(s.toLowerCase()) ? { t: 'select', v: optionIds.get(s.toLowerCase()) as Id } : null;
-    case 'multi_select':
-      return { t: 'multi', v: s.split(',').map((x) => optionIds.get(x.trim().toLowerCase())).filter((x): x is Id => !!x) };
-    default:
-      return { t: 'text', v: [{ text: raw }] };
+    for (const t of splitList(rest)) out.push([t, undefined]);
+    break;
   }
+  return out;
 }
 
-const TAG_COLORS: BlockColor[] = ['blue', 'green', 'orange', 'purple', 'pink', 'yellow', 'red', 'brown', 'gray'];
+/** Rust `looks_relation`: at least half of a column's non-empty values link to a page (`….md)` or `….html)`). */
+function looksRelation(values: string[]): boolean {
+  const non = values.filter((v) => rustTrim(v));
+  return non.length > 0 && non.filter((v) => v.includes('.md)') || v.includes('.html)')).length * 2 >= non.length;
+}
 
+/** Rust `strip_row_header`: a row page's leading `# Title` and Notion's `Key: value` lines for the database's columns. */
+function stripRowHeader(md: string, columns: string[]): string {
+  // `str::lines`: split at \n, a trailing \r dropped, no empty last line after a final newline.
+  const lines = md.split('\n').map((l) => (l.endsWith('\r') ? l.slice(0, -1) : l));
+  if (md.endsWith('\n')) lines.pop();
+  let i = 0;
+  const skipBlank = () => {
+    while (i < lines.length && !rustTrim(lines[i])) i++;
+  };
+  skipBlank();
+  if (i < lines.length && lines[i].startsWith('# ')) i++;
+  skipBlank();
+  while (i < lines.length) {
+    const colon = lines[i].indexOf(':');
+    if (colon < 0 || !columns.some((c) => eqIgnoreAsciiCase(c, rustTrim(lines[i].slice(0, colon))))) break;
+    i++;
+  }
+  return lines.slice(i).join('\n');
+}
+
+/** Rust `title_id`: a path component's cleaned title and lower-case Notion id. */
+const titleId = (component: string) => {
+  const { title, id } = stripId(component);
+  return { title: cleanTitle(title), id };
+};
+
+/** Rust's order of the export's entries: by path without the extension (and a CSV's `_all`), so parents come first. */
+const notionKey = (it: NotionItem) => {
+  const s = it.path.replace(/\.[a-z0-9]+$/i, '');
+  return it.format === 'csv' ? s.replace(/_all$/, '') : s;
+};
+const byKey = (a: NotionItem, z: NotionItem) => {
+  const x = notionKey(a);
+  const y = notionKey(z);
+  return x < y ? -1 : x > y ? 1 : 0;
+};
+
+const richPlain = (v: CellValue | undefined) => (v && v.t === 'text' ? v.v.map((r) => r.text).join('') : '');
+
+/**
+ * A Notion export, as Rust `import_notion` does it (r5-notion-links): pages first, then each database through the table
+ * import (`importRows`: typed columns, values that don't fit counted in one warning) without the columns that link to
+ * rows; then row pages are matched to rows by title (one warning per row page that matches none); then each linking
+ * column becomes a relation to the database holding most of the rows it names, with one "N links in Column couldn’t be
+ * matched." warning for the rest, or stays text when none match ("The links in Column couldn’t be matched and were
+ * kept as text."); last, the documents, whose links resolve by Notion id and then by title, unresolved ones listed with
+ * the page they are on. notion_links.json (written by crates/emp-store/tests/notion_links.rs) pins both sides.
+ */
 async function importNotionFiles(ctx: MockCallCtx, files: Files, workspaceId: Id, parentId: Id | null) {
   const created: Created = { rootIds: [], pageIds: [], assetIds: [] };
   const warnings: string[] = [];
@@ -1353,19 +1463,11 @@ async function importNotionFiles(ctx: MockCallCtx, files: Files, workspaceId: Id
     }
   }
 
-  // Order: parents before children.
-  const depth = (it: NotionItem): number => {
-    let d = 0;
-    let p = it.parentNid;
-    while (p && items.has(p) && d < 64) {
-      d++;
-      p = items.get(p)?.parentNid ?? null;
-    }
-    return d;
-  };
+  // Rust's order (by path): a folder's page comes before what is inside it.
   const ordered = Array.from(items.values())
     .filter((it) => !(it.kind === 'page' && it.parentNid && dbIds.has(it.parentNid)))
-    .sort((a, b2) => depth(a) - depth(b2) || a.title.localeCompare(b2.title));
+    .sort(byKey);
+  const parentOf = (it: NotionItem): Id | null => (it.parentNid && items.get(it.parentNid)?.newId ? (items.get(it.parentNid)?.newId as Id) : parentId);
 
   const total = ordered.length + 1;
   let done = 0;
@@ -1375,7 +1477,7 @@ async function importNotionFiles(ctx: MockCallCtx, files: Files, workspaceId: Id
   const docsHtml = new Map<string, Document>();
   for (const it of ordered) {
     if (it.kind !== 'page') continue;
-    const parent = it.parentNid && items.get(it.parentNid)?.newId ? (items.get(it.parentNid)?.newId as Id) : parentId;
+    const parent = parentOf(it);
     let icon: string | undefined;
     let title = it.title;
     if (it.format === 'html') {
@@ -1392,32 +1494,145 @@ async function importNotionFiles(ctx: MockCallCtx, files: Files, workspaceId: Id
     if (parent === parentId) created.rootIds.push(rec.id);
   }
 
-  const idFromHref = (href: string): string | undefined => {
-    let h = href;
-    try {
-      h = decodeURIComponent(href);
-    } catch {
-      /* keep raw */
+  // pass 1 (databases): the table import without the columns that link to rows, which wait until every row exists.
+  interface PendingDb {
+    it: NotionItem;
+    dbId: Id;
+    header: string[];
+    rows: string[][];
+    rowIds: Id[];
+    rowTitles: string[];
+    relations: number[];
+  }
+  const pending: PendingDb[] = [];
+  let dbCount = 0;
+  let rowCount = 0;
+  for (const it of ordered) {
+    if (it.kind !== 'database') continue;
+    ctx.checkCancelled();
+    done++;
+    if (!db) {
+      warnings.push(`Database “${it.title}” was skipped`);
+      continue;
     }
-    const file = h.split('#')[0].split('/').pop() ?? '';
-    return stripId(file).id;
+    ctx.progress(done, total, `Rebuilding database “${it.title}”`);
+    const text = decoder.decode(files.get(it.path)).replace(/^﻿/, '');
+    const table = parseCsv(text, detectDelimiter(text), undefined, 16_384);
+    const header = table[0]?.length ? table[0] : ['Name'];
+    const body = table.slice(1);
+    const relations = header.map((_, c) => c).filter((c) => c > 0 && looksRelation(body.slice(0, 200).map((r) => r[c] ?? '')));
+    const keep = header.map((_, c) => c).filter((c) => !relations.includes(c));
+    const parent = parentOf(it);
+    const res = await db.importRows(ctx, keep.map((c) => header[c]), body.map((r) => keep.map((c) => r[c] ?? '')), {
+      workspaceId,
+      parentId: parent,
+      title: cleanTitle(it.title),
+      icon: lucide('folder-open'),
+      silent: true,
+    });
+    warnings.push(...res.warnings);
+    it.newId = res.databaseId;
+    created.pageIds.push(res.databaseId);
+    if (parent === parentId) created.rootIds.push(res.databaseId);
+    dbCount++;
+    rowCount += res.inserted;
+    const primary = db.schema(ctx, res.databaseId).database.primaryPropId;
+    const live = db.rows(ctx, res.databaseId);
+    pending.push({ it, dbId: res.databaseId, header, rows: body, rowIds: live.map((r) => r.id), rowTitles: live.map((r) => richPlain(r.values[primary])), relations });
+    if (done % 4 === 0) await ctx.sleep(0, ctx.signal);
+  }
+
+  // Links resolve by Notion id, then by title (first come: a database's row titles, then its own title, in path order).
+  const ids = new Map<string, Id>();
+  const titles = new Map<string, Id>();
+  const titled = (t: string, id: Id) => void (titles.has(t) || titles.set(t, id));
+  const pendingOf = new Map(pending.map((p) => [p.it.nid, p] as const));
+  for (const it of ordered) {
+    if (!it.newId) continue;
+    const p = pendingOf.get(it.nid);
+    p?.rowTitles.forEach((t, i) => titled(cleanTitle(t).toLowerCase(), p.rowIds[i]));
+    ids.set(it.nid, it.newId);
+    titled(cleanTitle(it.title).toLowerCase(), it.newId);
+  }
+
+  // Row pages: matched to rows by title, in order; a row page's Notion id then names its row.
+  const rowDocs: { it: NotionItem; rowId: Id; header: string[] }[] = [];
+  for (const p of pending) {
+    const used = p.rowIds.map(() => false);
+    for (const rp of (rowPages.get(p.it.nid) ?? []).sort(byKey)) {
+      const t = cleanTitle(rp.title);
+      const i = p.rowTitles.findIndex((rt, k) => !used[k] && cleanTitle(rt) === t);
+      if (i < 0) {
+        warnings.push(`Row page ${t} has no matching row and was skipped.`);
+        continue;
+      }
+      used[i] = true;
+      ids.set(rp.nid, p.rowIds[i]);
+      rowDocs.push({ it: rp, rowId: p.rowIds[i], header: p.header });
+    }
+  }
+
+  // pass 2a: the linking columns. A relation to the database owning most of the rows they name, the rest counted in one
+  // warning per column; text when no link matches.
+  const rowDb = new Map<Id, Id>();
+  for (const p of pending) for (const r of p.rowIds) rowDb.set(r, p.dbId);
+  for (const p of pending) {
+    if (!db || !p.relations.length) continue;
+    for (const c of p.relations) {
+      const name = p.header[c];
+      let misses = 0;
+      const resolved = p.rows.map((r) => {
+        const v: Id[] = [];
+        for (const [title, nid] of relationRefs(r[c] ?? '')) {
+          const hit = (nid !== undefined ? ids.get(nid) : undefined) ?? titles.get(title.toLowerCase());
+          if (hit) v.push(hit);
+          else misses++;
+        }
+        return v;
+      });
+      const votes = new Map<Id, number>();
+      for (const v of resolved) for (const id of v) {
+        const d = rowDb.get(id);
+        if (d) votes.set(d, (votes.get(d) ?? 0) + 1);
+      }
+      let target: Id | undefined;
+      let best = 0;
+      for (const [d, n] of votes) if (n > best) [target, best] = [d, n];
+      if (target) {
+        const prop = db.createProperty(ctx, p.dbId, { name, type: 'relation', config: { targetDatabaseId: target } }, undefined, { silent: true });
+        const updates = resolved.flatMap((v, i) => (v.length && p.rowIds[i] ? [{ id: p.rowIds[i], values: { [prop.id]: { t: 'relation', v } as CellValue } }] : []));
+        if (updates.length) db.updateRows(ctx, updates);
+        // "1 link", "3 links" (fv-ee#11), as on desktop.
+        if (misses) warnings.push(`${misses} ${misses === 1 ? 'link' : 'links'} in ${name} couldn’t be matched.`);
+      } else {
+        const prop = db.createProperty(ctx, p.dbId, { name, type: 'text' }, undefined, { silent: true });
+        const updates = p.rows.flatMap((r, i) => {
+          const text = relationRefs(r[c] ?? '').map((x) => x[0]);
+          return text.length && p.rowIds[i] ? [{ id: p.rowIds[i], values: { [prop.id]: { t: 'text', v: [{ text: text.join(', ') }] } as CellValue } }] : [];
+        });
+        if (updates.length) db.updateRows(ctx, updates);
+        warnings.push(`The links in ${name} couldn’t be matched and were kept as text.`);
+      }
+    }
+    db.emitChanged(ctx, p.dbId);
+  }
+
+  // pass 2b: documents (pages, then row bodies).
+  const resolveNotion = (target: string): Id | undefined => {
+    const { title, id } = titleId(target.split('/').pop() ?? '');
+    return (id !== undefined ? ids.get(id) : undefined) ?? titles.get(title.toLowerCase());
   };
   const linkTarget = (href: string): Id | undefined => {
     if (/^[a-z]+:/i.test(href)) {
       const m = /notion\.so\/.*?([0-9a-f]{32})/i.exec(href);
-      return m ? items.get(m[1].toLowerCase())?.newId : undefined;
+      return m ? ids.get(m[1].toLowerCase()) : undefined;
     }
-    const nid = idFromHref(href);
-    return nid ? items.get(nid)?.newId : undefined;
+    const target = pctDecode(href).split('#')[0];
+    return target ? resolveNotion(target) : undefined;
   };
   const assetCache = new Map<string, Id | undefined>();
   const assetFor = (base: string) => (src: string): Id | undefined => {
-    let s = src;
-    try {
-      s = decodeURIComponent(src);
-    } catch {
-      /* keep raw */
-    }
+    const s = pctDecode(src);
     if (/^[a-z]+:/i.test(s)) return undefined;
     const full = joinPath(base, s);
     if (assetCache.has(full)) return assetCache.get(full);
@@ -1427,98 +1642,39 @@ async function importNotionFiles(ctx: MockCallCtx, files: Files, workspaceId: Id
     return id;
   };
 
-  const contentOf = (it: NotionItem, html?: Document): TipTapNode[] => {
+  /** A document's blocks; the links it can't resolve are listed under `title` (the page they are on), as on desktop. */
+  const contentOf = (it: NotionItem, title: string, row?: { header: string[] }, html?: Document): TipTapNode[] => {
     const base = dirOf(it.path);
+    const missed: { title: string; ref: string }[] = [];
+    let blocks: TipTapNode[] | undefined;
     if (it.format === 'html') {
       const doc = html ?? parseHtml(decoder.decode(files.get(it.path)));
       if (doc) {
         const body = doc.querySelector('.page-body') ?? doc.body;
-        const cx: HtmlCx = { baseDir: base, linkTarget, assetFor: assetFor(base), unsupported, unresolved };
-        return Array.from(body.children).flatMap((c) => htmlBlocks(c, cx));
+        const cx: HtmlCx = { baseDir: base, linkTarget, assetFor: assetFor(base), unsupported, unresolved: missed };
+        blocks = Array.from(body.children).flatMap((c) => htmlBlocks(c, cx));
       }
     }
-    const text = decoder.decode(files.get(it.path));
-    const parsed = parseMarkdown(text, {
-      unresolved,
-      resolvePage: (target) => {
-        const nid = idFromHref(target);
-        return nid ? items.get(nid)?.newId : undefined;
-      },
-      resolveAsset: assetFor(base),
-    }, { takeTitle: true, blockId: () => ctx.blockId() });
-    return parsed.blocks;
+    if (!blocks) {
+      const text = decoder.decode(files.get(it.path));
+      blocks = parseMarkdown(row ? stripRowHeader(text, row.header) : text, { unresolved: missed, resolvePage: resolveNotion, resolveAsset: assetFor(base) }, { takeTitle: !row, blockId: () => ctx.blockId() }).blocks;
+    }
+    for (const u of missed) unresolved.push({ title, ref: u.ref });
+    return blocks;
   };
 
-  // pass 2: databases + page content
-  let dbCount = 0;
-  let rowCount = 0;
   for (const it of ordered) {
+    if (it.kind !== 'page' || !it.newId) continue;
     ctx.checkCancelled();
     done++;
-    if (it.kind === 'page' && it.newId) {
-      ctx.docs.save(it.newId, 'page', makeDoc(contentOf(it, docsHtml.get(it.nid))));
-      ctx.progress(done, total, `Converting “${it.title}”`);
-    } else if (it.kind === 'database') {
-      if (!db) {
-        warnings.push(`Database “${it.title}” was skipped`);
-        continue;
-      }
-      ctx.progress(done, total, `Rebuilding database “${it.title}”`);
-      const rows = parseCsv(decoder.decode(files.get(it.path)).replace(/^﻿/, ''));
-      if (!rows.length) continue;
-      const header = rows[0].map((h, k) => h.trim() || `Column ${k + 1}`);
-      const body = rows.slice(1).filter((r) => r.some((c) => c.trim()));
-      const types: PropType[] = header.map((_, k) => {
-        if (k === 0) return 'title';
-        const values = body.map((r) => r[k] ?? '').filter((v) => v.trim());
-        if (values.length && values.every((v) => NOTION_DATE.test(v.trim()))) return 'date';
-        if (values.length && values.every((v) => /^(yes|no)$/i.test(v.trim()))) return 'checkbox';
-        if (values.some((v) => /\.(md|html)\)?$/i.test(v) || /%20[0-9a-f]{32}/i.test(v))) return 'text';
-        const commaVals = new Set(values.flatMap((v) => v.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean)));
-        if (values.some((v) => v.includes(',')) && commaVals.size <= 50 && values.length >= 2) return 'multi_select';
-        const t = inferType(values, false);
-        return t === 'title' ? 'text' : t;
-      });
-      const options = header.map((_, k) => {
-        const t = types[k];
-        if (t !== 'select' && t !== 'multi_select') return null;
-        const names = new Map<string, string>();
-        for (const r of body) for (const v of (t === 'multi_select' ? (r[k] ?? '').split(',') : [r[k] ?? ''])) if (v.trim()) names.set(v.trim().toLowerCase(), v.trim());
-        return Array.from(names.values()).slice(0, 200).map((name, n) => ({ id: `opt_${ctx.blockId()}`, name, color: TAG_COLORS[n % TAG_COLORS.length] }));
-      });
-      const parent = it.parentNid && items.get(it.parentNid)?.newId ? (items.get(it.parentNid)?.newId as Id) : parentId;
-      const { db: dbRec, page } = db.createDatabase(ctx, {
-        workspaceId,
-        parentId: parent,
-        title: it.title || 'Untitled database',
-        icon: lucide('folder-open'),
-        properties: header.map((name, k) => ({ name, type: types[k], ...(options[k] ? { config: { options: options[k] } } : {}) })),
-        silent: true,
-      });
-      it.newId = page.id;
-      created.pageIds.push(page.id);
-      if (parent === parentId) created.rootIds.push(page.id);
-      dbCount++;
-      const props = db.schema(ctx, dbRec.id).properties;
-      const propFor = header.map((name, k) => (k === 0 ? props.find((p) => p.type === 'title') : props.find((p) => p.name === name)));
-      const optionMaps = options.map((o) => new Map((o ?? []).map((x) => [x.name.toLowerCase(), x.id] as const)));
-      const bodies = new Map((rowPages.get(it.nid) ?? []).map((rp) => [rp.title.toLowerCase(), rp] as const));
-      for (const r of body) {
-        const values: Record<Id, CellValue> = {};
-        header.forEach((_, k) => {
-          const p = propFor[k];
-          if (!p) return;
-          const v = k === 0 ? { t: 'text' as const, v: [{ text: (r[0] ?? '').trim() }] } : notionValue(types[k], r[k] ?? '', optionMaps[k]);
-          if (v) values[p.id] = v;
-        });
-        const rp = bodies.get((r[0] ?? '').trim().toLowerCase());
-        const rowDoc: TipTapDoc | undefined = rp ? makeDoc(contentOf(rp)) : undefined;
-        db.createRow(ctx, dbRec.id, { values, silent: true, ...(rowDoc && rowDoc.content[0]?.content?.length ? { doc: rowDoc } : {}) });
-        rowCount++;
-      }
-      db.emitChanged(ctx, dbRec.id);
-    }
+    ctx.docs.save(it.newId, 'page', makeDoc(contentOf(it, cleanTitle(it.title), undefined, docsHtml.get(it.nid))));
+    ctx.progress(done, total, `Converting “${it.title}”`);
     if (done % 4 === 0) await ctx.sleep(0, ctx.signal);
+  }
+  for (const r of rowDocs) {
+    ctx.checkCancelled();
+    const rowDoc: TipTapDoc = makeDoc(contentOf(r.it, cleanTitle(r.it.title), { header: r.header }));
+    if (rowDoc.content[0]?.content?.length) ctx.docs.save(r.rowId, 'row', rowDoc);
   }
 
   for (const [, count] of unsupported) if (count) warnings.push(`${count} ${count === 1 ? 'embed was' : 'embeds were'} kept as links`);
@@ -1529,16 +1685,11 @@ async function importNotionFiles(ctx: MockCallCtx, files: Files, workspaceId: Id
       databases: dbCount,
       rows: rowCount,
       assets: created.assetIds.length,
-      unresolved: dedupe(unresolved).slice(0, 100),
+      unresolved,
       warnings,
     },
     created,
   };
-}
-
-function dedupe<T extends { ref: string }>(list: T[]): T[] {
-  const seen = new Set<string>();
-  return list.filter((x) => (seen.has(x.ref) ? false : (seen.add(x.ref), true)));
 }
 
 function finish(ctx: MockCallCtx, workspaceId: Id, created: Created): void {

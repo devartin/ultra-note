@@ -54,7 +54,7 @@
 //      the marker), marks, list starts, a `!` before a link as text and a line break in a heading.
 // Port: E2E_PORT (default 5100; the native port is E2E_PORT + 1).
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
@@ -62,6 +62,7 @@ import { ui } from '../lib/ui.mjs';
 import { waitBoot, onboardPlain, endSession, waitHome, holdDevReloads } from '../lib/flows.mjs';
 import { nativeClick } from '../lib/shell.mjs';
 import { setImageIcon } from './sheets-grid.mjs';
+import { appPidsForDataHome } from '../lib/cleanup.mjs';
 
 export const name = 'docs-db';
 
@@ -146,13 +147,11 @@ function windowOf(pid) {
   }
 }
 
-/** The pid of the app launched for `dataHome` (its XDG_DATA_HOME). */
+/** The pid of the app launched for `dataHome` (its XDG_DATA_HOME), '' when it is not running. The shared helper reads
+ * /proc and matches the app by name, so a WebKitWebDriver or tauri-driver for the same folder, or another lane's app
+ * whose command line merely mentions emp-app, is never taken for it (fix round 5, r5-specs-pids). */
 function appPidOf(dataHome) {
-  try {
-    return execFileSync('bash', ['-c', `for p in $(pgrep -f emp-app); do if tr '\\0' '\\n' < /proc/$p/environ 2>/dev/null | grep -qx "XDG_DATA_HOME=${dataHome}"; then echo $p; fi; done`], { encoding: 'utf8' }).trim().split('\n')[0];
-  } catch {
-    return '';
-  }
+  return String(appPidsForDataHome(dataHome)[0] ?? '');
 }
 
 const xdo = (...args) => {
@@ -587,6 +586,98 @@ export default async function run({ shots }) {
     await s.keys(KEY.enter);
     await sleep(800);
     check(JSON.stringify((await rows())[0].values[P.Token.id] ?? null).includes('••••'), `a secret was not stored: ${JSON.stringify((await rows())[0].values[P.Token.id])}`);
+    // ── 7a. Fix round 5 (r5-db-moneyparse): typing into a money cell follows the import's rule. “(12)” is −12; “1e3”
+    // and “12abc” are refused (the field is marked and the editor stays open) instead of being stored as 13 and 12.
+    {
+      const price = async () => (await rows())[0].values[P.Price.id]?.v ?? null;
+      const editorState = () => s.exec(`const i=document.querySelector('.edb-editor input');return i?{open:true,invalid:i.getAttribute('aria-invalid')==='true'}:{open:false}`);
+      const typeMoney = async (text) => {
+        await dbl('Price');
+        await s.exec(`const i=document.querySelector('.edb-editor input');if(i)i.select()`);
+        await typeText(s, text);
+        await s.keys(KEY.enter);
+        await sleep(700);
+        return editorState();
+      };
+      for (const bad of ['1e3', '12abc']) {
+        const st = await typeMoney(bad);
+        check(st.open && st.invalid, `typing “${bad}” into a money cell was not refused (${JSON.stringify(st)})`);
+        if (st.open) {
+          await s.keys(KEY.escape);
+          await sleep(500);
+        }
+        check((await price()) === '19.99', `typing “${bad}” into a money cell stored ${await price()}`);
+      }
+      const st = await typeMoney('(12)');
+      check(!st.open, `“(12)” left the money editor open (${JSON.stringify(st)})`);
+      check((await price()) === '-12', `typing “(12)” into a money cell stored ${await price()}, not −12`);
+      await invoke(s, 'db_rows_update', { updates: [{ id: (await rows())[0].id, values: { [P.Price.id]: { t: 'money', v: '19.99', cur: 'USD' } } }] });
+    }
+    // ── 7a'. Fix round 5 (r5-db-popovers): a toast floats over a cell editor and a property menu without belonging to
+    // them. Pressing it (the URL editor's Copy raises “Copied”, Ctrl+L raises “Link copied”) leaves both open, and the
+    // URL editor keeps its focus and its keys.
+    {
+      const site = await invoke(s, 'db_property_create', { databaseId: dbc.page.id, name: 'Site', type: 'url', config: {} });
+      const row0 = (await rows())[0].id;
+      await invoke(s, 'db_rows_update', { updates: [{ id: row0, values: { [site.id]: { t: 'url', v: 'https://example.com/a' } } }] });
+      await invoke(s, 'db_view_update', { id: sc.views[0].id, patch: { visibleProps: [title, P.Notes.id, P.Token.id, P.Price.id, fx.id, P.When.id, site.id] } });
+      await waitFor(async () => (await col('Site')) >= 0, 8000, 'the Site column shows').catch((e) => problems.push(e.message));
+      const clickAt = (p) => pointer(s, [{ type: 'pointerMove', origin: 'viewport', x: p.x, y: p.y, duration: 20 }, { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }]);
+      const toastAt = () => s.exec(`const t=[...document.querySelectorAll('.emp-toast:not([data-behind])')].pop();if(!t)return null;const r=t.getBoundingClientRect();return {x:Math.round(r.left+12),y:Math.round(r.top+r.height/2)}`);
+      const pressToast = async (text) => {
+        await waitFor(async () => (await s.exec(`return [...document.querySelectorAll('.emp-toast')].some(t=>t.textContent.includes(arguments[0]))`, [text])) === true, 4000, `the “${text}” toast`);
+        const p = await toastAt();
+        if (p) await clickAt(p);
+        await sleep(700);
+      };
+      try {
+        await dbl('Site');
+        // A single click already opens a URL cell's editor, so the double click's second press lands in its field and
+        // selects the word under the pointer (as any text field does). Put the caret at the end so the keys typed
+        // after the toast press have one expected result.
+        const caret = `const i=document.querySelector('.edb-editor input');return i?[i.selectionStart,i.selectionEnd,i.value.length]:null`;
+        await s.exec(`const i=document.querySelector('.edb-editor input');if(i)i.setSelectionRange(i.value.length,i.value.length)`);
+        const caretBefore = await s.exec(caret);
+        const copy = await s.exec(`const b=document.querySelector('.edb-editor button[aria-label="Copy"]');if(!b)return null;const r=b.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}`);
+        check(!!copy, 'the URL cell editor has no Copy button');
+        if (copy) await clickAt(copy);
+        await pressToast('Copied');
+        const after = await s.exec(`return {editor:!!document.querySelector('.edb-editor'),focus:!!document.activeElement?.closest('.edb-editor')}`);
+        check(after.editor && after.focus, `pressing a toast closed the cell editor or took its focus (${JSON.stringify(after)})`);
+        const caretAfter = await s.exec(caret);
+        check(JSON.stringify(caretAfter) === JSON.stringify(caretBefore), `pressing a toast moved the URL editor's caret from ${JSON.stringify(caretBefore)} to ${JSON.stringify(caretAfter)}`);
+        if (after.editor) {
+          await s.keys('x');
+          await s.keys(KEY.enter);
+          await sleep(800);
+        }
+        const url = (await rows())[0].values[site.id]?.v ?? null;
+        check(url === 'https://example.com/ax', `the URL typed after pressing a toast is ${JSON.stringify(url)}`);
+        await u.shot('7a-cell-editor-after-toast');
+        // The column header's menu: Tab moves into its items, Ctrl+L raises a toast over it. Editing Site scrolled the
+        // table to the right; scroll back so the Notes header is on screen.
+        await s.exec(`const sc=document.querySelector('.edb-table-scroll');if(sc)sc.scrollLeft=0`);
+        await sleep(400);
+        const head = await s.exec(`const h=[...document.querySelectorAll('[role=columnheader]')].find(h=>h.innerText.trim()==='Notes');if(!h)return null;const r=h.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}`);
+        check(!!head, 'the Notes column header is not on screen');
+        if (head) await clickAt(head);
+        await sleep(700);
+        const menuOpen = () => s.exec(`return !!document.querySelector('.edb-prop-menu')`);
+        check(await menuOpen(), 'the property menu did not open');
+        await s.keys(KEY.tab);
+        await sleep(200);
+        await s.chord([KEY.ctrl], 'l');
+        await pressToast('Link copied');
+        check(await menuOpen(), 'pressing a toast closed the property menu');
+        await u.shot('7a-property-menu-after-toast');
+        await s.keys(KEY.escape);
+        await sleep(500);
+        check(!(await menuOpen()), 'Escape did not close the property menu after a toast press');
+      } catch (e) {
+        problems.push(`toast over a cell editor: ${e.message}`);
+        await s.keys(KEY.escape).catch(() => undefined);
+      }
+    }
     // Rename the view from its tab's context menu.
     const tab = await s.exec(`const t=document.querySelector('.edb-tab');const r=t.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}`);
     // A dispatched contextmenu, not a button-2 pointer action: after one, WebKitWebDriver can drop Shift and pointerdown
@@ -1537,6 +1628,9 @@ export default async function run({ shots }) {
         const tx = (text, marks) => (marks ? { type: 'text', text, marks: marks.map((m) => ({ type: m })) } : { type: 'text', text });
         const callout = (v, color, text, kids, t = 'lucide') => B({ type: 'callout', attrs: { icon: { t, v }, color }, content: text ? words(text) : [] }, kids);
         const bangTarget = (await invoke(s, 'page_create', { workspaceId: ws, parentId: null, kind: 'doc', title: 'Bang target' })).meta;
+        // Fix round 5 (r5-md-pagelinks): a page in the trash is no target for a link in an imported file.
+        const gonePage = (await invoke(s, 'page_create', { workspaceId: ws, parentId: null, kind: 'doc', title: 'Gone page' })).meta;
+        await invoke(s, 'page_delete', { ids: [gonePage.id] });
         const r3Page = (
           await invoke(s, 'page_create', {
             workspaceId: ws,
@@ -1585,6 +1679,17 @@ export default async function run({ shots }) {
                     B({ type: 'bulletItem', content: words('Foo') }, [B({ type: 'bulletItem', content: [] })]),
                     B({ type: 'paragraph', content: [tx('Great!'), { type: 'text', text: 'Read more', marks: [{ type: 'link', attrs: { href: 'https://example.com/more' } }] }, tx(' today')] }),
                     B({ type: 'paragraph', content: [tx('Hi!'), { type: 'mention', attrs: { kind: 'page', pageId: bangTarget.id } }] }),
+                    // Fix round 5 (r5-md-emptypara): a bullet, numbered or task item, a quote or a callout with no text of
+                    // its own keeps an empty (or line-break-only) first block and the blocks after it.
+                    B({ type: 'bulletItem', content: [] }, [B({ type: 'paragraph', content: [] }), B({ type: 'paragraph', content: words('Bullet child') })]),
+                    B({ type: 'numberedItem', attrs: { start: 1 }, content: [] }, [B({ type: 'paragraph', content: [{ type: 'hardBreak' }] }), B({ type: 'bulletItem', content: words('Numbered child') })]),
+                    B({ type: 'todoItem', attrs: { checked: false }, content: [] }, [B({ type: 'paragraph', content: [] }), B({ type: 'paragraph', content: words('Task child') })]),
+                    B({ type: 'quote', content: [] }, [B({ type: 'paragraph', content: [{ type: 'hardBreak' }] }), B({ type: 'paragraph', content: words('Quote child') })]),
+                    callout('info', 'blue', '', [B({ type: 'paragraph', content: [] }), B({ type: 'paragraph', content: words('Callout child') })]),
+                    // Fix round 5 (r5-md-pagelinks): a link to a page of the workspace stays a link to it; a mention of a
+                    // page in the trash comes back as its text only.
+                    B({ type: 'paragraph', content: [tx('See '), { type: 'text', text: 'the target', marks: [{ type: 'link', attrs: { href: `emp://page/${bangTarget.id}` } }] }, tx(' here')] }),
+                    B({ type: 'paragraph', content: [tx('Gone '), { type: 'mention', attrs: { kind: 'page', pageId: gonePage.id } }] }),
                     B({ type: 'heading', attrs: { level: 2, toggle: false, collapsed: false }, content: [...words('Two'), { type: 'hardBreak' }, ...words('lines')] }),
                     B({ type: 'paragraph', content: words('End') }),
                   ],
@@ -1634,11 +1739,19 @@ export default async function run({ shots }) {
           return walk(d.content[0]);
         };
         const r3Want = lookOf((await invoke(s, 'page_get', { id: r3Page.id })).doc);
-        // A line break with nothing around it cannot be written in Markdown: that item comes back with no text of its own.
-        for (const b of r3Want) if (b.text === '⏎') delete b.text;
-        // A page outside the export is written as a link to emp://page/<id>; the Markdown import keeps only web and mail
-        // links, so the mention comes back as the page's name (after the `!`, not as an image).
-        for (const b of r3Want) if (b.text === 'Hi![mention]') b.text = 'Hi!Bang target';
+        // A line break with nothing around it cannot be written in Markdown: that block comes back with no text of its
+        // own (an item, or a first block under a container with no text, fix round 5).
+        const noLoneBreak = (bs) => {
+          for (const b of bs) {
+            if (b.text === '⏎') delete b.text;
+            if (b.kids) noLoneBreak(b.kids);
+          }
+        };
+        noLoneBreak(r3Want);
+        // A page outside the export is written as a link to emp://page/<id>; importing it into the same workspace gives
+        // the mention back (after the `!`, not as an image) (fix round 5, r5-md-pagelinks). The mention of a page in the
+        // trash is written as "Linked page" and comes back as that text only.
+        for (const b of r3Want) if (b.text === 'Gone [mention]') b.text = 'Gone Linked page';
         await openDoc(r3Page.id);
         await sleep(800);
         await mouse('button[aria-label="Export"]');
@@ -1674,6 +1787,13 @@ export default async function run({ shots }) {
           '- Foo\n\n  - \n',
           'Great\\![Read more](https://example.com/more) today\n',
           `Hi\\![Bang target](emp://page/${bangTarget.id})\n`,
+          '- \n  <br>\n\n  <br>\n\n  Bullet child\n',
+          '1. \n   <br>\n\n   <br>\n\n   - Numbered child\n',
+          '- [ ] \n  <br>\n\n  <br>\n\n  Task child\n',
+          '>\n>\n> <br>\n>\n> <br>\n>\n> Quote child\n',
+          '> [!NOTE]\n>\n> <br>\n>\n> <br>\n>\n> Callout child\n',
+          `See [the target](emp://page/${bangTarget.id}) here\n`,
+          `Gone [Linked page](emp://page/${gonePage.id})\n`,
           '## Two<br>lines\n',
         ];
         const r3Missing = r3Bits.filter((b) => !r3Md.includes(b));
@@ -1681,6 +1801,17 @@ export default async function run({ shots }) {
         const r3Back = await importMd(r3File, 'Round three');
         const r3Got = r3Back ? lookOf((await invoke(s, 'page_get', { id: r3Back.id })).doc) : [];
         check(JSON.stringify(r3Got) === JSON.stringify(r3Want), `round three after Markdown export then import: ${JSON.stringify(r3Got)} (want ${JSON.stringify(r3Want)})`);
+        // The page links point at the page itself: the mention after "Hi!" and the link on "the target" (fix round 5).
+        if (r3Back) {
+          const inlineOf = (d) => (d.content[0].content ?? []).filter((c) => c.type === 'blockContainer').map((c) => c.content[0].content ?? []);
+          const r3Inline = inlineOf((await invoke(s, 'page_get', { id: r3Back.id })).doc);
+          const hiMention = r3Inline.find((xs) => xs[0]?.text === 'Hi!')?.find((x) => x.type === 'mention')?.attrs?.pageId ?? null;
+          const seeLink = r3Inline.find((xs) => xs[0]?.text === 'See ')?.find((x) => x.text === 'the target')?.marks?.find((m) => m.type === 'link')?.attrs?.href ?? null;
+          const goneBits = JSON.stringify(r3Inline.find((xs) => xs[0]?.text?.startsWith('Gone')) ?? null);
+          check(hiMention === bangTarget.id, `the imported "Hi!" paragraph mentions ${hiMention} (want the page Bang target, ${bangTarget.id})`);
+          check(seeLink === `emp://page/${bangTarget.id}`, `the imported "See the target" link goes to ${seeLink} (want emp://page/${bangTarget.id})`);
+          check(!goneBits.includes('mention') && !goneBits.includes('emp://'), `the mention of a page in the trash imports as text only, got ${goneBits}`);
+        }
         if (r3Back) {
           await openDoc(r3Back.id);
           await sleep(900);
@@ -1702,6 +1833,84 @@ export default async function run({ shots }) {
         const cellBack = await importMd(cellFile, 'Wide cells');
         const cellRows = cellBack ? lookOf((await invoke(s, 'page_get', { id: cellBack.id })).doc).find((b) => b.type === 'table')?.rows : null;
         check(JSON.stringify(cellRows) === JSON.stringify([['a', 'b'], ['\u3000x', 'y\u00a0'], ['t', 'u']]), `table cells with wide spaces import as ${JSON.stringify(cellRows)}`);
+
+        // Fix round 5 (r5-db-moneyparse): money read from a CSV follows one rule, here and in the browser preview. “(12)”
+        // is −12, currency signs, grouping and spaces are fine, and “1e3” is refused: its cell stays empty and the
+        // summary counts it.
+        const moneyFile = join(mdDir, 'Money text.csv');
+        writeFileSync(moneyFile, 'Title,Amount\nA,$1.00\nB,(12)\nC,1e3\nD,"$1,234.50"\nE,$ 5\nF,"$ 1 234"\nG,( $7.25 )\n');
+        {
+          const before = new Set((await pages()).map((p) => p.id));
+          await u.route('#/settings/data');
+          await sleep(800);
+          await clickExact('.st-dialog button', 'Import…');
+          await waitFor(async () => /Drop a file here or click to choose/.test(await dialogText()), 8000, 'the Import dialog');
+          await clickExact('[role=dialog] *', 'Drop a file here or click to choose');
+          await answerDialog(pid, /^(open|select|choose)/i, moneyFile);
+          await waitFor(async () => /CSV file|Created /.test(await dialogText()), 15000, '“Money text.csv” recognised as a CSV file');
+          if (!/Created /.test(await dialogText())) await clickExact('[role=dialog] button', 'Import');
+          await waitFor(async () => /Created /.test(await dialogText()), 20000, 'the summary of importing “Money text.csv”');
+          const summary = await dialogText();
+          check(/Created “Money text” with 7 rows\./.test(summary) && /1 value couldn’t be converted and was left empty\./.test(summary), `the money CSV import says: ${summary}`);
+          await u.shot('10-money-csv-summary');
+          await s.keys(KEY.escape);
+          await sleep(600);
+          const mdb = (await pages()).find((p) => !before.has(p.id) && !p.deletedAt && p.title === 'Money text');
+          check(!!mdb, 'the money CSV made no database');
+          if (mdb) {
+            const msc = await invoke(s, 'db_get_schema', { id: mdb.id });
+            const amt = msc.properties.find((p) => p.name === 'Amount');
+            check(amt?.type === 'money', `the Amount column was typed ${amt?.type}`);
+            const q = await invoke(s, 'db_query', { databaseId: mdb.id, window: { offset: 0, limit: 20 }, reqId: 51 });
+            const got = q.rows.map((r) => r.values[amt?.id]?.v ?? null);
+            check(JSON.stringify(got) === JSON.stringify(['1.00', '-12', null, '1234.50', '5', '1234', '-7.25']), `the money CSV imported ${JSON.stringify(got)}`);
+          }
+        }
+
+        // Fix round 5 (r5-notion-links): a Notion export whose database cells link to rows. The links that match become a
+        // relation to the database holding them and the rest are counted in one line per column, never one line per
+        // link; a column with no match stays text. The browser preview gives the same (notion_links.json, which
+        // crates/emp-store/tests/notion_links.rs writes from this very export, and src/backend/mock/notionLinks.test.ts).
+        {
+          const fx = JSON.parse(readFileSync(new URL('../../../crates/emp-store/tests/fixtures/notion_links.json', import.meta.url), 'utf8'));
+          const src = join(mdDir, 'notion-src');
+          for (const [name, text] of Object.entries(fx.files)) {
+            mkdirSync(join(src, name, '..'), { recursive: true });
+            writeFileSync(join(src, name), text);
+          }
+          const zipFile = join(mdDir, 'Notion links.zip');
+          execFileSync('zip', ['-q', '-r', zipFile, '.'], { cwd: src });
+          const before = new Set((await pages()).map((p) => p.id));
+          await u.route('#/settings/data');
+          await sleep(800);
+          await clickExact('.st-dialog button', 'Import…');
+          await waitFor(async () => /Drop a file here or click to choose/.test(await dialogText()), 8000, 'the Import dialog');
+          await clickExact('[role=dialog] *', 'Drop a file here or click to choose');
+          await answerDialog(pid, /^(open|select|choose)/i, zipFile);
+          await waitFor(async () => /Notion export|Imported /.test(await dialogText()), 15000, '“Notion links.zip” recognised as a Notion export');
+          if (!/Imported /.test(await dialogText())) await clickExact('[role=dialog] button', 'Import');
+          await waitFor(async () => /Imported /.test(await dialogText()), 20000, 'the summary of importing “Notion links.zip”');
+          const summary = await dialogText();
+          check(
+            /2 links in Owner couldn’t be matched\./.test(summary) && /The links in Refs couldn’t be matched and were kept as text\./.test(summary) && /1 link couldn’t be matched: Home/.test(summary),
+            `the Notion import says: ${summary}`,
+          );
+          check(!/Zed|Ghost|Nope|Lost/.test(summary), `the Notion import lists unmatched row links one by one: ${summary}`);
+          await u.shot('10-notion-links-summary');
+          await s.keys(KEY.escape);
+          await sleep(600);
+          const made = (await pages()).filter((p) => !before.has(p.id) && !p.deletedAt);
+          const people = made.find((p) => p.title === 'People');
+          const tasks = made.find((p) => p.title === 'Tasks');
+          check(!!people && !!tasks, `the Notion import made ${made.map((p) => p.title).join(', ')}`);
+          if (people && tasks) {
+            const tsc = await invoke(s, 'db_get_schema', { id: tasks.id });
+            const owner = tsc.properties.find((p) => p.name === 'Owner');
+            const refs = tsc.properties.find((p) => p.name === 'Refs');
+            check(owner?.type === 'relation' && owner.config?.targetDatabaseId === people.id, `Owner became ${owner?.type} to ${owner?.config?.targetDatabaseId}`);
+            check(refs?.type === 'text', `Refs became ${refs?.type}`);
+          }
+        }
       } catch (e) {
         problems.push(`Markdown export and import: ${e.message}`);
         await u.shot('10-markdown-error').catch(() => undefined);

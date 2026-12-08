@@ -316,7 +316,7 @@
               "Review the calendar: past week and next two weeks",
               "Every active list has a Next action",
               "Check the Waiting list and follow up",
-              "Read this week's insights"
+              "Read this week’s insights"
             ]
           },
           {
@@ -337,7 +337,7 @@
             "t": "checklist",
             "items": [
               "Review the Someday list: promote or delete",
-              "Choose next week's top 3"
+              "Choose next week’s top 3"
             ]
           },
           {
@@ -1103,7 +1103,7 @@
                 "t": "checklist",
                 "items": [
                   "Inbox processed",
-                  "Tomorrow's top 3 chosen",
+                  "Tomorrow’s top 3 chosen",
                   "Calendar checked for tomorrow",
                   "Desk and tabs cleared"
                 ]
@@ -1119,7 +1119,7 @@
       "optional": true,
       "spec": {
         "title": "Daily planning",
-        "text": "Plan your day: pick today's top 3",
+        "text": "Plan your day: pick today’s top 3",
         "target": "today",
         "rrule": "${answers.rituals.daily.rrule}",
         "time": "${answers.rituals.daily.time}"
@@ -1131,7 +1131,7 @@
       "optional": true,
       "spec": {
         "title": "Shutdown",
-        "text": "Shutdown: process the inbox and choose tomorrow's top 3",
+        "text": "Shutdown: process the inbox and choose tomorrow’s top 3",
         "target": "today",
         "rrule": "${answers.rituals.shutdown.rrule}",
         "time": "${answers.rituals.shutdown.time}"

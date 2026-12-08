@@ -45,6 +45,12 @@ export interface InstanceRecord {
    * answers it was given since: a declined conflict is offered again (r4-apps#2).
    */
   basis?: Record<Id, Record<string, string>>;
+  /**
+   * The day the app made a record ('YYYY-MM-DD', row or reminder id → day) when a tune-up made it; else the day of
+   * setup. Values the app fills with "today" (a habit's Started, a bill's schedule start, the yearly review's first day)
+   * read that day, never the day of a later tune-up, as Rust's `made_on` (r5-apps-today).
+   */
+  madeOn?: Record<Id, string>;
 }
 
 export const instancesTable = (ctx: MockCtx) => ctx.db.table<InstanceRecord>('lifeapp_instances');

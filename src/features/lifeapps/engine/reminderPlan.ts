@@ -20,6 +20,9 @@ export interface PlannedReminder {
   fireAt: number;
   /** The rule it repeats on, for repeating reminders. */
   rrule?: string;
+  /** A repeating reminder's local time and lead days: with `rrule`, its schedule (a tune-up compares schedules). */
+  time?: string;
+  daysBefore?: number;
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -282,7 +285,7 @@ export function plannedReminders(appId: string, key: string, answers: Record<str
       const rrule = typeof b.schedule === 'string' ? b.schedule.trim() : isObj(b.schedule) && typeof b.schedule.rrule === 'string' ? b.schedule.rrule.trim() : '';
       if (!rrule || !readableRule(rrule)) return;
       const fireAt = nextRuleFiring(rrule, '09:00', now, billDays);
-      if (fireAt !== null) out.push({ index, item: b, text: `${String(b.name ?? 'Bill')} is due in ${billDays} days`, fireAt, rrule });
+      if (fireAt !== null) out.push({ index, item: b, text: `${String(b.name ?? 'Bill')} is due in ${billDays} days`, fireAt, rrule, time: '09:00', daysBefore: billDays });
     });
     return out;
   }
@@ -294,7 +297,7 @@ export function plannedReminders(appId: string, key: string, answers: Record<str
       if (!TIME_RE.test(time)) return;
       const fireAt = nextRuleFiring('FREQ=DAILY', time, now);
       const two = typeof h.twoMinute === 'string' ? h.twoMinute : '';
-      if (fireAt !== null) out.push({ index, item: h, text: `${String(h.name ?? 'Habit')}: ${two}`, fireAt, rrule: 'FREQ=DAILY' });
+      if (fireAt !== null) out.push({ index, item: h, text: `${String(h.name ?? 'Habit')}: ${two}`, fireAt, rrule: 'FREQ=DAILY', time, daysBefore: 0 });
     });
     return out;
   }

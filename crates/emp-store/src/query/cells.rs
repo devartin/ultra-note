@@ -500,6 +500,62 @@ pub fn parse_number(s: &str) -> Option<f64> {
     Some(if neg { -n } else { n })
 }
 
+/// A currency sign a money amount may carry: `$`, `£`, `¤`, `¥` and the Currency Symbols block (`€`, `₹`, `₽`, …).
+fn is_currency_sign(c: char) -> bool {
+    matches!(c, '$' | '£' | '¤' | '¥' | '\u{20a0}'..='\u{20cf}')
+}
+
+/// Reads an amount of money the way a person writes it, as a normalised decimal string ([`check_money`]): currency
+/// signs and white space anywhere are ignored, `(12)` is −12, a leading `+`/`-` (or `−`, `‒`, `–`) gives the sign,
+/// commas group the whole part in threes (`1,234.50`) and `.` is the decimal point. Anything else — another
+/// character (`1e3`, `12abc`, `5%`), a sign inside brackets, commas that do not group in threes — is refused (`None`),
+/// so a table import leaves the cell empty and counts it in its warnings rather than storing a different number
+/// (fix round 5, r5-db-moneyparse; the browser preview: `src/features/databases/engine/moneyText.ts`).
+#[must_use]
+pub fn parse_money_text(s: &str) -> Option<String> {
+    let t: String = s
+        .chars()
+        .filter(|c| !c.is_whitespace() && !is_currency_sign(*c))
+        .map(|c| match c {
+            '\u{2212}' | '\u{2012}' | '\u{2013}' => '-',
+            c => c,
+        })
+        .collect();
+    let (mut neg, mut body) = match t.strip_prefix('(').and_then(|r| r.strip_suffix(')')) {
+        Some(inner) => (true, inner),
+        None => (false, t.as_str()),
+    };
+    if let Some(rest) = body.strip_prefix(['-', '+']) {
+        if neg {
+            return None;
+        }
+        neg = body.starts_with('-');
+        body = rest;
+    }
+    let (int, frac) = match body.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (body, None),
+    };
+    let digits = |x: &str| x.bytes().all(|b| b.is_ascii_digit());
+    let grouped = |x: &str| {
+        let mut parts = x.split(',');
+        let head = parts.next().unwrap_or("");
+        (1..=3).contains(&head.len()) && digits(head) && parts.all(|g| g.len() == 3 && digits(g))
+    };
+    let int_ok = if int.contains(',') {
+        grouped(int)
+    } else {
+        digits(int)
+    };
+    let frac = frac.unwrap_or("");
+    if !int_ok || !digits(frac) || (int.is_empty() && frac.is_empty()) {
+        return None;
+    }
+    let plain: String = int.chars().filter(|c| *c != ',').collect();
+    let text = format!("{}{plain}.{frac}", if neg { "-" } else { "" });
+    check_money(text.trim_end_matches('.')).ok()
+}
+
 /// Parses a date written by a person or exported by Notion (`2026-11-26`, `11/26/2026`,
 /// `November 26, 2026`, `November 26, 2026 3:00 PM`, `A → B` ranges), month first.
 #[must_use]
@@ -605,12 +661,8 @@ pub fn from_text_order(p: &Property, s: &str, day_first: bool) -> Option<CellVal
         },
         PropType::Money => {
             let cfg = p.money();
-            let cleaned: String = t
-                .chars()
-                .filter(|c| c.is_ascii_digit() || matches!(c, '.' | '-'))
-                .collect();
             CellValue::Money {
-                v: Some(check_money(&cleaned).ok()?),
+                v: Some(parse_money_text(t)?),
                 cur: cfg.currency.unwrap_or_else(|| "USD".into()),
             }
         }
@@ -982,5 +1034,74 @@ mod tests {
         assert_eq!(fmt_computed_num(2.5), "2.5");
         assert_eq!(fmt_computed_num(-0.00001), "0");
         assert_eq!(fmt_computed_num(1e20), "100000000000000000000");
+    }
+
+    /// Money reads the way a person writes it: brackets are negative, currency signs, commas in threes and spaces are
+    /// fine, anything else is refused rather than read as other digits (fix round 5, r5-db-moneyparse).
+    #[test]
+    fn money_text_reads_brackets_signs_and_grouping_and_refuses_the_rest() {
+        let ok = |s: &str| parse_money_text(s);
+        for (input, want) in [
+            ("(12)", "-12"),
+            ("($1,234.50)", "-1234.50"),
+            ("$(12)", "-12"),
+            ("( 12 )", "-12"),
+            ("$1.00", "1.00"),
+            ("$1,234.50", "1234.50"),
+            ("$ 5", "5"),
+            ("$ 1 234", "1234"),
+            ("1\u{a0}000", "1000"),
+            ("12 €", "12"),
+            ("€-3", "-3"),
+            ("-$5", "-5"),
+            ("$-5", "-5"),
+            ("+5", "5"),
+            ("\u{2212}5", "-5"),
+            ("₹100", "100"),
+            ("£1,000.25", "1000.25"),
+            ("5.", "5"),
+            (".5", "0.5"),
+            ("1,234.", "1234"),
+            ("-0", "0"),
+            ("007", "7"),
+        ] {
+            assert_eq!(ok(input).as_deref(), Some(want), "{input:?}");
+        }
+        for input in [
+            "1e3",
+            "12abc",
+            "5%",
+            "1,23",
+            "12,50",
+            "1234,5",
+            ",5",
+            "1,2345",
+            "(-5)",
+            "-(5)",
+            "--1",
+            "+-1",
+            "12-",
+            "()",
+            "",
+            "$",
+            ".",
+            "1.2.3",
+            "USD 12",
+            "0x10",
+            "1.123456789",
+            "1000000000000000",
+        ] {
+            assert_eq!(ok(input), None, "{input:?}");
+        }
+        // A money property reads text the same way (imports, pasting, type changes).
+        let money = prop(PropType::Money, json!({"currency":"USD"}));
+        assert_eq!(
+            from_text(&money, "(12)"),
+            Some(CellValue::Money {
+                v: Some("-12".into()),
+                cur: "USD".into()
+            })
+        );
+        assert_eq!(from_text(&money, "1e3"), None);
     }
 }

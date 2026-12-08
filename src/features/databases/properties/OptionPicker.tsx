@@ -31,7 +31,7 @@ export async function upsertOption(databaseId: Id, prop: Property, option: { id?
     useSchemas.getState().patchProp(databaseId, prop.id, p);
     return p;
   } catch (e) {
-    notify.fromError(e, "Couldn't save the option");
+    notify.fromError(e, "Couldn’t save the option");
     return null;
   }
 }
@@ -91,7 +91,7 @@ export function OptionEditMenu({ databaseId, prop, opt, onDeleted }: { databaseI
               useSchemas.getState().patchProp(databaseId, prop.id, p);
               onDeleted?.();
             } catch (e) {
-              notify.fromError(e, "Couldn't delete the option");
+              notify.fromError(e, "Couldn’t delete the option");
             }
           }}
         >

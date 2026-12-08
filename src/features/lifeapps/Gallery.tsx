@@ -32,6 +32,9 @@ export default function Gallery({ appId }: GalleryProps) {
     api.lifeapp.list().then(setApps).catch(() => setApps([]));
   }, [instances.length, wizardOpen]);
   useEffect(() => {
+    // What is set up in this workspace, read fresh: an app set up outside this window's store (another window, a
+    // background job) shows its Tune up and Open buttons rather than Set up.
+    void useWorkspace.getState().refreshLifeapps();
     api.kv
       .get({ ns: "ui.onboarding", key: "starterApps" })
       .then((v) => setPicked(Array.isArray(v) ? (v as string[]) : []))

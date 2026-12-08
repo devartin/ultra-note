@@ -65,7 +65,7 @@ export function RowProperties({ schema, row, values, onChange, readOnly, templat
       const s = await api.db.update({ id: schema.database.id, patch: { hideEmptyProps: !schema.database.hideEmptyProps } });
       useSchemas.getState().set(s);
     } catch (e) {
-      notify.fromError(e, "Couldn't update");
+      notify.fromError(e, "Couldn’t update");
     }
   };
 
