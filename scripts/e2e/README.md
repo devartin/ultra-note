@@ -30,8 +30,8 @@ directory (`XDG_DATA_HOME`), so specs are independent.
 The data directories `desktopSession()` creates, and the temporary folders a spec registers with `removeOnExit(dir)`
 (`lib/shell.mjs`), are removed when the node process ends: on a normal exit, after a throw, and on Ctrl+C or `kill`
 (SIGINT, SIGTERM, SIGHUP; the process then exits with 128 + the signal number). Before that, anything still running for
-a session's data folder (tauri-driver, WebKitWebDriver, the app) is stopped, so an interrupted run leaves no driver on
-its ports and no app holding the single-instance lock. `lib/cleanup.mjs` holds the mechanism (`atExit`); register a
+a session's data folder (tauri-driver, WebKitWebDriver, the app) is stopped, as is a WebKitWebDriver `webkitSession()`
+started, so an interrupted run leaves no driver on its ports and no app holding the single-instance lock. `lib/cleanup.mjs` holds the mechanism (`atExit`); register a
 spec's own temporary folders through `removeOnExit` rather than an `exit` listener, which a signal skips. `E2E_KEEP=1`
 keeps the data directories for a look afterwards.
 
@@ -113,7 +113,8 @@ the desktop engine.
   any offsets your spec adds stay off that list (a base of 5050 puts `+10` on 5060). When the driver does not come up,
   the session kills it, so a retry on the same port is not blocked by a leftover `tauri-driver`.
 - **Runners side by side need `E2E_PORT` bases at least 30 apart.** Specs use the base `+0..+3`, and some add `+10..+13`
-  (firstrun-encrypted, crosslane-apps) or `+20..+23` (firstrun-resume). With bases 10 apart, one runner's
+  (firstrun-encrypted, crosslane-apps) or `+20..+23` (firstrun-resume, calendar-search-calendar's encrypted part); a
+  probe of your own fits in `+4..+9`. With bases 10 apart, one runner's
   firstrun-encrypted reached the other's driver (`POST /session -> 500 Maximum number of active sessions`).
   `desktopSession()` now refuses a port something already listens on (after a short wait for a driver of your own
   that is still shutting down), and `run.mjs` warns before a spec when any of the base's ports are taken.

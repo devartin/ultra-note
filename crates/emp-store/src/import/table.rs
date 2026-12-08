@@ -634,9 +634,11 @@ impl Store {
             }
         }
         if skipped_values > 0 {
-            warnings.push(format!(
-                "{skipped_values} values could not be converted and were left empty."
-            ));
+            warnings.push(if skipped_values == 1 {
+                "1 value couldn’t be converted and was left empty.".to_owned()
+            } else {
+                format!("{skipped_values} values couldn’t be converted and were left empty.")
+            });
         }
         self.import_log_save(&import_id, &log)?;
         guard.step(rows.len() as u64, rows.len() as u64, "done")?;

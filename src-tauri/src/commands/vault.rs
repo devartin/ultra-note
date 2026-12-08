@@ -360,7 +360,7 @@ pub fn recovery_file_text(words: &[String], created: &str) -> String {
         grid.push('\n');
     }
     format!(
-        "Ultranote recovery key\n\n{grid}\nCreated {created}.\n\nIf you forget your password, choose \"Use recovery key\" on the lock screen and enter these 24 words.\nStore this somewhere safe. If you lose both your password and this key, your data cannot be recovered.\n"
+        "Ultranote recovery key\n\n{grid}\nCreated {created}.\n\nIf you forget your password, choose \"Use recovery key\" on the lock screen and enter these 24 words.\nStore this somewhere safe. If you lose both your password and this key, your data can’t be recovered.\n"
     )
 }
 
@@ -922,7 +922,7 @@ mod tests {
             last = at;
         }
         assert!(text.contains("Created November 27, 2026."));
-        assert!(text.contains("cannot be recovered"));
+        assert!(text.contains("can’t be recovered"));
     }
 
     #[test]

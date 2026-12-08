@@ -5,7 +5,8 @@
 //     the side peek no longer ignores Escape for its first 400 ms); a peek opened from a sidebar row's menu ("Open in
 //     side peek") stays open, and Escape closes it;
 //   - r3-sh-peekesc: in that peek the slash and mention menus show above it, and Escape closes the menu first (the
-//     peek stays); Escape with nothing open inside closes the peek;
+//     peek stays), as it does the link popover (Ctrl+K on selected text); Escape with nothing open inside closes the
+//     peek;
 //   - r1-shell-x-mention: "@" on a page lists six recent pages other than this one (it is left out before the six are
 //     taken), each with its kind's glyph: database, spreadsheet, project, document;
 //   - fv-ee#10: a zipped Obsidian vault is read as "2 Markdown files in a zip" and imports as pages; a zip with no
@@ -233,6 +234,21 @@ export default async function run({ shots }) {
           if (!after.peek) break;
           await s.keys(KEY.backspace);
           await sleep(200);
+        }
+        // The link popover (Ctrl+K on selected text) is a layer of its own too: Escape closes it, not the peek.
+        if (await peekOpen()) {
+          await s.keys('Link me');
+          await s.chord([KEY.shift], ''); // Shift+Home selects the words
+          await s.chord([KEY.ctrl], 'k');
+          const pop = await until(() => s.exec(`return !!document.querySelector('.emp-link-pop')`), 4000);
+          await u.shot('03-peek-link');
+          check(!!pop, 'side peek: Ctrl+K on selected text opened no link popover');
+          if (pop) {
+            await s.keys(KEY.escape);
+            await sleep(500);
+            const after = { pop: await s.exec(`return !!document.querySelector('.emp-link-pop')`), peek: await peekOpen() };
+            check(!after.pop && after.peek, `side peek: Escape with the link popover open should close the popover only (popover ${after.pop ? 'still open' : 'closed'}, peek ${after.peek ? 'open' : 'closed'})`);
+          }
         }
       }
       await s.keys(KEY.escape);

@@ -511,7 +511,7 @@ pub async fn snapshot_reveal(app: AppHandle, req: Empty) -> ApiResult<()> {
     .await?;
     app.opener()
         .open_path(dir.to_string_lossy(), None::<&str>)
-        .map_err(|_| ApiError::new(ErrorCode::Io, "Could not open the backups folder"))
+        .map_err(|_| ApiError::new(ErrorCode::Io, "Couldn’t open the backups folder"))
 }
 
 /// `snapshot_grant` request.

@@ -193,6 +193,11 @@ export class GridController {
   private fetchQueued = false;
   private stylesFetching = false;
   private infoReq = 0;
+  /** Writes to cells on their way to the backend: while there are any, a loaded active-cell input may be from before
+   *  them, so it is shown but not trusted (`activeInputAt` stays empty) until the load after the last one. */
+  private pendingWrites = 0;
+  /** The cell (`sheet:r:c`) whose editor opened before its input loaded: the input fills it once loaded. */
+  private fillOnLoad = '';
   /** @internal (also objects/objectActions) */
   lastMutation = 0;
   private unlisten: Unlisten | null = null;
@@ -1012,17 +1017,31 @@ export class GridController {
     else this.select({ r: clamp(this.sel.active.r + rows * dir, 0, MAX_ROWS - 1), c: this.sel.active.c });
   }
 
-  /** Loads the active cell's input (formula bar) and error / spill info. */
+  /** Loads the active cell's input (formula bar) and error / spill info. A load that a write to the cells overlapped
+   *  is shown but not trusted (F2 does not start from it); the load after the write is (r3-x-studioflake). */
   async refreshActive(): Promise<void> {
     const { r, c } = this.sel.active;
     const sheetId = this.sheetId;
     if (!sheetId) return;
     const req = ++this.infoReq;
+    const clean = this.pendingWrites === 0;
     try {
       const info = await api.sheet.getCell({ sheetId, row: r, col: c });
       if (req !== this.infoReq) return;
+      const key = `${sheetId}:${r}:${c}`;
+      const trusted = clean && this.pendingWrites === 0;
       this.activeInput = info.input;
-      this.activeInputAt = `${sheetId}:${r}:${c}`;
+      this.activeInputAt = trusted ? key : '';
+      // An editor opened (F2, double-click) before this cell's input was known starts from it now, unless something
+      // was typed meanwhile.
+      const e = this.edit;
+      if (trusted && this.fillOnLoad === key) {
+        this.fillOnLoad = '';
+        if (e && e.sheetId === sheetId && e.r === r && e.c === c && e.text === '' && e.original === '') {
+          this.edit = { ...e, text: info.input, caret: info.input.length, original: info.input };
+          this.paint('overlay');
+        }
+      }
       this.activeInfo = { error: info.error, spillOf: info.spillOf };
       this.activeGhost = '';
       const anchor = info.spillOf && !info.input ? parseCell(info.spillOf) : null;
@@ -1062,18 +1081,15 @@ export class GridController {
     this.paint('overlay');
     this.emit();
     if (!fresh && opts.text === undefined) {
-      void this.refreshActive().then(() => {
-        const e = this.edit;
-        if (!e || e.r !== r || e.c !== c || e.text !== '' || this.activeInputAt !== `${this.sheetId}:${r}:${c}`) return;
-        this.edit = { ...e, text: this.activeInput, caret: this.activeInput.length, original: this.activeInput };
-        this.paint('overlay');
-        this.emit();
-      });
+      // Filled in by the load that can be trusted (after any write still on its way), not by one from before it.
+      this.fillOnLoad = `${this.sheetId}:${r}:${c}`;
+      if (this.pendingWrites === 0) void this.refreshActive();
     }
   }
 
   setEditText(text: string, caret: number, opts: { keepPoint?: boolean } = {}): void {
     if (!this.edit) return;
+    this.fillOnLoad = '';
     this.edit = { ...this.edit, text, caret, error: undefined, point: opts.keepPoint ? this.edit.point : null };
     this.paint('overlay');
     this.emit();
@@ -1094,6 +1110,7 @@ export class GridController {
   cancelEdit(): void {
     if (!this.edit) return;
     this.edit = null;
+    this.fillOnLoad = '';
     this.paint('overlay');
     this.emit();
     this.focusGrid?.();
@@ -1179,6 +1196,9 @@ export class GridController {
       }
     }
     this.edit = null;
+    this.fillOnLoad = '';
+    // What was loaded for the edited cell is from before this commit (the write below forgets it too).
+    this.activeInputAt = '';
     if (sheetId !== this.sheetId) await this.setSheet(sheetId);
     if (move) this.advance(move, { tab: opts.tab });
     else this.paint();
@@ -1202,7 +1222,7 @@ export class GridController {
   /** Writes inputs; reconciles tiles. */
   async writeCells(edits: { row: number; col: number; input: string | null }[], sheetId = this.sheetId, undoGroup?: string): Promise<{ ok: boolean; error?: string }> {
     if (!edits.length) return { ok: true };
-    this.lastMutation = performance.now();
+    this.beginWrite();
     try {
       const res = await api.sheet.setCells({ sheetId, edits, visible: this.visibleRect(), undoGroup });
       this.lastMutation = performance.now();
@@ -1220,13 +1240,33 @@ export class GridController {
       notify.fromError(e, 'Couldn’t save that cell');
       this.invalidate(boundsOf(edits));
       return { ok: false };
+    } finally {
+      this.endWrite();
     }
+  }
+
+  /**
+   * A change to cells is on its way. The active cell's input loaded before it may be out of date: Enter, ↑ and F2 (or
+   * ⌘↵ then F2) right after typing must edit what was just typed, never what was there before (a fast typist would
+   * otherwise commit the old text over the new). It is forgotten, and a load already on its way dropped, until it
+   * loads again after the change (`endWrite`; r3-x-studioflake).
+   */
+  private beginWrite(): void {
+    this.lastMutation = performance.now();
+    this.pendingWrites++;
+    this.infoReq++;
+    this.activeInputAt = '';
+  }
+
+  /** The change is in (or failed): the active cell's input loads again, and that load is trusted. */
+  private endWrite(): void {
+    this.pendingWrites = Math.max(0, this.pendingWrites - 1);
+    if (this.pendingWrites === 0) void this.refreshActive();
   }
 
   private afterMutation(): void {
     this.lastMutation = performance.now();
     this.dataVersion++;
-    void this.refreshActive();
     void this.refreshMetaQuiet();
     this.paint();
     this.emit();
@@ -1267,7 +1307,7 @@ export class GridController {
 
   /** @internal (also objects/objectActions): runs a command — errors become a toast, the grid reconciles after. */
   async run<T>(label: string, fn: () => Promise<T>, opts: { reload?: 'tiles' | 'all' | 'none' } = {}): Promise<T | undefined> {
-    this.lastMutation = performance.now();
+    this.beginWrite();
     try {
       const out = await fn();
       this.lastMutation = performance.now();
@@ -1278,6 +1318,8 @@ export class GridController {
     } catch (e) {
       notify.fromError(e, `Couldn’t ${label}`);
       return undefined;
+    } finally {
+      this.endWrite();
     }
   }
 
@@ -1534,7 +1576,7 @@ export class GridController {
     const norm = (s: string) => s.replace(/\r\n/g, '\n').replace(/\n+$/, '');
     const internal = this.clip && this.clip.token && (norm(text) === norm(this.clip.tsv) || !text) ? this.clip : null;
     const sheetId = this.sheetId;
-    this.lastMutation = performance.now();
+    this.beginWrite();
     try {
       const res = internal
         ? await api.sheet.paste({ sheetId, at, clip: internal.token!, mode, visible: this.visibleRect() })
@@ -1577,6 +1619,8 @@ export class GridController {
       this.afterMutation();
     } catch (e) {
       notify.fromError(e, 'Couldn’t paste');
+    } finally {
+      this.endWrite();
     }
   }
 
@@ -1584,7 +1628,7 @@ export class GridController {
   async insertFile(grantId: string): Promise<boolean> {
     const at = { row: this.primary.r0, col: this.primary.c0 };
     const sheetId = this.sheetId;
-    this.lastMutation = performance.now();
+    this.beginWrite();
     try {
       const res = await api.sheet.paste({ sheetId, at, grantId, mode: 'all', visible: this.visibleRect() });
       this.applyChanged(res.changed);
@@ -1600,6 +1644,8 @@ export class GridController {
     } catch (e) {
       notify.fromError(e, 'Couldn’t insert that file');
       return false;
+    } finally {
+      this.endWrite();
     }
   }
 
@@ -1637,11 +1683,11 @@ export class GridController {
   }
 
   private async undoRedo(kind: 'undo' | 'redo'): Promise<void> {
-    this.lastMutation = performance.now();
-    // After the chart moves already made (quick arrow presses still on their way), not between them.
-    if (actionsLoad && !actionsMod) await actionsLoad.catch(() => undefined);
-    await this.chartQueue;
+    this.beginWrite();
     try {
+      // After the chart moves already made (quick arrow presses still on their way), not between them.
+      if (actionsLoad && !actionsMod) await actionsLoad.catch(() => undefined);
+      await this.chartQueue;
       const res = kind === 'undo' ? await api.sheet.undo({ workbookId: this.workbookId }) : await api.sheet.redo({ workbookId: this.workbookId });
       this.lastMutation = performance.now();
       if (!res.changedSheets.length) return;
@@ -1650,6 +1696,8 @@ export class GridController {
       this.afterMutation();
     } catch (e) {
       notify.fromError(e, kind === 'undo' ? 'Couldn’t undo' : 'Couldn’t redo');
+    } finally {
+      this.endWrite();
     }
   }
 

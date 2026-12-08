@@ -102,7 +102,7 @@ export default async function run({ shots }) {
     if (body) {
       const inFile = [...body.matchAll(/\d+\. ([a-z]+)/g)].map((m) => m[1]);
       check(JSON.stringify(inFile) === JSON.stringify(words), 'the saved file lists the 24 words in order');
-      check(/Ultranote recovery key/.test(body) && /cannot be recovered/.test(body), 'the saved file explains what it is');
+      check(/Ultranote recovery key/.test(body) && /can’t be recovered/.test(body), 'the saved file explains what it is');
       check((statSync(keyFile).mode & 0o077) === 0, `the key file is private to the owner (mode ${(statSync(keyFile).mode & 0o777).toString(8)})`);
     }
     await u.shot('02-home');

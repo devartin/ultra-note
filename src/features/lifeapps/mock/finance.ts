@@ -48,7 +48,91 @@ function provisioned(env: Env, service: string, keys: Record<string, string>, ex
 
 // ───────────────────────────────────────────────────────────────────────────── Money HQ
 
-const ACCOUNT_TYPES = ['Checking', 'Savings', 'Credit card', 'Student loan', 'Auto loan', 'Mortgage', 'Personal loan', 'Investment', 'Cash', 'Other asset', 'Other liability'];
+/**
+ * The categories whose group follows the budget method, as money-hq.json's `categories` rows do ("needs"/"wants" under
+ * 50/30/20, "bills"/"everyday"/"fun" otherwise), named as the preview's categories (the finance seed's) are. Income and
+ * savings categories keep their group whatever the method (r3-apps#2: a method tune-up updates these rows, as on
+ * desktop).
+ */
+const METHOD_GROUPS: Record<string, readonly [other: string, fifty: string]> = {
+  Rent: ['bills', 'needs'],
+  Utilities: ['bills', 'needs'],
+  'Phone & internet': ['bills', 'needs'],
+  Insurance: ['bills', 'needs'],
+  Transit: ['bills', 'needs'],
+  Subscriptions: ['bills', 'wants'],
+  Groceries: ['everyday', 'needs'],
+  Fuel: ['everyday', 'needs'],
+  Household: ['everyday', 'needs'],
+  Health: ['everyday', 'needs'],
+  'Dining out': ['everyday', 'wants'],
+  'Personal care': ['everyday', 'wants'],
+  Entertainment: ['fun', 'wants'],
+  Shopping: ['fun', 'wants'],
+  Travel: ['fun', 'wants'],
+  Gifts: ['fun', 'wants'],
+  Hobbies: ['fun', 'wants'],
+};
+/** money-hq.json's 50/30/20 groups, which the finance seed's Group choices lack; first, as in the manifest. */
+const FIFTY_GROUPS = [
+  { id: 'needs', name: 'Needs', color: 'blue' },
+  { id: 'wants', name: 'Wants', color: 'purple' },
+];
+
+/** Money's budget method in its answers (50/30/20 when not answered, as the method step's default). */
+export const moneyMethodOf = (answers: Record<string, unknown>): string => (typeof answers.method === 'string' && answers.method ? answers.method : 'fifty_thirty_twenty');
+
+/** A category row whose group a method change moves: `conflict` when you changed its group since the app set it. */
+export interface MoneyGroupChange {
+  rowId: Id;
+  /** As the review keys a row: `categories.row:<name>`. */
+  key: string;
+  group: string;
+  conflict: boolean;
+}
+
+/** The category rows a move from method `from` to `to` regroups (none when both group them alike). */
+export function moneyGroupChanges(ctx: MockCtx, categoriesId: Id | undefined, from: string, to: string): MoneyGroupChange[] {
+  const db = ctx.services.get<DbApi>('db.api');
+  const page = categoriesId ? ctx.pages.get(categoriesId) : undefined;
+  if (!db || !categoriesId || !page || page.deletedAt) return [];
+  const schema = db.schema(ctx, categoriesId);
+  const title = schema.properties.find((p) => p.type === 'title');
+  const group = schema.properties.find((p) => p.role === 'cat.group');
+  if (!title || !group) return [];
+  const out: MoneyGroupChange[] = [];
+  for (const r of db.rows(ctx, categoriesId)) {
+    const t = r.values[title.id];
+    const name = t?.t === 'text' ? t.v.map((s) => s.text).join('') : '';
+    const g = METHOD_GROUPS[name];
+    if (!g) continue;
+    const [was, now] = [from, to].map((m) => (m === 'fifty_thirty_twenty' ? g[1] : g[0]));
+    const cell = r.values[group.id];
+    const cur = cell?.t === 'select' ? cell.v : null;
+    if (was === now || cur === now) continue;
+    out.push({ rowId: r.id, key: `categories.row:${name}`, group: now, conflict: cur !== was });
+  }
+  return out;
+}
+
+/** Sets the groups `changes` name, adding the 50/30/20 choices to the Group property first when it lacks them. */
+export function setMoneyGroups(ctx: MockCtx, categoriesId: Id, changes: MoneyGroupChange[]): void {
+  const db = ctx.services.get<DbApi>('db.api');
+  if (!db) return;
+  const group = db.schema(ctx, categoriesId).properties.find((p) => p.role === 'cat.group');
+  if (!group) return;
+  const have = (group.config.options as { id: string }[] | undefined) ?? [];
+  const missing = FIFTY_GROUPS.filter((o) => !have.some((h) => h.id === o.id));
+  if (missing.length) {
+    ctx.db.table<{ id: Id; config: Record<string, unknown> }>('db_properties').update(group.id, (p) => {
+      p.config = { ...p.config, options: [...missing, ...have] };
+    });
+  }
+  if (changes.length) db.updateRows(ctx, changes.map((ch) => ({ id: ch.rowId, values: { [group.id]: { t: 'select', v: ch.group } } })));
+  if (!ctx.seeding) db.emitChanged(ctx, categoriesId);
+}
+
+const ACCOUNT_TYPES =['Checking', 'Savings', 'Credit card', 'Student loan', 'Auto loan', 'Mortgage', 'Personal loan', 'Investment', 'Cash', 'Other asset', 'Other liability'];
 const TYPE_KEY: Record<string, string> = { checking: 'Checking', savings: 'Savings', credit_card: 'Credit card', student_loan: 'Student loan', auto_loan: 'Auto loan', mortgage: 'Mortgage', personal_loan: 'Personal loan', investment: 'Investment', cash: 'Cash', other_asset: 'Other asset', other_liability: 'Other liability' };
 
 const CATEGORIES: { name: string; group: string; fifty: string; essential?: boolean; rollover?: boolean; target?: number; icon: string }[] = [
@@ -172,6 +256,8 @@ ${disclaimer}`),
     await env.step('Adding recurring bills and goals');
     // The finance mock lays down the ledger; the rest of money-hq.json's databases go next to it, as on desktop.
     const catId = env.inst.keyMap.categories;
+    // Its categories come grouped for a zero-based budget; 50/30/20 groups them into needs and wants, as on desktop.
+    if (catId) setMoneyGroups(ctx, catId, moneyGroupChanges(ctx, catId, 'zero_based', moneyMethodOf(answers)));
     const made: DbHandle[] = [];
     if (catId) made.push(payeesDb(env, catId));
     if (catId && env.on('budgets')) made.push(budgetsDb(env, catId, currency));

@@ -143,14 +143,47 @@ describe("tune-up reviews match desktop (apps round 3)", () => {
   test("Money: the budget method updates the hub and replaces the guide, never a 'Categories' page", { timeout: 60_000 }, async () => {
     const { api, ws } = await fresh();
     const { instanceId } = await (await api.lifeapp.install({ appId: "money-hq", answers: {}, mode: "quick", disabledKeys: [], workspaceId: ws.id, sampleData: false })).result;
+    const categoriesDb = (await api.workspace.open({ id: ws.id })).pages.find((p) => p.appInstanceId === instanceId && p.kind === "database" && p.title.endsWith("Categories"))!;
+    const groups = async () => {
+      const schema = await api.db.getSchema({ id: categoriesDb.id });
+      const title = schema.database.primaryPropId;
+      const group = schema.properties.find((p) => p.role === "cat.group")!;
+      const r = await api.db.query({ databaseId: categoriesDb.id, window: { offset: 0, limit: 100 }, reqId: 1 });
+      const rows = "rows" in r ? r.rows : [];
+      const name = (o: string) => (group.config.options as { id: string; name: string }[]).find((x) => x.id === o)?.name ?? o;
+      return Object.fromEntries(rows.map((row) => { const t = row.values[title]; const g = row.values[group.id]; return [t?.t === "text" ? t.v.map((x) => x.text).join("") : "", g?.t === "select" && g.v ? name(g.v) : ""]; }));
+    };
+    // Set up for 50/30/20 (the default), its categories are needs and wants, as on desktop.
+    const fifty = await groups();
+    expect([fifty.Rent, fifty.Groceries, fifty["Dining out"], fifty.Hobbies, fifty.Paycheck, fifty["Emergency fund"]]).toEqual(["Needs", "Needs", "Wants", "Wants", "Income", "Savings & Debt"]);
+    // You moved one category yourself: the tune-up says it keeps your choice unless you accept the change.
+    const schema = await api.db.getSchema({ id: categoriesDb.id });
+    const group = schema.properties.find((p) => p.role === "cat.group")!;
+    const r = await api.db.query({ databaseId: categoriesDb.id, window: { offset: 0, limit: 100 }, reqId: 1 });
+    const travel = ("rows" in r ? r.rows : []).find((row) => { const t = row.values[schema.database.primaryPropId]; return t?.t === "text" && t.v.map((x) => x.text).join("") === "Travel"; })!;
+    await api.db.rowsUpdate({ updates: [{ id: travel.id, values: { [group.id]: { t: "select", v: "needs" } } }] });
+
     const diff = await api.lifeapp.tuneupPreview({ instanceId, answers: { method: "zero_based" } });
-    expect(diff.update.map((u) => u.key)).toEqual(["hq"]);
+    const rowKeys = diff.update.filter((u) => u.key.startsWith("categories.row:"));
+    // As Rust: the hub, then one update per category the method regroups ("16 rows in Categories" on desktop).
+    expect(diff.update.filter((u) => !u.key.includes(".row:")).map((u) => u.key)).toEqual(["hq"]);
+    expect(rowKeys.filter((u) => !u.conflict)).toHaveLength(16);
+    expect(rowKeys.filter((u) => u.conflict).map((u) => u.key)).toEqual(["categories.row:Travel"]);
     expect(shape(diff.add).map(([k, t]) => [k, t])).toEqual([["page", "How your budget works"]]);
     expect(shape(diff.remove).map(([k, t]) => [k, t])).toEqual([["page", "How your budget works"]]);
+    const plan = await api.lifeapp.preview({ appId: "money-hq", answers: { method: "zero_based" }, mode: "guided", disabledKeys: [] });
+    expect(tuneupLines(diff, plan).map((l) => `${l.tag}:${l.title}`)).toEqual(["update:Money", "update:16 rows in Categories", "conflict:A row in Categories", "replace:How your budget works"]);
+    expect(tuneupRows(diff, plan)).toEqual(["Updated Money and 16 rows in Categories", "Kept your edits to a row in Categories", "Replaced How your budget works"]);
     await (await api.lifeapp.tuneupApply({ instanceId, answers: { method: "zero_based" }, acceptConflicts: [] })).result;
+    const zb = await groups();
+    expect([zb.Rent, zb.Groceries, zb["Dining out"], zb.Hobbies, zb.Paycheck, zb["Emergency fund"], zb.Travel]).toEqual(["Bills", "Everyday", "Everyday", "Fun", "Income", "Savings & Debt", "Needs"]);
     // The preview's budget follows the method, as the answers do on desktop.
     const month = await api.finance.budgetMonth({ instanceId, month: new Date().toISOString().slice(0, 7) });
     expect(month.method).toBe("zero_based");
+    // Nothing left to regroup but the row you changed; back to 50/30/20 regroups the rest again.
+    expect((await api.lifeapp.tuneupPreview({ instanceId, answers: { method: "zero_based" } })).update.filter((u) => u.key.includes(".row:"))).toEqual([]);
+    const back = await api.lifeapp.tuneupPreview({ instanceId, answers: { method: "fifty_thirty_twenty" } });
+    expect(back.update.filter((u) => u.key.includes(".row:") && !u.conflict)).toHaveLength(16);
   });
 
   test("Taxes: US-only deduction categories go when leaving the US (one in use stays) and come back", { timeout: 60_000 }, async () => {
@@ -212,5 +245,15 @@ describe("tune-up reviews match desktop (apps round 3)", () => {
     const all = [...(await titles(made.find((p) => p.title === "Document checklist")!.id)), ...(await titles(ded.id)), ...(await titles(made.find((p) => p.title === "Deadlines")!.id))];
     for (const us of ["W-2", "1099", "HSA", "IRS", "Form "]) expect(all.filter((t) => t.includes(us)), us).toEqual([]);
     expect(all).toEqual(expect.arrayContaining(["Last year's tax return", "Bank interest statement", "Laptop for client work", "Property tax installment"]));
+  });
+
+  test("Taxes for another country (no country code) is the same Generic organizer, as on desktop", { timeout: 60_000 }, async () => {
+    const { api, ws } = await fresh();
+    const { instanceId } = await (await api.lifeapp.install({ appId: "tax-organizer", answers: { jurisdiction: { country: "OTHER", year: 2026 }, income: ["employment"] }, mode: "quick", disabledKeys: [], workspaceId: ws.id, sampleData: false })).result;
+    const made = (await api.workspace.open({ id: ws.id })).pages.filter((p) => p.appInstanceId === instanceId && !p.deletedAt);
+    expect(made.filter((p) => p.kind === "database").map((p) => p.title).sort()).toEqual(["Deadlines", "Deductions & credits", "Document checklist"]);
+    const ded = made.find((p) => p.title === "Deductions & credits")!;
+    const schema = await api.db.getSchema({ id: ded.id });
+    expect((schema.properties.find((x) => x.role === "taxded.category")!.config.options as { name: string }[]).map((o) => o.name)).toEqual(["Charitable gifts", "Medical & dental", "Mortgage interest", "Home office", "Business expense", "Education", "Childcare", "Other"]);
   });
 });
