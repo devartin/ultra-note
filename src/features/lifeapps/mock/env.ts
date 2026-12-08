@@ -4,7 +4,7 @@
  */
 import type { CellValue, DateValue, Filter, GenerationPlan, Icon, Id, Layout, Property, PropType, RowDTO, Sort, TipTapNode, View } from '@/backend/types';
 import type { MockCtx } from '@/backend/mock/ctx';
-import type { DbApi, NewProp } from '@/backend/mock/commands/db';
+import type { DbApi, NewProp, RowRecord } from '@/backend/mock/commands/db';
 import { makeDoc } from '@/backend/mock/lib/doc';
 import type { LifeAppManifest } from '@/backend/types';
 
@@ -28,11 +28,16 @@ export interface InstanceRecord {
   lastReviewAt?: number;
   /**
    * What the app made, as it made it (Rust's generation fingerprints): page id → edited time and title, database id →
-   * title, row id → edited time. A tune-up takes away only records still as made (fix2c-apps r2 #3).
+   * title, row id → a hash of its values and icon. A tune-up takes away only records still as made (fix2c-apps r2 #3).
    */
   made?: Record<Id, string>;
-  /** What tune-ups took away (page and reminder template keys, `<db>.row:<title>`): a tune-up back brings it again. */
+  /** What tune-ups took away (page and reminder template keys, `<db>.row:<key>`): a tune-up back brings it again. */
   removed?: string[];
+  /**
+   * The rows the answers made, by row id → `<db>.row:<key>` as the manifest keys them (Rust keys its rows by
+   * template): a tune-up finds a row you renamed by it, and two rows with one title stay two rows (r3-apps#1/#2).
+   */
+  rowKeys?: Record<Id, string>;
 }
 
 export const instancesTable = (ctx: MockCtx) => ctx.db.table<InstanceRecord>('lifeapp_instances');
@@ -118,6 +123,43 @@ export function prng(seed: number): () => number {
     s = (s * 1664525 + 1013904223) >>> 0;
     return s / 0x1_0000_0000;
   };
+}
+
+/**
+ * Setup with sample data (the demo, or "Add sample data" in the wizard): the preview's sample sets (the finance seed's
+ * ledger, its US tax forms and payment periods) are laid down before the rows the answers make, and already hold rows
+ * named as some of them (the emergency fund, the demo's accounts and paycheck, a W-2, Q1). Such a row becomes that
+ * answer row, the first unclaimed one of each name: it stops being sample data (the seed leaves its accounts unflagged),
+ * so "Remove sample data" leaves it as desktop leaves the rows the answers make, and a tune-up finds it by its key and
+ * lists nothing to add (apps round 3 review #2). Returns the answer rows still to make. Call it only at setup, before
+ * the answer rows are written. Desktop's own sample sets hold none of these names, so it makes every answer row next to
+ * its sample rows.
+ */
+export function adoptSampleRows<R extends { db: string; title: string }>(ctx: MockCtx, db: DbApi, keyMap: Record<string, Id>, rows: R[]): R[] {
+  const table = ctx.db.table<RowRecord>('db_rows');
+  const left: R[] = [];
+  const taken = new Set<Id>();
+  const changed = new Set<Id>();
+  for (const r of rows) {
+    const dbId = keyMap[r.db];
+    const title = dbId ? db.schema(ctx, dbId).properties.find((p) => p.type === 'title') : undefined;
+    const text = (x: RowRecord) => {
+      const v = title ? x.values[title.id] : undefined;
+      return v?.t === 'text' ? v.v.map((s) => s.text).join('').trim() : '';
+    };
+    const hit = title ? table.find((x) => x.databaseId === dbId && !x.deletedAt && !taken.has(x.id) && text(x) === r.title) : undefined;
+    if (!hit) {
+      left.push(r);
+      continue;
+    }
+    taken.add(hit.id);
+    if (hit.sample) {
+      table.update(hit.id, (x) => void delete x.sample);
+      changed.add(dbId);
+    }
+  }
+  if (!ctx.seeding) for (const id of changed) db.emitChanged(ctx, id);
+  return left;
 }
 
 // ───────────────────────────────────────────────────────────────────────────── env factory

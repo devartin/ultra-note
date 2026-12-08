@@ -20,14 +20,16 @@ const DEMO: { appId: string; answers: Record<string, unknown>; daysAgo: number; 
     answers: {
       currency: { code: 'USD', numberFormat: 'en-US', monthStartDay: 1 },
       household: { mode: 'single', dependents: 0, splitPct: 50 },
-      income: { items: [{ name: 'Northwind Labs salary', amount: 3425, frequency: 'semimonthly', net: true, nextPayDate: null }], stability: 'stable' },
+      // The accounts and paycheck the demo's ledger holds (src/backend/mock/seed/finance.ts), so the rows these answers
+      // make are those rows and a tune-up with nothing changed lists nothing (apps round 3 review #2).
+      income: { items: [{ name: 'Paycheck · Acme Studio', amount: 3084.2, frequency: 'biweekly', net: true, nextPayDate: null }], stability: 'stable' },
       method: 'zero_based',
       accounts: [
-        { name: 'Everyday Checking', type: 'checking', balance: 4250, onBudget: true },
-        { name: 'High-yield Savings', type: 'savings', balance: 14800, onBudget: true },
-        { name: 'Rewards Visa', type: 'credit_card', balance: 1287, apr: 21.99, limit: 6000, minPayment: 35, onBudget: true },
+        { name: 'Everyday Checking', type: 'checking', balance: 3850, onBudget: true },
+        { name: 'High-Yield Savings', type: 'savings', balance: 12400, onBudget: true },
+        { name: 'Sapphire Rewards Card', type: 'credit_card', balance: 1184.32, apr: 22.99, limit: 8000, minPayment: 75, onBudget: true },
       ],
-      emergency: { current: 14800, months: 6, starter: 1000 },
+      emergency: { current: 12400, months: 6, starter: 1000 },
       data: { source: 'sample' },
     },
   },

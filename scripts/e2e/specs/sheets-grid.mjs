@@ -11,7 +11,10 @@
 //                =B4 is never turned into a name; an unfinished formula, a circular one and =ROUND(Z2) (one value
 //                short) explain themselves in words, and the note under a cell in column Z stays inside the grid
 //   editing      Tab, Tab, Enter returns to the first column; one copied value pasted over three cells fills all three;
-//                bold in pasted HTML stays bold; Shift+F10 opens the cell menu; F2 right after a move edits the new cell
+//                bold in pasted HTML stays bold; Shift+F10 opens the cell menu; F2 right after a move edits the new cell;
+//                a formula typed then Enter, ↑, F2 in one burst (or Ctrl+Enter, F2) edits what was just typed, never the
+//                cell's old text (fix round 3), and more keys typed in the same burst are added to it, also after F2 on
+//                a cell whose text has not loaded yet (fix round 3 r2)
 //   data         sort an explicit selection (its first row too), autofit a column, Ctrl+Down across 13,000 rows,
 //                find then Ctrl+H replace, the status bar's Sum / Average / Count
 //   formatting   a colour scale and a "greater than" highlight on the same sheet (adding the second keeps the first)
@@ -503,6 +506,70 @@ export default async function run({ shots }) {
       await s.keys(KEY.enter);
       await sleep(700);
       expect((await cell(s, 'N2')) === 'beta', `F2 right after a move wrote "${await cell(s, 'N2')}" into N2`);
+      // Typing fast never edits stale text (fix round 3, r3-x-studioflake): a formula typed over a cell, then Enter, ↑
+      // and F2 in one burst (or ⌘↵ / Ctrl+Enter and F2) opens the editor on what was just typed — never on the old text,
+      // which Enter would write back — and each commit stores what was typed.
+      const reedits = [];
+      for (let i = 0; i < 6; i++) {
+        const ref = `P${30 + i}`;
+        const want = ['=B4', '=SUM(B2:B4)', '=B4*2'][i % 3];
+        await put(s, ref, 'old');
+        await sel(s, ref);
+        if (i % 2) {
+          await s.keys(want);
+          await s.chord([KEY.ctrl], KEY.enter);
+          await s.keys('\uE032');
+        } else await s.keys(`${want}${KEY.enter}${KEY.up}\uE032`);
+        let ed = null;
+        let sawOld = false;
+        for (const t0 = Date.now(); Date.now() - t0 < 6000; await sleep(60)) {
+          ed = await s.exec('const e=window.__ctrl.edit;return e?e.text:null');
+          if (ed === 'old') sawOld = true;
+          if (ed === want) break;
+        }
+        await s.exec('window.__ctrl.cancelEdit()');
+        await sleep(150);
+        const stored = await input(s, ref);
+        if (ed !== want || sawOld || stored !== want) reedits.push({ ref, want, editor: ed, sawOld, stored });
+      }
+      expect(!reedits.length, `typing fast then editing again: ${JSON.stringify(reedits)}`);
+      // No key is lost in a fast burst (fix round 3 r2): text typed, Enter, ↑, F2 and more text right away adds to what
+      // was just typed (the editor opens on the write still on its way); ⌘↵ / Ctrl+Enter then F2 likewise; F2 on the
+      // cell Enter moved to, before its input has loaded, keeps the keys typed after it; and the writes to one cell are
+      // stored in the order they were made (the last one wins).
+      const bursts = [];
+      for (let i = 0; i < 6; i++) {
+        const ref = `R${30 + i}`;
+        const below = `R${31 + i}`;
+        await put(s, below, 'xyz');
+        await put(s, ref, 'old');
+        await sel(s, ref);
+        let want;
+        let at = ref;
+        if (i % 3 === 0) {
+          await s.keys(`abc${KEY.enter}${KEY.up}\uE032d${KEY.enter}`);
+          want = 'abcd';
+        } else if (i % 3 === 1) {
+          await s.keys('abc');
+          await s.chord([KEY.ctrl], KEY.enter);
+          await s.keys(`\uE032z${KEY.enter}`);
+          want = 'abcz';
+        } else {
+          await s.keys(`abc${KEY.enter}\uE032q${KEY.enter}`);
+          want = 'xyzq';
+          at = below;
+        }
+        let stored = null;
+        let first = null;
+        for (const t0 = Date.now(); Date.now() - t0 < 6000; await sleep(120)) {
+          stored = await input(s, at);
+          if (stored === want) break;
+        }
+        if (at !== ref) first = await input(s, ref);
+        if (stored !== want || (first !== null && first !== 'abc')) bursts.push({ ref: at, want, stored, first });
+        await put(s, below, null);
+      }
+      expect(!bursts.length, `keys typed in a fast burst were lost: ${JSON.stringify(bursts)}`);
       // Autofit (SH-23).
       await type(s, 'D10', 'A fairly long note that needs a wider column');
       const w0 = await s.exec('return window.__ctrl.cols.size(3)');

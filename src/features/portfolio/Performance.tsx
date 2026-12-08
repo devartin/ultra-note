@@ -13,7 +13,7 @@ import { figureLabel, periodReturn, rangeYears, twrFigures, vsBenchmarkPts } fro
 import { useAsync } from "../finance/shared/hooks";
 import { Quiet, Section, Signed, Stat } from "../finance/shared/ui";
 import { ticker } from "../markets/data";
-import { unpriced } from "./data";
+import { basisLabel, unpriced } from "./data";
 
 /** The benchmark: the S&P 500 ETF on desktop (real market data), the demo index in the browser preview. */
 const BENCHMARK = backendMode === "tauri" ? "SPY:ARCX" : "EMP500:INDEX";
@@ -82,7 +82,7 @@ export default function Performance({ instanceId, summary: s }: { instanceId: Id
         />
       </Section>
       <div className="fh-grid">
-        <Section className="fh-span-4" title={`Realised in ${year}`} subtitle="Taxable and sheltered accounts">
+        <Section className="fh-span-4" title={`Realised in ${year}`} subtitle={realized.data?.methods?.length ? `Taxable and sheltered accounts · by ${basisLabel(realized.data.methods)}` : "Taxable and sheltered accounts"}>
           <div className="flex flex-col gap-4">
             <Stat label="Short-term (held ≤ 1 year)" value={realized.data ? <Signed value={num(realized.data.totals.short)}><Sensitive>{fmtWhole(realized.data.totals.short, { signed: true })}</Sensitive></Signed> : "—"} />
             <Stat label="Long-term" value={realized.data ? <Signed value={num(realized.data.totals.long)}><Sensitive>{fmtWhole(realized.data.totals.long, { signed: true })}</Sensitive></Signed> : "—"} />

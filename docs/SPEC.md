@@ -3226,6 +3226,25 @@ written. A change needs the chart's id (`INVALID` otherwise). The chart settings
 toast says the chart was deleted. The browser preview answers the same codes and words.
 <!-- /docs-sheets round 3 -->
 
+<!-- finance round 3 (append-only) -->
+**Each account's cost-basis method (1.0, fix round 3, finance; additive).** Portfolio's Investment accounts database
+has a "Basis method" select (`iacct.basis`, options `fifo` "FIFO" and `average` "Average cost"; empty by default). An
+account uses its own method, else the setup's answer `basis` (FIFO unless the person chose Average cost); a tune-up
+that changes the answer changes every account without one of its own. Every lot rebuild uses these methods: holdings
+and their cost basis, open lots, `portfolio_realized`, Taxes' capital gains from Investments, the rebalance planner's
+estimated gain, Money's valuation at cost and the Lots database. Under average cost every open lot of a position carries
+the position's average cost per share (acquisition dates are kept for the holding period). `PortfolioBook` adds
+`basisMethods: Record<Id, 'fifo'|'average'>` (every account) and `basisDefault: 'fifo'|'average'`;
+`portfolio_realized` adds `accountId` to each lot and `methods: ('fifo'|'average')[]` (the methods behind the year's
+sales, every account's when nothing was sold, sorted). The browser preview answers the same.
+The Lots database follows the methods without a new trade: after a write to Investment accounts (a "Basis method"
+edited in its table), Securities or Investment transactions, and after a tune-up (which reports every database of the
+app as changed), app upkeep rebuilds the lots and rewrites the Lots database only when its rows differ (trades,
+deletions and `portfolio_rebuild` refresh it themselves; rewrites are serialised). A lot row reads "<ticker> ·
+<acquired>" with its security, account, shares, cost basis (as money) and term. The browser preview fills its Lots
+database the same way (a tune-up there is caught up on the next `portfolio_book`).
+<!-- /finance round 3 -->
+
 **Normative list.** The commands named above are the complete `ALL_COMMANDS` list. `build.rs` and the isolation hook read it from `src-tauri/src/commands/mod.rs::ALL_COMMANDS`. A unit test checks that this list, the capability file and `contract.ts` all match.
 
 ### 11.4 Events (Rust → webview)

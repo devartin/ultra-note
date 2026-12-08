@@ -169,6 +169,27 @@ impl LotBook {
     }
 }
 
+/// Average cost: every open lot of a position carries the position's average cost per share (acquisition dates are
+/// kept for the holding period). The total basis is unchanged; the last lot takes the rounding remainder.
+fn pool(lots: &mut [Lot]) {
+    let total_q: Decimal = lots.iter().map(|l| l.qty).sum();
+    let total_b: Decimal = lots.iter().map(|l| l.basis).sum();
+    if lots.len() < 2 || total_q.is_zero() {
+        return;
+    }
+    let unit = total_b / total_q;
+    let mut left = total_b;
+    let n = lots.len();
+    for (i, lot) in lots.iter_mut().enumerate() {
+        lot.basis = if i + 1 == n {
+            left
+        } else {
+            normalize(unit * lot.qty)
+        };
+        left -= lot.basis;
+    }
+}
+
 fn term(acquired: NaiveDate, sold: NaiveDate, days: i64) -> Term {
     if (sold - acquired).num_days() > days {
         Term::Long
@@ -503,10 +524,12 @@ pub fn rebuild(txns: &[InvTxn], opts: &RebuildOptions) -> LotBook {
             }
         }
     }
-    for (_, lots) in cx.open {
-        cx.book
-            .lots
-            .extend(lots.into_iter().filter(|l| l.qty > Decimal::ZERO));
+    for ((account, _), mut lots) in std::mem::take(&mut cx.open) {
+        lots.retain(|l| l.qty > Decimal::ZERO);
+        if cx.method(&account) == CostMethod::AverageCost {
+            pool(&mut lots);
+        }
+        cx.book.lots.extend(lots);
     }
     for (sec, rest) in cx.in_transit {
         if rest.iter().any(|l| l.qty > Decimal::ZERO) {
@@ -597,6 +620,126 @@ mod tests {
         let total_basis: Decimal = b.lots.iter().map(|l| l.basis).sum();
         assert_eq!(total_basis, dec("225"));
         assert!(b.lots.iter().all(|l| l.unit_basis() == dec("15")));
+    }
+
+    /// The same trades under FIFO and average cost (r3-fin-basis): two buys at different prices, a partial sale.
+    #[test]
+    fn fifo_and_average_on_the_same_trades() {
+        use InvTxnType::*;
+        let txns = vec![
+            tx("b1", "2026-01-05", Buy, "a", "VTI", "10", "100"),
+            tx("b2", "2026-02-05", Buy, "a", "VTI", "10", "200"),
+            tx("s1", "2026-03-05", Sell, "a", "VTI", "5", "300"),
+        ];
+        let fifo = rebuild(&txns, &opts(CostMethod::Fifo));
+        assert_eq!(
+            (fifo.realized[0].basis, fifo.realized[0].gain),
+            (dec("500"), dec("1000"))
+        );
+        let fifo_left: Decimal = fifo.lots.iter().map(|l| l.basis).sum();
+        assert_eq!(fifo_left, dec("2500"));
+        let avg = rebuild(&txns, &opts(CostMethod::AverageCost));
+        assert_eq!(
+            (avg.realized[0].basis, avg.realized[0].gain),
+            (dec("750"), dec("750"))
+        );
+        let avg_left: Decimal = avg.lots.iter().map(|l| l.basis).sum();
+        assert_eq!(avg_left, dec("2250"));
+        // Holding periods still start at each purchase.
+        assert_eq!(avg.realized[0].acquired.to_string(), "2026-01-05");
+    }
+
+    /// Open average-cost lots carry the pooled cost before any sale too (the holding page and the rebalance
+    /// planner's tax estimate read lot bases), with the total basis unchanged.
+    #[test]
+    fn average_cost_lots_are_pooled_without_a_sale() {
+        use InvTxnType::*;
+        let txns = vec![
+            tx("b1", "2026-01-05", Buy, "a", "X", "3", "10"),
+            tx("b2", "2026-02-05", Buy, "a", "X", "7", "20"),
+            tx("b3", "2026-02-07", Buy, "a", "X", "1", "1"),
+        ];
+        let b = rebuild(&txns, &opts(CostMethod::AverageCost));
+        let total: Decimal = b.lots.iter().map(|l| l.basis).sum();
+        assert_eq!(total, dec("171"));
+        let unit = dec("171") / dec("11");
+        for l in &b.lots {
+            assert!((l.unit_basis() - unit).abs() < dec("0.000001"), "{l:?}");
+        }
+        let fifo = rebuild(&txns, &opts(CostMethod::Fifo));
+        assert_eq!(fifo.lots[0].basis, dec("30"));
+    }
+
+    /// A per-account method overrides the default: the same trades in two accounts.
+    #[test]
+    fn per_account_method_overrides_the_default() {
+        use InvTxnType::*;
+        let mut txns = Vec::new();
+        for acct in ["avg", "fifo"] {
+            txns.push(tx(
+                &format!("{acct}1"),
+                "2026-01-05",
+                Buy,
+                acct,
+                "X",
+                "10",
+                "100",
+            ));
+            txns.push(tx(
+                &format!("{acct}2"),
+                "2026-02-05",
+                Buy,
+                acct,
+                "X",
+                "10",
+                "200",
+            ));
+            txns.push(tx(
+                &format!("{acct}3"),
+                "2026-03-05",
+                Sell,
+                acct,
+                "X",
+                "5",
+                "300",
+            ));
+        }
+        let o = RebuildOptions {
+            default_method: CostMethod::AverageCost,
+            methods: HashMap::from([("fifo".to_string(), CostMethod::Fifo)]),
+            long_term_days: 365,
+        };
+        let b = rebuild(&txns, &o);
+        let gain = |a: &str| -> Decimal {
+            b.realized
+                .iter()
+                .filter(|r| r.account_id == a)
+                .map(|r| r.gain)
+                .sum()
+        };
+        assert_eq!(gain("avg"), dec("750"));
+        assert_eq!(gain("fifo"), dec("1000"));
+    }
+
+    #[test]
+    fn cost_method_from_stored_choices() {
+        assert_eq!(CostMethod::from_choice("fifo"), Some(CostMethod::Fifo));
+        assert_eq!(CostMethod::from_choice("FIFO"), Some(CostMethod::Fifo));
+        assert_eq!(
+            CostMethod::from_choice("average"),
+            Some(CostMethod::AverageCost)
+        );
+        assert_eq!(
+            CostMethod::from_choice("Average cost"),
+            Some(CostMethod::AverageCost)
+        );
+        assert_eq!(
+            CostMethod::from_choice("average_cost"),
+            Some(CostMethod::AverageCost)
+        );
+        assert_eq!(CostMethod::from_choice(""), None);
+        assert_eq!(CostMethod::from_choice("lifo"), None);
+        assert_eq!(CostMethod::AverageCost.key(), "average");
     }
 
     #[test]

@@ -15,7 +15,7 @@ import { AnimatePresence, m } from 'motion/react';
 import { createPortal } from 'react-dom';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { cn } from '@/lib/cn';
-import { useInOverlay } from '@/ui/layer';
+import { inNewerLayer, useInOverlay } from '@/ui/layer';
 import { motionSeconds, REGISTER } from '@/ui/motion/register';
 import { ease } from '@/ui/motion/tokens';
 
@@ -128,7 +128,8 @@ export function Floating({ open, anchor, context, placement = 'bottom-start', of
       onClose();
     };
     const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      // Escape from a layer opened over the panel (the Command palette, Settings) is that layer's (ui/layer.ts).
+      if (e.key === 'Escape' && !inNewerLayer(refs.floating.current, e.target)) {
         e.stopPropagation();
         onClose();
       }

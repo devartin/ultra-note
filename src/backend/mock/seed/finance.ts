@@ -781,7 +781,39 @@ export function provisionPortfolio(ctx: MockCtx, o: ProvisionOpts): PfSet {
   const set: PfSet = { id: ctx.id(), instanceId: o.instanceId, rootPageId: o.parentId, dbs: { accounts: accounts.db.id, securities: securities.db.id, txns: txns.db.id, targets: targets.db.id }, benchmark: 'EMP500:INDEX', createdAt: now };
   pfSets(ctx).insert(set);
   if (o.sample) seedPortfolioSample(ctx, set);
+  // Desktop makes the setup's accounts with or without sample data; the demo seed's curated accounts stand in for
+  // its own answers.
+  if (!(o.sample && ctx.seeding)) addSetupAccounts(ctx, set);
   return set;
+}
+
+/**
+ * portfolio.json's `inv_accounts` rows: one account per setup answer (`answers.accounts`), as desktop makes them.
+ * "Basis method" stays empty, so the account uses the method chosen in setup (r3-fin-basis). With sample data, a
+ * sample account of the same name stands for the answer's account (no two "Roth IRA" rows).
+ */
+function addSetupAccounts(ctx: MockCtx, set: PfSet): void {
+  const inst = set.instanceId ? ctx.services.get<{ get(id: Id): { answers?: Record<string, unknown> } | undefined }>('lifeapp.api')?.get(set.instanceId) : undefined;
+  const answered = inst?.answers?.accounts;
+  const list = Array.isArray(answered) ? (answered as Record<string, unknown>[]) : [];
+  const A = roleIds(ctx, set.dbs.accounts);
+  const P = ctx.db.table<DbRecord>('db_databases').require(set.dbs.accounts).primaryPropId;
+  const str = (v: unknown, d: string) => (typeof v === 'string' && v.trim() ? v.trim() : d);
+  const titleOf = (r: RowRecord) => {
+    const v = r.values[P] as { t?: string; v?: { text?: string }[] } | undefined;
+    return v?.t === 'text' && Array.isArray(v.v) ? v.v.map((x) => x.text ?? '').join('') : '';
+  };
+  const taken = new Set(ctx.db.table<RowRecord>('db_rows').filter((r) => r.databaseId === set.dbs.accounts && !r.deletedAt).map((r) => titleOf(r).trim().toLowerCase()));
+  for (const a of list) {
+    if (!a || typeof a !== 'object') continue;
+    const name = str(a.name, 'Account');
+    if (taken.has(name.toLowerCase())) continue;
+    taken.add(name.toLowerCase());
+    createRow(ctx, set.dbs.accounts, {
+      silent: true,
+      values: { [P]: V.text(name), [A['iacct.broker']]: V.text(str(a.broker, '')), [A['iacct.type']]: V.sel(str(a.type, 'taxable')), [A['iacct.tax']]: V.sel(str(a.taxTreatment, 'taxable')), [A['iacct.currency']]: V.text(str(a.currency, 'USD')) },
+    });
+  }
 }
 
 function labelOf(id: string): string {
@@ -807,7 +839,7 @@ function seedPortfolioSample(ctx: MockCtx, set: PfSet): void {
   ];
   const acctId = new Map<string, Id>();
   for (const a of accts) {
-    const r = createRow(ctx, set.dbs.accounts, { silent: true, sample: true, values: { [P(set.dbs.accounts)]: V.text(a.name), [A['iacct.broker']]: V.text(a.broker), [A['iacct.type']]: V.sel(a.type), [A['iacct.tax']]: V.sel(a.tax), [A['iacct.basis']]: V.sel('fifo'), [A['iacct.currency']]: V.text('USD') } });
+    const r = createRow(ctx, set.dbs.accounts, { silent: true, sample: true, values: { [P(set.dbs.accounts)]: V.text(a.name), [A['iacct.broker']]: V.text(a.broker), [A['iacct.type']]: V.sel(a.type), [A['iacct.tax']]: V.sel(a.tax), [A['iacct.currency']]: V.text('USD') } });
     acctId.set(a.key, r.id);
   }
   const held = ['AXIS:ARCX', 'TERRA:ARCX', 'MERI:ARCX', 'LEDG:ARCX', 'BRIX:XNYS', 'EMPX:XNAS', 'NOVA:XNAS', 'BTC:CRYPTO'];

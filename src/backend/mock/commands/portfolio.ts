@@ -1,13 +1,14 @@
 /**
  * Mock `portfolio_*` commands (§11.3 Portfolio, §15.7): FIFO / average-cost lots rebuilt from the Investment
- * transactions database, realised gains (long-term after 365 days), XIRR (Newton–Raphson with a bisection
+ * transactions database (each account's "Basis method", else the method chosen in setup, as Rust's
+ * `PortfolioData::rebuild_options`), realised gains (long-term after 365 days), XIRR (Newton–Raphson with a bisection
  * fallback), daily TWR, allocation drift with absolute/relative bands, the rebalance plan (new cash first,
  * tax-advantaged trades next, taxable sells last — losses first), dividends TTM / forward and calendar.
  *
  * Units: holding `weight`, `gainPct`, `dayPct` and `dayChangePct` are fractions; allocation `current`, `target`,
  * `drift` and `maxDrift` are percentage points (§15.7 "drift … in percentage points").
  */
-import type { CellValue, Id, MarketSearchResult, SymbolKey } from '../../types';
+import type { CellValue, CostBasisMethod, Id, MarketSearchResult, SymbolKey } from '../../types';
 import type { MockCallCtx, MockCtx, MockHandlers } from '../ctx';
 import { liveRows, type DbApi, type DbRecord, type PropRecord, type RowRecord } from './db';
 import { quoteNow } from './market';
@@ -24,7 +25,8 @@ export interface PfAccount {
   name: string;
   type: string;
   tax: 'taxable' | 'deferred' | 'free';
-  basis: 'fifo' | 'average';
+  /** The account's cost-basis method: its own "Basis method", else the setup's. */
+  basis: CostBasisMethod;
 }
 export interface PfSecurity {
   id: Id;
@@ -71,6 +73,8 @@ export interface RealizedEvent {
 }
 interface PfLedger {
   set: PfSet;
+  /** The setup's cost-basis method (Portfolio's `basis` answer), for accounts without one of their own. */
+  basisDefault: CostBasisMethod;
   accounts: PfAccount[];
   securities: PfSecurity[];
   txns: PfTxn[];
@@ -96,6 +100,20 @@ function optName(ctx: MockCtx, propId: Id | undefined, id: string | null): strin
   return ((p?.config.options as { id: string; name: string }[] | undefined) ?? []).find((o) => o.id === id)?.name ?? id;
 }
 
+/** Rust `CostMethod::from_choice`: `fifo` / `average` keys, or an option's label ("FIFO", "Average cost"). */
+export function basisOf(s: unknown): CostBasisMethod | null {
+  const k = typeof s === 'string' ? s.toLowerCase().replace(/[^a-z0-9]/g, '') : '';
+  if (k === 'fifo' || k === 'firstinfirstout') return 'fifo';
+  if (k === 'average' || k === 'averagecost' || k === 'avg' || k === 'avgcost') return 'average';
+  return null;
+}
+
+/** Rust `portfolio::default_method`: the setup's `basis` answer, FIFO unless the person chose average cost. */
+function setupBasis(ctx: MockCtx, set: PfSet): CostBasisMethod {
+  const inst = set.instanceId ? ctx.services.get<{ get(id: Id): { answers?: Record<string, unknown> } | undefined }>('lifeapp.api')?.get(set.instanceId) : undefined;
+  return basisOf(inst?.answers?.basis) ?? 'fifo';
+}
+
 const cache = new WeakMap<object, Map<Id, { v: number; l: PfLedger }>>();
 
 export function readPortfolio(ctx: MockCtx, set: PfSet): PfLedger {
@@ -107,13 +125,18 @@ export function readPortfolio(ctx: MockCtx, set: PfSet): PfLedger {
   const S = dbs(ctx).require(set.dbs.securities);
   const X = dbs(ctx).require(set.dbs.txns);
   const T = dbs(ctx).require(set.dbs.targets);
-  const accounts: PfAccount[] = liveRows(ctx, A.id).map((r) => ({
-    id: r.id,
-    name: text(r.values[A.primaryPropId]) || 'Account',
-    type: sel(r.values[A.roles['iacct.type']]) ?? 'taxable',
-    tax: (sel(r.values[A.roles['iacct.tax']]) ?? 'taxable') as PfAccount['tax'],
-    basis: (sel(r.values[A.roles['iacct.basis']]) ?? 'fifo') as PfAccount['basis'],
-  }));
+  const basisDefault = setupBasis(ctx, set);
+  const basisProp = A.roles['iacct.basis'];
+  const accounts: PfAccount[] = liveRows(ctx, A.id).map((r) => {
+    const b = sel(r.values[basisProp]);
+    return {
+      id: r.id,
+      name: text(r.values[A.primaryPropId]) || 'Account',
+      type: sel(r.values[A.roles['iacct.type']]) ?? 'taxable',
+      tax: (sel(r.values[A.roles['iacct.tax']]) ?? 'taxable') as PfAccount['tax'],
+      basis: basisOf(b) ?? basisOf(optName(ctx, basisProp, b)) ?? basisDefault,
+    };
+  });
   const securities: PfSecurity[] = liveRows(ctx, S.id).map((r) => {
     const tv = r.values[S.roles['sec.ticker']];
     const key = tv && tv.t === 'ticker' && tv.v ? tv.v : text(r.values[S.primaryPropId]);
@@ -138,7 +161,7 @@ export function readPortfolio(ctx: MockCtx, set: PfSet): PfLedger {
     bandAbs: num(r.values[T.roles['alloc.band_abs']]) ?? 5,
     bandRel: num(r.values[T.roles['alloc.band_rel']]) ?? 0.25,
   }));
-  const l: PfLedger = { set, accounts, securities, txns, targets, acctById: new Map(accounts.map((a) => [a.id, a])), secById: new Map(securities.map((s) => [s.id, s])) };
+  const l: PfLedger = { set, basisDefault, accounts, securities, txns, targets, acctById: new Map(accounts.map((a) => [a.id, a])), secById: new Map(securities.map((s) => [s.id, s])) };
   m.set(set.id, { v: ctx.db.version, l });
   return l;
 }
@@ -281,7 +304,84 @@ export function rebuild(l: PfLedger, through?: string): Book {
         break;
     }
   }
-  return { lots: lots.filter((x) => x.qty > 1e-9), realized, cash, contributions, dividends };
+  const open = lots.filter((x) => x.qty > 1e-9);
+  // Average cost: every open lot of a position carries the position's average cost per share, before any sale too
+  // (Rust `lots::pool`), so lots, the holding page and the rebalance estimate read the pooled cost.
+  const pools = new Map<string, Lot[]>();
+  for (const x of open) {
+    if (l.acctById.get(x.accountId)?.basis !== 'average') continue;
+    const k = `${x.accountId}|${x.secId}`;
+    const pos = pools.get(k);
+    if (pos) pos.push(x);
+    else pools.set(k, [x]);
+  }
+  for (const pos of pools.values()) {
+    const q = pos.reduce((s, x) => s + x.qty, 0);
+    const avg = pos.reduce((s, x) => s + x.qty * x.cost, 0) / q;
+    for (const x of pos) x.cost = avg;
+  }
+  return { lots: open, realized, cash, contributions, dividends };
+}
+
+// ───────────────────────────────────────────────────────────────────────────── Lots database
+
+/** The Lots database of a Portfolio set (portfolio.json `lots`), when the app made one and it is not in the Trash. */
+function lotsDbOf(ctx: MockCtx, set: PfSet): Id | null {
+  if (!set.instanceId) return null;
+  const inst = ctx.services.get<{ get(id: Id): { keyMap?: Record<string, Id> } | undefined }>('lifeapp.api')?.get(set.instanceId);
+  const id = inst?.keyMap?.lots;
+  return id && dbs(ctx).has(id) && !ctx.pages.get(id)?.deletedAt ? id : null;
+}
+
+/** The Lots columns a row is compared and written by (Rust `LotCols`). */
+const LOT_ROLES = ['lot.security', 'lot.account', 'lot.acquired', 'lot.qty', 'lot.basis', 'lot.term'] as const;
+
+/**
+ * Rust `sync_lots`: the Lots database holds one row per open lot — "VTI · 2026-01-05", its security and account, the
+ * day it was bought, the shares, their cost by the account's cost-basis method and the holding term — and is rewritten
+ * only when its rows no longer match. Returns whether it rewrote.
+ */
+export function syncLots(ctx: MockCtx, set: PfSet): boolean {
+  const lotsId = lotsDbOf(ctx, set);
+  if (!lotsId) return false;
+  const D = dbs(ctx).require(lotsId);
+  const col = Object.fromEntries(LOT_ROLES.map((r) => [r, D.roles[r] as Id | undefined])) as Record<(typeof LOT_ROLES)[number], Id | undefined>;
+  const l = readPortfolio(ctx, set);
+  const book = rebuild(l);
+  const today = ctx.clock.today();
+  const cur = vaultSettings(ctx).baseCurrency || 'USD';
+  const want = book.lots.map((x) => {
+    const sec = l.secById.get(x.secId);
+    const long = (Date.parse(`${today}T00:00:00Z`) - Date.parse(`${x.acquired}T00:00:00Z`)) / DAY > 365;
+    const v: Record<Id, CellValue> = { [D.primaryPropId]: { t: 'text', v: [{ text: `${(sec?.key ?? '').split(':')[0]} · ${x.acquired}` }] } };
+    if (col['lot.security'] && sec) v[col['lot.security']] = { t: 'relation', v: [x.secId] };
+    if (col['lot.account'] && x.accountId) v[col['lot.account']] = { t: 'relation', v: [x.accountId] };
+    if (col['lot.acquired']) v[col['lot.acquired']] = { t: 'date', v: { start: x.acquired, time: false } };
+    if (col['lot.qty']) v[col['lot.qty']] = { t: 'number', v: Math.round(x.qty * 1e8) / 1e8 };
+    if (col['lot.basis']) v[col['lot.basis']] = { t: 'money', v: centsToStr(Math.round(x.qty * x.cost)), cur };
+    if (col['lot.term']) v[col['lot.term']] = { t: 'text', v: [{ text: long ? 'Long' : 'Short' }] };
+    return v;
+  });
+  const g = (v: Record<Id, CellValue>, id: Id | undefined) => (id ? v[id] : undefined);
+  const sig = (v: Record<Id, CellValue>) =>
+    [text(v[D.primaryPropId]), rel(g(v, col['lot.security'])) ?? '', rel(g(v, col['lot.account'])) ?? '', date(g(v, col['lot.acquired'])) ?? '', num(g(v, col['lot.qty'])) ?? '', cents(g(v, col['lot.basis'])), text(g(v, col['lot.term']))].join('|');
+  const rows = liveRows(ctx, lotsId);
+  const have = rows.map((r) => sig(r.values)).sort();
+  const next = want.map(sig).sort();
+  if (have.length === next.length && have.every((x, i) => x === next[i])) return false;
+  const table = ctx.db.table<RowRecord>('db_rows');
+  for (const r of table.filter((x) => x.databaseId === lotsId)) table.delete(r.id);
+  const api = ctx.services.get<DbApi>('db.api')!;
+  for (const values of want) api.createRow(ctx, lotsId, { values, silent: true });
+  if (!ctx.seeding) api.emitChanged(ctx, lotsId);
+  return true;
+}
+
+/** Rust `follow_lots`: a write to a Portfolio's accounts, securities or transactions brings its Lots database up to date. */
+function followLots(ctx: MockCtx, databaseId: Id): void {
+  for (const set of pfSets(ctx).filter((x) => x.dbs.accounts === databaseId || x.dbs.securities === databaseId || x.dbs.txns === databaseId)) {
+    if (dbs(ctx).has(set.dbs.txns)) syncLots(ctx, set);
+  }
 }
 
 // ───────────────────────────────────────────────────────────────────────────── valuation
@@ -710,9 +810,12 @@ function createAccount(ctx: MockCtx, set: PfSet, name: string, type: string): Id
 // ───────────────────────────────────────────────────────────────────────────── handlers
 
 export const handlers: MockHandlers = {
-  /** Rust `portfolio_book`: accounts, securities, open FIFO lots, income and the latest transactions. */
+  /** Rust `portfolio_book`: accounts, securities, open lots (each account's cost-basis method), income and the latest transactions. */
   portfolio_book: (req, ctx) => {
     const set = resolvePf(ctx, req.instanceId);
+    // A tune-up that changes the setup's method writes no database here (desktop reports every one as changed and its
+    // upkeep follows): the Investments views read this, so the Lots database catches up on their next read.
+    syncLots(ctx, set);
     const l = readPortfolio(ctx, set);
     const book = rebuild(l);
     const tax = (id: Id | null) => (id ? (l.acctById.get(id)?.tax ?? 'taxable') : 'taxable');
@@ -732,6 +835,8 @@ export const handlers: MockHandlers = {
         .slice(0, 500)
         .map((t) => ({ id: t.id, date: t.date, type: t.type, symbol: key(t.secId), name: t.secId ? (l.secById.get(t.secId)?.name ?? '') : '', accountId: t.accountId ?? '', qty: t.qty ? String(t.qty) : null, price: t.price ? centsToStr(t.price) : null, amount: t.amount ? centsToStr(Math.abs(t.amount)) : null, fees: centsToStr(t.fees) })),
       warnings: [],
+      basisMethods: Object.fromEntries(l.accounts.map((a) => [a.id, a.basis])),
+      basisDefault: l.basisDefault,
     };
   },
 
@@ -806,10 +911,13 @@ export const handlers: MockHandlers = {
     };
     if (req.id) {
       api.updateRows(ctx, [{ id: req.id, values }]);
+      syncLots(ctx, set);
       return { id: req.id, accountId, securityId };
     }
     const fresh = Object.fromEntries(Object.entries(values).filter(([, v]) => v !== null)) as Record<Id, CellValue>;
     const row = api.createRow(ctx, X.id, { values: fresh });
+    // Rust `refresh_lots`: the Lots database follows the trade at once.
+    syncLots(ctx, set);
     return { id: row.id, accountId, securityId };
   },
 
@@ -821,6 +929,7 @@ export const handlers: MockHandlers = {
     checkBook(ctx, l, l.txns.filter((t) => t.id !== req.id), 'id');
     ctx.db.table<RowRecord>('db_rows').update(req.id, (x) => void (x.deletedAt = ctx.clock.now()));
     ctx.services.get<DbApi>('db.api')!.emitChanged(ctx, set.dbs.txns);
+    syncLots(ctx, set);
   },
 
   /** Rust `portfolio_account_create`: an investment account with the tax treatment of its type. */
@@ -832,7 +941,8 @@ export const handlers: MockHandlers = {
   },
 
   portfolio_rebuild: async (req, ctx) => {
-    const l = readPortfolio(ctx, resolvePf(ctx, req.instanceId));
+    const set = resolvePf(ctx, req.instanceId);
+    const l = readPortfolio(ctx, set);
     const c = ctx as MockCallCtx;
     const steps = 6;
     for (let i = 0; i < steps; i++) {
@@ -841,6 +951,7 @@ export const handlers: MockHandlers = {
       await ctx.sleep(90);
     }
     const book = rebuild(l);
+    syncLots(ctx, set);
     c.progress(steps, steps, 'Done');
     return { lots: book.lots.length, realizedEvents: book.realized.length };
   },
@@ -927,12 +1038,30 @@ export const handlers: MockHandlers = {
     const l = readPortfolio(ctx, resolvePf(ctx, req.instanceId));
     const year = String(req.year);
     const ev = rebuild(l).realized.filter((e) => e.sold.startsWith(year));
-    const lots = ev.map((e) => ({ symbol: l.secById.get(e.secId)?.key ?? '', acquired: e.acquired, sold: e.sold, qty: String(Math.round(e.qty * 10_000) / 10_000), proceeds: centsToStr(e.proceeds), basis: centsToStr(e.basis), gain: centsToStr(e.gain), term: e.term }));
-    return { lots, totals: { short: centsToStr(ev.filter((e) => e.term === 'short').reduce((s, e) => s + e.gain, 0)), long: centsToStr(ev.filter((e) => e.term === 'long').reduce((s, e) => s + e.gain, 0)) } };
+    const lots = ev.map((e) => ({ symbol: l.secById.get(e.secId)?.key ?? '', accountId: e.accountId, acquired: e.acquired, sold: e.sold, qty: String(Math.round(e.qty * 10_000) / 10_000), proceeds: centsToStr(e.proceeds), basis: centsToStr(e.basis), gain: centsToStr(e.gain), term: e.term }));
+    // Rust `realized_report`: the methods behind the year's sales, every account's when nothing was sold.
+    const basisOfAcct = (id: Id) => l.acctById.get(id)?.basis ?? l.basisDefault;
+    const used = new Set<CostBasisMethod>(ev.length ? ev.map((e) => basisOfAcct(e.accountId)) : l.accounts.map((a) => a.basis));
+    if (!used.size) used.add(l.basisDefault);
+    return { lots, totals: { short: centsToStr(ev.filter((e) => e.term === 'short').reduce((s, e) => s + e.gain, 0)), long: centsToStr(ev.filter((e) => e.term === 'long').reduce((s, e) => s + e.gain, 0)) }, methods: [...used].sort() };
   },
 };
 
+const following = new WeakSet<object>();
+
 export function setup(ctx: MockCtx): void {
+  // Rust app upkeep (`follow_lots`): an account's "Basis method" edited in its table, a security or transaction edited
+  // by hand, brings the Lots database up to date (its own rewrite is not an input).
+  if (!following.has(ctx.events)) {
+    following.add(ctx.events);
+    ctx.events.listen('db:changed', (e) => {
+      try {
+        followLots(ctx, e.databaseId);
+      } catch (err) {
+        console.error('[emp mock] Lots database not refreshed', err);
+      }
+    });
+  }
   // Money HQ values the investment account through this (§16.8 cross-app link).
   ctx.services.provide('portfolio.valueAt', (c: MockCtx, day: string): number | null => {
     const set = pfSets(c).all()[0];

@@ -333,3 +333,366 @@ fn habits_and_money_tune_up_reviews() {
     assert_eq!(items(&zb.add, "page"), vec!["How your budget works"]);
     assert_eq!(items(&zb.remove, "page"), vec!["How your budget works"]);
 }
+
+/// `(kind, title, parent)` of a review list.
+fn shape(list: &[PlanItem]) -> Vec<(&str, &str, Option<&str>)> {
+    list.iter()
+        .map(|i| (i.kind.as_str(), i.title.as_str(), i.parent_key.as_deref()))
+        .collect()
+}
+
+/// Rows the answers make, as the browser preview mirrors them (r3-apps#2): a habit, an area or a tax form or payment
+/// period the new answers add is one row to add under its database (the database itself is not "updated"), and one
+/// they take away stays when a database the app keeps relates to its database (the habit log, the task lists).
+#[test]
+fn tune_up_rows_the_answers_make() {
+    let e = common::env(false);
+    register_packs(&e.store);
+    let pick = json!([{"name": "Walk 8k steps", "type": "count", "schedule": "daily", "target": 8000, "unit": "steps"}]);
+    let h = install(&e, "habits", json!({ "pick": pick }));
+    let more = e
+        .store
+        .lifeapp_tuneup_preview(
+            &h.instance_id,
+            &obj(json!({"pick": [pick[0], {"name": "Read 20 pages", "type": "check", "schedule": "daily"}]})),
+        )
+        .unwrap();
+    assert_eq!(
+        shape(&more.add),
+        vec![("row", "Read 20 pages", Some("habits"))]
+    );
+    assert!(more.update.is_empty(), "{:?}", more.update);
+    let none = e
+        .store
+        .lifeapp_tuneup_preview(&h.instance_id, &obj(json!({"pick": []})))
+        .unwrap();
+    assert!(none.update.is_empty() && none.remove.is_empty(), "{none:?}");
+    assert_eq!(
+        shape(&none.stay),
+        vec![("row", "Walk 8k steps", Some("habits"))]
+    );
+
+    let l = install(&e, "life-os", json!({}));
+    let areas = e
+        .store
+        .lifeapp_tuneup_preview(
+            &l.instance_id,
+            &obj(json!({"areas": ["work", "health", "learning"]})),
+        )
+        .unwrap();
+    print("life-os areas", &areas);
+    assert_eq!(shape(&areas.add), vec![("row", "Learning", Some("areas"))]);
+    assert!(areas.update.is_empty(), "{:?}", areas.update);
+    assert_eq!(shape(&areas.stay), vec![("row", "Home", Some("areas"))]);
+
+    let t = install(
+        &e,
+        "tax-organizer",
+        json!({"jurisdiction": {"country": "US", "year": 2026}, "income": ["employment"]}),
+    );
+    let se = e
+        .store
+        .lifeapp_tuneup_preview(
+            &t.instance_id,
+            &obj(json!({"income": ["employment", "self_employment"]})),
+        )
+        .unwrap();
+    print("tax income +se", &se);
+    assert!(se.update.is_empty(), "{:?}", se.update);
+    let rows: Vec<_> = shape(&se.add)
+        .into_iter()
+        .filter(|r| r.0 == "row")
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("row", "1099-NEC", Some("documents")),
+            ("row", "1099-K", Some("documents")),
+            ("row", "Q1", Some("estimates")),
+            ("row", "Q2", Some("estimates")),
+            ("row", "Q3", Some("estimates")),
+            ("row", "Q4", Some("estimates"))
+        ]
+    );
+    assert_eq!(items(&se.add, "database"), vec!["Mileage log"]);
+}
+
+/// The id of the row titled `title` in database `db`.
+fn row_titled(e: &common::Env, db: &str, title: &str) -> String {
+    let prop = e.store.db_get_schema(db).unwrap().database.primary_prop_id;
+    e.store
+        .db_query_all(db, None)
+        .unwrap()
+        .into_iter()
+        .find(|r| {
+            r.values
+                .get(&prop)
+                .is_some_and(|v| emp_store::query::cells::plain_text(v) == title)
+        })
+        .map(|r| r.id)
+        .unwrap_or_else(|| panic!("no row {title}"))
+}
+
+/// The rows Money's answers make (an account, a bill, a goal) are listed one by one like the others, and a row you
+/// renamed is listed under its new name when a tune-up no longer makes it, as the browser preview mirrors them
+/// (r3-apps#2/#3 round 3 review): the account stays (Transactions relate to Accounts), the renamed habit stays.
+#[test]
+fn tune_up_money_rows_and_renamed_rows() {
+    let e = common::env(false);
+    register_packs(&e.store);
+    let m = install(&e, "money-hq", json!({}));
+    let accounts = json!([
+        {"name": "Checking", "type": "checking", "balance": 0, "onBudget": true},
+        {"name": "Savings", "type": "savings", "balance": 500, "onBudget": true}
+    ]);
+    let more = e
+        .store
+        .lifeapp_tuneup_preview(&m.instance_id, &obj(json!({ "accounts": accounts })))
+        .unwrap();
+    print("money +savings", &more);
+    assert_eq!(shape(&more.add), vec![("row", "Savings", Some("accounts"))]);
+    assert!(more.update.is_empty(), "{:?}", more.update);
+    let fewer = e
+        .store
+        .lifeapp_tuneup_preview(
+            &m.instance_id,
+            &obj(json!({"accounts": [{"name": "Savings", "type": "savings", "balance": 500}]})),
+        )
+        .unwrap();
+    print("money -checking", &fewer);
+    assert_eq!(
+        shape(&fewer.stay),
+        vec![("row", "Checking", Some("accounts"))]
+    );
+    assert!(fewer.remove.is_empty(), "{:?}", fewer.remove);
+    let bill = e
+        .store
+        .lifeapp_tuneup_preview(
+            &m.instance_id,
+            &obj(json!({"bills": [{"name": "Internet", "amount": 60}], "goals": [{"name": "Vacation", "target": 2000}]})),
+        )
+        .unwrap();
+    print("money +bill +goal", &bill);
+    assert_eq!(
+        shape(&bill.add),
+        vec![
+            ("row", "Internet", Some("recurring")),
+            ("row", "Vacation", Some("goals"))
+        ]
+    );
+
+    let pick = json!([{"name": "Walk 8k steps", "type": "count", "schedule": "daily", "target": 8000, "unit": "steps"}]);
+    let h = install(&e, "habits", json!({ "pick": pick }));
+    // The Habits database (the hub dashboard shares its title).
+    let habits = h
+        .created
+        .iter()
+        .find(|id| {
+            e.store.page_get(id).is_ok_and(|p| p.meta.title == "Habits")
+                && e.store.db_get_schema(id).is_ok()
+        })
+        .cloned()
+        .expect("the Habits database");
+    let walk = row_titled(&e, &habits, "Walk 8k steps");
+    let prop = e
+        .store
+        .db_get_schema(&habits)
+        .unwrap()
+        .database
+        .primary_prop_id;
+    e.store
+        .db_rows_update(vec![emp_store::query::model::RowUpdate::one(
+            &walk,
+            &prop,
+            Some(CellValue::text("Walk 10k steps")),
+        )])
+        .unwrap();
+    let none = e
+        .store
+        .lifeapp_tuneup_preview(&h.instance_id, &obj(json!({"pick": []})))
+        .unwrap();
+    print("habits renamed, none", &none);
+    assert_eq!(
+        shape(&none.stay),
+        vec![("row", "Walk 10k steps", Some("habits"))]
+    );
+}
+
+/// A bill with a schedule that nobody touched is still as Money made it once upkeep has filled its calculated
+/// "Next date", so a tune-up that drops it takes it away with its reminders (apps round 3 review #2: the stored
+/// computed cell made it "Stays … because you changed them"). A bill you edited stays.
+#[test]
+fn a_scheduled_bill_upkeep_filled_goes_when_the_answers_drop_it() {
+    let e = common::env(false);
+    register_packs(&e.store);
+    let bills = json!([
+        {"name": "Phone", "amount": 40, "schedule": "FREQ=MONTHLY;BYMONTHDAY=1"},
+        {"name": "Rent", "amount": 1500, "schedule": "FREQ=MONTHLY;BYMONTHDAY=1"}
+    ]);
+    let m = install(&e, "money-hq", json!({ "bills": bills }));
+    let recurring = m
+        .created
+        .iter()
+        .find(|id| {
+            e.store
+                .page_get(id)
+                .is_ok_and(|p| p.meta.title == "Recurring")
+                && e.store.db_get_schema(id).is_ok()
+        })
+        .cloned()
+        .expect("the Recurring database");
+    let schema = e.store.db_get_schema(&recurring).unwrap();
+    let prop = |role: &str| {
+        schema
+            .properties
+            .iter()
+            .find(|p| p.role.as_deref() == Some(role))
+            .map(|p| p.id.clone())
+            .unwrap_or_else(|| panic!("no {role}"))
+    };
+    let (next, amount) = (prop("rec.next"), prop("rec.amount"));
+    let phone = row_titled(&e, &recurring, "Phone");
+    let rent = row_titled(&e, &recurring, "Rent");
+    // What the desktop app's upkeep writes (src-tauri `recurring_next`): each bill's next date.
+    let day = |d: &str| CellValue::Computed {
+        v: emp_store::query::model::ComputedValue {
+            kind: emp_store::query::model::ComputedKind::Date,
+            value: json!(d),
+            display: d.to_owned(),
+        },
+    };
+    let n = e
+        .store
+        .lifeapp_set_computed(
+            &recurring,
+            vec![
+                (phone.clone(), next.clone(), day("2027-01-01")),
+                (rent.clone(), next.clone(), day("2027-01-01")),
+            ],
+            None,
+        )
+        .unwrap();
+    assert_eq!(n, 2, "upkeep wrote both next dates");
+    // You change the rent; the phone bill is as Money made it.
+    e.store
+        .db_rows_update(vec![emp_store::query::model::RowUpdate::one(
+            &rent,
+            &amount,
+            Some(CellValue::Money {
+                v: Some("1550.00".into()),
+                cur: "USD".into(),
+            }),
+        )])
+        .unwrap();
+    let none = obj(json!({ "bills": [] }));
+    let d = e
+        .store
+        .lifeapp_tuneup_preview(&m.instance_id, &none)
+        .unwrap();
+    print("money bills dropped", &d);
+    let rows = |l: &[PlanItem]| -> Vec<String> {
+        l.iter()
+            .filter(|i| i.kind == "row")
+            .map(|i| i.title.clone())
+            .collect()
+    };
+    assert_eq!(rows(&d.remove), vec!["Phone"]);
+    assert_eq!(rows(&d.stay), vec!["Rent"]);
+    assert!(
+        d.remove.iter().any(|i| i.kind == "reminder"),
+        "the bill reminders go: {:?}",
+        d.remove
+    );
+    e.store
+        .lifeapp_tuneup_apply(&m.instance_id, &none, &[], &NoProgress)
+        .unwrap();
+    let left: Vec<String> = e
+        .store
+        .db_query_all(&recurring, None)
+        .unwrap()
+        .into_iter()
+        .map(|r| {
+            r.values
+                .get(&schema.database.primary_prop_id)
+                .map(emp_store::query::cells::plain_text)
+                .unwrap_or_default()
+        })
+        .collect();
+    assert_eq!(left, vec!["Rent"]);
+}
+
+/// Habits set up with sample data and the default pick ("Walk 8k steps") has one walking habit, not the answers' row and
+/// a sample row of the same name; the sample log entries are on the habit you picked, and removing the sample data
+/// leaves it (the browser preview logs sample entries against the habits you picked).
+#[test]
+fn habits_with_sample_data_has_each_habit_once() {
+    let e = common::env(false);
+    let h = e
+        .store
+        .lifeapp_install_in(
+            &LifeappInstall {
+                app_id: "habits".into(),
+                answers: Map::new(),
+                mode: Mode::Quick,
+                disabled_keys: vec![],
+                workspace_id: e.workspace(),
+                sample_data: true,
+            },
+            None,
+            &NoProgress,
+        )
+        .unwrap();
+    let db = |title: &str| {
+        h.created
+            .iter()
+            .find(|id| {
+                e.store.page_get(id).is_ok_and(|p| p.meta.title == title)
+                    && e.store.db_get_schema(id).is_ok()
+            })
+            .cloned()
+            .unwrap_or_else(|| panic!("no {title} database"))
+    };
+    let (habits, log) = (db("Habits"), db("Habit log"));
+    let titles = |id: &str| -> Vec<String> {
+        let prop = e.store.db_get_schema(id).unwrap().database.primary_prop_id;
+        e.store
+            .db_query_all(id, None)
+            .unwrap()
+            .into_iter()
+            .map(|r| {
+                r.values
+                    .get(&prop)
+                    .map(emp_store::query::cells::plain_text)
+                    .unwrap_or_default()
+            })
+            .collect()
+    };
+    let names = titles(&habits);
+    assert_eq!(
+        names.iter().filter(|n| *n == "Walk 8k steps").count(),
+        1,
+        "{names:?}"
+    );
+    let walk = row_titled(&e, &habits, "Walk 8k steps");
+    let rel = e
+        .store
+        .db_get_schema(&log)
+        .unwrap()
+        .properties
+        .into_iter()
+        .find(|p| p.kind == PropType::Relation)
+        .map(|p| p.id)
+        .expect("the log's habit relation");
+    let on_walk = e
+        .store
+        .db_query_all(&log, None)
+        .unwrap()
+        .into_iter()
+        .filter(
+            |r| matches!(r.values.get(&rel), Some(CellValue::Relation { v }) if v.contains(&walk)),
+        )
+        .count();
+    assert!(on_walk > 10, "sample walks on the picked habit: {on_walk}");
+    e.store.lifeapp_sample_data(&h.instance_id, false).unwrap();
+    assert_eq!(titles(&habits), vec!["Walk 8k steps"]);
+}

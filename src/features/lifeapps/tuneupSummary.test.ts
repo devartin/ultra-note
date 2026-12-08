@@ -193,7 +193,8 @@ describe("a page and a reminder that share a title (r3-apps#1)", () => {
     const two = diff({ add: [reminder, { ...reminder, key: "reminder:weekly_ritual:1" }] as PlanDiff["add"] });
     expect(tuneupLines(two, p).map((l) => l.title)).toEqual(["Weekly habit review reminders (2)"]);
     const habit = diff({ add: [item("reminder:habit_reminders:0", "reminder", "Habit reminders", "habit_reminders")] as PlanDiff["add"] });
-    expect(tuneupLines(habit, p).map((l) => l.title)).toEqual(["Habit reminders"]);
+    // One reminder of a template titled in the plural reads in the singular, never "reminder reminders".
+    expect(tuneupLines(habit, p).map((l) => l.title)).toEqual(["Habit reminder"]);
   });
 
   it("choices a country tune-up adds, takes away and leaves read per database (r3-x-taxdeduct)", () => {
@@ -208,5 +209,15 @@ describe("a page and a reminder that share a title (r3-apps#1)", () => {
     ]);
     const back = diff({ add: [opt("salt", "State & local taxes")] as PlanDiff["add"] });
     expect(tuneupRows(back, p)).toEqual(["Added State & local taxes (a choice in Deductions & credits)"]);
+  });
+});
+
+describe("reminder lines read in the right number (round 3 review nit)", () => {
+  it("one reminder of a plural template reads in the singular; several keep the count", () => {
+    const rem = (key: string, title: string) => ({ key, kind: "reminder", title, parentKey: "estimate_reminders", optional: false, enabled: true });
+    const one = { add: [], update: [], keep: [], remove: [rem("reminder:a", "Estimated payment reminders")], stay: [] };
+    expect(tuneupLines(one as never, null).map((l) => l.title)).toEqual(["Estimated payment reminder"]);
+    const two = { ...one, remove: [rem("reminder:a", "Estimated payment reminders"), rem("reminder:b", "Estimated payment reminders")] };
+    expect(tuneupLines(two as never, null).map((l) => l.title)).toEqual(["Estimated payment reminders (2)"]);
   });
 });

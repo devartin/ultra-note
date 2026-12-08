@@ -123,11 +123,24 @@ fn render_group(
             2
         };
         let child_indent = format!("{indent}{}", " ".repeat(width));
+        // An item with no text of its own: its first nested block follows the marker line straight away. A blank line
+        // there would end the item (it may start with at most one blank line), and its blocks would come back after it
+        // (fix round 3 r2).
+        let mut lead = list && !no_text(content);
         for g in groups {
-            after_list |= render_group(g, r, &child_indent, list, out);
+            after_list |= render_group(g, r, &child_indent, lead, out);
+            lead = list;
         }
     }
     after_list
+}
+
+/// A block with no text: nothing in it, or only empty text.
+fn no_text(content: &TipTapNode) -> bool {
+    content
+        .children()
+        .iter()
+        .all(|n| n.kind == "text" && n.text.as_deref().is_none_or(str::is_empty))
 }
 
 fn push_lines(out: &mut String, indent: &str, prefix: &str, text: &str) {

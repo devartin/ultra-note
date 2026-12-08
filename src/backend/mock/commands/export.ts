@@ -616,6 +616,9 @@ function renderTable(t: TipTapNode, r: MdOut, indent: string, out: string[]) {
 }
 
 /** Renders a group's blocks; true when the last line written belongs to a list item (Rust `render_group`). */
+/** Rust `no_text`: a block with nothing in it, or only empty text. */
+const noText = (content: TipTapNode) => kids(content).every((n) => n.type === 'text' && !n.text);
+
 function renderGroup(group: TipTapNode, r: MdOut, indent: string, underItem: boolean, out: string[]): boolean {
   let nIndex = 0;
   let num = 0;
@@ -658,7 +661,13 @@ function renderGroup(group: TipTapNode, r: MdOut, indent: string, underItem: boo
     // Nested blocks start where the item's text does: two spaces under "- ", the marker's width under "1. ".
     const width = content.type === 'numberedItem' ? `${num}. `.length : 2;
     const childIndent = indent + ' '.repeat(width);
-    for (const g of groups) afterList = renderGroup(g, r, childIndent, list, out) || afterList;
+    // An item with no text of its own: its first nested block follows the marker line straight away (a blank line there
+    // would end the item; Rust `render_group`, fix round 3 r2).
+    let lead = list && !noText(content);
+    for (const g of groups) {
+      afterList = renderGroup(g, r, childIndent, lead, out) || afterList;
+      lead = list;
+    }
   }
   return afterList;
 }

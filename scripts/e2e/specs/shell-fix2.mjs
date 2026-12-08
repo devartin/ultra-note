@@ -9,6 +9,11 @@
 //     peek;
 //   - r1-shell-x-mention: "@" on a page lists six recent pages other than this one (it is left out before the six are
 //     taken), each with its kind's glyph: database, spreadsheet, project, document;
+//   - r3-sh-peekesc (regression): with the slash menu open on a page, opening the Command palette (Ctrl+K), Settings
+//     (the sidebar button) or the sidebar New menu closes the slash menu, and one Escape closes what was opened; with
+//     the link popover open, Ctrl+K's palette takes the first Escape and the popover the second; pressing a toast's
+//     Dismiss with the slash menu open keeps the menu and the caret, and one Escape then closes the menu (with the toast
+//     focused from the keyboard, Escape dismisses the toast first, then the menu);
 //   - fv-ee#10: a zipped Obsidian vault is read as "2 Markdown files in a zip" and imports as pages; a zip with no
 //     Markdown says so and offers a folder (not "Unsupported file"); r3-sh-zipretry: it also offers "Choose another
 //     file…", which opens the file picker, and a Markdown file picked there is ready to import;
@@ -188,6 +193,144 @@ export default async function run({ shots }) {
     await s.keys(KEY.escape);
     await s.keys(KEY.backspace);
     await sleep(300);
+
+    // ── r3-sh-peekesc (regression): a slash menu left open must not take the Escape of a palette, dialog or menu
+    // opened over it. Opening one closes the menu, and the first Escape closes what was opened.
+    {
+      const layers = () =>
+        s.exec(
+          `return {slash:!!document.querySelector('.emp-slash:not(.emp-mention-menu)'),palette:!!document.querySelector('.cmdk-panel'),settings:!!document.querySelector('.st-dialog'),menu:!!document.querySelector('[role=menu]'),link:!!document.querySelector('.emp-link-pop')}`,
+        );
+      const press = async (css) => {
+        const c = await centreOf(s, css);
+        if (!c) return false;
+        await pointer(s, port, [{ type: 'pointerMove', duration: 0, x: c.x, y: c.y }, { type: 'pause', duration: 80 }, { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }]);
+        await releaseActions(s, port);
+        return true;
+      };
+      const openSlash = async () => {
+        await nativeClick(s, 'main .ProseMirror');
+        await sleep(200);
+        await s.keys('/');
+        return !!(await until(async () => (await layers()).slash, 4000));
+      };
+      const cases = [
+        ['the Command palette (Ctrl+K)', 'palette', () => s.chord([KEY.ctrl], 'k')],
+        [
+          'Settings (the sidebar button)',
+          'settings',
+          async () => {
+            await s.exec(`const b=[...document.querySelectorAll('aside.emp-sidebar .emp-sb-foot-link')].find(e=>e.textContent.trim()==='Settings');if(b)b.setAttribute('data-e2e-settings','1')`);
+            return press('[data-e2e-settings="1"]');
+          },
+        ],
+        ['the sidebar New menu', 'menu', () => press('aside.emp-sidebar button.emp-sb-new')],
+      ];
+      for (const [label, key, open] of cases) {
+        if (!(await openSlash())) {
+          problems.push(`slash then ${label}: "/" opened no slash menu (${await s.exec(`return (document.querySelector('main')?.innerText||'').replace(/\\s+/g,' ').slice(0,120)`)})`);
+          continue;
+        }
+        await u.shot(`02-slash-before-${key}`);
+        await open();
+        const opened = await until(async () => {
+          const l = await layers();
+          return l[key] ? l : null;
+        }, 6000);
+        await u.shot(`02-slash-then-${key}`);
+        check(!!opened, `slash then ${label}: it did not open (${JSON.stringify(await layers())})`);
+        if (opened) {
+          check(!opened.slash, `slash then ${label}: the slash menu stayed open under it`);
+          await s.keys(KEY.escape);
+          const closed = await until(async () => !(await layers())[key], 2500);
+          check(!!closed, `slash then ${label}: one Escape did not close it (${JSON.stringify(await layers())})`);
+        }
+        for (let i = 0; i < 3 && Object.values(await layers()).some(Boolean); i++) {
+          await s.keys(KEY.escape);
+          await sleep(300);
+        }
+        await nativeClick(s, 'main .ProseMirror');
+        await s.keys(KEY.backspace);
+        await sleep(200);
+      }
+      // r3-sh-peekesc (gap): a toast is not outside the editor. Pressing its Dismiss with the slash menu open leaves the
+      // menu open with the caret still in the page (typing still filters it), and one Escape closes the menu. With the
+      // toast focused from the keyboard (Ctrl+Shift+.), Escape #1 dismisses the toast only and Escape #2 the menu.
+      // "Copy link to page" (Ctrl+L) raises the toast without leaving the editor.
+      const dismiss = '.emp-toast:not([data-behind]) button[aria-label="Dismiss"]';
+      const slashState = () => s.exec(`return {slash:!!document.querySelector('.emp-slash:not(.emp-mention-menu)'),caret:!!document.activeElement?.closest('main .ProseMirror'),toast:!!document.querySelector('.emp-toast')}`);
+      for (const via of ['pointer', 'keyboard']) {
+        if (!(await openSlash())) {
+          problems.push(`slash then a toast (${via}): "/" opened no slash menu`);
+          continue;
+        }
+        await s.chord([KEY.ctrl], 'l');
+        const shown = await until(() => s.exec(`return !!document.querySelector(arguments[0])`, [dismiss]), 3000);
+        check(!!shown, `slash then Ctrl+L: no "Link copied" toast (${JSON.stringify(await slashState())})`);
+        if (shown && via === 'pointer') {
+          check(await press(dismiss), 'slash then Ctrl+L: the toast\'s Dismiss could not be pressed');
+          await until(async () => !(await slashState()).toast, 3000);
+          await s.keys('he');
+          const after = await until(async () => {
+            const st = await slashState();
+            return st.slash && st.caret && !st.toast && /Heading/.test(await s.exec(`return document.querySelector('.emp-slash .emp-slash-item')?.textContent||''`)) ? st : null;
+          }, 2000);
+          await u.shot('02-slash-after-toast-dismiss');
+          check(!!after, `slash then a toast's Dismiss: the menu should stay open, filtering as you type, with the caret in the page (${JSON.stringify(await slashState())})`);
+          await s.keys(KEY.escape);
+          const closed = await until(async () => !(await slashState()).slash, 2500);
+          check(!!closed, `slash then a toast's Dismiss: one Escape did not close the menu (${JSON.stringify(await slashState())})`);
+        } else if (shown && via === 'keyboard') {
+          await s.chord([KEY.ctrl, KEY.shift], '.');
+          const focused = await until(() => s.exec(`return !!document.activeElement?.closest('.emp-toast')`), 2000);
+          check(!!focused, 'Ctrl+Shift+. did not focus the toast');
+          if (focused) {
+            await s.keys(KEY.escape);
+            const first = await until(async () => {
+              const st = await slashState();
+              return !st.toast ? st : null;
+            }, 3000);
+            check(!!first && first.slash, `slash then a focused toast: Escape #1 should dismiss the toast only (${JSON.stringify(first ?? (await slashState()))})`);
+            await s.keys(KEY.escape);
+            const closed = await until(async () => !(await slashState()).slash, 2500);
+            check(!!closed, `slash then a focused toast: Escape #2 did not close the menu (${JSON.stringify(await slashState())})`);
+          }
+        }
+        for (let i = 0; i < 3 && Object.values(await layers()).some(Boolean); i++) {
+          await s.keys(KEY.escape);
+          await sleep(300);
+        }
+        await nativeClick(s, 'main .ProseMirror');
+        await s.keys(KEY.enter);
+        await sleep(200);
+      }
+      // The link popover (Ctrl+K on selected text) under the Command palette: Escape closes the palette first, then
+      // the popover.
+      await nativeClick(s, 'main .ProseMirror');
+      await s.keys('Link me');
+      await s.chord([KEY.shift], '\uE011'); // Shift+Home selects the words
+      await s.chord([KEY.ctrl], 'k');
+      if (await until(async () => (await layers()).link, 4000)) {
+        await s.chord([KEY.ctrl], 'k');
+        const both = await until(async () => {
+          const l = await layers();
+          return l.palette ? l : null;
+        }, 4000);
+        if (both) {
+          await s.keys(KEY.escape);
+          await sleep(500);
+          const after = await layers();
+          check(!after.palette && after.link, `link popover then the Command palette: Escape #1 should close the palette only (${JSON.stringify(after)})`);
+          await s.keys(KEY.escape);
+          await sleep(400);
+          check(!(await layers()).link, 'link popover: Escape #2 did not close it');
+        } else problems.push(`link popover then Ctrl+K: no Command palette (${JSON.stringify(await layers())})`);
+      } else problems.push('main page: Ctrl+K on selected text opened no link popover');
+      for (let i = 0; i < 3 && Object.values(await layers()).some(Boolean); i++) {
+        await s.keys(KEY.escape);
+        await sleep(300);
+      }
+    }
 
     // ── fv-ee#6: a peek opened from a sidebar row's menu stays open; Escape closes it.
     // A person hovers the row (its "…" shows and arms), then presses "…": real pointer moves, not script events.

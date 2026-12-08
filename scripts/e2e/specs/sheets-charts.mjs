@@ -1174,6 +1174,113 @@ export default async function run({ shots }) {
       await until(async () => !(await charts(s)).length);
     });
 
+    await step('a compact chart keeps its whole tooltip', async () => {
+      // Fix round 3 (r3-ds#1): a chart 100-139 px tall (compact) clips what it draws to its box, but not its hover
+      // tooltip, which may float past the box as on any chart: every row of it shows (the third series too), and no
+      // axis text shows outside the box. Line, bar and pie (a slice says what it is), with a long title.
+      if (!(await newSpreadsheet(s))) throw new Error('the spreadsheet did not open');
+      await putTable(s, [['Region', 'Revenue', 'Costs', 'Band'], ['North', '1200', '800', '300'], ['South', '1500', '900', '350'], ['East', '900', '700', '200'], ['West', '1700', '1100', '400'], ['Central', '1300', '850', '320']]);
+      await sel(s, 'B3');
+      const T = await insertFromToolbar(s, 20000);
+      if (!T) throw new Error('Insert chart made no chart');
+      // Five rows of 24 px: a 120 px box.
+      const at = { r0: 12, c0: 5, r1: 16, c1: 10 };
+      await s.exec(`return window.__ctrl.updateChart(arguments[0],{anchor:arguments[1]})`, [T.id, at]);
+      await until(async () => sameRect(await anchorOf(s, T.id), at), 4000);
+      await s.exec(`window.__ctrl.selectChart(null);document.querySelector('.emp-sheet-scroll').scrollTop=0`);
+      // What a hover shows: each tooltip row with whether its clipping ancestors let all of it show; axis text that
+      // shows outside the box.
+      const tipState = () =>
+        s.exec(
+          `const b=document.querySelector('.emp-chart-box[data-chart-id="'+arguments[0]+'"]');if(!b)return null;const r=b.getBoundingClientRect();` +
+            `const clip=(el)=>{const q=el.getBoundingClientRect();let L=q.left,T=q.top,R=q.right,B=q.bottom;for(let a=el.parentElement;a;a=a.parentElement){const cs=getComputedStyle(a);if(cs.overflowX!=='visible'||cs.overflowY!=='visible'){const z=a.getBoundingClientRect();L=Math.max(L,z.left);T=Math.max(T,z.top);R=Math.min(R,z.right);B=Math.min(B,z.bottom);}}return {q,L,T,R,B}};` +
+            `const w=b.querySelector('.recharts-tooltip-wrapper');const tip=w&&getComputedStyle(w).visibility!=='hidden'?w.querySelector('.emp-chart-tooltip'):null;` +
+            `const rows=tip?[...tip.querySelectorAll('.emp-chart-tooltip-row')].map(e=>{const c=clip(e);return {t:e.textContent.trim(),whole:c.R-c.L>=c.q.width-1&&c.B-c.T>=c.q.height-1}}):null;` +
+            `const out=[...b.querySelectorAll('svg text')].filter(t=>{const c=clip(t);return c.R>c.L&&c.B>c.T&&(c.L<r.left-1||c.R>r.right+1||c.T<r.top-1||c.B>r.bottom+1)}).map(t=>t.textContent);` +
+            `return {fit:b.dataset.fit||'full',h:Math.round(r.height),rows,out}`,
+          [T.id],
+        );
+      const hover = async (fx, fy) => {
+        const q = await s.exec(`const p=document.querySelector('.emp-chart-box[data-chart-id="'+arguments[0]+'"] .emp-chart-plot');if(!p)return null;const z=p.getBoundingClientRect();return {x:z.x,y:z.y,w:z.width,h:z.height}`, [T.id]);
+        if (!q) return null;
+        const x = Math.round(q.x + q.w * fx);
+        const y = Math.round(q.y + q.h * fy);
+        await mouse(s, port, [{ type: 'pointerMove', x: x - 3, y, duration: 0 }, { type: 'pointerMove', x, y, duration: 50 }]);
+        await sleep(450);
+        return tipState();
+      };
+      for (const type of ['line', 'bar', 'pie']) {
+        const base = (await s.exec(`return window.__ctrl.charts.find(c=>c.id===arguments[0]).spec`, [T.id])) || {};
+        await s.exec(`return window.__ctrl.updateChart(arguments[0],{spec:arguments[1]})`, [T.id, { ...base, type, stacked: false, title: 'Quarterly revenue and costs by region', legend: 'bottom' }]);
+        await until(async () => (await charts(s)).find((c) => c.id === T.id)?.type === type, 4000);
+        await sleep(600);
+        const pts = type === 'pie' ? [[0.5, 0.12], [0.5, 0.88], [0.3, 0.5], [0.7, 0.5], [0.42, 0.2]] : [[0.5, 0.5], [0.3, 0.5], [0.7, 0.85]];
+        const seen = [];
+        for (const [fx, fy] of pts) {
+          const v = await hover(fx, fy);
+          expect(!!v && v.fit === 'compact', `the ${type} chart on five rows is ${JSON.stringify(v && { fit: v.fit, h: v.h })}, expected compact (120 px)`);
+          if (v?.rows) seen.push(v);
+          expect(!v || !v.out.length, `the compact ${type} chart shows axis text outside its box: ${JSON.stringify(v?.out)}`);
+        }
+        const want = type === 'pie' ? 1 : 3;
+        expect(seen.length > 0, `hovering the compact ${type} chart shows no tooltip`);
+        expect(seen.every((v) => v.rows.length === want && v.rows.every((r) => r.whole)), `the compact ${type} chart's tooltip is cut: ${JSON.stringify(seen.map((v) => v.rows))}`);
+        if (type === 'bar' && seen.length) {
+          await hover(0.5, 0.5);
+          await u.shot('compact-tooltip-light-1440');
+        }
+        await mouse(s, port, [{ type: 'pointerMove', x: 5, y: 5, duration: 0 }]);
+        await sleep(200);
+      }
+      await s.exec(`return window.__ctrl.deleteChart(arguments[0])`, [T.id]);
+      await until(async () => !(await anchorOf(s, T.id)), 4000);
+    });
+
+    await step('settings of a chart deleted in another window', async () => {
+      // Fix round 3 (r3-chart-set): changing a chart's settings in its popover after another window deleted it does not
+      // bring it back (the popover's writes are update-only): the toast names it, the popover closes, the chart stays
+      // deleted. The other window is played by a backend call while this window's refresh is held back.
+      if (!(await newSpreadsheet(s))) throw new Error('the spreadsheet did not open');
+      await putTable(s, TABLE);
+      await sel(s, 'B3');
+      const G = await insertFromToolbar(s, 20000);
+      if (!G) throw new Error('Insert chart made no chart');
+      const sheetId = await s.exec('return window.__ctrl.sheetId');
+      const stored = async () => {
+        const w = await invoke(s, 'sheet_workbook_get', { id: await s.exec('return window.__ctrl.workbookId') });
+        return (w.r?.sheets?.find((x) => x.id === sheetId)?.charts || []).map((c) => c.id);
+      };
+      await s.exec(`window.__ctrl.selectChart(arguments[0])`, [G.id]);
+      await sleep(400);
+      await s.click(await s.find(`.emp-chart-box[data-chart-id="${G.id}"] button[aria-label="Edit chart"]`));
+      if (!(await until(() => s.exec(`return !!document.querySelector('.emp-chart-editor')`)))) throw new Error('the edit popover did not open');
+      // A change that is there: it takes, and it is still one chart.
+      await clickText(s, '.emp-chart-editor', 'Line', '[role=radio]');
+      expect(!!(await until(async () => (await charts(s)).find((c) => c.id === G.id)?.type === 'line')), 'Line did not take in the popover');
+      // Stored, and this window's own refresh after that write is done (it would show the other window's delete).
+      const storedType = async () => {
+        const w = await invoke(s, 'sheet_workbook_get', { id: await s.exec('return window.__ctrl.workbookId') });
+        return w.r?.sheets?.find((x) => x.id === sheetId)?.charts?.find((c) => c.id === G.id)?.spec?.type ?? null;
+      };
+      expect(!!(await until(async () => (await storedType()) === 'line', 6000)), `Line was not stored: ${await storedType()}`);
+      await sleep(900);
+      await markToasts(s);
+      await s.exec('window.__ctrl.lastMutation = performance.now() + 1e9');
+      const del = await invoke(s, 'sheet_chart_set', { sheetId, chart: { id: G.id, delete: true } });
+      expect(!del.e, `deleting the chart through IPC failed: ${del.e}`);
+      await sleep(400);
+      await clickText(s, '.emp-chart-editor', 'Column', '[role=radio]');
+      const t = await until(async () => (await newToasts(s)).find((m) => /Couldn’t change the chart/.test(m)) ?? null, 6000);
+      expect(/This chart was deleted, maybe in another window\./.test(t || ''), `changing a chart deleted elsewhere: toast ${JSON.stringify(t || (await newToasts(s)))}`);
+      await s.exec('window.__ctrl.lastMutation = 0; return window.__ctrl.refreshMetaQuiet()');
+      expect(!!(await until(() => s.exec(`return !document.querySelector('.emp-chart-editor')`), 4000)), 'the popover of a chart deleted elsewhere stayed open');
+      await sleep(600);
+      expect(!(await stored()).includes(G.id), `changing a chart deleted elsewhere brought it back: ${JSON.stringify(await stored())}`);
+      expect(!(await charts(s)).some((c) => c.id === G.id), 'the chart deleted elsewhere is still shown');
+      expect(!(await s.exec(`return !!document.querySelector('.emp-chart-box[data-chart-id="'+arguments[0]+'"]')`, [G.id])), 'the box of the chart deleted elsewhere is still on the sheet');
+      await u.shot('settings-deleted-elsewhere-light-1440');
+    });
+
     await step('Spreadsheet Studio loan charts', async () => {
       // The Loan template's Calculations sheet freezes its 6 summary rows and has two charts (Rust `set_charts`).
       await u.click('Spreadsheet Studio', { within: 'aside' });

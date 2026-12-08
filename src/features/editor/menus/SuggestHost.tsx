@@ -12,8 +12,10 @@ export function SuggestHost({ editor }: { editor: Editor }) {
     (fn) => subscribeSuggest(view, fn),
     () => getSuggest(view.state),
   );
-  // Escape closes the open menu first, not a side peek or dialog the editor sits in (ui/layer.ts, r3-sh-peekesc).
-  useEscapeLayer(state.active && editor.isEditable && (state.kind === 'slash' || state.kind === 'mention' || state.kind === 'pagelink'), () => closeSuggest(view));
+  // Escape in the editor closes the open menu first, not a side peek or dialog the editor sits in; the menu closes when
+  // the focus or a press leaves the editor (a palette, dialog or menu opened over it), so it never holds their Escape
+  // (ui/layer.ts, r3-sh-peekesc).
+  useEscapeLayer(state.active && editor.isEditable && (state.kind === 'slash' || state.kind === 'mention' || state.kind === 'pagelink'), () => closeSuggest(view), view.dom);
   if (!state.active || !editor.isEditable) return null;
   const key = `${state.kind}:${state.from}`;
   if (state.kind === 'slash') return <SlashMenu key={key} editor={editor} state={state} />;

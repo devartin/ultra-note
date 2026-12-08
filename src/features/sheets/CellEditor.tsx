@@ -74,6 +74,14 @@ export function handleEditKey(
     case 'Escape':
       ctrl.cancelEdit();
       return true;
+    case 'Backspace':
+      // F2 before the cell's input had loaded (a write still on its way): Backspace at the start takes the last
+      // character off that input once it is in, as it would have if it had been shown.
+      if (edit.wait && !e.altKey && !e.metaKey && !e.ctrlKey && ta.selectionStart === 0 && ta.selectionEnd === 0) {
+        ctrl.eatWaiting();
+        return true;
+      }
+      return false;
     case 'F2':
       ctrl.setEditMode(edit.mode === 'enter' ? 'edit' : 'enter');
       return true;

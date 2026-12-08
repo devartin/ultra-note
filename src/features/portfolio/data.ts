@@ -1,12 +1,12 @@
 /**
- * Portfolio client data (ULTRANOTE-1.0 §5): summary and performance via commands; accounts, securities, open FIFO
- * lots, income and recent transactions from the backend's compact book (`portfolio_book`), with option keys and
- * exact lot figures — no whole databases over IPC, no lot replay in TypeScript.
+ * Portfolio client data (ULTRANOTE-1.0 §5): summary and performance via commands; accounts, securities, open lots
+ * (each account's cost-basis method), income and recent transactions from the backend's compact book
+ * (`portfolio_book`), with option keys and exact lot figures — no whole databases over IPC, no lot replay in TypeScript.
  */
 import { useEffect, useMemo } from "react";
 import { useQuotes } from "@/stores/market";
 import { api } from "@/backend";
-import type { Id, PortfolioBook as BookView, TaxTreatmentKey } from "@/backend/types";
+import type { CostBasisMethod, Id, PortfolioBook as BookView, TaxTreatmentKey } from "@/backend/types";
 import { useAsync, useDbChanged } from "../finance/shared/hooks";
 import { num } from "../finance/shared/format";
 
@@ -55,6 +55,10 @@ export interface PortfolioBook {
   income: IncomeRow[];
   txns: BookTxn[];
   lotsFor: (symbol: string) => OpenLot[];
+  /** An account's cost-basis method: its own "Basis method", else the one chosen in setup. */
+  basisOf: (accountId: Id) => CostBasisMethod;
+  /** The method chosen in setup (accounts without a "Basis method" of their own use it). */
+  basisDefault: CostBasisMethod;
   loading: boolean;
   error: string | null;
   reload: () => void;
@@ -84,11 +88,37 @@ export function usePortfolioBook(instanceId: Id | undefined): PortfolioBook {
       income: (v?.income ?? []).map((i) => ({ ...i, amount: num(i.amount) })),
       txns: (v?.txns ?? []).map((t) => ({ ...t, qty: nul(t.qty), price: nul(t.price), amount: nul(t.amount), fees: num(t.fees) })),
       lotsFor: (symbol: string) => lots.get(symbol) ?? [],
+      basisOf: (accountId: Id) => v?.basisMethods?.[accountId] ?? v?.basisDefault ?? "fifo",
+      basisDefault: v?.basisDefault ?? "fifo",
       loading: st.loading && !v,
       error: st.error,
       reload: st.reload,
     };
   }, [st.data, st.loading, st.error, st.reload]);
+}
+
+/**
+ * How gains are worked out, in words: "first in, first out", "average cost", or both when accounts differ. With no
+ * method at all (no accounts yet), the one chosen in setup (`fallback`).
+ */
+export function basisLabel(methods: Iterable<CostBasisMethod>, fallback: CostBasisMethod = "fifo"): string {
+  const set = new Set(methods);
+  if (set.size === 0) set.add(fallback);
+  if (set.has("fifo") && set.has("average")) return "first in, first out and average cost";
+  return set.has("average") ? "average cost" : "first in, first out";
+}
+
+/**
+ * Which shares a sale counts as sold, as a sentence for the rebalance note: the oldest first (first in, first out),
+ * at the average price paid (average cost), or each account's way. With no method at all, the one chosen in setup.
+ */
+export function basisSaleNote(methods: Iterable<CostBasisMethod>, fallback: CostBasisMethod = "fifo"): string {
+  const set = new Set(methods);
+  if (set.size === 0) set.add(fallback);
+  const fifo = "your oldest shares are sold first (first in, first out)";
+  const average = "each share sold costs the average price you paid (average cost)";
+  if (set.has("fifo") && set.has("average")) return `The tax estimate follows each account's method: ${fifo}, or ${average}.`;
+  return `The tax estimate assumes ${set.has("average") ? average : fifo}.`;
 }
 
 export function usePortfolioSummary(instanceId: Id) {

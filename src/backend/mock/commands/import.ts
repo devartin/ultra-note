@@ -243,8 +243,13 @@ interface Frame {
   children: TipTapNode[];
 }
 
-/** `emptyWiki`: `[[ ]]`, a wikilink with nothing in it, is no link and stays as written (Rust `EmptyWiki`). */
-type LinkState = { k: 'href' } | { k: 'page'; id: Id | undefined; target: string; start: number } | { k: 'image'; src: string } | { k: 'emptyWiki'; start: number };
+/** `emptyWiki`: `[[ ]]`, a wikilink with nothing in it, is no link and stays as written, `|` and label included (Rust
+ *  `EmptyWiki`). */
+type LinkState =
+  | { k: 'href' }
+  | { k: 'page'; id: Id | undefined; target: string; start: number }
+  | { k: 'image'; src: string }
+  | { k: 'emptyWiki'; start: number; target: string; pothole: boolean };
 
 const isCode = (n: TipTapNode) => !!n.marks?.some((m) => m.type === 'code');
 
@@ -284,8 +289,9 @@ function stripChars(nodes: TipTapNode[], count: number): void {
 }
 
 const textNode = (text: string, marks: Mark[]): TipTapNode => (marks.length ? { type: 'text', text, marks: marks.map((m) => ({ ...m })) } : { type: 'text', text });
-const itemNode = (checked: boolean | null, ordered: number | null, withStart: boolean): TipTapNode =>
-  checked !== null ? { type: 'todoItem', attrs: { checked } } : ordered !== null ? { type: 'numberedItem', attrs: { start: withStart ? ordered : null } } : { type: 'bulletItem' };
+/** An item's own node; a numbered one keeps its list's number, with or without text (Rust `place` / `flush_pending`). */
+const itemNode = (checked: boolean | null, ordered: number | null): TipTapNode =>
+  checked !== null ? { type: 'todoItem', attrs: { checked } } : ordered !== null ? { type: 'numberedItem', attrs: { start: ordered } } : { type: 'bulletItem' };
 const calloutNode = (icon: unknown, color: BlockColor): TipTapNode => ({ type: 'callout', attrs: { icon, color } as TipTapNode['attrs'] });
 /** A GitHub alert's look (Rust `alert_icon`): its Lucide icon and colour. */
 const alertLook = (k: AlertKind): [unknown, BlockColor] => [lucide(ALERT[k][0]), ALERT[k][1]];
@@ -360,14 +366,15 @@ class MdBuilder {
     this.listOrTop().children.push(c);
   }
 
-  /** Places a block: the first paragraph of an item or a quote becomes its content. */
+  /** Places a block: the first paragraph of an item or a quote becomes its content when it is the first block in it;
+   *  a paragraph after another block stays a nested block, in its place (Rust `place`, fix round 3 r2). */
   place(block: TipTapNode) {
     this.firstBlock = false;
     const top = this.listOrTop();
-    if (!top.content && block.type === 'paragraph') {
+    if (!top.content && !top.children.length && block.type === 'paragraph') {
       const kind = top.kind;
       if (kind.k === 'item') {
-        top.content = { ...itemNode(kind.checked, kind.ordered, true), content: block.content ?? [] };
+        top.content = { ...itemNode(kind.checked, kind.ordered), content: block.content ?? [] };
         return;
       }
       if (kind.k === 'quote') {
@@ -476,7 +483,7 @@ class MdBuilder {
         for (const c of f.children) this.pushContainer(c);
         return;
       case 'item':
-        this.pushContainer(this.wrap(f.content ?? itemNode(kind.checked, kind.ordered, false), f.children));
+        this.pushContainer(this.wrap(f.content ?? itemNode(kind.checked, kind.ordered), f.children));
         return;
       case 'quote':
         this.pushContainer(this.wrap(f.content ?? (kind.callout ? calloutNode(kind.callout[0], kind.callout[1]) : { type: 'quote' }), f.children));
@@ -614,7 +621,7 @@ class MdBuilder {
         const dest = tag.dest;
         const decoded = percentDecode(dest);
         const local = !tag.wiki && !allowedHref(dest) && !dest.includes('://') && !dest.startsWith('#');
-        if (tag.wiki && !trimWs(decoded)) this.links.push({ k: 'emptyWiki', start: this.inline.length });
+        if (tag.wiki && !trimWs(decoded)) this.links.push({ k: 'emptyWiki', start: this.inline.length, target: dest, pothole: !!tag.pothole });
         else if (tag.wiki || local) {
           const target = decoded.split('#')[0];
           this.links.push({ k: 'page', id: target ? this.cx.resolvePage?.(target) : undefined, target, start: this.inline.length });
@@ -749,7 +756,8 @@ class MdBuilder {
               break;
             }
         } else if (l?.k === 'emptyWiki') {
-          this.text(`[[${plain(this.inline.splice(Math.min(l.start, this.inline.length)))}]]`);
+          const label = plain(this.inline.splice(Math.min(l.start, this.inline.length)));
+          this.text(l.pothole ? `[[${l.target}|${label}]]` : `[[${label}]]`);
         } else if (l?.k === 'page') {
           const label = plain(this.inline.splice(Math.min(l.start, this.inline.length)));
           if (l.id) this.inline.push({ type: 'mention', attrs: { kind: 'page', pageId: l.id } });

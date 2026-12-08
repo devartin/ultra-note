@@ -34,7 +34,8 @@ export type MdTag =
   | { k: 'emphasis' }
   | { k: 'strong' }
   | { k: 'strike' }
-  | { k: 'link'; dest: string; wiki: boolean }
+  /** `pothole`: a wikilink written with a label after `|` (pulldown-cmark's `has_pothole`). */
+  | { k: 'link'; dest: string; wiki: boolean; pothole?: boolean }
   | { k: 'image'; dest: string }
   | { k: 'metadata' };
 
@@ -923,8 +924,10 @@ function scanTitle(s: string, i: number): { title: string; end: number } | null 
 
 type Inl =
   | { k: 'text'; s: number; e: number; v?: string }
-  | { k: 'soft' }
-  | { k: 'hard' }
+  // `s`: where the break starts (its trailing spaces or backslash), so a link or inline HTML that ends before it keeps
+  // it after (`tokenAt`; fix round 3 r2).
+  | { k: 'soft'; s: number }
+  | { k: 'hard'; s: number }
   | { k: 'delim'; ch: string; count: number; run: number; open: boolean; close: boolean; s: number }
   | { k: 'math'; open: boolean; close: boolean; ctx: number; s: number }
   | { k: 'tick'; count: number; esc: boolean; s: number }
@@ -980,12 +983,12 @@ class InlineParser {
         while (s[i - 1 - back] === '\\') back++;
         if (back % 2 === 1) {
           flush(i - 1);
-          out.push({ k: 'hard' });
+          out.push({ k: 'hard', s: i - 1 });
         } else {
           let ws = 0;
           while (s[i - 1 - ws] === ' ' || s[i - 1 - ws] === '\t') ws++;
           flush(i - ws);
-          out.push(ws >= 2 ? { k: 'hard' } : { k: 'soft' });
+          out.push(ws >= 2 ? { k: 'hard', s: i - ws } : { k: 'soft', s: i - ws });
         }
         i++;
         begin = i;
@@ -1332,7 +1335,7 @@ class InlineParser {
       target = body;
       kids = [{ k: 'text', s: bodyStart, e: bodyEnd }];
     }
-    const node: Inl = { k: 'node', tag: tos.img ? { k: 'image', dest: target } : { k: 'link', dest: target, wiki: true }, kids: tos.img ? kids : this.emphasisKids(kids) };
+    const node: Inl = { k: 'node', tag: tos.img ? { k: 'image', dest: target } : { k: 'link', dest: target, wiki: true, pothole: pipe >= 0 }, kids: tos.img ? kids : this.emphasisKids(kids) };
     toks.splice(oi, ci + 2 - oi, node);
     for (const el of linkStack) if (!el.img) el.disabled = true;
     wikiStack.length = 0;

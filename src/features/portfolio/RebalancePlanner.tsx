@@ -24,7 +24,7 @@ import { Switch } from "@/ui/Switch";
 import { assignColors, fmtPp, fmtQty, num, fmtWhole, plural } from "../finance/shared/format";
 import { Quiet, Section } from "../finance/shared/ui";
 import { ticker } from "../markets/data";
-import { CLASS_ORDER, usePortfolioBook } from "./data";
+import { CLASS_ORDER, basisSaleNote, usePortfolioBook } from "./data";
 import { checklistEvent } from "../finance/shared/checklist";
 
 export default function RebalancePlanner({ instanceId, summary: s }: { instanceId: Id; summary?: PortfolioSummary }) {
@@ -226,7 +226,7 @@ export default function RebalancePlanner({ instanceId, summary: s }: { instanceI
       ) : null}
       <div className="fh-alert" data-tone="info">
         <Info size={16} />
-        <span className="text-body-sm">Prices move between planning and trading; amounts are approximate. Selling in a taxable account can create a tax bill; the estimate uses your FIFO lots.</span>
+        <span className="text-body-sm">Prices move between planning and trading, so amounts are approximate. Selling in a taxable account can mean tax to pay. {basisSaleNote(book.accountList.filter((a) => a.tax === "taxable").map((a) => book.basisOf(a.id)), book.basisDefault)}</span>
       </div>
     </div>
   );

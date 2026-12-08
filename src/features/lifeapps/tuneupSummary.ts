@@ -48,7 +48,8 @@ const same = (a: Item, b: Item) => kindOf(a.kind) === kindOf(b.kind) && a.title.
  */
 function reminderLine(title: string, n: number): string {
   const t = title.trim() || "A reminder";
-  if (/\breminders?\b/i.test(t)) return n > 1 ? `${t} (${n})` : t;
+  // One reminder of a template titled in the plural reads in the singular ("Estimated payment reminder").
+  if (/\breminders?\b/i.test(t)) return n > 1 ? `${t} (${n})` : t.replace(/\b(reminder)s\b(?!.*\breminders?\b)/i, "$1");
   return n > 1 ? `${t} reminders (${n})` : `${t} reminder`;
 }
 
@@ -150,13 +151,34 @@ export function tuneupLines(diff: PlanDiff | null, plan: GenerationPlan | null):
   }
   for (const g of grouped(remove.filter((r) => isGroup(r.kind)), titleOf)) out.push({ key: `delete:${g.key}`, tag: "delete", title: g.title, ...(g.reminders ? { reminders: true } : {}) });
   for (const g of grouped(stay.filter((s) => s.kind === "option"), titleOf)) out.push({ key: `stay:${g.key}`, tag: "stay", title: g.title });
+  // Rows that stay under one name in one database read as one line with their count (r3-apps#1: two "1099-NEC" rows
+  // you changed were two identical "Stays" lines).
+  const sameRows = new Map<string, Item[]>();
+  for (const s of stay) {
+    if (s.kind !== "row") continue;
+    const g = `${s.parentKey ?? ""}\u0000${s.title.trim().toLowerCase()}`;
+    sameRows.set(g, [...(sameRows.get(g) ?? []), s]);
+  }
   for (const s of stay) {
     if (s.kind === "option") continue;
+    const twins = s.kind === "row" ? (sameRows.get(`${s.parentKey ?? ""}\u0000${s.title.trim().toLowerCase()}`) ?? [s]) : [s];
+    if (twins[0] !== s) continue;
     const where = s.kind === "row" ? titleOf(s.parentKey) : undefined;
-    const title = s.title || (s.kind === "row" ? "A row" : "A page set up earlier");
+    const name = s.title || (s.kind === "row" ? "A row" : "A page set up earlier");
+    const title = twins.length > 1 ? `${twins.length} rows named “${name}”` : name;
     out.push({ key: `stay:${s.kind}:${s.key}`, tag: "stay", title: versions.has(s) ? `${title} (current version)` : where ? `${title} in ${where}` : title });
   }
-  return out;
+  return uniqueKeys(out);
+}
+
+/** Lines keyed apart even when a backend sends two items under one key, so React never sees two children alike. */
+function uniqueKeys(lines: TuneupLine[]): TuneupLine[] {
+  const seen = new Map<string, number>();
+  return lines.map((l) => {
+    const n = seen.get(l.key) ?? 0;
+    seen.set(l.key, n + 1);
+    return n ? { ...l, key: `${l.key}#${n + 1}` } : l;
+  });
 }
 
 /**

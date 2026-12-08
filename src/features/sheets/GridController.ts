@@ -98,6 +98,30 @@ export interface EditState {
   point: PointState | null;
   /** The input before editing (for Esc). */
   original: string;
+  /**
+   * Opened (F2, double-click) before the cell's input was known, i.e. while a change to the cells was still on its
+   * way or the selection had just moved: `text` is what was typed after the end of that input (the caret starts
+   * there), less the last `eat` characters of it that Backspace removed. The input fills in when it loads; a commit
+   * before that reads it in order, after the writes before it, so a fast typist's keys are never lost (fix round 3
+   * r2, r3-x-studioflake).
+   */
+  wait?: { eat: number };
+}
+
+/** The last copy or cut made in the grid. */
+interface ClipState {
+  sheetId: string;
+  rect: Rect;
+  tsv: string;
+  token: string | null;
+  cut: boolean;
+}
+
+/** One cell's new input (null clears it). */
+export interface CellEdit {
+  row: number;
+  col: number;
+  input: string | null;
 }
 
 export interface FindState {
@@ -198,10 +222,22 @@ export class GridController {
   private pendingWrites = 0;
   /** The cell (`sheet:r:c`) whose editor opened before its input loaded: the input fills it once loaded. */
   private fillOnLoad = '';
+  /** Changes to the cells, one after another (`inOrder`). */
+  private writeQueue: Promise<void> = Promise.resolve();
+  /**
+   * The input each cell write still on its way gives its cells, by `sheet:r:c` (the latest write to a cell wins), so
+   * F2 right after Enter or ⌘↵ edits what was just typed at once. Any other change to the cells (paste, clear, fill,
+   * undo, rows inserted, …) may change any cell: it forgets them all, and F2 then waits for the input to load.
+   */
+  private sentInputs = new Map<string, { input: string; seq: number }>();
+  /** Order of the changes sent (cell writes and others alike). */
+  private sentSeq = 0;
+  /** The last change that forgot `sentInputs`: a cell write sent before it no longer says what its cells hold. */
+  private sentFloor = 0;
   /** @internal (also objects/objectActions) */
   lastMutation = 0;
   private unlisten: Unlisten | null = null;
-  private clip: { sheetId: string; rect: Rect; tsv: string; token: string | null; cut: boolean } | null = null;
+  private clip: ClipState | null = null;
   private disposed = false;
   private extentByUse = { r: 0, c: 0 };
 
@@ -1030,15 +1066,17 @@ export class GridController {
       if (req !== this.infoReq) return;
       const key = `${sheetId}:${r}:${c}`;
       const trusted = clean && this.pendingWrites === 0;
-      this.activeInput = info.input;
+      // A write still on its way to this cell: the formula bar shows what it writes, not what the read found.
+      this.activeInput = this.sentInputs.get(key)?.input ?? info.input;
       this.activeInputAt = trusted ? key : '';
-      // An editor opened (F2, double-click) before this cell's input was known starts from it now, unless something
-      // was typed meanwhile.
+      // An editor opened (F2, double-click) before this cell's input was known starts from it now, with what was typed
+      // meanwhile after it (`EditState.wait`).
       const e = this.edit;
       if (trusted && this.fillOnLoad === key) {
         this.fillOnLoad = '';
-        if (e && e.sheetId === sheetId && e.r === r && e.c === c && e.text === '' && e.original === '') {
-          this.edit = { ...e, text: info.input, caret: info.input.length, original: info.input };
+        if (e?.wait && e.sheetId === sheetId && e.r === r && e.c === c) {
+          const joined = joinTyped(info.input, e);
+          this.edit = { ...e, text: joined.text, caret: joined.caret, original: info.input, point: null, wait: undefined };
           this.paint('overlay');
         }
       }
@@ -1070,28 +1108,43 @@ export class GridController {
   beginEdit(opts: { mode: 'enter' | 'edit'; text?: string; origin?: 'cell' | 'bar' } = { mode: 'edit' }): void {
     if (this.edit) return;
     const { r, c } = this.sel.active;
-    // A double-click or F2 right after the selection moved can come before the new cell's input has loaded: never
-    // open the editor with the previous cell's content; fill it in once it arrives.
-    const fresh = this.activeInputAt === `${this.sheetId}:${r}:${c}`;
-    const original = fresh ? this.activeInput : '';
+    const key = `${this.sheetId}:${r}:${c}`;
+    // F2 right after Enter or ⌘↵ edits what that commit writes (still on its way); otherwise the input loaded for this
+    // cell, when it is known. A double-click or F2 right after the selection moved (or while another change to the
+    // cells is on its way) can come before it: never open the editor with the previous cell's content or with text
+    // from before the change. The editor waits for the input instead, and what is typed meanwhile goes after it
+    // (`EditState.wait`).
+    const sent = this.sentInputs.get(key);
+    const known = sent !== undefined || this.activeInputAt === key;
+    const original = sent ? sent.input : known ? this.activeInput : '';
     const text = opts.text ?? original;
-    this.edit = { sheetId: this.sheetId, r, c, text, caret: text.length, mode: opts.mode, origin: opts.origin ?? 'cell', point: null, original };
+    const wait = !known && opts.text === undefined ? { eat: 0 } : undefined;
+    this.edit = { sheetId: this.sheetId, r, c, text, caret: text.length, mode: opts.mode, origin: opts.origin ?? 'cell', point: null, original, wait };
     this.marquee = null;
     this.scrollIntoView?.(r, c);
     this.paint('overlay');
     this.emit();
-    if (!fresh && opts.text === undefined) {
+    if (wait) {
       // Filled in by the load that can be trusted (after any write still on its way), not by one from before it.
-      this.fillOnLoad = `${this.sheetId}:${r}:${c}`;
+      this.fillOnLoad = key;
       if (this.pendingWrites === 0) void this.refreshActive();
     }
   }
 
   setEditText(text: string, caret: number, opts: { keepPoint?: boolean } = {}): void {
     if (!this.edit) return;
-    this.fillOnLoad = '';
+    // A waiting editor keeps waiting: what is typed goes after the input once it loads.
     this.edit = { ...this.edit, text, caret, error: undefined, point: opts.keepPoint ? this.edit.point : null };
     this.paint('overlay');
+    this.emit();
+  }
+
+  /** Backspace at the start of an editor still waiting for the cell's input (`EditState.wait`): it removes the last
+   *  character of that input once it is in. */
+  eatWaiting(): void {
+    const e = this.edit;
+    if (!e?.wait) return;
+    this.edit = { ...e, wait: { eat: e.wait.eat + 1 } };
     this.emit();
   }
 
@@ -1159,34 +1212,33 @@ export class GridController {
     if (!e) return true;
     // The person's own edit: the status bar sum / average roll when the recompute lands (brief §4, RollingNumber).
     markUserEdit();
-    let text = e.text;
-    // Auto-close parentheses like Excel does.
-    if (text.startsWith('=')) {
-      const open = (text.match(/\(/g) ?? []).length - (text.match(/\)/g) ?? []).length;
-      if (open > 0 && open < 8 && !/"[^"]*$/.test(text)) text += ')'.repeat(open);
-      // Excel normalises function names and references to upper case.
-      text = tokenize(text)
-        .map((t) => (t.t === 'func' || t.t === 'bool' || (t.t === 'ref' && !t.ref?.sheet) ? t.v.toUpperCase() : t.v))
-        .join('');
-    }
     const sheetId = e.sheetId;
-    const edits: { row: number; col: number; input: string | null }[] = [];
-    if (opts.fillSelection) {
-      for (const rect of this.sel.ranges) {
+    const ranges = opts.fillSelection ? this.sel.ranges.map((rect) => ({ ...rect })) : [];
+    const editsFor = (text: string): CellEdit[] => {
+      if (!opts.fillSelection) return [{ row: e.r, col: e.c, input: text === '' ? null : text }];
+      const out: CellEdit[] = [];
+      for (const rect of ranges) {
         const area = (rect.r1 - rect.r0 + 1) * (rect.c1 - rect.c0 + 1);
         if (area > 50_000) continue;
         for (let r = rect.r0; r <= rect.r1; r++)
           for (let c = rect.c0; c <= rect.c1; c++) {
             const dr = r - e.r;
             const dc = c - e.c;
-            edits.push({ row: r, col: c, input: text === '' ? null : text.startsWith('=') ? shiftFormula(text, dr, dc) : text });
+            out.push({ row: r, col: c, input: text === '' ? null : text.startsWith('=') ? shiftFormula(text, dr, dc) : text });
           }
       }
-    } else edits.push({ row: e.r, col: e.c, input: text === '' ? null : text });
-    const before = edits.length === 1 && sheetId === this.sheetId ? (this.cell(e.r, e.c)?.d ?? '') : null;
+      return out;
+    };
+    // Opened before the cell's input was known (F2 while a write was on its way): what was typed goes after that
+    // input, read in order once the writes before this one are in. Nothing typed changes nothing.
+    const wait = e.wait;
+    const unchanged = !!wait && e.text === '' && wait.eat === 0;
+    let text = wait ? '' : normalizeInput(e.text);
+    const single = editsFor('').length === 1;
+    const before = single && sheetId === this.sheetId ? (this.cell(e.r, e.c)?.d ?? '') : null;
     // Optimistic paint for plain values.
-    if (!text.startsWith('=') && sheetId === this.sheetId) {
-      for (const ed of edits) {
+    if (!wait && !text.startsWith('=') && sheetId === this.sheetId) {
+      for (const ed of editsFor(text)) {
         const t = this.tileFor(ed.row, ed.col);
         if (!t) continue;
         const prev = t.cells.get(cellKey(ed.row, ed.col));
@@ -1199,32 +1251,58 @@ export class GridController {
     this.fillOnLoad = '';
     // What was loaded for the edited cell is from before this commit (the write below forgets it too).
     this.activeInputAt = '';
+    // Sent (queued in order) before anything below can start another change.
+    const written = unchanged
+      ? Promise.resolve({ ok: true } as { ok: boolean; error?: string })
+      : this.writeCells(
+          wait
+            ? async () => {
+                const cur = await api.sheet.getCell({ sheetId, row: e.r, col: e.c });
+                text = normalizeInput(joinTyped(cur.input, e).text);
+                return editsFor(text);
+              }
+            : editsFor(text),
+          sheetId,
+        );
     if (sheetId !== this.sheetId) await this.setSheet(sheetId);
     if (move) this.advance(move, { tab: opts.tab });
     else this.paint();
     this.emit();
     this.focusGrid?.();
-    const ok = await this.writeCells(edits, sheetId);
+    const ok = await written;
     if (!ok.ok && ok.error) {
       // Reopen the editor with the text so nothing is lost.
       this.sel = { ranges: [{ r0: e.r, c0: e.c, r1: e.r, c1: e.c }], active: { r: e.r, c: e.c }, anchor: { r: e.r, c: e.c } };
-      this.edit = { ...e, text, caret: text.length, error: ok.error, point: null };
+      this.edit = { ...e, text, caret: text.length, error: ok.error, point: null, wait: undefined };
       this.scrollIntoView?.(e.r, e.c);
       this.invalidate({ r0: e.r, c0: e.c, r1: e.r, c1: e.c });
       this.paint();
       this.emit();
       return false;
     }
-    if (before !== null && ok.ok) this.onCommitted?.(e.r, e.c, before, sheetId);
+    if (before !== null && ok.ok && !unchanged) this.onCommitted?.(e.r, e.c, before, sheetId);
     return true;
   }
 
-  /** Writes inputs; reconciles tiles. */
-  async writeCells(edits: { row: number; col: number; input: string | null }[], sheetId = this.sheetId, undoGroup?: string): Promise<{ ok: boolean; error?: string }> {
-    if (!edits.length) return { ok: true };
-    this.beginWrite();
+  /** Writes inputs (or the inputs `edits` works out once the writes before them are in); reconciles tiles. */
+  async writeCells(edits: CellEdit[] | (() => Promise<CellEdit[]>), sheetId = this.sheetId, undoGroup?: string): Promise<{ ok: boolean; error?: string }> {
+    if (Array.isArray(edits) && !edits.length) return { ok: true };
+    const seq = ++this.sentSeq;
+    let sent: CellEdit[] = [];
+    if (Array.isArray(edits)) {
+      sent = edits;
+      this.noteSent(sheetId, sent, seq);
+    }
+    this.beginWrite(true);
     try {
-      const res = await api.sheet.setCells({ sheetId, edits, visible: this.visibleRect(), undoGroup });
+      const res = await this.inOrder(async () => {
+        if (!Array.isArray(edits)) {
+          sent = await edits();
+          this.noteSent(sheetId, sent, seq);
+        }
+        return sent.length ? api.sheet.setCells({ sheetId, edits: sent, visible: this.visibleRect(), undoGroup }) : null;
+      });
+      if (!res) return { ok: true };
       this.lastMutation = performance.now();
       if (sheetId === this.sheetId) {
         this.applyChanged(res.changed);
@@ -1238,11 +1316,45 @@ export class GridController {
       return { ok: true };
     } catch (e) {
       notify.fromError(e, 'Couldn’t save that cell');
-      this.invalidate(boundsOf(edits));
+      if (sent.length) this.invalidate(boundsOf(sent));
       return { ok: false };
     } finally {
+      for (const [k, v] of this.sentInputs) if (v.seq === seq) this.sentInputs.delete(k);
       this.endWrite();
     }
+  }
+
+  /** Remembers what a cell write gives its cells until it is in (`sentInputs`); a write queued after it wins. */
+  private noteSent(sheetId: string, edits: CellEdit[], seq: number): void {
+    if (seq < this.sentFloor) return;
+    if (edits.length > 2000) {
+      // Too many to keep: forget them all (F2 on one of them waits for its input).
+      this.forgetSent(seq);
+      return;
+    }
+    for (const ed of edits) {
+      const key = `${sheetId}:${ed.row}:${ed.col}`;
+      const cur = this.sentInputs.get(key);
+      if (!cur || cur.seq < seq) this.sentInputs.set(key, { input: ed.input ?? '', seq });
+    }
+  }
+
+  /** Forgets what the cell writes on their way give their cells (`sentInputs`), as of change `seq`. */
+  private forgetSent(seq: number): void {
+    this.sentInputs.clear();
+    this.sentFloor = Math.max(this.sentFloor, seq);
+  }
+
+  /** Runs a change to the cells after the ones already sent have finished, so they are stored in the order they were
+   *  made. The backend runs commands side by side: two writes to one cell sent at once (Enter, then F2 and Enter
+   *  again, or Enter then Delete) could otherwise be stored in either order, leaving the older text. */
+  private inOrder<T>(write: () => Promise<T>): Promise<T> {
+    const done = this.writeQueue.then(write);
+    this.writeQueue = done.then(
+      () => undefined,
+      () => undefined,
+    );
+    return done;
   }
 
   /**
@@ -1251,11 +1363,13 @@ export class GridController {
    * otherwise commit the old text over the new). It is forgotten, and a load already on its way dropped, until it
    * loads again after the change (`endWrite`; r3-x-studioflake).
    */
-  private beginWrite(): void {
+  private beginWrite(cells = false): void {
     this.lastMutation = performance.now();
     this.pendingWrites++;
     this.infoReq++;
     this.activeInputAt = '';
+    // Anything but a cell write may change any cell: what the writes before it give their cells no longer holds.
+    if (!cells) this.forgetSent(++this.sentSeq);
   }
 
   /** The change is in (or failed): the active cell's input loads again, and that load is trusted. */
@@ -1309,7 +1423,8 @@ export class GridController {
   async run<T>(label: string, fn: () => Promise<T>, opts: { reload?: 'tiles' | 'all' | 'none' } = {}): Promise<T | undefined> {
     this.beginWrite();
     try {
-      const out = await fn();
+      // After the changes already sent (a cell typed just before Delete is stored first, then cleared).
+      const out = await this.inOrder(fn);
       this.lastMutation = performance.now();
       if (opts.reload === 'all') await this.reloadSheet();
       else if (opts.reload !== 'none') this.invalidateAll();
@@ -1346,13 +1461,15 @@ export class GridController {
             if (rectContains(rect, r, c)) t.cells.set(k, { ...cd, d: '', k: 0, f: 0, bar: undefined });
           }
     this.paint('base');
-    await this.run('clear the cells', () => api.sheet.clear({ sheetId: this.sheetId, rects, what }), { reload: 'tiles' });
+    const sheetId = this.sheetId;
+    await this.run('clear the cells', () => api.sheet.clear({ sheetId, rects, what }), { reload: 'tiles' });
   }
 
   async applyStyle(patch: Partial<CellStyle>): Promise<void> {
     const rects = this.sel.ranges;
+    const sheetId = this.sheetId;
     await this.run('format the cells', async () => {
-      const res = await api.sheet.setStyle({ sheetId: this.sheetId, rects, patch });
+      const res = await api.sheet.setStyle({ sheetId, rects, patch });
       this.styles = res.styles;
       this.applyChanged(res.changed);
       return res;
@@ -1388,12 +1505,14 @@ export class GridController {
 
   async merge(merge: boolean): Promise<void> {
     const rect = this.primary;
-    await this.run(merge ? 'merge the cells' : 'unmerge the cells', () => api.sheet.merge({ sheetId: this.sheetId, rect, merge }));
+    const sheetId = this.sheetId;
+    await this.run(merge ? 'merge the cells' : 'unmerge the cells', () => api.sheet.merge({ sheetId, rect, merge }));
     if (merge) this.selectRect(rect);
   }
 
   async freeze(rows: number, cols: number): Promise<void> {
-    const meta = await this.run('freeze panes', () => api.sheet.freeze({ sheetId: this.sheetId, rows, cols }), { reload: 'none' });
+    const sheetId = this.sheetId;
+    const meta = await this.run('freeze panes', () => api.sheet.freeze({ sheetId, rows, cols }), { reload: 'none' });
     if (meta) {
       this.putMeta(meta);
       this.ensureTiles();
@@ -1405,14 +1524,16 @@ export class GridController {
     const count = axis === 'rows' ? p.r1 - p.r0 + 1 : p.c1 - p.c0 + 1;
     const at = axis === 'rows' ? (where === 'before' ? p.r0 : p.r1 + 1) : where === 'before' ? p.c0 : p.c1 + 1;
     if (count > 10_000) return;
-    await this.run(axis === 'rows' ? 'insert rows' : 'insert columns', () => api.sheet.insert({ sheetId: this.sheetId, axis, at, count }), { reload: 'all' });
+    const sheetId = this.sheetId;
+    await this.run(axis === 'rows' ? 'insert rows' : 'insert columns', () => api.sheet.insert({ sheetId, axis, at, count }), { reload: 'all' });
   }
 
   async deleteSpan(axis: 'rows' | 'cols'): Promise<void> {
     const p = this.primary;
     const at = axis === 'rows' ? p.r0 : p.c0;
     const count = axis === 'rows' ? p.r1 - p.r0 + 1 : p.c1 - p.c0 + 1;
-    await this.run(axis === 'rows' ? 'delete rows' : 'delete columns', () => api.sheet.deleteSpan({ sheetId: this.sheetId, axis, at, count: Math.min(count, 100_000) }), { reload: 'all' });
+    const sheetId = this.sheetId;
+    await this.run(axis === 'rows' ? 'delete rows' : 'delete columns', () => api.sheet.deleteSpan({ sheetId, axis, at, count: Math.min(count, 100_000) }), { reload: 'all' });
   }
 
   /** Live resize (no IPC) then commit. */
@@ -1452,7 +1573,8 @@ export class GridController {
     if (typeof size === 'number') for (const i of indices) (axis === 'rows' ? this.rows : this.cols).set(i, Math.round(size));
     this.paint();
     this.emit();
-    await this.run(axis === 'rows' ? 'resize rows' : 'resize columns', () => api.sheet.resize({ sheetId: this.sheetId, axis, indices, size }), { reload: 'none' });
+    const sheetId = this.sheetId;
+    await this.run(axis === 'rows' ? 'resize rows' : 'resize columns', () => api.sheet.resize({ sheetId, axis, indices, size }), { reload: 'none' });
     if (size === 'auto') {
       const strip = await api.sheet.getRange({ sheetId: this.sheetId, rect: axis === 'cols' ? { r0: MAX_ROWS - 1, c0: 0, r1: MAX_ROWS - 1, c1: MAX_COLS - 1 } : { r0: 0, c0: MAX_COLS - 1, r1: MAX_ROWS - 1, c1: MAX_COLS - 1 } });
       if (axis === 'cols') this.cols.setMany(strip.colWidths, [0, MAX_COLS - 1]);
@@ -1482,7 +1604,8 @@ export class GridController {
     // on screen) and keeps its first row on top when it looks like headings. An explicit selection is sorted whole
     // unless its first row is styled as a header.
     const hasHeader = single ? false : this.boldTopRow(rect);
-    await this.run('sort', () => api.sheet.sort({ sheetId: this.sheetId, rect, keys: [{ col, dir }], hasHeader }));
+    const sheetId = this.sheetId;
+    await this.run('sort', () => api.sheet.sort({ sheetId, rect, keys: [{ col, dir }], hasHeader }));
   }
 
   private boldTopRow(rect: Rect): boolean {
@@ -1496,7 +1619,8 @@ export class GridController {
 
   async fill(source: Rect, target: Rect, mode: 'series' | 'copy' = 'series'): Promise<void> {
     this.fillPreview = null;
-    const res = await this.run('fill', () => api.sheet.fill({ sheetId: this.sheetId, source, target, mode }), { reload: 'none' });
+    const sheetId = this.sheetId;
+    const res = await this.run('fill', () => api.sheet.fill({ sheetId, source, target, mode }), { reload: 'none' });
     if (res) {
       this.applyChanged(res.changed);
       this.invalidate(target);
@@ -1578,50 +1702,63 @@ export class GridController {
     const sheetId = this.sheetId;
     this.beginWrite();
     try {
-      const res = internal
-        ? await api.sheet.paste({ sheetId, at, clip: internal.token!, mode, visible: this.visibleRect() })
-        : await api.sheet.paste({ sheetId, at, tsv: text, html, mode: mode === 'formats' ? 'all' : mode, visible: this.visibleRect() });
-      this.applyChanged(res.changed);
-      for (const d of res.dirtyRects) if (d.sheetId === this.sheetId) this.invalidate(d.rect);
-      // Text formatting of an HTML table from another app (bold, italic, underline, strike-through) comes along.
-      if (!internal && html && mode !== 'values') {
-        for (const [key, rects] of htmlFontRects(html, at)) {
-          const st = await api.sheet.setStyle({ sheetId, rects, patch: { font: { [key]: true } } as Partial<CellStyle> });
-          this.styles = st.styles;
-          this.applyChanged(st.changed);
-        }
-      }
-      // Select the pasted block.
-      const h = internal ? internal.rect.r1 - internal.rect.r0 : Math.max(0, text.replace(/\r?\n$/, '').split(/\r?\n/).length - 1);
-      const w = internal ? internal.rect.c1 - internal.rect.c0 : Math.max(0, (text.split(/\r?\n/)[0] ?? '').split('\t').length - 1);
-      if (internal?.cut && mode === 'all') {
-        // Cut + paste moves: clear the source (outside the destination).
-        const src = internal.rect;
-        const dst = { r0: at.row, c0: at.col, r1: at.row + h, c1: at.col + w };
-        if (!(internal.sheetId === sheetId && rectsIntersect(src, dst) && src.r0 === dst.r0 && src.c0 === dst.c0)) {
-          await api.sheet.clear({ sheetId: internal.sheetId, rects: [src], what: 'all' });
-          if (internal.sheetId === this.sheetId) this.invalidate(src);
-        }
-        this.clip = null;
-      }
-      this.marquee = null;
-      this.invalidate({ r0: at.row, c0: at.col, r1: at.row + h, c1: at.col + w });
-      // One copied cell pasted over a larger selection fills all of it (Excel / Sheets); references shift per cell.
-      const area = (target.r1 - target.r0 + 1) * (target.c1 - target.c0 + 1);
-      if (h === 0 && w === 0 && area > 1 && area <= 100_000 && mode === 'all' && !internal?.cut && sheetId === this.sheetId) {
-        const filled = await api.sheet.fill({ sheetId, source: { r0: at.row, c0: at.col, r1: at.row, c1: at.col }, target, mode: 'copy' });
-        this.applyChanged(filled.changed);
-        this.invalidate(target);
-        this.selectRect(target, { r: at.row, c: at.col });
-      } else {
-        this.selectRect({ r0: at.row, c0: at.col, r1: Math.min(MAX_ROWS - 1, at.row + h), c1: Math.min(MAX_COLS - 1, at.col + w) });
-      }
-      this.afterMutation();
+      await this.inOrder(() => this.pasteNow(sheetId, at, target, internal, text, html, mode));
     } catch (e) {
       notify.fromError(e, 'Couldn’t paste');
     } finally {
       this.endWrite();
     }
+  }
+
+  /** The paste itself, once the changes before it are in (`inOrder`). */
+  private async pasteNow(
+    sheetId: string,
+    at: { row: number; col: number },
+    target: Rect,
+    internal: ClipState | null,
+    text: string,
+    html: string | undefined,
+    mode: 'all' | 'values' | 'formats',
+  ): Promise<void> {
+    const res = internal
+      ? await api.sheet.paste({ sheetId, at, clip: internal.token!, mode, visible: this.visibleRect() })
+      : await api.sheet.paste({ sheetId, at, tsv: text, html, mode: mode === 'formats' ? 'all' : mode, visible: this.visibleRect() });
+    this.applyChanged(res.changed);
+    for (const d of res.dirtyRects) if (d.sheetId === this.sheetId) this.invalidate(d.rect);
+    // Text formatting of an HTML table from another app (bold, italic, underline, strike-through) comes along.
+    if (!internal && html && mode !== 'values') {
+      for (const [key, rects] of htmlFontRects(html, at)) {
+        const st = await api.sheet.setStyle({ sheetId, rects, patch: { font: { [key]: true } } as Partial<CellStyle> });
+        this.styles = st.styles;
+        this.applyChanged(st.changed);
+      }
+    }
+    // Select the pasted block.
+    const h = internal ? internal.rect.r1 - internal.rect.r0 : Math.max(0, text.replace(/\r?\n$/, '').split(/\r?\n/).length - 1);
+    const w = internal ? internal.rect.c1 - internal.rect.c0 : Math.max(0, (text.split(/\r?\n/)[0] ?? '').split('\t').length - 1);
+    if (internal?.cut && mode === 'all') {
+      // Cut + paste moves: clear the source (outside the destination).
+      const src = internal.rect;
+      const dst = { r0: at.row, c0: at.col, r1: at.row + h, c1: at.col + w };
+      if (!(internal.sheetId === sheetId && rectsIntersect(src, dst) && src.r0 === dst.r0 && src.c0 === dst.c0)) {
+        await api.sheet.clear({ sheetId: internal.sheetId, rects: [src], what: 'all' });
+        if (internal.sheetId === this.sheetId) this.invalidate(src);
+      }
+      this.clip = null;
+    }
+    this.marquee = null;
+    this.invalidate({ r0: at.row, c0: at.col, r1: at.row + h, c1: at.col + w });
+    // One copied cell pasted over a larger selection fills all of it (Excel / Sheets); references shift per cell.
+    const area = (target.r1 - target.r0 + 1) * (target.c1 - target.c0 + 1);
+    if (h === 0 && w === 0 && area > 1 && area <= 100_000 && mode === 'all' && !internal?.cut && sheetId === this.sheetId) {
+      const filled = await api.sheet.fill({ sheetId, source: { r0: at.row, c0: at.col, r1: at.row, c1: at.col }, target, mode: 'copy' });
+      this.applyChanged(filled.changed);
+      this.invalidate(target);
+      this.selectRect(target, { r: at.row, c: at.col });
+    } else {
+      this.selectRect({ r0: at.row, c0: at.col, r1: Math.min(MAX_ROWS - 1, at.row + h), c1: Math.min(MAX_COLS - 1, at.col + w) });
+    }
+    this.afterMutation();
   }
 
   /** Inserts a CSV / TSV file (an import grant) at the top-left of the selection and selects what came in. */
@@ -1630,7 +1767,7 @@ export class GridController {
     const sheetId = this.sheetId;
     this.beginWrite();
     try {
-      const res = await api.sheet.paste({ sheetId, at, grantId, mode: 'all', visible: this.visibleRect() });
+      const res = await this.inOrder(() => api.sheet.paste({ sheetId, at, grantId, mode: 'all', visible: this.visibleRect() }));
       this.applyChanged(res.changed);
       let block: Rect | null = null;
       for (const d of res.dirtyRects) {
@@ -1685,10 +1822,13 @@ export class GridController {
   private async undoRedo(kind: 'undo' | 'redo'): Promise<void> {
     this.beginWrite();
     try {
-      // After the chart moves already made (quick arrow presses still on their way), not between them.
-      if (actionsLoad && !actionsMod) await actionsLoad.catch(() => undefined);
-      await this.chartQueue;
-      const res = kind === 'undo' ? await api.sheet.undo({ workbookId: this.workbookId }) : await api.sheet.redo({ workbookId: this.workbookId });
+      // After the cell writes and chart moves already made (a commit or quick arrow presses still on their way), not
+      // between them: the undo step is the last one made.
+      const res = await this.inOrder(async () => {
+        if (actionsLoad && !actionsMod) await actionsLoad.catch(() => undefined);
+        await this.chartQueue;
+        return kind === 'undo' ? api.sheet.undo({ workbookId: this.workbookId }) : api.sheet.redo({ workbookId: this.workbookId });
+      });
       this.lastMutation = performance.now();
       if (!res.changedSheets.length) return;
       if (!res.changedSheets.includes(this.sheetId)) await this.setSheet(res.changedSheets[0]);
@@ -1712,13 +1852,15 @@ export class GridController {
     this.cf = rules;
     // A colour scale's `values` are the step styles the backend interned for it; it rebuilds them from `colors`.
     const send = rules.map((r) => (r.kind === 'color_scale' && r.values ? { ...r, values: undefined } : r));
-    await this.run('apply conditional formatting', () => api.sheet.condFormatSet({ sheetId: this.sheetId, rules: send }));
+    const sheetId = this.sheetId;
+    await this.run('apply conditional formatting', () => api.sheet.condFormatSet({ sheetId, rules: send }));
   }
 
   // ───────────────────────────────────────────────────────────── sheets
 
   async addSheet(): Promise<void> {
-    const meta = await this.run('add a sheet', () => api.sheet.add({ workbookId: this.workbookId, afterId: this.sheetId }), { reload: 'none' });
+    const afterId = this.sheetId;
+    const meta = await this.run('add a sheet', () => api.sheet.add({ workbookId: this.workbookId, afterId }), { reload: 'none' });
     if (!meta) return;
     await this.refreshMeta();
     await this.setSheet(meta.id);
@@ -1874,6 +2016,28 @@ export function useGridSelector<T extends string | number | boolean | null | und
 
 function clamp(n: number, lo: number, hi: number): number {
   return n < lo ? lo : n > hi ? hi : n;
+}
+
+/** What a commit writes for typed text: formulas get their open parentheses closed and function names and references
+ *  in upper case, as Excel does. */
+function normalizeInput(typed: string): string {
+  let text = typed;
+  if (text.startsWith('=')) {
+    const open = (text.match(/\(/g) ?? []).length - (text.match(/\)/g) ?? []).length;
+    if (open > 0 && open < 8 && !/"[^"]*$/.test(text)) text += ')'.repeat(open);
+    text = tokenize(text)
+      .map((t) => (t.t === 'func' || t.t === 'bool' || (t.t === 'ref' && !t.ref?.sheet) ? t.v.toUpperCase() : t.v))
+      .join('');
+  }
+  return text;
+}
+
+/** An editor that waited for the cell's input (`EditState.wait`) with that input in: what was typed goes after it,
+ *  less the characters Backspace removed from its end. */
+function joinTyped(input: string, e: Pick<EditState, 'text' | 'caret' | 'wait'>): { text: string; caret: number } {
+  const chars = Array.from(input);
+  const head = chars.slice(0, Math.max(0, chars.length - (e.wait?.eat ?? 0))).join('');
+  return { text: head + e.text, caret: head.length + e.caret };
 }
 
 function boundsOf(edits: { row: number; col: number }[]): Rect {

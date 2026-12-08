@@ -308,7 +308,7 @@ function portfolioMetrics(ctx: MockCtx, db: DbApi, inst: InstanceRecord): Raw {
   out.total_value = { value, display: fmtMoney(value), math: [{ label: 'Σ quantity × last price', value: fmtMoney(value), source: 'Securities' }] };
   out.day_change = { value: day, display: fmtMoney(day) };
   out.day_change_pct = { value: value ? day / value : 0, display: fmtPct(value ? day / value : 0) };
-  out.unrealized = { value: value - basis, display: fmtMoney(value - basis), math: [{ label: 'Value', value: fmtMoney(value) }, { label: 'Cost basis', value: fmtMoney(basis), source: 'FIFO lots' }] };
+  out.unrealized = { value: value - basis, display: fmtMoney(value - basis), math: [{ label: 'Value', value: fmtMoney(value) }, { label: 'Cost basis', value: fmtMoney(basis), source: 'Lots' }] };
   out.fees_per_year = { value: fees, display: fmtMoney(fees) };
   if (tg) {
     const drift = tg.rows.reduce((m, r) => Math.max(m, Math.abs(cellNum(r, tg.role('alloc.drift')) ?? 0)), 0);

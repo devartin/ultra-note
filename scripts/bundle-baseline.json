@@ -89,7 +89,7 @@
     "external-link.js": 231,
     "FavoritesDnd.js": 513,
     "features.js": 133,
-    "Figure.js": 3654,
+    "Figure.js": 4207,
     "file-exclamation-point.js": 276,
     "file-spreadsheet.js": 290,
     "file-up.js": 273,
@@ -143,7 +143,7 @@
     "keys-position.js": 11865,
     "kotlin.js": 1402,
     "KpiBlockView.js": 2454,
-    "layer.js": 5114,
+    "layer.js": 5694,
     "layout-grid.js": 225,
     "layout.js": 20224,
     "LifeOS.js": 8728,
@@ -419,6 +419,26 @@
       "css": "unchanged",
       "grew": [
         "WizardSheet.js 25.4 KB → 27.1 KB"
+      ]
+    },
+    {
+      "date": "2026-12-08",
+      "reason": "fix 3 shell, recording finance growth (hand edit of one entry, nothing else re-snapshotted). Figure.js is the figure definitions chunk (features/finance/shared/definitions.ts with Figure.tsx and backend/figures.ts): the plain-language explanation behind every Money, Investments and Taxes headline figure. Fix round 2C added four of them (Left to spend, Off target, Cleared balance, Last reconciled) and round 3 rewords Unrealised gain for each account's cost-basis method; that text is the growth (checked by building each commit: 3.7 KB before round 2C, 4.1 KB after it, 4.1 KB now). Loaded only by the Money, Investments and Taxes screens that show these figures (Accounts, Budget, DebtPlanner, MoneyHQ, Performance, PortfolioDashboard, TaxHub): not on Home's path, and the Home boot set is unchanged.",
+      "homeBoot": "unchanged",
+      "js": "+0.5 KB",
+      "css": "unchanged",
+      "grew": [
+        "Figure.js 3.6 KB → 4.1 KB"
+      ]
+    },
+    {
+      "date": "2026-12-08",
+      "reason": "fix 3 shell (hand edit of one entry, nothing else re-snapshotted). layer.js is the overlay layering chunk: ui/layer.ts with the Radix focus guards, react-remove-scroll and aria-hidden it shares with every dialog, sheet, menu and popover. Round 3 made Escape close the innermost layer first (r3-sh-peekesc): the editor's slash, mention and page-link menus register a layer scoped to their editor, which takes Escape from inside the editor (or while nothing has the focus, as after a toast button is removed), closes when the focus or a press leaves the editor for a palette, dialog or menu opened over it, and keeps the caret in the editor when a toast is pressed; Floating panels also leave Escape to layers opened after them (inNewerLayer). That logic is the growth (about 0.1 KB of it from the toast case in this round's last fix). The chunk is in the Home boot set (the shell's menus and dialogs import it statically); the boot set stays within budget (+1.3% against the committed boot set on a fresh dist).",
+      "homeBoot": "within budget (+1.3%)",
+      "js": "+0.6 KB",
+      "css": "unchanged",
+      "grew": [
+        "layer.js 5.0 KB → 5.6 KB"
       ]
     }
   ]

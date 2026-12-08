@@ -1528,6 +1528,146 @@ export default async function run({ shots }) {
         const wideTree = wideBack ? treeText((await invoke(s, 'page_get', { id: wideBack.id })).doc) : [];
         const wideWant = ['paragraph:\u3000indent', 'paragraph:\u00a0nbsp lead', 'paragraph:ascii lead and trail', 'paragraph:\u2003em\u3000', 'paragraph:\u3000', 'paragraph:End'];
         check(JSON.stringify(wideTree) === JSON.stringify(wideWant), `Markdown with wide spaces at paragraph edges imports as ${JSON.stringify(wideTree)} (want ${JSON.stringify(wideWant)})`);
+        // Fix round 3: every callout keeps its kind (GitHub alerts, plus a comment for a look of its own), blocks under a
+        // quote or a callout stay under it, marks keep white space outside their delimiters and still apply next to
+        // punctuation, a code span holds backticks, numbered lists keep their first number, an image that was never
+        // fetched keeps its address, and a line break in a table cell comes back (r3-md-callout, r3-md-marks, r3-md-misc).
+        const tx = (text, marks) => (marks ? { type: 'text', text, marks: marks.map((m) => ({ type: m })) } : { type: 'text', text });
+        const callout = (v, color, text, kids, t = 'lucide') => B({ type: 'callout', attrs: { icon: { t, v }, color }, content: text ? words(text) : [] }, kids);
+        const r3Page = (
+          await invoke(s, 'page_create', {
+            workspaceId: ws,
+            parentId: null,
+            kind: 'doc',
+            title: 'Round three',
+            doc: {
+              type: 'doc',
+              attrs: { schemaVersion: 1 },
+              content: [
+                {
+                  type: 'blockGroup',
+                  content: [
+                    callout('info', 'blue', 'A note'),
+                    callout('lightbulb', 'green', 'A tip'),
+                    callout('circle-alert', 'purple', 'Important'),
+                    callout('triangle-alert', 'yellow', 'A warning'),
+                    callout('octagon-x', 'red', 'Careful'),
+                    callout('clipboard-list', 'gray', 'Front matter look'),
+                    callout('🔥', 'orange', 'Own look', [B({ type: 'paragraph', content: words('Inside the callout') }), B({ type: 'bulletItem', content: words('Item inside') })], 'emoji'),
+                    B({ type: 'quote', content: words('Quoted') }, [B({ type: 'paragraph', content: words('Under the quote') }), B({ type: 'quote', content: words('Nested quote') })]),
+                    B({ type: 'paragraph', content: [tx('Hello world ', ['bold']), tx('text and'), tx(' lead', ['italic']), tx(' and '), tx('"quoted"', ['bold']), tx('after, '), tx('code `x`', ['code']), tx(', '), tx('under', ['underline']), tx(' and '), tx('gone', ['strike'])] }),
+                    B({ type: 'numberedItem', attrs: { start: 3 }, content: words('Third') }, [B({ type: 'numberedItem', attrs: { start: 7 }, content: words('Seventh') })]),
+                    B({ type: 'numberedItem', attrs: { start: 3 }, content: words('Fourth') }),
+                    B({ type: 'image', attrs: { pendingUrl: 'https://example.com/a b.png', caption: 'Remote' } }),
+                    B({ type: 'table', attrs: { headerRow: true }, content: [{ type: 'tableRow', content: [{ type: 'tableCell', content: words('Head') }] }, { type: 'tableRow', content: [{ type: 'tableCell', content: [...words('line'), { type: 'hardBreak' }, ...words('two')] }] }] }),
+                    // Fix round 3 r2: a quote or callout with no text of its own keeps its nested blocks in order (a
+                    // paragraph after a heading or an item is not lifted into its text), and a line break right after
+                    // underlined or linked text stays a break.
+                    B({ type: 'quote', content: [] }, [B({ type: 'heading', attrs: { level: 2, toggle: false, collapsed: false }, content: words('Heading first') }), B({ type: 'paragraph', content: words('Then a paragraph') })]),
+                    callout('info', 'blue', '', [B({ type: 'bulletItem', content: words('Item first') }), B({ type: 'paragraph', content: words('Then text') })]),
+                    B({ type: 'paragraph', content: [tx('under', ['underline']), { type: 'hardBreak' }, tx('next line')] }),
+                    B({ type: 'paragraph', content: [tx('Read the '), { type: 'text', text: 'guide', marks: [{ type: 'link', attrs: { href: 'https://example.com/' } }] }, { type: 'hardBreak' }, tx('for more')] }),
+                    // An item with no text keeps the blocks under it (its first block follows the marker line).
+                    B({ type: 'bulletItem', content: [] }, [B({ type: 'codeBlock', attrs: { language: 'js' }, content: words('x()') }), B({ type: 'paragraph', content: words('After the code') })]),
+                    B({ type: 'paragraph', content: words('End') }),
+                  ],
+                },
+              ],
+            },
+          })
+        ).meta;
+        // Type, the attributes that make it, text with marks (`text{bold,italic}`), children.
+        const lookOf = (d) => {
+          // Runs of text with their marks; white space at a mark's edges counts as unmarked (the export writes it
+          // outside the delimiters, so "**Hello world** text" and "**Hello world **text" are the same words).
+          const inl = (n) => {
+            const runs = [];
+            const push = (text, key) => {
+              if (!text) return;
+              const last = runs[runs.length - 1];
+              if (last && last.key === key) last.text += text;
+              else runs.push({ text, key });
+            };
+            for (const x of n.content ?? []) {
+              if (x.type !== 'text') {
+                push(x.type === 'hardBreak' ? '⏎' : `[${x.type}]`, '');
+                continue;
+              }
+              const key = (x.marks ?? []).map((m) => m.type).sort().join(',');
+              const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(x.text);
+              push(m[1], '');
+              push(m[2], key);
+              push(m[3], '');
+            }
+            return runs.map((r) => (r.key ? `${r.text}{${r.key}}` : r.text)).join('');
+          };
+          const walk = (g) =>
+            (g?.content ?? []).filter((c) => c.type === 'blockContainer').map((c) => {
+              const n = c.content[0];
+              const a = n.attrs ?? {};
+              const o = { type: n.type };
+              if (n.type === 'callout') o.look = `${a.icon?.t}:${a.icon?.v}/${a.color}`;
+              if (n.type === 'numberedItem' && a.start != null) o.start = a.start;
+              if (n.type === 'image') o.src = a.pendingUrl ?? a.assetId ?? null;
+              if (n.type === 'table') o.rows = (n.content ?? []).map((r) => (r.content ?? []).map(inl));
+              else if (inl(n)) o.text = inl(n);
+              if (c.content[1]) o.kids = walk(c.content[1]);
+              return o;
+            });
+          return walk(d.content[0]);
+        };
+        const r3Want = lookOf((await invoke(s, 'page_get', { id: r3Page.id })).doc);
+        await openDoc(r3Page.id);
+        await sleep(800);
+        await mouse('button[aria-label="Export"]');
+        await sleep(600);
+        await mouse('[role=menuitem]', 'Markdown');
+        const r3File = join(mdDir, 'Round three.md');
+        await answerDialog(pid, /save|export/i, r3File);
+        await waitFor(() => existsSync(r3File), 15000, 'the exported “Round three” Markdown file');
+        await sleep(500);
+        const r3Md = readFileSync(r3File, 'utf8');
+        const r3Bits = [
+          '> [!NOTE]\n> A note\n',
+          '> [!TIP]\n> A tip\n',
+          '> [!IMPORTANT]\n> Important\n',
+          '> [!WARNING]\n> A warning\n',
+          '> [!CAUTION]\n> Careful\n',
+          '> <!-- emp-callout {"color":"gray","icon":{"t":"lucide","v":"clipboard-list"}} -->\n> Front matter look\n',
+          // The 🔥 emoji is stored as its Lucide icon (flame) when the page is made.
+          '> [!WARNING]\n> <!-- emp-callout {"color":"orange","icon":{"t":"lucide","v":"flame"}} -->\n> Own look\n>\n> Inside the callout\n>\n> - Item inside\n',
+          '> Quoted\n>\n> Under the quote\n>\n> > Nested quote\n',
+          '**Hello world** text and *lead* and **"quoted"**&#x61;fter, `` code `x` ``, <u>under</u> and ~~gone~~',
+          '3. Third\n\n   7. Seventh\n4. Fourth\n',
+          '![Remote](https://example.com/a%20b.png)',
+          '| line<br>two |',
+          '>\n>\n> ## Heading first\n>\n> Then a paragraph\n',
+          '> [!NOTE]\n>\n> - Item first\n>\n> Then text\n',
+          '<u>under</u>\\\nnext line\n',
+          'Read the [guide](https://example.com/)\\\nfor more\n',
+          '- \n  ```js\n  x()\n  ```\n\n  After the code\n',
+        ];
+        const r3Missing = r3Bits.filter((b) => !r3Md.includes(b));
+        check(!r3Missing.length && !r3Md.includes('[!note]') && !r3Md.includes('](assets/)'), `the exported Markdown of round three misses ${JSON.stringify(r3Missing)}: ${JSON.stringify(r3Md.slice(0, 1400))}`);
+        const r3Back = await importMd(r3File, 'Round three');
+        const r3Got = r3Back ? lookOf((await invoke(s, 'page_get', { id: r3Back.id })).doc) : [];
+        check(JSON.stringify(r3Got) === JSON.stringify(r3Want), `round three after Markdown export then import: ${JSON.stringify(r3Got)} (want ${JSON.stringify(r3Want)})`);
+        if (r3Back) {
+          await openDoc(r3Back.id);
+          await sleep(900);
+          // The list starts at 3 on screen too: the first item of each run sets the counter to its number (editor.css),
+          // the next item of the run counts on from it (4.).
+          const nums = await s.exec(`return [...document.querySelectorAll('.emp-page .ProseMirror .emp-block[data-type="numberedItem"] > .emp-numbered')].slice(0,3).map(e=>getComputedStyle(e).counterSet)`);
+          check(JSON.stringify(nums) === JSON.stringify(['emp-num 3', 'emp-num 7', 'none']), `the imported numbered items set the counter to ${JSON.stringify(nums)}, want the runs to start at 3 and 7 and the next item to count on`);
+          await u.shot('10-markdown-round-three');
+        }
+        // r3-ds#2: a table cell keeps an ideographic or no-break space at its edges (only spaces and tabs are trimmed),
+        // in Rust and in the browser preview alike (markdownParity.json).
+        const cellFile = join(mdDir, 'Wide cells.md');
+        writeFileSync(cellFile, '# Wide cells\n\n| a | b |\n|---|---|\n| \u3000x | y\u00a0 |\n|  t\t | \tu |\n');
+        const cellBack = await importMd(cellFile, 'Wide cells');
+        const cellRows = cellBack ? lookOf((await invoke(s, 'page_get', { id: cellBack.id })).doc).find((b) => b.type === 'table')?.rows : null;
+        check(JSON.stringify(cellRows) === JSON.stringify([['a', 'b'], ['\u3000x', 'y\u00a0'], ['t', 'u']]), `table cells with wide spaces import as ${JSON.stringify(cellRows)}`);
       } catch (e) {
         problems.push(`Markdown export and import: ${e.message}`);
         await u.shot('10-markdown-error').catch(() => undefined);

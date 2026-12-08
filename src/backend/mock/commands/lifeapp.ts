@@ -22,14 +22,13 @@ import { buildPlan, recommend, resolveAnswers } from '@/features/lifeapps/engine
 import { plannedReminders, type PlannedReminder } from '@/features/lifeapps/engine/reminderPlan';
 import { createRituals, repeatMs, ritualsFor } from '@/features/lifeapps/mock/rituals';
 import { createEnv, instancesTable, isoDay, lucide, type InstanceRecord, type Env } from '@/features/lifeapps/mock/env';
-import { areaNames, installLifeOs, sampleLifeOs } from '@/features/lifeapps/mock/lifeos';
-import { habitItems, installHabits, refreshHabitStats, sampleLog } from '@/features/lifeapps/mock/habits';
-import { addTaxRows, installMoneyHq, installPortfolio, installTax, moneyGroupChanges, moneyMethodOf, setMoneyGroups, taxRowTitles } from '@/features/lifeapps/mock/finance';
+import { addAreaRows, areaRows, installLifeOs, sampleLifeOs } from '@/features/lifeapps/mock/lifeos';
+import { addHabitRows, habitItems, installHabits, refreshHabitStats, sampleLog } from '@/features/lifeapps/mock/habits';
+import { addMoneyRows, addTaxRows, installMoneyHq, installPortfolio, installTax, moneyAnswerRows, moneyGroupChanges, moneyMethodOf, setMoneyGroups, taxRowTitles, type AnswerRow } from '@/features/lifeapps/mock/finance';
 import { installSheets, addStudioSpreadsheet } from '@/features/lifeapps/mock/sheets';
 import { insightsFor, metricsFor, rawMetrics } from '@/features/lifeapps/mock/metrics';
 import { habitsView, lifeosLists, lifeosToday } from '@/features/lifeapps/mock/views';
 import { cellDate, cellText, c } from '@/features/lifeapps/mock/env';
-import { iconOf } from '../lib/icons';
 import { nextOccurrence } from '@/features/lifeapps/engine/recurrence';
 import type { LifeAppHooks, Raw } from '@/features/lifeapps/mock/metrics';
 import type { MockCallCtx } from '../ctx';
@@ -250,6 +249,9 @@ export async function installApp(
     x.keyMap = inst.keyMap;
     x.created = inst.created;
     x.made = stamps(ctx, inst);
+    // Which row each answer made (Rust keys its rows by template: `<db>.row:<key>`), so a tune-up finds a row you
+    // renamed (r3-apps#2) and never mixes up two rows with one title (r3-apps#1).
+    x.rowKeys = inferRowKeys(ctx, inst, resolved, {});
   });
   if (!ctx.seeding) {
     ctx.pages.emitTree(input.workspaceId, [root.id, ...inst.created.filter((id) => ctx.pages.get(id))]);
@@ -326,15 +328,27 @@ function stamps(ctx: MockCtx, inst: InstanceRecord): Record<Id, string> {
       dbs.add(id);
     } else out[id] = `${p.updatedAt}:${p.title}`;
   }
-  for (const r of ctx.db.table<RowRecord>('db_rows').filter((r) => dbs.has(r.databaseId) && !r.deletedAt)) out[r.id] = `row:${r.updatedAt}`;
+  // A row by what it holds (its values and icon), as Rust fingerprints it: an edit counts even within the same
+  // millisecond, and writing back the same value does not.
+  for (const r of ctx.db.table<RowRecord>('db_rows').filter((r) => dbs.has(r.databaseId) && !r.deletedAt)) out[r.id] = `row:${hash(JSON.stringify([r.values, r.icon ?? null]))}`;
   return out;
+}
+
+/** A short FNV-1a hash of `s` (stamps compare equal content, never store it). */
+function hash(s: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(36);
 }
 
 /**
  * As Rust's `outdated` (fix2c-apps r2 #3): what the app made for the answers it has that `plan` no longer makes. Pages,
  * databases and spreadsheets go to the Trash and generated rows are deleted, only as the app made them (and a
  * database only with no rows you added and no relation from a database the app keeps); reminders still to come go.
- * Mock rows carry no template keys, so rows are compared by title for Taxes (its pack's documents and deadlines).
+ * Rows are the ones the answers made, found by their key (`InstanceRecord.rowKeys`) as Rust finds them by template.
  */
 function outdated(ctx: MockCtx, inst: InstanceRecord, next: Record<string, unknown>, plan: GenerationPlan): Outdated[] {
   const m = requireManifest(inst.appId);
@@ -374,22 +388,21 @@ function outdated(ctx: MockCtx, inst: InstanceRecord, next: Record<string, unkno
     out.push({ item: item(key, kind, p.title), id, how: go ? 'trash' : null });
   }
   {
-    // The rows the answers make, by database and title, for every app (r3-apps#2): Taxes' documents and deadlines,
-    // Habits' habits, Tasks' areas. A row the new answers no longer make goes as the app made it, unless a database the
-    // app keeps relates to its database (Habits' log, Tasks' lists), and then it stays, as in Rust.
-    const before = answerRowTitles(ctx, inst.appId, inst.answers);
-    const after = answerRowTitles(ctx, inst.appId, next);
-    for (const [dbKey, titles] of Object.entries(before)) {
-      const dbId = inst.keyMap[dbKey];
-      if (!dbId || leaving.has(dbId) || !live(dbId)) continue;
-      const gone = new Set(titles.filter((t) => !(after[dbKey] ?? []).includes(t)));
-      if (!gone.size) continue;
+    // The rows the old answers made that the new ones do not, for every app (r3-apps#2): Taxes' documents, deadlines
+    // and payment periods, Habits' habits, Tasks' areas, Money's accounts, bills and goals. Each is found by its key,
+    // so one you renamed is still listed under its new name, and two rows with one title are two rows (r3-apps#1). It
+    // goes as the app made it, unless a database the app keeps relates to its database (Habits' log, Tasks' lists,
+    // Money's transactions), and then it stays, as in Rust. Sample rows are never the answers' rows.
+    const keyed = liveRowsByKey(ctx, inst);
+    const after = new Set(answerRows(ctx, inst.appId, next).map(rowKey));
+    for (const r of answerRows(ctx, inst.appId, inst.answers)) {
+      const k = rowKey(r);
+      const dbId = inst.keyMap[r.db];
+      const row = keyed.get(k);
+      if (after.has(k) || !row || !dbId || row.databaseId !== dbId || leaving.has(dbId) || !live(dbId)) continue;
       const title = db.schema(ctx, dbId).properties.find((p) => p.type === 'title');
-      for (const r of rowsOf(dbId)) {
-        const t = cellText(r as unknown as Parameters<typeof cellText>[0], title);
-        if (!gone.has(t)) continue;
-        out.push({ item: item(`${dbKey}.row:${t}`, 'row', t, dbKey), id: r.id, db: dbId, how: asMade(r.id) && !linked.has(dbId) ? 'row' : null });
-      }
+      const now = cellText(row as unknown as Parameters<typeof cellText>[0], title).trim();
+      out.push({ item: item(k, 'row', now || r.title, r.db), id: row.id, db: dbId, how: asMade(row.id) && !linked.has(dbId) ? 'row' : null });
     }
   }
   for (const r of reminders(ctx).filter((r) => r.instanceId === inst.id && !!r.templateKey && !on.has(r.templateKey) && (!r.fired || !!r.everyMs))) {
@@ -398,12 +411,81 @@ function outdated(ctx: MockCtx, inst: InstanceRecord, next: Record<string, unkno
   return out;
 }
 
-/** The rows an app makes from its answers, by database key and title (what a tune-up compares with what it made). */
-function answerRowTitles(ctx: MockCtx, appId: string, answers: Record<string, unknown>): Record<string, string[]> {
-  if (appId === 'tax-organizer') return taxRowTitles(ctx, answers);
-  if (appId === 'habits') return { habits: habitItems(answers).map((h) => h.name ?? 'Habit') };
-  if (appId === 'life-os') return { areas: areaNames(answers) };
-  return {};
+/**
+ * The rows an app makes from its answers, keyed as its manifest keys them (what a tune-up compares with what it made):
+ * Taxes' documents, deadlines and payment periods (by title), Habits' habits (by name), Tasks' areas (`learning`),
+ * Money's accounts, bills, paychecks and goals. One key per database once, as Rust keeps the first of a repeated key.
+ */
+function answerRows(ctx: MockCtx, appId: string, answers: Record<string, unknown>): AnswerRow[] {
+  let rows: AnswerRow[] = [];
+  if (appId === 'tax-organizer') rows = Object.entries(taxRowTitles(ctx, answers)).flatMap(([db, titles]) => titles.map((t) => ({ db, key: t, title: t })));
+  else if (appId === 'habits') rows = habitItems(answers).map((h) => ({ db: 'habits', key: h.name ?? 'Habit', title: h.name ?? 'Habit' }));
+  else if (appId === 'life-os') rows = areaRows(answers).map((a) => ({ db: 'areas', key: a.key, title: a.name }));
+  else if (appId === 'money-hq') rows = moneyAnswerRows(answers);
+  const seen = new Set<string>();
+  return rows.filter((r) => !seen.has(rowKey(r)) && !!seen.add(rowKey(r)));
+}
+
+/** A row's key as Rust writes it: `<db>.row:<key>`. */
+const rowKey = (r: { db: string; key: string }) => `${r.db}.row:${r.key}`;
+
+/**
+ * Which row each answer row is (row id → `<db>.row:<key>`): the instance's record, or, for an app set up before it was
+ * kept, the first row of each title the app's answers make (never a sample row).
+ */
+function rowKeysOf(ctx: MockCtx, inst: InstanceRecord): Record<Id, string> {
+  return inst.rowKeys ?? inferRowKeys(ctx, inst, inst.answers, {});
+}
+
+/**
+ * `known` with the answer rows of `answers` that have no row yet matched to the first row titled as they are that no
+ * other key holds (setup has just written them; sample rows and rows already matched are skipped).
+ */
+function inferRowKeys(ctx: MockCtx, inst: InstanceRecord, answers: Record<string, unknown>, known: Record<Id, string>): Record<Id, string> {
+  const out = { ...known };
+  const db = dbApi(ctx);
+  const rowsTable = ctx.db.table<RowRecord>('db_rows');
+  const held = new Set(Object.entries(out).filter(([id]) => { const r = rowsTable.get(id); return !!r && !r.deletedAt; }).map(([, k]) => k));
+  const titleProp = new Map<Id, ReturnType<DbApi['schema']>['properties'][number] | undefined>();
+  for (const r of answerRows(ctx, inst.appId, answers)) {
+    const k = rowKey(r);
+    const dbId = inst.keyMap[r.db];
+    if (held.has(k) || !dbId || !ctx.db.table<{ id: Id }>('db_databases').has(dbId)) continue;
+    if (!titleProp.has(dbId)) titleProp.set(dbId, db.schema(ctx, dbId).properties.find((p) => p.type === 'title'));
+    const title = titleProp.get(dbId);
+    const row = rowsTable.filter((x) => x.databaseId === dbId && !x.deletedAt && !x.sample && !(x.id in out)).find((x) => cellText(x as unknown as Parameters<typeof cellText>[0], title).trim() === r.title);
+    if (!row) continue;
+    out[row.id] = k;
+    held.add(k);
+  }
+  return out;
+}
+
+/** The live answer rows of the instance by key. */
+function liveRowsByKey(ctx: MockCtx, inst: InstanceRecord): Map<string, RowRecord> {
+  const rowsTable = ctx.db.table<RowRecord>('db_rows');
+  const out = new Map<string, RowRecord>();
+  for (const [id, k] of Object.entries(rowKeysOf(ctx, inst))) {
+    const r = rowsTable.get(id);
+    if (r && !r.deletedAt && !out.has(k)) out.set(k, r);
+  }
+  return out;
+}
+
+/**
+ * The rows `next` makes that the app never made, as `row` items keyed `<db>.row:<key>` (Rust adds a record it has no
+ * fingerprint for): one the app made is there or was deleted by you, and is not made again.
+ */
+function newAnswerRows(ctx: MockCtx, inst: InstanceRecord, next: Record<string, unknown>): PlanItem[] {
+  const made = new Set(Object.values(rowKeysOf(ctx, inst)));
+  const out: PlanItem[] = [];
+  for (const r of answerRows(ctx, inst.appId, next)) {
+    const dbId = inst.keyMap[r.db];
+    const page = dbId ? ctx.pages.get(dbId) : undefined;
+    if (!dbId || !page || page.deletedAt || made.has(rowKey(r))) continue;
+    out.push({ key: rowKey(r), kind: 'row', title: r.title, parentKey: r.db, optional: false, enabled: true } as unknown as PlanItem);
+  }
+  return out;
 }
 
 /** Taxes' country (`answers.jurisdiction.country`), the United States when not answered. */
@@ -494,14 +576,11 @@ function ritualAdds(inst: InstanceRecord, plan: GenerationPlan, back: string[], 
   return plan.items.filter((i) => i.enabled && i.kind === 'recurring' && (!was.has(i.key) || back.includes(i.key))).map((i) => i.key);
 }
 
-/** What a tune-up took away that `plan` makes again: page keys, reminder template keys and `<db>.row:<title>` keys. */
+/** What a tune-up took away that `plan` makes again: page keys, reminder template keys and `<db>.row:<key>` keys. */
 function comingBack(ctx: MockCtx, inst: InstanceRecord, next: Record<string, unknown>, plan: GenerationPlan): string[] {
   const on = new Set(plan.items.filter((i) => i.enabled).map((i) => i.key));
-  const rows = answerRowTitles(ctx, inst.appId, next);
-  return (inst.removed ?? []).filter((k) => {
-    const [dbKey, title] = k.split('.row:');
-    return title !== undefined ? (rows[dbKey] ?? []).includes(title) : on.has(k);
-  });
+  const rows = new Set(answerRows(ctx, inst.appId, next).map(rowKey));
+  return (inst.removed ?? []).filter((k) => (k.includes('.row:') ? rows.has(k) : on.has(k)));
 }
 
 /**
@@ -555,13 +634,59 @@ function reminderAdds(ctx: MockCtx, inst: InstanceRecord, next: Record<string, u
   return out;
 }
 
+/**
+ * Writes the answer rows `specs` (a tune-up's new or returning rows) as each app's setup makes them: Tasks' areas,
+ * Habits' habits, Taxes' documents, deadlines and payment periods, Money's accounts, bills, paychecks and goals.
+ * Returns each row's key and id.
+ */
+function makeAnswerRows(ctx: MockCtx, inst: InstanceRecord, answers: Record<string, unknown>, specs: AnswerRow[], today: string): [string, Id][] {
+  if (!specs.length) return [];
+  const db = dbApi(ctx);
+  const out: [string, Id][] = [];
+  const titled = (dbKey: string, ids: Id[]) => {
+    // Rows made by title (areas, taxes): matched back to their keys by the title each was written with.
+    const dbId = inst.keyMap[dbKey];
+    const title = db.schema(ctx, dbId).properties.find((p) => p.type === 'title');
+    const left = specs.filter((s) => s.db === dbKey);
+    for (const id of ids) {
+      const row = ctx.db.table<RowRecord>('db_rows').get(id);
+      const t = row ? cellText(row as unknown as Parameters<typeof cellText>[0], title).trim() : '';
+      const i = left.findIndex((s) => s.title === t);
+      if (i < 0) continue;
+      out.push([rowKey(left[i]), id]);
+      left.splice(i, 1);
+    }
+    db.emitChanged(ctx, dbId);
+  };
+  if (inst.appId === 'life-os') titled('areas', addAreaRows(ctx, db, inst.keyMap.areas, specs.map((s) => s.title)));
+  else if (inst.appId === 'habits') {
+    const items = habitItems(answers);
+    const pick = specs.map((s) => items.find((h) => (h.name ?? 'Habit') === s.key)).filter((h): h is NonNullable<typeof h> => !!h);
+    const ids = addHabitRows(ctx, db, inst.keyMap.habits, pick, today);
+    pick.forEach((h, i) => out.push([rowKey({ db: 'habits', key: h.name ?? 'Habit' }), ids[i]]));
+    db.emitChanged(ctx, inst.keyMap.habits);
+  } else if (inst.appId === 'tax-organizer') {
+    const byDb: Record<string, string[]> = {};
+    for (const s of specs) (byDb[s.db] ??= []).push(s.title);
+    const ids = addTaxRows(ctx, db, inst.keyMap, answers, byDb);
+    const rowsTable = ctx.db.table<RowRecord>('db_rows');
+    for (const dbKey of Object.keys(byDb)) if (inst.keyMap[dbKey]) titled(dbKey, ids.filter((id) => rowsTable.get(id)?.databaseId === inst.keyMap[dbKey]));
+  } else if (inst.appId === 'money-hq') {
+    for (const [r, id] of addMoneyRows(ctx, db, inst.keyMap, answers, specs)) out.push([rowKey(r), id]);
+  }
+  return out;
+}
+
 function tuneupDiff(ctx: MockCtx, inst: InstanceRecord, answers: Record<string, unknown>): PlanDiff {
   const m = requireManifest(inst.appId);
   const today = isoDay(ctx.clock.now());
   const next = resolveAnswers(m, { ...inst.answers, ...answers }, 'guided', today).answers;
   const plan = buildPlan(m, next, 'guided', [], today, ctx.clock.now());
   const changed = changedSteps(inst.answers, next);
-  const add = plan.items.filter((i) => i.enabled && !inst.keyMap[i.key] && i.kind !== 'reminder' && i.kind !== 'rule' && i.kind !== 'recurring');
+  // Spreadsheet Studio's first spreadsheet (`wb_<intent>`) is an ordinary spreadsheet setup makes next to the hub, never
+  // part of the app: a tune-up neither lists it nor makes another (Rust builds `wb_*` only for "New spreadsheet").
+  const studioSheet = (i: PlanItem) => inst.appId === 'spreadsheet-studio' && i.key.startsWith('wb_');
+  const add = plan.items.filter((i) => i.enabled && !inst.keyMap[i.key] && i.kind !== 'reminder' && i.kind !== 'rule' && i.kind !== 'recurring' && !studioSheet(i));
   // As in Rust: a database the app needs that is in the Trash comes back with the tune-up.
   for (const k of trashedCoreDbs(ctx, inst, plan)) {
     const item = plan.items.find((i) => i.key === k);
@@ -569,15 +694,19 @@ function tuneupDiff(ctx: MockCtx, inst: InstanceRecord, answers: Record<string, 
   }
   const update: PlanDiff['update'] = [];
   const keep: string[] = [];
+  // What answers change in the records the app keeps. The rows answers make (habits, areas, tax documents, deadlines,
+  // estimated payments, Money's accounts, bills and goals) are listed row by row below, never as an update of their
+  // database, as Rust lists them.
   const affects: Record<string, string[]> = {
-    'life-os': ['areas:areas', 'tasks:priority', 'weekly:rituals'],
+    'life-os': ['tasks:priority', 'weekly:rituals'],
     // The hub's text names the weekly review (Rust brings the dashboard up to date when it is turned on or off).
-    habits: ['habits:pick', 'weekly:identity', 'dashboard:review'],
+    habits: ['weekly:identity', 'dashboard:review'],
     // The budget method changes Money's hub (its "Left to spend" / "To be assigned" tile) and its guide page; the
     // categories it regroups are listed row by row below, as Rust lists them.
-    'money-hq': ['hq:method', 'how:method', 'accounts:accounts', 'recurring:bills', 'goals:goals'],
+    // The 50/30/20 guide also names what your paychecks add up to.
+    'money-hq': ['hq:method', 'how:method', 'how:income'],
     portfolio: ['targets:targets', 'ips:targets', 'ips:rebalance', 'inv_accounts:accounts'],
-    'tax-organizer': ['documents:income', 'hub:jurisdiction', 'estimates:income'],
+    'tax-organizer': ['hub:jurisdiction'],
   };
   const map = affects[inst.appId] ?? [];
   const gone = outdated(ctx, inst, next, plan);
@@ -595,15 +724,19 @@ function tuneupDiff(ctx: MockCtx, inst: InstanceRecord, answers: Record<string, 
   }
   // What an earlier tune-up took away comes back when the answers make it again (Rust restores it from the Trash).
   const back = comingBack(ctx, inst, next, plan);
+  const nextRows = answerRows(ctx, inst.appId, next);
   for (const k of back) {
     if (add.some((a) => a.key === k)) continue;
-    const [dbKey, title] = k.split('.row:');
+    const row = nextRows.find((r) => rowKey(r) === k);
     const it = plan.items.find((i) => i.key === k);
-    // A row's item (kind `row`, as Rust's added rows); reminders follow, one item each.
-    if (title !== undefined) add.push({ key: k, kind: 'row', title, parentKey: dbKey, optional: false, enabled: true } as unknown as PlanDiff['add'][number]);
+    // A row's item (kind `row`, as Rust's added rows), titled as the answers make it; reminders follow, one item each.
+    if (row) add.push({ key: k, kind: 'row', title: row.title, parentKey: row.db, optional: false, enabled: true } as unknown as PlanDiff['add'][number]);
     // A recurring item comes back as its reminder (below), never as a page-like line (r3-apps#2).
     else if (it && it.kind !== 'reminder' && it.kind !== 'recurring') add.push(it);
   }
+  // Rows the new answers make that the app never made (a habit, an area, a tax form or payment period), one item each
+  // under their database, as Rust lists them (r3-apps#2). One the app made before and you deleted is not made again.
+  for (const r of newAnswerRows(ctx, inst, next)) if (!add.some((a) => a.key === r.key)) add.push(r as unknown as PlanDiff['add'][number]);
   // Choices the new answers turn on (r3-x-taxdeduct); their database's properties change, so it is brought up to date
   // (Rust's `schema` field), as on desktop.
   const opts = optionChanges(ctx, inst, next);
@@ -659,43 +792,6 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
   const rituals = ritualAdds(inst, plan, comingBack(ctx, inst, next, plan), ctx.clock.now());
   // A row whose group you changed is regrouped only when you accepted it, as Rust overwrites a conflict.
   const regroup = inst.appId === 'money-hq' ? moneyGroupChanges(ctx, inst.keyMap.categories, moneyMethodOf(inst.answers), moneyMethodOf(next)).filter((g) => !g.conflict || acceptConflicts.includes(g.key)) : [];
-  // Names a database already has (a row that stayed): a tune-up that makes it again keeps that row, as Rust does.
-  const titlesIn = (dbId: Id | undefined): Set<string> => {
-    if (!dbId) return new Set();
-    const title = db.schema(ctx, dbId).properties.find((p) => p.type === 'title');
-    return new Set(db.rows(ctx, dbId).map((r) => cellText(r as unknown as Parameters<typeof cellText>[0], title)));
-  };
-  if (inst.appId === 'life-os' && inst.keyMap.areas) {
-    const prev = new Set((inst.answers.areas as string[] | undefined) ?? []);
-    const have = titlesIn(inst.keyMap.areas);
-    const added = ((next.areas as string[] | undefined) ?? []).filter((a) => !prev.has(a) && !have.has(a));
-    if (added.length) {
-      await tick('Adding areas');
-      const schema = db.schema(ctx, inst.keyMap.areas);
-      const title = schema.properties.find((p) => p.type === 'title')!;
-      for (const a of added) changed.push(db.createRow(ctx, inst.keyMap.areas, { values: { [title.id]: c.text(a)! } }).id);
-    }
-  }
-  if (inst.appId === 'habits' && inst.keyMap.habits) {
-    const prev = new Set(habitItems(inst.answers).map((h) => h.name));
-    const have = titlesIn(inst.keyMap.habits);
-    const added = habitItems(next).filter((h) => !prev.has(h.name) && !have.has(h.name ?? ''));
-    if (added.length) {
-      await tick('Adding habits');
-      const schema = db.schema(ctx, inst.keyMap.habits);
-      const byName = Object.fromEntries(schema.properties.map((p) => [p.name, p]));
-      const optId = (prop: string, name: string) => ((byName[prop]?.config.options as { id: Id; name: string }[] | undefined) ?? []).find((o) => o.name === name)?.id ?? null;
-      for (const h of added) {
-        const values: Record<Id, ReturnType<typeof c.check>> = {};
-        values[byName.Name.id] = c.text(h.name)!;
-        values[byName.Active.id] = c.check(true);
-        values[byName.Started.id] = c.date(today)!;
-        const sched = optId('Schedule', h.schedule === 'x_per_week' ? 'X per week' : h.schedule === 'weekdays' ? 'Weekdays' : 'Daily');
-        if (sched) values[byName.Schedule.id] = { t: 'select', v: sched };
-        changed.push(db.createRow(ctx, inst.keyMap.habits, { values, icon: iconOf(h.icon) }).id);
-      }
-    }
-  }
   for (const u of pageUpdates) if (!changed.includes(inst.keyMap[u.key])) await tick(`Updating ${u.key.replace(/_/g, ' ')}`);
   if (regroup.length && inst.keyMap.categories) {
     await tick('Updating categories');
@@ -720,14 +816,18 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
     ctx.pages.restore(backPages);
     changed.push(...backPages);
   }
-  const backRows: Record<string, string[]> = {};
-  for (const k of back) {
-    const [dbKey, title] = k.split('.row:');
-    if (title !== undefined) (backRows[dbKey] ??= []).push(title);
-  }
-  if (inst.appId === 'tax-organizer' && Object.keys(backRows).length) {
-    changed.push(...addTaxRows(ctx, db, inst.keyMap, next, backRows));
-    for (const dbKey of Object.keys(backRows)) if (inst.keyMap[dbKey]) db.emitChanged(ctx, inst.keyMap[dbKey]);
+  // Then the rows the review listed to add, into databases already back from the Trash (a habit, an area, a tax form
+  // or payment period, an account, bill or goal; one an earlier tune-up took away included): exactly those, made as
+  // setup makes them and keyed as the answers key them (r3-apps#2: the review and what happens agree, and a row you
+  // have is never made twice).
+  const rowsToAdd = (diff.add as PlanItem[]).filter((a) => a.kind === 'row' && a.key.includes('.row:'));
+  const madeRows: [string, Id][] = [];
+  if (rowsToAdd.length) {
+    const wanted = new Set(rowsToAdd.map((a) => a.key));
+    const specs = answerRows(ctx, inst.appId, next).filter((r) => wanted.has(rowKey(r)) && !!inst.keyMap[r.db]);
+    if (specs.length) await tick(`Adding ${specs.length === 1 ? 'a row' : 'rows'}`);
+    madeRows.push(...makeAnswerRows(ctx, inst, next, specs, today));
+    changed.push(...madeRows.map(([, id]) => id));
   }
   // Pages it adds that the app never made (a Trash restore above covers the ones it made before), as Rust adds them.
   const madePages: [string, Id][] = [];
@@ -759,6 +859,11 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
       x.created.push(id);
     }
     x.removed = [...new Set([...(x.removed ?? []).filter((k) => !back.includes(k)), ...takenAway])];
+    // The rows it made are the answers' rows from now; the ones it deleted are not (a later tune-up makes them afresh).
+    const keys = { ...rowKeysOf(ctx, inst) };
+    for (const g of gone) if (g.how === 'row') delete keys[g.id];
+    for (const [k, id] of madeRows) keys[id] = k;
+    x.rowKeys = keys;
     // What was taken away is no longer as made; what came back (or is new) counts as made from now.
     const made = { ...(x.made ?? stamps(ctx, x)) };
     for (const g of gone) delete made[g.id];

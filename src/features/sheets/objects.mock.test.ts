@@ -154,6 +154,16 @@ describe('sheet charts (mock)', () => {
     expect((await meta()).charts ?? []).toEqual([]);
   });
 
+  it('a spreadsheet in Trash still changes, as on desktop: no "in Trash" refusal to match (r3-x-trashcode)', async () => {
+    const { api, backend, workbookId, sheetId, meta } = await table();
+    await api.page.delete({ ids: [workbookId] });
+    expect(backend.ctx.pages.get(workbookId)?.deletedAt).toBeTruthy();
+    // Rust refuses only a version of it (INVALID "the workbook is in the trash"); its cells and charts still change.
+    await api.sheet.setCells({ sheetId, visible, edits: [{ row: 5, col: 0, input: 'later' }] });
+    await api.sheet.chartSet({ sheetId, chart: { id: 'tr', spec: { type: 'bar', range: 'A1:C4' }, anchor: { r0: 1, c0: 4, r1: 12, c1: 8 } } });
+    expect((await meta()).charts!.map((c) => c.id)).toEqual(['tr']);
+  });
+
   it('refuses ranges on other sheets, bad ranges and anchors off the grid', async () => {
     const { api, sheetId } = await table();
     const anchor = { r0: 0, c0: 5, r1: 10, c1: 10 };

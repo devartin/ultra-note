@@ -4812,6 +4812,837 @@
       },
       "md": "3. three\n\n   7. seven\n   8. eight\n4. four\n- bullet\n\n12. twelve\n\nBetween\n\n0. zero\n1. one\n\n![Remote](https://example.com/a%20b.png)\n\n| h | i |\n| --- | --- |\n| line<br>two | **a**<br>**b** |\n\nEnd\n",
       "name": "numbered starts, images, files and table breaks (fix round 3)"
+    },
+    {
+      "back": {
+        "blocks": [
+          {
+            "children": [
+              {
+                "level": 2,
+                "text": [
+                  "Heading first"
+                ],
+                "type": "heading"
+              },
+              {
+                "text": [
+                  "Then a paragraph"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "quote"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "Item first"
+                ],
+                "type": "bulletItem"
+              },
+              {
+                "text": [
+                  "Then a paragraph"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "color": "blue",
+            "icon": "info",
+            "type": "callout"
+          },
+          {
+            "children": [
+              {
+                "code": "x()",
+                "language": "js",
+                "type": "codeBlock"
+              },
+              {
+                "text": [
+                  "After code"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "color": "orange",
+            "icon": "triangle-alert",
+            "type": "callout"
+          },
+          {
+            "text": [
+              "After"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "doc": {
+        "attrs": {
+          "schemaVersion": 1
+        },
+        "content": [
+          {
+            "content": [
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004003"
+                },
+                "content": [
+                  {
+                    "content": [],
+                    "type": "quote"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000004001"
+                        },
+                        "content": [
+                          {
+                            "attrs": {
+                              "collapsed": false,
+                              "level": 2,
+                              "toggle": false
+                            },
+                            "content": [
+                              {
+                                "text": "Heading first",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "heading"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      },
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000004002"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "Then a paragraph",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004006"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "color": "blue",
+                      "icon": {
+                        "t": "lucide",
+                        "v": "info"
+                      }
+                    },
+                    "content": [],
+                    "type": "callout"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000004004"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "Item first",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "bulletItem"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      },
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000004005"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "Then a paragraph",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004009"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "color": "orange",
+                      "icon": {
+                        "t": "lucide",
+                        "v": "triangle-alert"
+                      }
+                    },
+                    "content": [],
+                    "type": "callout"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000004007"
+                        },
+                        "content": [
+                          {
+                            "attrs": {
+                              "language": "js"
+                            },
+                            "content": [
+                              {
+                                "text": "x()",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "codeBlock"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      },
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000004008"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "After code",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004010"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "After",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              }
+            ],
+            "type": "blockGroup"
+          }
+        ],
+        "type": "doc"
+      },
+      "md": ">\n>\n> ## Heading first\n>\n> Then a paragraph\n\n> [!NOTE]\n>\n> - Item first\n>\n> Then a paragraph\n\n> [!WARNING]\n> <!-- emp-callout {\"color\":\"orange\",\"icon\":{\"t\":\"lucide\",\"v\":\"triangle-alert\"}} -->\n>\n> ```js\n> x()\n> ```\n>\n> After code\n\nAfter\n",
+      "name": "quotes and callouts with no text keep their nested blocks in order (fix round 3 r2)"
+    },
+    {
+      "back": {
+        "blocks": [
+          {
+            "text": [
+              {
+                "marks": [
+                  "underline"
+                ],
+                "text": "under"
+              },
+              {
+                "br": true
+              },
+              "next line"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Read the ",
+              {
+                "marks": [
+                  "link:https://example.com"
+                ],
+                "text": "guide"
+              },
+              {
+                "br": true
+              },
+              "for more"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              {
+                "marks": [
+                  "bold",
+                  "link:https://example.com"
+                ],
+                "text": "bold link"
+              },
+              {
+                "br": true
+              },
+              {
+                "marks": [
+                  "code"
+                ],
+                "text": "x"
+              },
+              {
+                "br": true
+              },
+              "end"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "doc": {
+        "attrs": {
+          "schemaVersion": 1
+        },
+        "content": [
+          {
+            "content": [
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004011"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "marks": [
+                          {
+                            "type": "underline"
+                          }
+                        ],
+                        "text": "under",
+                        "type": "text"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "text": "next line",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004012"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Read the ",
+                        "type": "text"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "attrs": {
+                              "href": "https://example.com"
+                            },
+                            "type": "link"
+                          }
+                        ],
+                        "text": "guide",
+                        "type": "text"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "text": "for more",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004013"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "marks": [
+                          {
+                            "attrs": {
+                              "href": "https://example.com"
+                            },
+                            "type": "link"
+                          },
+                          {
+                            "type": "bold"
+                          }
+                        ],
+                        "text": "bold link",
+                        "type": "text"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "marks": [
+                          {
+                            "type": "code"
+                          }
+                        ],
+                        "text": "x",
+                        "type": "text"
+                      },
+                      {
+                        "type": "hardBreak"
+                      },
+                      {
+                        "text": "end",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              }
+            ],
+            "type": "blockGroup"
+          }
+        ],
+        "type": "doc"
+      },
+      "md": "<u>under</u>\\\nnext line\n\nRead the [guide](https://example.com)\\\nfor more\n\n[**bold link**](https://example.com)\\\n`x`\\\nend\n",
+      "name": "a break right after underlined or linked text (fix round 3 r2)"
+    },
+    {
+      "back": {
+        "blocks": [
+          {
+            "children": [
+              {
+                "code": "x()",
+                "language": "js",
+                "type": "codeBlock"
+              },
+              {
+                "text": [
+                  "After the code"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "start": 3,
+            "type": "numberedItem"
+          },
+          {
+            "text": [
+              "Between"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "children": [
+              {
+                "level": 2,
+                "text": [
+                  "Heading under"
+                ],
+                "type": "heading"
+              },
+              {
+                "text": [
+                  "Text under"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "checked": false,
+            "children": [
+              {
+                "text": [
+                  "Sub task"
+                ],
+                "type": "bulletItem"
+              },
+              {
+                "text": [
+                  "Note"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "todoItem"
+          },
+          {
+            "text": [
+              "End"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "doc": {
+        "attrs": {
+          "schemaVersion": 1
+        },
+        "content": [
+          {
+            "content": [
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004103"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "start": 3
+                    },
+                    "content": [],
+                    "type": "numberedItem"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000004101"
+                        },
+                        "content": [
+                          {
+                            "attrs": {
+                              "language": "js"
+                            },
+                            "content": [
+                              {
+                                "text": "x()",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "codeBlock"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      },
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000004102"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "After the code",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004104"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "Between",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004107"
+                },
+                "content": [
+                  {
+                    "content": [],
+                    "type": "bulletItem"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000004105"
+                        },
+                        "content": [
+                          {
+                            "attrs": {
+                              "collapsed": false,
+                              "level": 2,
+                              "toggle": false
+                            },
+                            "content": [
+                              {
+                                "text": "Heading under",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "heading"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      },
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000004106"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "Text under",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004110"
+                },
+                "content": [
+                  {
+                    "attrs": {
+                      "checked": false
+                    },
+                    "content": [],
+                    "type": "todoItem"
+                  },
+                  {
+                    "content": [
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000004108"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "Sub task",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "bulletItem"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      },
+                      {
+                        "attrs": {
+                          "bg": null,
+                          "color": null,
+                          "dir": "auto",
+                          "id": "b00000004109"
+                        },
+                        "content": [
+                          {
+                            "content": [
+                              {
+                                "text": "Note",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "paragraph"
+                          }
+                        ],
+                        "type": "blockContainer"
+                      }
+                    ],
+                    "type": "blockGroup"
+                  }
+                ],
+                "type": "blockContainer"
+              },
+              {
+                "attrs": {
+                  "bg": null,
+                  "color": null,
+                  "dir": "auto",
+                  "id": "b00000004111"
+                },
+                "content": [
+                  {
+                    "content": [
+                      {
+                        "text": "End",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "paragraph"
+                  }
+                ],
+                "type": "blockContainer"
+              }
+            ],
+            "type": "blockGroup"
+          }
+        ],
+        "type": "doc"
+      },
+      "md": "3. \n   ```js\n   x()\n   ```\n\n   After the code\n\nBetween\n\n- \n  ## Heading under\n\n  Text under\n\n- [ ] \n  - Sub task\n\n  Note\n\nEnd\n",
+      "name": "items with no text keep the blocks under them (fix round 3 r2)"
     }
   ],
   "import": [
@@ -7817,7 +8648,7 @@
                 "type": "codeBlock"
               }
             ],
-            "start": null,
+            "start": 1,
             "type": "numberedItem"
           },
           {
@@ -9179,7 +10010,7 @@
               {
                 "mention": "pgknown"
               },
-              " and [[ x]] and [[  ]]"
+              " and [[ | x]] and [[  ]]"
             ],
             "type": "paragraph"
           }
@@ -9190,6 +10021,292 @@
       },
       "md": "a [[ ]] b and [[Known]] and [[ | x]] and [[  ]]\n",
       "name": "an empty wikilink is no link (r3-x-selflink)"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "text": [
+              "Read the ",
+              {
+                "marks": [
+                  "link:https://x.io"
+                ],
+                "text": "guide"
+              },
+              " for more."
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              {
+                "marks": [
+                  "underline"
+                ],
+                "text": "under"
+              },
+              {
+                "br": true
+              },
+              "next line"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Read the ",
+              {
+                "marks": [
+                  "link:https://example.com"
+                ],
+                "text": "guide"
+              },
+              {
+                "br": true
+              },
+              "for more"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Two ",
+              {
+                "marks": [
+                  "underline"
+                ],
+                "text": "spaces"
+              },
+              {
+                "br": true
+              },
+              "hard"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "A ",
+              {
+                "marks": [
+                  "link:https://a.io"
+                ],
+                "text": "https://a.io"
+              },
+              " auto and <b>tag</b> soft"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "text": [
+              "Ref ",
+              {
+                "marks": [
+                  "link:https://r.io"
+                ],
+                "text": "r"
+              },
+              " after and Wiki end"
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": [
+          "Wiki"
+        ]
+      },
+      "md": "Read the [guide](https://x.io)\nfor more.\n\n<u>under</u>\\\nnext line\n\nRead the [guide](https://example.com)\\\nfor more\n\nTwo <u>spaces</u>  \nhard\n\nA <https://a.io>\nauto and <b>tag</b>\nsoft\n\nRef [r]\nafter and [[Wiki]]\nend\n\n[r]: https://r.io\n",
+      "name": "a break right after a link or inline HTML stays (fix round 3 r2)"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "children": [
+              {
+                "level": 2,
+                "text": [
+                  "Heading first"
+                ],
+                "type": "heading"
+              },
+              {
+                "text": [
+                  "Then a paragraph"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "quote"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "Item first"
+                ],
+                "type": "bulletItem"
+              },
+              {
+                "text": [
+                  "Then a paragraph"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "color": "green",
+            "icon": "lightbulb",
+            "type": "callout"
+          },
+          {
+            "children": [
+              {
+                "level": 1,
+                "text": [
+                  "Heading in item"
+                ],
+                "type": "heading"
+              },
+              {
+                "text": [
+                  "Para after"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "children": [
+              {
+                "code": "code",
+                "language": null,
+                "type": "codeBlock"
+              },
+              {
+                "text": [
+                  "After code"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "start": 1,
+            "type": "numberedItem"
+          },
+          {
+            "children": [
+              {
+                "level": 2,
+                "text": [
+                  "Heading"
+                ],
+                "type": "heading"
+              },
+              {
+                "text": [
+                  "Para"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "text": [
+              "Own text"
+            ],
+            "type": "quote"
+          },
+          {
+            "start": 3,
+            "type": "numberedItem"
+          },
+          {
+            "start": 3,
+            "text": [
+              "four"
+            ],
+            "type": "numberedItem"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "md": "> ## Heading first\n>\n> Then a paragraph\n\n> [!TIP]\n> - Item first\n>\n> Then a paragraph\n\n- # Heading in item\n\n  Para after\n\n1. ```\n   code\n   ```\n\n   After code\n\n> Own text\n>\n> ## Heading\n>\n> Para\n\n3.\n4. four\n",
+      "name": "items and quotes whose first block is not a paragraph keep their order (fix round 3 r2)"
+    },
+    {
+      "expect": {
+        "blocks": [
+          {
+            "children": [
+              {
+                "code": "x()",
+                "language": "js",
+                "type": "codeBlock"
+              },
+              {
+                "text": [
+                  "After the code"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "start": 3,
+            "type": "numberedItem"
+          },
+          {
+            "text": [
+              "Para"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "children": [
+              {
+                "level": 1,
+                "text": [
+                  "Heading"
+                ],
+                "type": "heading"
+              },
+              {
+                "text": [
+                  "Text"
+                ],
+                "type": "paragraph"
+              }
+            ],
+            "type": "bulletItem"
+          },
+          {
+            "text": [
+              "Para"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  "sub"
+                ],
+                "type": "bulletItem"
+              }
+            ],
+            "text": [
+              "Only text"
+            ],
+            "type": "bulletItem"
+          }
+        ],
+        "tags": [],
+        "title": null,
+        "unresolved": []
+      },
+      "md": "3. \n   ```js\n   x()\n   ```\n\n   After the code\n\nPara\n\n- \n  # Heading\n\n  Text\n\nPara\n\n-\n  Only text\n  - sub\n",
+      "name": "an item with no text keeps the blocks under it (fix round 3 r2)"
     }
   ],
   "note": "Markdown parity between the desktop importer/exporter (Rust) and the browser preview (fix round 2B). Inputs are hand-written; every `expect` is written by the Rust test `markdown_parity_fixture` (UPDATE_MD_PARITY=1 cargo test -p emp-store markdown_parity) and checked by markdownParity.test.ts."

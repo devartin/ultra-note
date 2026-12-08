@@ -91,6 +91,35 @@ pub enum CostMethod {
     AverageCost,
 }
 
+impl CostMethod {
+    /// The method a stored choice names: Portfolio's setup answer and "Basis method" option keys (`fifo`,
+    /// `average`), or the option's label ("FIFO", "Average cost") on a database the user made. `None` for anything
+    /// else (an empty cell), so the caller falls back to its default.
+    #[must_use]
+    pub fn from_choice(s: &str) -> Option<Self> {
+        let k: String = s
+            .trim()
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        match k.as_str() {
+            "fifo" | "firstinfirstout" => Some(Self::Fifo),
+            "average" | "averagecost" | "avg" | "avgcost" => Some(Self::AverageCost),
+            _ => None,
+        }
+    }
+
+    /// The option key Portfolio stores for this method (`fifo` or `average`).
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Fifo => "fifo",
+            Self::AverageCost => "average",
+        }
+    }
+}
+
 /// Account tax treatment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

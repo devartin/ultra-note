@@ -2123,3 +2123,22 @@ export interface PlanDiff {
 /** `sheet_chart_set` with `update: true` (the chart settings popover) changes a chart that is there; one deleted
  * meanwhile (in another window) is refused with NOT_FOUND "chart not found", never brought back as an upsert would. */
 export type SheetChartUpdate = { id: Id; spec: SheetChartSpec; anchor: Rect; update: true };
+
+// ---- finance r3 (append-only): each Investments account's cost-basis method (r3-fin-basis) ----
+/** How a sale's cost is worked out: first in, first out, or average cost (pooled per account and security). An
+ * account uses its own "Basis method" (`iacct.basis`), else the method chosen in Portfolio's setup (`basis`). */
+export type CostBasisMethod = 'fifo' | 'average';
+export interface PortfolioBook {
+  /** Each account's method, as its lots are rebuilt. Absent from older backends. */
+  basisMethods?: Record<Id, CostBasisMethod>;
+  /** The setup's method, which accounts without one of their own use. */
+  basisDefault?: CostBasisMethod;
+}
+export interface RealizedLot {
+  /** The account that sold. */
+  accountId?: Id;
+}
+export interface RealizedReport {
+  /** The methods behind the year's sales (every account's when nothing was sold), sorted. */
+  methods?: CostBasisMethod[];
+}
