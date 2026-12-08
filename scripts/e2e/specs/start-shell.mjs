@@ -32,6 +32,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { appPidsForDataHome } from '../lib/cleanup.mjs';
 import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
 import { removeOnExit, withExactFill } from '../lib/shell.mjs';
@@ -107,11 +108,7 @@ function clickExact(s, label, within = 'body') {
 }
 /** The pid of the app launched for `dataHome` (its XDG_DATA_HOME). */
 function appPid(dataHome) {
-  try {
-    return execFileSync('bash', ['-c', `for p in $(pgrep -f emp-app); do if tr '\\0' '\\n' < /proc/$p/environ 2>/dev/null | grep -qx "XDG_DATA_HOME=${dataHome}"; then echo $p; fi; done`], { encoding: 'utf8' }).trim().split('\n')[0];
-  } catch {
-    return '';
-  }
+  return String(appPidsForDataHome(dataHome)[0] ?? '');
 }
 /** Answer this app's GTK open dialog with `path` (other apps' dialogs may share the display). */
 async function answerOpenDialog(s, path) {

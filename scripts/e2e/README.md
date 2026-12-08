@@ -89,6 +89,9 @@ the desktop engine.
   a release build, adds nothing to the app, and lasts until the page reloads (a lock reloads it).
 - `lib/mutations.mjs` keeps a log of DOM mutations on an idle screen and names what changed, including values written
   back to what they already were (re-render churn); motion-idle uses it on Home.
+- `appPidsForDataHome(s.dataHome)` (`lib/cleanup.mjs`) gives the app's pid for a session (to find its window with
+  `xdotool search --pid`, or to stop it), read from `/proc` without starting a shell; `killApp(dataHome)` in
+  `lib/shell.mjs` stops it.
 
 ### First run and sessions (`lib/flows.mjs`)
 
