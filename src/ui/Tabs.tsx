@@ -2,6 +2,7 @@ import * as RT from "@radix-ui/react-tabs";
 import { type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { cn } from "@/lib/cn";
 import { renderIcon, type IconComponent } from "./Button";
+import { TabSlider } from "./TabSlider";
 
 export interface TabItem<V extends string = string> {
   value: V;
@@ -25,14 +26,13 @@ export interface TabsProps<V extends string = string> {
 }
 
 /**
- * Tabs (docs/DESIGN.md §5.4): a hairline baseline with a 2px ink underline on the active tab. Switching is instant
- * (register.ts C0): no gliding bar, no panel slide. Counts are tertiary text, never pills.
+ * Tabs (docs/DESIGN.md §5.4; 1.0 brief §4): a hairline baseline with a 2px ink underline that slides to the active tab
+ * in 140ms (TabSlider, register tabUnderline, transform only). The panel itself switches at once (register tabSwitch,
+ * C0): no panel slide. Counts are tertiary text, never pills.
  */
 export function Tabs<V extends string = string>({ value, onValueChange, items, children, className, listClassName, trailing, ...aria }: TabsProps<V>) {
-  const index = items.findIndex((t) => t.value === value);
   const change = (v: string) => {
     if (v === value) return;
-    void index;
     onValueChange(v as V);
   };
   // Radix focuses the trigger with a plain focus() inside mousedown, which Chrome treats as keyboard-like and paints
@@ -66,6 +66,7 @@ export function Tabs<V extends string = string>({ value, onValueChange, items, c
               {t.count !== undefined ? <span className="emp-tab-count tabular">{Math.round(t.count)}</span> : null}
             </RT.Trigger>
           ))}
+          <TabSlider active={value} />
         </RT.List>
         {trailing ? <div className="ml-auto flex items-center gap-1 pl-2">{trailing}</div> : null}
       </div>
@@ -74,7 +75,7 @@ export function Tabs<V extends string = string>({ value, onValueChange, items, c
   );
 }
 
-/** A tab panel. Switching is instant (C0): the content is there at frame 1. */
+/** A tab panel. Switching is instant (register tabSwitch, C0): the content is there at frame 1. */
 export function TabPanel({ value, children, className }: { value: string; children: ReactNode; className?: string }) {
   return (
     <RT.Content value={value} className={cn("outline-none", className)}>

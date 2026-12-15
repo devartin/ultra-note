@@ -9,6 +9,7 @@ import { BlockSelection } from './blockSelection';
 import { Clipboard } from './clipboard';
 import { CodeHighlight } from './codeHighlight';
 import { FindReplace } from './findReplace';
+import { InlineDatabases } from './inlineDatabases';
 import { MarkdownShortcuts } from './inputRules';
 import { Placeholders } from './placeholder';
 import { Suggest } from './suggest';
@@ -26,5 +27,6 @@ export function editorExtensions(opts: { readOnly?: boolean } = {}): AnyExtensio
     BlockKeymap,
     MarkdownShortcuts,
     Placeholders,
+    InlineDatabases,
   ];
 }

@@ -10,7 +10,9 @@ use super::guard::{Guard, contain};
 use super::markdown::{MdOptions, Resolve, convert};
 use super::zipfs::normalize_path;
 use super::{UndoLog, clean_title};
-use crate::model::{AssetImport, DocOwnerKind, Id, PageCreate, PageKind, ids::new_id};
+use crate::model::{
+    AssetImport, DocOwnerKind, Id, PageCreate, PageKind, PageMetaPatch, ids::new_id,
+};
 use crate::{Progress, Result, Store, StoreError};
 
 /// Maximum files per import.
@@ -182,27 +184,56 @@ struct FolderResolver<'a, 'b> {
     assets: &'a mut AssetCache<'b>,
 }
 
+/// The page a link in a file of folder `dir` points at: a relative path (with or without extension, a folder's own
+/// page included, as `.` or `../Notes`), else a wikilink by file name, preferring the same folder, else by a folder's
+/// name (`[[Notes]]` from a file in `Notes/` is that folder's own page), the nearest first. An empty target is no
+/// link: it stays as written (it used to resolve to the folder the file is in, r3-x-selflink).
+fn resolve_page(
+    dir: &str,
+    target: &str,
+    pages_by_path: &HashMap<String, String>,
+    pages_by_stem: &HashMap<String, Vec<(String, String)>>,
+) -> Option<String> {
+    let t = target.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let rel = join_rel(dir, t)?;
+    let key = if is_markdown(&rel) {
+        super::zipfs::strip_ext(&rel).to_owned()
+    } else {
+        rel.clone()
+    };
+    if let Some(id) = pages_by_path.get(&key) {
+        return Some(id.clone());
+    }
+    let s = super::zipfs::strip_ext(t.rsplit('/').next().unwrap_or(t)).to_lowercase();
+    if let Some(cands) = pages_by_stem.get(&s) {
+        return cands
+            .iter()
+            .find(|(path, _)| dir_of(path) == dir)
+            .or_else(|| cands.first())
+            .map(|(_, id)| id.clone());
+    }
+    // No file of that name: a folder of it (keys without a file are folders), the folder itself or one beside the
+    // file first, then the shortest path, then by name (the map's order is not stable).
+    pages_by_path
+        .iter()
+        .filter(|(key, _)| key.rsplit('/').next().unwrap_or(key).to_lowercase() == s)
+        .min_by_key(|(key, _)| {
+            (
+                key.as_str() != dir,
+                dir_of(key) != dir,
+                key.len(),
+                key.as_str(),
+            )
+        })
+        .map(|(_, id)| id.clone())
+}
+
 impl Resolve for FolderResolver<'_, '_> {
     fn page(&mut self, target: &str) -> Option<String> {
-        let t = target.trim();
-        // Relative path (with or without extension).
-        let rel = join_rel(&self.dir, t)?;
-        let key = if is_markdown(&rel) {
-            super::zipfs::strip_ext(&rel).to_owned()
-        } else {
-            rel.clone()
-        };
-        if let Some(id) = self.pages_by_path.get(&key) {
-            return Some(id.clone());
-        }
-        // Wikilink by title: prefer the same folder.
-        let s = super::zipfs::strip_ext(t.rsplit('/').next().unwrap_or(t)).to_lowercase();
-        let cands = self.pages_by_stem.get(&s)?;
-        cands
-            .iter()
-            .find(|(path, _)| dir_of(path) == self.dir)
-            .or_else(|| cands.first())
-            .map(|(_, id)| id.clone())
+        resolve_page(&self.dir, target, self.pages_by_path, self.pages_by_stem)
     }
 
     fn asset(&mut self, src: &str) -> Option<String> {
@@ -211,6 +242,20 @@ impl Resolve for FolderResolver<'_, '_> {
             return None;
         }
         self.assets.import(&p)
+    }
+
+    /// An `emp://page/<id>` link (as the export writes pages outside it) names a page of this workspace that is not in
+    /// the trash (fix round 5).
+    fn page_by_id(&mut self, id: &str) -> Option<String> {
+        let meta = self
+            .assets
+            .store
+            .page_get_meta(&[id.to_owned()])
+            .ok()?
+            .into_iter()
+            .next()?;
+        (meta.deleted_at.is_none() && meta.workspace_id == self.assets.workspace_id)
+            .then_some(meta.title)
     }
 }
 
@@ -319,13 +364,31 @@ impl Store {
                 &text,
                 MdOptions {
                     front_matter_callout: true,
-                    drop_first_h1: false,
+                    drop_first_h1: true,
                     tags_line: true,
                 },
                 &mut r,
             )?;
             for u in &res.unresolved {
                 warnings.push(format!("{}: unresolved link {u}", stem(f)));
+            }
+            // The page is named by the file's `title:`, else by the heading it opens with (taken out of the text),
+            // else by the file name it was created with; links between the files still resolve by file name.
+            let named = res
+                .front_matter
+                .iter()
+                .find(|(k, v)| k.eq_ignore_ascii_case("title") && !v.trim().is_empty())
+                .map(|(_, v)| v.clone())
+                .or_else(|| res.title.clone().filter(|_| res.title_dropped));
+            if let Some(t) = named {
+                let t = clean_title(&t);
+                self.page_update_meta(
+                    &page,
+                    PageMetaPatch {
+                        title: Some(t),
+                        ..Default::default()
+                    },
+                )?;
             }
             self.page_save_doc(&page, DocOwnerKind::Page, res.doc, 0)?;
             pages += 1;
@@ -355,5 +418,33 @@ mod tests {
         assert_eq!(join_rel("a", "./img/p.png").as_deref(), Some("a/img/p.png"));
         assert_eq!(mime_of("x.PNG"), "image/png");
         assert_eq!(stem("dir/My Note.md"), "My Note");
+    }
+
+    #[test]
+    fn an_empty_link_is_no_link_and_a_folder_link_finds_the_folder_page() {
+        let by_path: HashMap<String, String> = [
+            ("Notes".to_owned(), "folder".to_owned()),
+            ("Notes/Plan".to_owned(), "plan".to_owned()),
+        ]
+        .into_iter()
+        .collect();
+        let by_stem: HashMap<String, Vec<(String, String)>> = [(
+            "plan".to_owned(),
+            vec![("Notes/Plan.md".to_owned(), "plan".to_owned())],
+        )]
+        .into_iter()
+        .collect();
+        let r = |target: &str| resolve_page("Notes", target, &by_path, &by_stem);
+        assert_eq!(r(" "), None);
+        assert_eq!(r(""), None);
+        assert_eq!(r(".").as_deref(), Some("folder"));
+        assert_eq!(r("../Notes").as_deref(), Some("folder"));
+        assert_eq!(r("Plan").as_deref(), Some("plan"));
+        assert_eq!(r("Plan.md").as_deref(), Some("plan"));
+        assert_eq!(r("../../x"), None);
+        // A wikilink by the folder's own name finds the folder page, as in the browser preview.
+        assert_eq!(r("Notes").as_deref(), Some("folder"));
+        assert_eq!(r("notes").as_deref(), Some("folder"));
+        assert_eq!(r("Elsewhere"), None);
     }
 }

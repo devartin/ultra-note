@@ -31,7 +31,7 @@ export async function upsertOption(databaseId: Id, prop: Property, option: { id?
     useSchemas.getState().patchProp(databaseId, prop.id, p);
     return p;
   } catch (e) {
-    notify.fromError(e, "Couldn't save the option");
+    notify.fromError(e, "Couldn’t save the option");
     return null;
   }
 }
@@ -72,7 +72,7 @@ export function OptionEditMenu({ databaseId, prop, opt, onDeleted }: { databaseI
             ))}
           </>
         ) : null}
-        <div className="emp-menu-header">Colour</div>
+        <div className="emp-menu-header">Color</div>
         {BLOCK_COLORS.map((c) => (
           <button key={c} type="button" className="emp-menu-item w-full" onClick={() => save({ color: c })}>
             <span className="edb-swatch" style={{ background: `var(--block-${c}-bg)`, borderColor: `var(--block-${c}-text)` }} />
@@ -91,7 +91,7 @@ export function OptionEditMenu({ databaseId, prop, opt, onDeleted }: { databaseI
               useSchemas.getState().patchProp(databaseId, prop.id, p);
               onDeleted?.();
             } catch (e) {
-              notify.fromError(e, "Couldn't delete the option");
+              notify.fromError(e, "Couldn’t delete the option");
             }
           }}
         >

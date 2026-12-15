@@ -349,6 +349,7 @@ fn portfolio_flow() {
             fractional: false,
             class_proxies: BTreeMap::new(),
             proxy_prices: BTreeMap::new(),
+            held_cash: Decimal::ZERO,
         },
     )
     .unwrap();
@@ -357,7 +358,10 @@ fn portfolio_flow() {
     let x = portfolio_xirr(
         &contributions(&txns),
         None,
-        emp_finance::money::to_f64(v.total_value),
+        // The sale's proceeds stay in the account as cash.
+        emp_finance::money::to_f64(
+            v.total_value + emp_finance::portfolio::cash::replay(&txns).total(),
+        ),
         today,
     )
     .unwrap();

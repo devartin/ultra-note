@@ -1,5 +1,6 @@
 //! Sheet storage: sparse cells per column, spill bookkeeping, sizes, merges, conditional formats.
 
+use super::objects::{AutoFilter, SheetChart};
 use crate::address::{Rect, SheetId};
 use crate::ast::Expr;
 use crate::value::Value;
@@ -84,7 +85,7 @@ pub struct CondFormatRule {
     /// `gt` | `lt` | `between` | `eq` | `text_contains`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub op: Option<String>,
-    /// Operand values.
+    /// Operand values. Colour scales keep the style ids of their 25 steps here (interned when the rule is set).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub values: Option<Vec<String>>,
     /// Formula (relative to the top-left cell of `rect`).
@@ -93,7 +94,7 @@ pub struct CondFormatRule {
     /// Style applied when the rule matches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style_id: Option<u32>,
-    /// Colours for data bars / colour scales.
+    /// Colours for data bars / colour scales, or `[fill, text]` of a highlight rule without a style.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub colors: Option<Vec<String>>,
 }
@@ -129,8 +130,10 @@ pub struct Sheet {
     pub merges: Vec<Rect>,
     /// Conditional formats.
     pub cond_formats: Vec<CondFormatRule>,
-    /// Charts (opaque to the engine; stored for the UI and xlsx export).
-    pub charts: Vec<serde_json::Value>,
+    /// Charts floating over the sheet (see `objects.rs`).
+    pub charts: Vec<SheetChart>,
+    /// The sheet's filter (an autofilter), if any.
+    pub filter: Option<AutoFilter>,
 }
 
 impl Sheet {
@@ -152,6 +155,7 @@ impl Sheet {
             merges: Vec::new(),
             cond_formats: Vec::new(),
             charts: Vec::new(),
+            filter: None,
         }
     }
 

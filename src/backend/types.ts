@@ -61,6 +61,8 @@ export interface PageFlags {
   locked?: boolean;
   template?: boolean;
   inline?: boolean;
+  /** A project: a doc page whose children are its contents (Ultranote 1.0 brief §2.2). Absent means not a project. */
+  project?: boolean;
 }
 
 export interface PageMeta {
@@ -180,8 +182,14 @@ export interface AppInfo {
 
 export interface UpdateCheck {
   available: boolean;
+  /** The running version. */
+  current: string;
+  /** Latest published version (no leading `v`); absent when nothing is published. */
   version?: string;
+  /** Release notes excerpt (Markdown), only when an update is available. */
   notes?: string;
+  /** Release page on github.com. */
+  url?: string;
 }
 
 export type FilePickPurpose = 'import' | 'attach' | 'restore' | 'image';
@@ -268,6 +276,8 @@ export interface PasswordStrength {
   warning?: string;
   suggestions: string[];
   common: boolean;
+  /** zxcvbn's guesses estimate as log10; `crackTime` is this at 10^6 guesses a second (fix round 1, walk-enc#9). */
+  guessesLog10?: number;
 }
 
 export interface GeneratedPassphrase {
@@ -354,6 +364,18 @@ export interface SettingsBundle {
 
 export type KvNamespace = `ui.${string}`;
 
+/** `settings_detect_region` result (1.0 brief §2.4–2.5). */
+export interface RegionInfo {
+  locale: string;
+  timezone: string;
+  weekStart: 0 | 1 | 6;
+  clock: 12 | 24;
+  dateFormat: 'full' | 'mdy' | 'dmy' | 'ymd';
+  currency?: string;
+  /** This call saved the values into the vault settings. */
+  applied: boolean;
+}
+
 // ───────────────────────────────────────────────────────────────────────────── Backup, import, export
 
 export interface SnapshotInfo {
@@ -361,7 +383,37 @@ export interface SnapshotInfo {
   at: Ts;
   bytes: number;
   schemaVersion: number;
-  location: 'local' | 'folder';
+  /** `earlier`: a folder chosen before the current one (still listed and restorable; never pruned). */
+  location: 'local' | 'folder' | 'earlier';
+}
+
+/** `backup_vaults` entry (1.0): a workspace (vault directory) on this computer, described without opening it. */
+export interface VaultDirInfo {
+  dir: string;
+  /** The one open now. */
+  current: boolean;
+  encrypted: boolean;
+  /** `YYYY-MM-DD` it was first created (a restore keeps the original's). */
+  createdDay: string | null;
+  /** Restored from a backup at this time. */
+  restoredAt: Ts | null;
+  /** Last change on disk. */
+  modifiedAt: Ts | null;
+}
+
+/** `snapshot_status` (1.0): what Settings › Backups needs beyond the vault settings. */
+export interface SnapshotStatus {
+  encrypted: boolean;
+  /** Unencrypted workspace with a backup password: automatic snapshots can run. */
+  backupPasswordSet: boolean;
+  /** Snapshots will run: enabled, and encrypted or with a backup password. */
+  automatic: boolean;
+  /** Where new snapshots are written. */
+  folderPath: string;
+  /** A folder the user chose (false: Ultranote's data folder). */
+  customFolder: boolean;
+  /** The chosen folder can't be reached right now; snapshots go to the data folder until it is back. */
+  folderUnavailable: boolean;
 }
 
 export type ImportKind =
@@ -405,6 +457,8 @@ export interface WorkspaceOpenResult {
   recents: Id[];
   lastRoute?: Route;
   lifeapps: LifeAppInstance[];
+  /** When each recent page was last opened (fix1; pages opened before this was recorded have none). */
+  recentAt?: Record<Id, Ts>;
 }
 
 // ───────────────────────────────────────────────────────────────────────────── Pages and docs
@@ -760,6 +814,8 @@ export interface SheetRange {
   colWidths: [number, number][];
   merges: Rect[];
   cf: { r: number; c: number; styleId: number; bar?: number }[];
+  /** The sheet's conditional-format rules (Rust `RangeResult.rules`; the browser backend sends the same). */
+  rules?: CondFormatRule[];
 }
 
 export interface SheetCellInfo {
@@ -785,7 +841,8 @@ export interface SheetSetCellsResult {
   errors?: { row: number; col: number; message: string }[];
 }
 
-export type SheetChartInput = { id?: Id; spec: ChartSpec & { range: string }; anchor: Rect } | { id: Id; delete: true };
+/** fix2: a sheet chart takes `SheetChartSpec` (below), not the database `ChartSpec` (SPEC §11.3 addendum). */
+export type SheetChartInput = { id?: Id; spec: SheetChartSpec; anchor: Rect } | { id: Id; delete: true };
 
 export interface SheetFunctionInfo {
   name: string;
@@ -823,7 +880,8 @@ export interface AssetDTO {
 
 // ───────────────────────────────────────────────────────────────────────────── Search
 
-export type SearchHitKind = 'page' | 'row' | 'database' | 'sheet' | 'block' | 'asset';
+/** 1.0: `event` = an imported or Google Calendar event (id `ev:<calendarId>|<eventId>`, path = [calendar name]). */
+export type SearchHitKind = 'page' | 'row' | 'database' | 'sheet' | 'block' | 'asset' | 'event';
 
 export interface SearchHit {
   id: Id;
@@ -835,6 +893,8 @@ export interface SearchHit {
   blockId?: string;
   score: number;
   updatedAt: Ts;
+  /** Events (1.0): when it, or a series' next instance, starts (`YYYY-MM-DD` for all-day events, else RFC 3339). */
+  start?: string;
 }
 
 export interface SearchFilters {
@@ -888,6 +948,8 @@ export interface LifeAppInstance {
   upgradeAvailable: boolean;
   detached: boolean;
   checklist: LifeAppChecklistItem[];
+  /** Sample rows the app added are still there (the app menu offers "Remove sample data" instead of "Add"). */
+  hasSampleData?: boolean;
 }
 
 export type GenerationItemKind =
@@ -1024,6 +1086,8 @@ export interface FinanceOverview {
   toBeAssigned?: Money;
   leftToSpend?: Money;
   savingsRate3m: number;
+  /** Income over the `savingsRate3m` window (fix1 r3): zero means there was nothing to keep from, so the 0 rate shows "—". */
+  income3m?: Money;
   efMonths: number;
   debtFreeDate?: string;
   budget: BudgetLine[];
@@ -1058,6 +1122,23 @@ export interface BudgetMonth {
   categories: { categoryId: Id; assigned: string; activity: string; available: string; rollover: string }[];
   toBeAssigned: string;
   currency: string;
+  /** The budget method. */
+  method?: 'fifty_thirty_twenty' | 'zero_based' | 'pay_yourself_first' | 'envelopes' | 'track_only';
+  /** Income the month budgets with. */
+  income?: string;
+  /** Left to spend = `leftBudget − leftSpent` (methods without To be assigned). */
+  leftToSpend?: string;
+  /** What the method allows for spending: needs + wants targets (50/30/20), income less the savings target (pay
+   *  yourself first), income (track only). */
+  leftBudget?: string;
+  /** Spending counted against it: needs + wants (50/30/20), all but saving (pay yourself first), all (track only). */
+  leftSpent?: string;
+  /** Savings share of income, 0–1 (pay yourself first). */
+  savingsShare?: number;
+  /** Totals of the spending lines (every category outside income groups), summed by the backend in decimals. */
+  totals?: { assigned: string; spent: string; available: string };
+  /** The same per category group, in category order. */
+  groups?: { group: string; assigned: string; activity: string; available: string }[];
 }
 
 export interface ImportMapping {
@@ -1173,8 +1254,8 @@ export interface DebtInput {
 
 export interface DebtPlan {
   strategies: { strategy: string; months: number; payoffDate: string; totalInterest: string; interestSavedVsMin: string }[];
-  /** schedule for the requested strategy */
-  schedule: { month: string; balances: Record<string, string>; payments: Record<string, string> }[];
+  /** schedule for the requested strategy (`total`: every balance together, summed in Rust; 3c perf P2-13) */
+  schedule: { month: string; balances: Record<string, string>; payments: Record<string, string>; total?: string }[];
 }
 
 export interface Forecast {
@@ -1230,6 +1311,12 @@ export interface PortfolioSummary {
   divFwd12m: Money;
   maxDrift: number;
   feesPerYear: Money;
+  /** Cash in the accounts (sale proceeds, income, deposits not yet invested); included in `totalValue`. */
+  cash?: Money;
+  /** Money put in, net of money taken out (deposits, and buys paid from outside the accounts), as of today. */
+  contributed?: Money;
+  /** The holdings' cost basis, summed by the backend in decimals. */
+  totalCost?: Money;
   holdings: Holding[];
   allocation: AllocationRow[];
   asOf: Ts;
@@ -1259,6 +1346,12 @@ export interface RebalancePlan {
   trades: RebalanceTrade[];
   after: { assetClass: string; pct: number }[];
   estRealizedGain: string;
+  /** Classes still outside their band after the plan. */
+  stillOutside?: string[];
+  /** New cash the plan leaves uninvested. */
+  cashLeft?: string;
+  /** Why the plan could not do more (e.g. nothing held in a class to buy). */
+  notes?: string[];
 }
 
 export interface DividendMonth {
@@ -1387,6 +1480,18 @@ export interface Quote {
 
 export type ProviderCap = 'quote' | 'daily' | 'intraday' | 'search' | 'fx' | 'crypto' | 'dividends';
 
+/**
+ * 1.0 (EE-29): `market_provider_test` result, and `keyCheck` on `market_provider_configure` when a key was given.
+ * `error` is plain words for people (never a raw transport error); `code` is `AUTH_REQUIRED` when the provider refused
+ * the key, else `OFFLINE`, `NETWORK`, `RATE_LIMITED`, `QUOTA`, `UNSUPPORTED` (no key yet) or `PROVIDER`.
+ */
+export interface ProviderTestResult {
+  ok: boolean;
+  latencyMs: number;
+  error?: string;
+  code?: ErrorCode;
+}
+
 export interface ProviderInfo {
   id: string;
   name: string;
@@ -1466,6 +1571,7 @@ export interface CalendarEvent {
   calendarId: string;
   title: string;
   start: string;
+  /** All-day events: the last day they cover (inclusive, like database date ranges; 1.0). Timed: exclusive end. */
   end: string;
   allDay: boolean;
   tz?: string;
@@ -1474,6 +1580,15 @@ export interface CalendarEvent {
   color: string;
   recurring: boolean;
   link?: Route;
+}
+
+/** 1.0: a calendar imported from an .ics file (`ics_calendar_list`); its events carry `calendarId: id`. */
+export interface LocalCalendar {
+  id: Id;
+  name: string;
+  color: string;
+  events: number;
+  importedAt: Ts;
 }
 
 export interface GoogleCalendarInfo {
@@ -1498,7 +1613,8 @@ export interface GoogleExportResult {
 
 // ───────────────────────────────────────────────────────────────────────────── Reminders and jobs
 
-export type ReminderTargetKind = 'page' | 'row' | 'block';
+/** 1.0: `event` is a read-only calendar event (imported .ics or Google); its target id is the event id. */
+export type ReminderTargetKind = 'page' | 'row' | 'block' | 'event';
 
 export interface Reminder {
   id: Id;
@@ -1507,6 +1623,13 @@ export interface Reminder {
   targetId: Id;
   text: string;
   fired: boolean;
+  /** 1.0: repeats (a life-app ritual or bill); removing it ends the series. */
+  recurring?: boolean;
+  /** 1.0: the start of the row's date this reminder follows (set with `anchor`); its text then names the row's
+   * current title and date. */
+  anchor?: string;
+  /** Block reminders: the block. */
+  blockId?: string;
 }
 
 export interface JobInfo {
@@ -1526,12 +1649,15 @@ export interface EventMap {
   'vault:status': VaultStatus;
   'vault:autolock-soon': { secondsLeft: number };
   'tree:changed': { workspaceId: Id; upserted: PageMeta[]; removed: Id[] };
-  'page:changed': { id: Id; metaRev?: Rev; docRev?: Rev };
-  'db:changed': { databaseId: Id; dataRev: Rev; schemaRev: Rev; rowIds?: Id[] };
+  /** `byApp` (shell r4, see `PageChangedByApp` below): the app made this rev by ticking one to-do. */
+  'page:changed': { id: Id; metaRev?: Rev; docRev?: Rev; byApp?: PageChangedByApp };
+  /** `dependent`: sent only because a database this one reads through a relation changed (its own rows did not). */
+  'db:changed': { databaseId: Id; dataRev: Rev; schemaRev: Rev; rowIds?: Id[]; dependent?: boolean };
   'sheet:changed': { workbookId: Id; sheetId: Id; rects: Rect[] };
   'search:ready': { docs: number };
   'file:dropped': { grants: FileGrant[]; x: number; y: number };
-  'open-external:confirm': { requestId: Id; url: string; host: string; punycode: boolean };
+  /** `punycode`: the host in punycode (ASCII) as Rust sends it (events.rs `OpenExternalConfirm`); `xn--` labels mark an internationalised name. */
+  'open-external:confirm': { requestId: Id; url: string; host: string; punycode: string };
   'reminder:due': { id: Id; text: string };
   'insight:new': Insight;
   'sync:status': { provider: string; state: 'idle' | 'syncing' | 'error'; lastSync?: Ts; error?: string };
@@ -1543,3 +1669,499 @@ export interface EventMap {
 }
 
 export type EventName = keyof EventMap;
+
+// ───────────────────────────────────────────────────────────────────────────── Money, Investments and Taxes views
+// ULTRANOTE-1.0 §5: compact, pre-computed views from the backend (Rust computes them over a cached ledger; the
+// mock in TypeScript). Money is a decimal string; select/status values are option keys, never option ids.
+
+export interface LedgerAccount {
+  id: Id;
+  name: string;
+  /** `acct.type` key: checking, savings, credit_card, student_loan, auto_loan, mortgage, personal_loan, investment, cash, other_asset, other_liability. */
+  type: string;
+  institution: string;
+  /** ISO code as entered; "" means the base currency. */
+  currency: string;
+  /** Opening balance as counted (liabilities negative). */
+  opening: string;
+  apr: number | null;
+  minPayment: string;
+  limit: string | null;
+  onBudget: boolean;
+  lowThreshold: string | null;
+  reconciled: string | null;
+  closed: boolean;
+  /** Balance as of today (future-dated rows excluded). */
+  balance: string;
+  /** Opening plus cleared and reconciled rows, as of today. */
+  cleared: string;
+  /** End-of-day balances of the last 90 days, oldest first (chart data). */
+  history: number[];
+}
+
+export interface LedgerCategory {
+  id: Id;
+  name: string;
+  group: string;
+  color: string;
+  icon: string;
+  essential: boolean;
+  rollover: boolean;
+  target: string;
+  isIncome: boolean;
+}
+
+export interface LedgerRecurring {
+  id: Id;
+  name: string;
+  amount: string;
+  rrule: string;
+  dtstart: string;
+  accountId: Id | null;
+  categoryId: Id | null;
+  /** bill, income, subscription, transfer, savings */
+  kind: string;
+  autopay: boolean;
+  variable: boolean;
+  prevAmount: string | null;
+  cancelUrl: string;
+}
+
+export interface LedgerGoal {
+  id: Id;
+  name: string;
+  /** emergency, sinking, savings */
+  kind: string;
+  target: string;
+  date: string | null;
+  saved: string;
+  accountId: Id | null;
+  /** high, medium, low */
+  priority: string;
+  icon: string;
+}
+
+export type ClearedState = 'uncleared' | 'cleared' | 'reconciled';
+
+export interface LedgerTxn {
+  id: Id;
+  rev: Rev;
+  date: string;
+  payee: string;
+  raw: string;
+  memo: string;
+  amount: string;
+  accountId: Id | null;
+  categoryId: Id | null;
+  transferId: Id | null;
+  /** The account on the other side of a transfer. */
+  transferAccountId: Id | null;
+  splitParent: Id | null;
+  cleared: ClearedState;
+  /** `txn.reviewed`; null when the Transactions database has no Reviewed property. */
+  reviewed: boolean | null;
+  /** manual, import, rule, or "" */
+  source: string;
+  tags: string[];
+  splits: LedgerTxn[];
+}
+
+export interface FinanceLedger {
+  /** Fingerprint of the data the view was built from. */
+  rev: string;
+  currency: string;
+  today: string;
+  dbs: { accounts: Id | null; categories: Id | null; transactions: Id | null; recurring: Id | null; goals: Id | null; budgets: Id | null; payees: Id | null };
+  hasReviewed: boolean;
+  accounts: LedgerAccount[];
+  categories: LedgerCategory[];
+  recurring: LedgerRecurring[];
+  goals: LedgerGoal[];
+  /** The latest top-level transactions (newest first). */
+  recent: LedgerTxn[];
+  counts: { txns: number; toReview: number | null; uncategorized: number };
+  /** Recurring and goal totals summed by the backend in decimals (goals: each capped at its target; a goal linked
+   *  to an account counts that account's balance). */
+  totals?: { monthlyOut: string; monthlyIn: string; subscriptionsYear: string; goalsTarget: string; goalsSaved: string; /** What the dated goals still ahead need a month, together (3c perf P2-13). */ goalsMonthly?: string };
+}
+
+export type FinanceTxnFilter = 'all' | 'review' | 'uncategorized' | 'transfers' | 'income';
+
+export interface FinanceTxnPage {
+  rows: LedgerTxn[];
+  /** Rows matching the filter. */
+  total: number;
+  /** Money in / out of the matching rows, transfers excluded (both ≥ 0). */
+  inflow: string;
+  outflow: string;
+  counts: { all: number; review: number | null; uncategorized: number };
+}
+
+export type TaxTreatmentKey = 'taxable' | 'deferred' | 'free';
+
+export interface PortfolioBook {
+  currency: string;
+  dbs: { accounts: Id | null; securities: Id | null; transactions: Id | null; targets: Id | null };
+  accounts: { id: Id; name: string; type: string; tax: TaxTreatmentKey }[];
+  securities: { id: Id; symbol: SymbolKey; name: string; assetClass: string }[];
+  /** Open FIFO lots. */
+  lots: { symbol: SymbolKey; accountId: Id; accountName: string; taxTreatment: TaxTreatmentKey; acquired: string; qty: string; costPerUnit: string; basis: string }[];
+  /** Dividends and interest. */
+  income: { id: Id; date: string; symbol: SymbolKey; accountId: Id; amount: string; kind: string; reinvested: boolean; taxTreatment: TaxTreatmentKey }[];
+  /** The latest investment transactions (newest first). */
+  txns: { id: Id; date: string; type: string; symbol: SymbolKey; name: string; accountId: Id; qty: string | null; price: string | null; amount: string | null; fees: string }[];
+  warnings: string[];
+}
+
+/** `deposit` / `withdraw` move cash into or out of the account (stored as transfers without a security). */
+export type PortfolioTradeType = 'buy' | 'sell' | 'dividend' | 'interest' | 'reinvest' | 'fee' | 'deposit' | 'withdraw';
+
+export type TaxDocStatus = 'expected' | 'received' | 'reviewed' | 'sent_to_preparer' | 'n_a';
+
+export interface TaxRecords {
+  currency: string;
+  dbs: { documents: Id | null; deductions: Id | null; payments: Id | null };
+  receiptField: 'checkbox' | 'files' | null;
+  docs: { id: Id; name: string; issuer: string; purpose: string; expected: string | null; status: TaxDocStatus; notes: string }[];
+  deductions: { id: Id; desc: string; date: string | null; key: string; categoryName: string; kind: string | null; amount: string; pct: number; deductible: string; payee: string; receipt: boolean; year: number | null }[];
+  payments: { id: Id; period: string; due: string | null; amount: string; paidOn: string | null; method: string }[];
+  /** Itemisable deductions of the year, `amount × pct` summed by engine kind. */
+  itemized: { kind: string; amount: string }[];
+  /** Estimated payments made (rows with a paid date). */
+  paidEstimated: string;
+  /** Portfolio's realised gains and taxable-account dividends of the year. */
+  pulled: { label: string; kind: TaxInput['incomes'][number]['kind']; amount: string; source: string }[];
+  /** Every deduction row's deductible amount, summed exactly in Rust (3c perf P2-13). */
+  deductionsTotal?: string;
+  /** The same over the itemisable rows only. */
+  deductionsItemisable?: string;
+  /** Deductible amounts by category, largest first. */
+  deductionsByCategory?: { key: string; name: string; total: string; count: number }[];
+}
+
+// ── Data lane (1.0): card previews and selection statistics
+
+/** `db_rows_preview` entry: the first lines of a row's page and its first image. */
+export interface RowPreview {
+  lines: { kind: 'h' | 'p' | 'li' | 'todo' | 'done'; text: string }[];
+  imageId?: Id;
+}
+
+/** `sheet_selection_stats` result (status bar). */
+export interface SelectionStats {
+  sum: number;
+  count: number;
+  countA: number;
+  average: number | null;
+  min: number | null;
+  max: number | null;
+}
+
+// ── Tasks and Habits views (1.0): compact read models computed in Rust (SPEC §11.3 "Life apps")
+
+/** One task of Home's to-do list (`lifeos_today`). */
+export interface LifeOsTodo {
+  id: Id;
+  title: string;
+  /** List key (`inbox` … `someday`). */
+  status: string | null;
+  /** Due day 'YYYY-MM-DD'. */
+  due: string | null;
+  /** The time it shows: its time block today, else its due time (ISO date-time). */
+  at: string | null;
+  late: boolean;
+  daysLate: number;
+  top3: boolean;
+  listName: string | null;
+  repeats: boolean;
+}
+
+/** `lifeos_today` result: the Tasks counts, Home's to-dos (at most 20) and the Review figures. */
+export interface LifeOsToday {
+  tasksDatabaseId: Id | null;
+  open: number;
+  dueToday: number;
+  overdue: number;
+  inbox: number;
+  /** Tasks per list key (`inbox` … `done`; `none` without a status). */
+  byStatus: Record<string, number>;
+  /** Top 3 first, then overdue, then by time; at most 20. */
+  todos: LifeOsTodo[];
+  todosTotal: number;
+  /** Tasks completed in the last 7 days by area, most first. */
+  doneByArea: { area: string; done: number }[];
+  /** Today's daily-notes row. */
+  dailyNoteId: Id | null;
+}
+
+/** `lifeos_lists` entry: one list with its progress and next task. */
+export interface LifeOsList {
+  id: Id;
+  name: string;
+  icon?: Icon;
+  status: { id: Id; name: string; color: string } | null;
+  outcome: string;
+  deadline: string | null;
+  areaName: string | null;
+  done: number;
+  total: number;
+  next: { id: Id; title: string } | null;
+}
+
+export type HabitTypeKey = 'yes_no' | 'count' | 'duration' | 'quantity' | 'avoid';
+export type HabitScheduleKey = 'daily' | 'x_per_week' | 'weekdays' | 'every_n_days';
+export type HabitTimeKey = 'morning' | 'afternoon' | 'evening' | 'anytime';
+export type HabitLogStatus = 'done' | 'partial' | 'skipped' | 'missed' | 'frozen';
+
+/** One active habit of `habits_view`. */
+export interface HabitView {
+  id: Id;
+  name: string;
+  icon?: Icon;
+  type: HabitTypeKey;
+  schedule: HabitScheduleKey;
+  perWeek: number;
+  everyN: number | null;
+  time: HabitTimeKey;
+  target: number | null;
+  unit: string;
+  cue: string;
+  /** Due today (weekly targets are always due). */
+  due: boolean;
+  today: { rowId: Id; status: HabitLogStatus; value: number | null } | null;
+  /** The habit's streak columns' definition (Rust `habits::streak`). */
+  streak: number;
+  best: number;
+  rate30: number;
+  /** `heatDays` codes, oldest first, ending today: 0 not scheduled · 1 missed / not yet · 2 skipped · 3 frozen · 4 partly done · 5 done · 6 before the habit started. */
+  heat: number[];
+}
+
+/** `habits_view` result. */
+export interface HabitsView {
+  habitsDatabaseId: Id | null;
+  logDatabaseId: Id | null;
+  /** Active habits due today and how many are checked in. */
+  due: number;
+  done: number;
+  /** This week's check-ins (Monday to today) ÷ expected, 0–1. */
+  week: number;
+  monthCheckins: number;
+  /** Weekly completion (%) over the last 12 weeks; empty when `heatDays` is 0. */
+  weekly: { week: string; pct: number }[];
+  habits: HabitView[];
+}
+
+/** `finance_glance` result: Money's one line on Home (3c perf M2). Amounts are decimal strings in `currency`. */
+export interface FinanceGlance {
+  currency: string;
+  /** `YYYY-MM` the budget figures belong to. */
+  month: string;
+  /** Assigned minus spent in this month's spending envelopes (negative: over budget); absent without a budget. */
+  left?: string;
+  toReview: number;
+  /** `review`: rows not marked Reviewed; `categorise`: rows without a category (no Reviewed column). */
+  reviewKind: 'review' | 'categorise';
+  /** When the newest imported row was created (unix ms). */
+  lastImportAt?: Ts;
+  /** At most one: the spending category most over budget, else a bill due within 3 days. */
+  alert?: { kind: 'over' | 'bill'; name: string; amount: string; due?: string };
+  /** Answered from a snapshot older than the data or from another day: ask again with `fresh: true`. */
+  stale: boolean;
+}
+
+// ── Sheet charts and filter (fix round 2; SPEC §11.3 "Sheet charts and filter") ────────────────────────────────────
+
+export type SheetChartType = 'line' | 'bar' | 'area' | 'pie' | 'scatter';
+
+/** What a sheet chart shows. `seriesIn`, `headers` and `labels` left out are detected from the cells (and stored). */
+export interface SheetChartSpec {
+  type: SheetChartType;
+  /** A1 range on the chart's own sheet (`A1:C13`, `A:C`); `#REF!` once all its cells were deleted. */
+  range: string;
+  title?: string;
+  seriesIn?: 'cols' | 'rows';
+  /** The first row (series in columns) or column (series in rows) names the series. */
+  headers?: boolean;
+  /** The first column (series in columns) or row (series in rows) holds the labels (x values of a scatter). */
+  labels?: boolean;
+  legend?: 'bottom' | 'right' | 'none';
+  /** Stack the series (bar and area). */
+  stacked?: boolean;
+}
+
+/** A chart floating over a sheet; `anchor` is the cells it covers (inclusive). */
+export interface SheetChart {
+  id: Id;
+  spec: SheetChartSpec;
+  anchor: Rect;
+}
+
+/** One filtered column: the display texts it hides (`''` = empty cells). */
+export interface SheetFilterColumn {
+  col: number;
+  hidden: string[];
+}
+
+/** A sheet's filter (an autofilter): the first row of `rect` is the header row. */
+export interface SheetFilter {
+  rect: Rect;
+  cols: SheetFilterColumn[];
+  /** Rows the filter hides now, as inclusive runs `[first, last]`. */
+  hiddenRows: [number, number][];
+}
+
+export interface SheetMeta {
+  /** Charts floating over the sheet (left out when there are none). */
+  charts?: SheetChart[];
+  /** The sheet's filter (left out when it has none). */
+  filter?: SheetFilter;
+}
+
+/** `sheet_chart_data`: what a chart draws from the sheet's current values (≤ 5,000 points, ≤ 24 series). */
+export interface SheetChartData {
+  /** Category labels as the cells show them (`1`, `2`, … without a label line). */
+  categories: string[];
+  /** The label cells as numbers when all are numbers or empty (x values of a scatter). */
+  xs?: (number | null)[];
+  series: { name: string; values: (number | null)[] }[];
+  /** Number format of the first number plotted. */
+  numFmt?: string;
+  seriesIn: 'cols' | 'rows';
+  headers: boolean;
+  labels: boolean;
+  /** More points or series than a chart draws. */
+  truncated: boolean;
+  /** Why there is nothing to draw (its cells were deleted). */
+  error?: string;
+  /** Nothing is left to draw because the filter hides every row that holds a number. */
+  allHidden?: boolean;
+}
+
+/** `sheet_filter_values` result. */
+export interface SheetFilterValues {
+  values: { text: string; count: number }[];
+  truncated: boolean;
+}
+
+// --- shell 2B: auto-lock trigger support (fv-ee#1) ---
+
+/** Whether the app hears a lock trigger's signal on this computer: still starting, watched, or never fires here. */
+export type TriggerSupport = 'checking' | 'available' | 'unavailable';
+
+/** `VaultStatus.lockTriggers`: the auto-lock triggers that depend on the operating system. */
+export interface LockTriggers {
+  /** "When your computer sleeps". */
+  sleep: TriggerSupport;
+  /** "When you lock your screen or switch users". */
+  screenLock: TriggerSupport;
+}
+
+export interface VaultStatus {
+  /** Filled in by the app from its native signal watchers (absent from older backends: treat as available). */
+  lockTriggers?: LockTriggers;
+}
+
+// --- finance 2C: one "left to spend", file categories and splits, saved import account, tax range ---------------
+
+export interface FinanceOverview {
+  /**
+   * What the budget method allows for spending this month (50/30/20: the needs and wants targets; pay yourself first:
+   * income less the savings target; track only: income), so Overview reads the figures Budget's hero reads (MO-15).
+   * Absent under zero-based and envelopes (they use `toBeAssigned`).
+   */
+  leftBudget?: Money;
+  /** Spending counted against `leftBudget` (`leftToSpend = leftBudget − leftSpent`). */
+  leftSpent?: Money;
+}
+
+export interface ImportMapping {
+  /** The file's own category column (card exports: "Food & Drink", "Shopping"…), matched to a category (MO-N06). */
+  category?: number;
+}
+
+/** One split line of a statement row (QIF `S`/`E`/`$`), imported as a split part of the row (MO-16). */
+export interface FinanceImportSplit {
+  /** The category the line's text names, when one matches. */
+  categoryId?: Id;
+  /** The file's category text for the line, empty when it has none. */
+  label: string;
+  memo?: string;
+  /** Signed like the row. */
+  amount: string;
+}
+
+export interface FinanceImportPreviewRow {
+  /** The file's split lines; the row imports as a split with these parts unless a category is picked for it. */
+  splits?: FinanceImportSplit[];
+}
+
+export interface FinanceImportPreview {
+  /** Rows whose split lines do not add up to the row: they import as one row (MO-16). */
+  unsplit?: number;
+}
+
+export interface TaxInput {
+  /** Some answers are guesses: the estimate adds `range`, the likely balance if income is 10% lower or higher (MO-31). */
+  incomplete?: boolean;
+}
+
+// ---- fix2c-apps r2 (append-only): a tune-up's review also lists what it takes away ----
+/** A record a tune-up takes away or leaves: a plan item, or a generated row (`kind: 'row'`, its database's key in
+ * `parentKey`); a reminder carries its template's key in `parentKey` and the template's title. A choice of a select
+ * property the new answers turn on or off is `kind: 'option'`, keyed `<db>.prop:<prop>.opt:<option>`, titled by the
+ * choice, with its database's key in `parentKey` (apps round 3: Taxes outside the US). */
+export type PlanDiffItem = Omit<GenerationPlanItem, 'kind'> & { kind: GenerationItemKind | 'row' | 'option' };
+export interface PlanDiff {
+  /** Records the new answers no longer make, unchanged since the app made them: pages, databases and sheets go to
+   * the Trash, generated rows and pending reminders are deleted. Absent from older backends. */
+  remove?: PlanDiffItem[];
+  /** Records the new answers no longer make that the user changed: the tune-up leaves them as they are. */
+  stay?: PlanDiffItem[];
+}
+
+// ---- docs-sheets r3 (append-only): a chart's settings changed in place ----
+/** `sheet_chart_set` with `update: true` (the chart settings popover) changes a chart that is there; one deleted
+ * meanwhile (in another window) is refused with NOT_FOUND "chart not found", never brought back as an upsert would. */
+export type SheetChartUpdate = { id: Id; spec: SheetChartSpec; anchor: Rect; update: true };
+
+// ---- finance r3 (append-only): each Investments account's cost-basis method (r3-fin-basis) ----
+/** How a sale's cost is worked out: first in, first out, or average cost (pooled per account and security). An
+ * account uses its own "Basis method" (`iacct.basis`), else the method chosen in Portfolio's setup (`basis`). */
+export type CostBasisMethod = 'fifo' | 'average';
+export interface PortfolioBook {
+  /** Each account's method, as its lots are rebuilt. Absent from older backends. */
+  basisMethods?: Record<Id, CostBasisMethod>;
+  /** The setup's method, which accounts without one of their own use. */
+  basisDefault?: CostBasisMethod;
+}
+export interface RealizedLot {
+  /** The account that sold. */
+  accountId?: Id;
+}
+export interface RealizedReport {
+  /** The methods behind the year's sales (every account's when nothing was sold), sorted. */
+  methods?: CostBasisMethod[];
+}
+
+// ---- shell r4 (append-only): a Getting Started tick never conflicts with typing on the page (r4-sh-gsconflict) ----
+/** `page:changed.byApp`: the app made `docRev` by ticking the to-do `tickedBlockId` of the document at `baseRev`
+ * (Getting Started ticks itself as you try each thing). An editor at `baseRev` ticks the same to-do in its own copy,
+ * outside undo history, and carries on from `docRev` with its unsaved typing; a `page_save_doc` based on `baseRev`
+ * is saved on top of the tick (the to-do ticked in it too) instead of failing with CONFLICT. */
+export interface PageChangedByApp {
+  baseRev: Rev;
+  tickedBlockId: string;
+}
+
+// ---- shell r4 (append-only): a table import's warnings reach the import result (r4-sh-csvwarn) ----
+/** `db_import_csv` result, as Rust returns it. `warnings` are shown as worded, for example "2 values couldn’t be
+ * converted and were left empty." (a cell whose text does not fit its column's type is left empty) or "Only the
+ * first 200 columns were imported.". Absent from older backends. */
+export interface DbImportCsvResult {
+  databaseId: Id;
+  inserted: number;
+  /** For `import_undo`. */
+  importId?: Id;
+  warnings?: string[];
+}

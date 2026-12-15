@@ -14,11 +14,18 @@ import { Skeleton } from '@/ui/Skeleton';
 import { useRootAttr } from '@/ui/motion/useReducedEffects';
 import { cellKey, colName, parseRect, rectName, splitSheetRef } from './engine/addr';
 import { adaptFill, adaptText } from './GridCanvas';
+// Spreadsheet chrome loads with the embed (3c perf P1-8).
+import '@/styles/grid.css';
 
 export interface SheetEmbedProps {
   pageId: Id;
   sheetId?: Id;
   range?: string;
+  /**
+   * The spreadsheet's edited time: the range is read again when it moves. The desktop app sends `sheet:changed` only
+   * for outside refreshes, so edits and removed sheets reach a page left open this way.
+   */
+  version?: number | null;
 }
 
 interface Loaded {
@@ -33,7 +40,7 @@ interface Loaded {
 const MAX_ROWS_EMBED = 200;
 const MAX_COLS_EMBED = 26;
 
-export default function SheetEmbed({ pageId, sheetId, range }: SheetEmbedProps) {
+export default function SheetEmbed({ pageId, sheetId, range, version }: SheetEmbedProps) {
   const title = useTree((s) => s.byId.get(pageId)?.title);
   const theme = useRootAttr('data-theme');
   const dark = theme === 'dark' || theme === 'midnight';
@@ -62,7 +69,7 @@ export default function SheetEmbed({ pageId, sheetId, range }: SheetEmbedProps) 
         const parsed = range ? splitSheetRef(range) : null;
         const byName = parsed?.sheet ? wb.sheets.find((s) => s.name.toLowerCase() === parsed.sheet!.toLowerCase()) : undefined;
         const sheet = byName ?? wb.sheets.find((s) => s.id === sheetId) ?? wb.sheets.find((s) => !s.hidden) ?? wb.sheets[0];
-        if (!sheet) throw new Error('This workbook has no sheets');
+        if (!sheet) throw new Error('This spreadsheet has no sheets');
         let rect = parsed ? parseRect(parsed.ref.replace(/\$/g, '')) : null;
         if (!rect) rect = { r0: 0, c0: 0, r1: Math.max(0, sheet.maxRow), c1: Math.max(0, sheet.maxCol) };
         rect = { ...rect, r1: Math.min(rect.r1, rect.r0 + MAX_ROWS_EMBED - 1, Math.max(rect.r0, sheet.maxRow)), c1: Math.min(rect.c1, rect.c0 + MAX_COLS_EMBED - 1, Math.max(rect.c0, sheet.maxCol)) };
@@ -90,7 +97,7 @@ export default function SheetEmbed({ pageId, sheetId, range }: SheetEmbedProps) 
     return () => {
       live = false;
     };
-  }, [pageId, sheetId, range, tick]);
+  }, [pageId, sheetId, range, tick, version]);
 
   const covered = useMemo(() => {
     const set = new Set<number>();
@@ -144,7 +151,7 @@ export default function SheetEmbed({ pageId, sheetId, range }: SheetEmbedProps) 
         </Button>
       </div>
       {empty ? (
-        <div className="px-3 py-6 text-center text-[13px] text-tertiary">This range is empty. Open the workbook to add data.</div>
+        <div className="px-3 py-6 text-center text-[13px] text-tertiary">This range is empty. Open the spreadsheet to add data.</div>
       ) : (
         <div className="emp-sheet-embed-scroll">
           <table aria-label={`${sheet.name} ${rectName(rect)}`}>
@@ -199,9 +206,9 @@ export default function SheetEmbed({ pageId, sheetId, range }: SheetEmbedProps) 
       )}
       <div className="emp-sheet-embed-foot">
         <span>
-          {colName(rect.c0)}–{colName(rect.c1)} · {rect.r1 - rect.r0 + 1} rows
+          {rect.c0 === rect.c1 ? `Column ${colName(rect.c0)}` : `${colName(rect.c0)}–${colName(rect.c1)}`} · {rect.r1 - rect.r0 + 1} {rect.r1 === rect.r0 ? 'row' : 'rows'}
         </span>
-        <span>Live from the workbook</span>
+        <span>Live from the spreadsheet</span>
       </div>
     </div>
   );

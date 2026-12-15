@@ -15,6 +15,8 @@ use crate::{Result, Store, StoreError};
 pub const MAX_RECENTS: usize = 50;
 /// Favourites kept per workspace.
 pub const MAX_FAVORITES: usize = 500;
+/// A visit to the page that is already the most recent one is written again only after this long (ms).
+const RECENT_REWRITE_MS: i64 = 60_000;
 
 /// A decoded workspace row.
 #[derive(Debug, Clone)]
@@ -104,6 +106,7 @@ impl Store {
             icon,
             favorites: Vec::new(),
             recents: Vec::new(),
+            recent_at: std::collections::BTreeMap::new(),
             defaults: WorkspaceDefaults::default(),
         };
         let row = WsRow {
@@ -154,7 +157,21 @@ impl Store {
                 row.payload.icon = i;
             }
             if let Some(f) = patch.favorites {
-                row.payload.favorites = f;
+                // Only live pages of this workspace, each once: a page that went to Trash (or another workspace)
+                // must not come back because a client wrote back a list it still had in memory.
+                let mut live = tx.prepare_cached(
+                    "SELECT 1 FROM pages WHERE id = ?1 AND workspace_id = ?2 AND deleted_at IS NULL",
+                )?;
+                let mut seen = std::collections::HashSet::new();
+                let mut kept = Vec::with_capacity(f.len());
+                for page in f {
+                    if seen.contains(&page) || !live.exists(params![page, id])? {
+                        continue;
+                    }
+                    seen.insert(page.clone());
+                    kept.push(page);
+                }
+                row.payload.favorites = kept;
             }
             if let Some(d) = patch.defaults {
                 row.payload.defaults = d;
@@ -165,44 +182,88 @@ impl Store {
         })
     }
 
-    /// Records a page visit in the workspace's recents (most recent first).
+    /// Records a page visit in the workspace's recents (most recent first) with the time it was opened.
     pub fn workspace_touch_recent(&self, workspace_id: &str, page_id: &str) -> Result<()> {
         let s = self.session()?;
         let now = self.now();
         let (ws, page) = (workspace_id.to_owned(), page_id.to_owned());
         self.write(move |tx| {
             let mut row = load_ws(tx, &s.codec, &ws)?.ok_or(StoreError::NotFound("workspace"))?;
-            if row.payload.recents.first() == Some(&page) {
+            let p = &mut row.payload;
+            // Opening the page that is already first within a minute changes nothing worth a write.
+            let fresh = p
+                .recent_at
+                .get(&page)
+                .is_some_and(|t| now - t < RECENT_REWRITE_MS);
+            if p.recents.first() == Some(&page) && fresh {
                 return Ok(());
             }
-            row.payload.recents.retain(|p| *p != page);
-            row.payload.recents.insert(0, page);
-            row.payload.recents.truncate(MAX_RECENTS);
+            p.recents.retain(|r| *r != page);
+            p.recents.insert(0, page.clone());
+            p.recents.truncate(MAX_RECENTS);
+            p.recent_at.insert(page, now);
+            let kept: std::collections::HashSet<&String> = p.recents.iter().collect();
+            p.recent_at.retain(|id, _| kept.contains(id));
             row.rev += 1;
             save_ws(tx, &s.codec, &row, now)
         })
     }
 
-    /// `workspace_open`: the workspace, its live page tree and recents (the app adds `lifeapps` / `lastRoute`).
+    /// `workspace_touch_recent({ pageId })`: the person opened a page, spreadsheet or database (the shell calls it on
+    /// every route to one). Background reads (`page_get` from previews, Home's checklist) are not visits. Templates
+    /// and pages in Trash are not recorded.
+    pub fn page_visited(&self, page_id: &str) -> Result<()> {
+        let s = self.session()?;
+        let meta = crate::repo::pages::session_meta(self, &s, page_id)?
+            .ok_or(StoreError::NotFound("page"))?;
+        if meta.deleted_at.is_some() || meta.flags.template == Some(true) {
+            return Ok(());
+        }
+        let workspace_id = meta.workspace_id;
+        self.workspace_touch_recent(&workspace_id, page_id)
+    }
+
+    /// `workspace_open`: the workspace, its live page tree and recents, those in Trash included (the app adds
+    /// `lifeapps` / `lastRoute`).
+    ///
+    /// The vault-open upgrade of older app installs (which renames and moves app pages) runs first, so the tree the
+    /// app loads already has the new names and places.
     pub fn workspace_open(&self, id: &str) -> Result<WorkspaceOpen> {
         let s = self.session()?;
+        self.lifeapp_ensure_upgraded();
         let row = self
             .read(|c| load_ws(c, &s.codec, id))?
             .ok_or(StoreError::NotFound("workspace"))?;
         let pages = self.page_tree(id)?;
         let live: std::collections::HashSet<&str> = pages.iter().map(|p| p.id.as_str()).collect();
-        let recents = row
-            .payload
-            .recents
+        // Pages in Trash keep their place, as they do in the open app's list: Home and the pickers show only pages of
+        // the loaded tree, so a page restored after a relaunch is back in Recent where it was, here and after the
+        // next relaunch alike. Only ids whose page is gone for good are left out.
+        let recents: Vec<String> = self.read(|c| {
+            let mut trashed = c.prepare_cached(
+                "SELECT 1 FROM pages WHERE id = ?1 AND workspace_id = ?2 AND deleted_at IS NOT NULL",
+            )?;
+            let mut out = Vec::with_capacity(row.payload.recents.len());
+            for r in &row.payload.recents {
+                if live.contains(r.as_str()) || trashed.exists(params![r, id])? {
+                    out.push(r.clone());
+                }
+            }
+            Ok(out)
+        })?;
+        let recent_at = recents
             .iter()
-            .filter(|r| live.contains(r.as_str()))
-            .cloned()
+            .filter_map(|r| row.payload.recent_at.get(r).map(|t| (r.clone(), *t)))
             .collect();
         let lifeapps = self.lifeapp_instances(id)?;
+        // Favourites saved before pages left (older versions kept them) are not shown.
+        let mut workspace = to_dto(&row);
+        workspace.favorites.retain(|f| live.contains(f.as_str()));
         Ok(WorkspaceOpen {
-            workspace: to_dto(&row),
+            workspace,
             pages,
             recents,
+            recent_at,
             lifeapps,
         })
     }

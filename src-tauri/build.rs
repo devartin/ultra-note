@@ -6,6 +6,8 @@
 //! 3. Runs `tauri_build` with an `AppManifest` restricted to exactly those commands, so any command missing from the
 //!    list cannot be called from JavaScript.
 
+#![forbid(unsafe_code)]
+
 use std::fs;
 use std::path::Path;
 
@@ -29,6 +31,9 @@ const CORE_PERMISSIONS: &[&str] = &[
     "core:window:allow-show",
     "core:app:allow-version",
     "process:allow-restart",
+    // Read-only: the notification plugin's injected script asks it on every page load (isolation/index.js lets
+    // exactly this call through); without the grant every load and reload logged an unhandled rejection.
+    "notification:allow-is-permission-granted",
 ];
 
 /// Extracts the string literals of `pub const ALL_COMMANDS: &[&str] = &[ ... ];`, ignoring `//` comments.

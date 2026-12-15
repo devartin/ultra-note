@@ -5,6 +5,6 @@
 @import "./material.css";
 @import "./theme.css";
 @import "./components.css";
-@import "./editor.css";
-@import "./grid.css";
+@import "./editor-shared.css";
+@import "./grid-shared.css";
 @import "./print.css";

@@ -230,7 +230,19 @@ pub struct AppState {
     locking: AtomicBool,
     started: Instant,
     ready_marks: Mutex<Option<Value>>,
+    /// The start-up vault opening (and, for an unencrypted vault, its device unlock) has not finished yet. Both run
+    /// after the window is created ([`AppState::boot`], 3c perf P2-9). Commands wait for it ([`AppState::store_opt`]).
+    boot_pending: AtomicBool,
+    boot_done: (parking_lot::Mutex<bool>, parking_lot::Condvar),
 }
+
+/// Longest the post-unlock jobs wait for `app_settled` (the first screen after an unlock has its data and painted).
+pub const POST_UNLOCK_DEFER_MAX: Duration = Duration::from_secs(5);
+
+/// How often a command still waiting for the start-up vault opening logs that it is (normally it takes tens of
+/// milliseconds; a long migration of a large vault can take much longer). It keeps waiting: answering before the
+/// vault is open would report "no vault" and show the first-run screens for an existing one.
+const BOOT_WAIT_LOG: Duration = Duration::from_secs(10);
 
 /// Clears [`AppState::unlock_busy`] on drop.
 pub struct UnlockGuard<'a>(&'a AtomicBool);
@@ -269,10 +281,87 @@ impl AppState {
             locking: AtomicBool::new(false),
             started: Instant::now(),
             ready_marks: Mutex::new(None),
+            boot_pending: AtomicBool::new(true),
+            boot_done: (parking_lot::Mutex::new(false), parking_lot::Condvar::new()),
             paths,
         };
-        state.open_current_vault();
         Ok(state)
+    }
+
+    /// Start-up, after the window exists (3c perf P2-9: the window no longer waits for the vault to open, the
+    /// keychain, the unlock or the jobs it starts): opens the current vault and, when it is unencrypted, unlocks it
+    /// with the device key. `opened` runs between the two (the window takes the vault's theme there). Commands that
+    /// need the vault wait for this ([`AppState::store_opt`]). Runs once; later calls do nothing.
+    pub fn boot(&self, opened: impl FnOnce(&Self)) {
+        if !self.boot_pending.load(Ordering::SeqCst) {
+            return;
+        }
+        let t = Instant::now();
+        // Whatever happens while opening, waiting commands are let go (a panic here must not leave them waiting).
+        let plain = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let plain = self.open_current_vault();
+            opened(self);
+            plain
+        }))
+        .unwrap_or_else(|_| {
+            tracing::error!("opening the vault at start-up panicked");
+            false
+        });
+        self.finish_boot_unlock(plain);
+        tracing::info!(
+            ms = u64::try_from(t.elapsed().as_millis()).unwrap_or(u64::MAX),
+            uptime_ms = u64::try_from(self.uptime().as_millis()).unwrap_or(u64::MAX),
+            plain,
+            "start-up vault opening finished"
+        );
+    }
+
+    /// Unlocks the unencrypted vault opened at start with the device key (`plain`), then lets waiting commands go.
+    fn finish_boot_unlock(&self, plain: bool) {
+        let store = if plain {
+            self.store.read().clone()
+        } else {
+            None
+        };
+        let unlocked = store.as_ref().map(|s| {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.unlock_device()))
+                .unwrap_or_else(|_| {
+                    Err(emp_store::StoreError::Internal(
+                        "the device unlock panicked".into(),
+                    ))
+                });
+            (s.clone(), r)
+        });
+        self.boot_pending.store(false, Ordering::SeqCst);
+        {
+            let mut done = self.boot_done.0.lock();
+            *done = true;
+            self.boot_done.1.notify_all();
+        }
+        match unlocked {
+            Some((store, Ok(_))) => self.after_unlock(&store),
+            Some((_, Err(e))) => tracing::error!(code = e.code(), "device unlock failed"),
+            None => {}
+        }
+    }
+
+    /// Waits for [`AppState::boot`] when it is still running (until it finishes, however long the vault takes to
+    /// open: see [`BOOT_WAIT_LOG`]).
+    fn wait_boot(&self) {
+        if !self.boot_pending.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut done = self.boot_done.0.lock();
+        while !*done && self.boot_pending.load(Ordering::SeqCst) {
+            if self
+                .boot_done
+                .1
+                .wait_for(&mut done, BOOT_WAIT_LOG)
+                .timed_out()
+            {
+                tracing::warn!("opening the vault at start-up is taking long; still waiting");
+            }
+        }
     }
 
     /// Store options for vaults opened by this app.
@@ -283,10 +372,14 @@ impl AppState {
         o.events = Arc::new(events::StoreEventSink::new(self.events.clone()));
         o.asset_url_base = crate::protocol::asset_url_base().to_owned();
         o.app_version = env!("CARGO_PKG_VERSION").to_owned();
+        // The search index, integrity check and maintenance after an unlock wait for the first screen to settle
+        // (`app_settled`), so they do not compete with Home's first load (3c perf P1-5 / P2-9).
+        o.defer_background = Some(POST_UNLOCK_DEFER_MAX);
         o
     }
 
-    fn open_current_vault(&self) {
+    /// Opens the vault recorded as current; `true` when it is unencrypted (it then unlocks with the device key).
+    fn open_current_vault(&self) -> bool {
         let available = match std::fs::read_dir(self.paths.vaults_dir()) {
             Ok(rd) => {
                 let mut v: Vec<String> = rd
@@ -302,7 +395,7 @@ impl AppState {
         };
         let recorded = std::fs::read_to_string(self.paths.current_vault_file()).ok();
         let Some(name) = choose_vault(&available, recorded.as_deref()) else {
-            return;
+            return false;
         };
         let dir = self.paths.vaults_dir().join(&name);
         match Store::open(&dir, self.store_options()) {
@@ -310,19 +403,15 @@ impl AppState {
                 if let Ok(al) = store.auto_lock() {
                     *self.auto_lock.lock() = al;
                 }
+                // Unencrypted vaults open with the device key (there is no lock screen for them).
                 let encrypted = store.is_encrypted().unwrap_or(true);
-                *self.store.write() = Some(store.clone());
-                if !encrypted {
-                    // Unencrypted vaults open with the device key; there is no lock screen for them.
-                    match store.unlock_device() {
-                        Ok(_) => self.after_unlock(&store),
-                        Err(e) => {
-                            tracing::error!(code = e.code(), "device unlock failed");
-                        }
-                    }
-                }
+                *self.store.write() = Some(store);
+                !encrypted
             }
-            Err(e) => tracing::error!(code = e.code(), "opening the vault failed"),
+            Err(e) => {
+                tracing::error!(code = e.code(), "opening the vault failed");
+                false
+            }
         }
     }
 
@@ -352,13 +441,21 @@ impl AppState {
     /// The open vault (locked or unlocked), if one exists.
     #[must_use]
     pub fn store_opt(&self) -> Option<Store> {
+        self.wait_boot();
+        self.store.read().clone()
+    }
+
+    /// The open vault without waiting for the start-up unlock (the window's theme before that unlock runs; `None`
+    /// before [`AppState::boot`] opened it).
+    #[must_use]
+    pub fn store_at_start(&self) -> Option<Store> {
         self.store.read().clone()
     }
 
     /// The open vault, or `LOCKED` when there is none yet.
     pub fn store(&self) -> ApiResult<Store> {
         self.store_opt()
-            .ok_or_else(|| ApiError::new(ErrorCode::Locked, "Ultra Note is not set up yet"))
+            .ok_or_else(|| ApiError::new(ErrorCode::Locked, "Ultranote is not set up yet"))
     }
 
     /// The unlocked vault (`state.session()?` of SPEC §11.1): `LOCKED` while locked; stamps activity.
@@ -400,13 +497,14 @@ impl AppState {
         Ok(UnlockGuard(&self.unlock_busy))
     }
 
-    /// `vault_status`, with the app-level `keychainAvailable` flag.
+    /// `vault_status`, with the app-level `keychainAvailable` and `lockTriggers` fields.
     pub fn status(&self) -> ApiResult<VaultStatus> {
         let mut s = match self.store_opt() {
             Some(store) => store.status()?,
             None => Store::uninitialized_status(),
         };
         s.keychain_available = self.device_keys.keychain_available();
+        s.lock_triggers = Some(crate::system_events::lock_triggers());
         Ok(s)
     }
 
@@ -611,6 +709,8 @@ impl AppState {
         crate::commands::finance::clear_staged_imports();
         crate::commands::sheet::clear_pending_refresh();
         store.sheets_drop_cache();
+        // Also dropped by the lifeapps `vault:status` listener; here as well so lock hygiene does not depend on it.
+        store.lifeapps_drop_cache();
         self.grants.clear();
         self.links.clear();
     }

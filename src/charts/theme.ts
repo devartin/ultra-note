@@ -31,6 +31,9 @@ export interface ChartTheme {
   /** Ink for single-series trend lines (§5.6) and its area-fill top stop. */
   chartLine: string;
   chartFillTop: string;
+  /** Label inks on filled marks (`--chart-ink-light` / `--chart-ink-dark`, the same in every theme): see `inkOn`. */
+  inkLight: string;
+  inkDark: string;
   fontFamily: string;
   privacy: boolean;
   reducedMotion: boolean;
@@ -71,6 +74,8 @@ function read(): ChartTheme {
     areaTop: parseFloat(v("--chart-area-top")) || 0.22,
     chartLine: v("--chart-line") || v("--text-primary"),
     chartFillTop: v("--chart-fill-top") || "rgba(16,16,24,.13)",
+    inkLight: v("--chart-ink-light"),
+    inkDark: v("--chart-ink-dark"),
     fontFamily: v("--font-ui") || "IBM Plex Sans Variable, ui-sans-serif, system-ui, sans-serif",
     privacy: root.getAttribute("data-privacy") === "on",
     reducedMotion: root.getAttribute("data-motion") === "reduced",
@@ -99,6 +104,45 @@ export function seriesColor(t: ChartTheme, i: number): string {
  */
 export function defaultSeriesColor(t: ChartTheme, i: number, count: number): string {
   return count <= 1 ? t.chartLine : seriesColor(t, i);
+}
+
+/** Parse `#rgb`, `#rrggbb` or `rgb()/rgba()` into 0–255 channels; undefined for anything else (color-mix, names). */
+export function parseRgb(c: string): [number, number, number] | undefined {
+  const s = c.trim();
+  const h = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(s);
+  if (h) {
+    const x = h[1].length === 3 ? [...h[1]].map((d) => d + d).join("") : h[1];
+    return [0, 2, 4].map((i) => parseInt(x.slice(i, i + 2), 16)) as [number, number, number];
+  }
+  const m = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(s);
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : undefined;
+}
+
+const channel = (c: number) => {
+  const v = c / 255;
+  return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+};
+const luminance = ([r, g, b]: [number, number, number]) => 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+/** WCAG contrast ratio of two opaque colours. */
+export function contrastRatio(a: [number, number, number], b: [number, number, number]): number {
+  const x = luminance(a);
+  const y = luminance(b);
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+}
+
+/**
+ * Text colour for a label sitting on `fill` drawn at `opacity` over `under` (the card surface): of `inks` (light, dark —
+ * the theme's `inkLight` / `inkDark`), the one with the higher contrast. The categorical hues are mid-tone in every
+ * theme, so white text alone fails 4.5:1 on most of them (fix1 walk-enc#11). A fill that is not a plain colour gets the
+ * first ink.
+ */
+export function inkOn(fill: string, under: string, opacity: number, inks: readonly [string, string]): string {
+  const f = parseRgb(fill);
+  const [light, dark] = inks.map(parseRgb);
+  if (!f || !light || !dark) return inks[0];
+  const u = parseRgb(under) ?? f;
+  const mixed = f.map((c, i) => c * opacity + u[i] * (1 - opacity)) as [number, number, number];
+  return contrastRatio(mixed, light) >= contrastRatio(mixed, dark) ? inks[0] : inks[1];
 }
 
 /** Sequential palette: accent at .12/.28/.48/.70/1 (zero → surface-2). */

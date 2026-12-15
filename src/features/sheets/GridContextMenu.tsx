@@ -1,12 +1,14 @@
-/** Grid context menu (§5.6 skin): clipboard, insert / delete, clear, sort, merge, freeze and conditional formats. */
+/** Grid context menu (§5.6 skin): clipboard, insert / delete, clear, sort, filter, chart, merge, freeze and conditional formats. */
 import {
   ArrowDownAZ,
   ArrowUpAZ,
   Brush,
+  ChartColumn,
   ClipboardPaste,
   Columns3,
   Copy,
   Eraser,
+  Funnel,
   Hash,
   Merge,
   Paintbrush,
@@ -144,6 +146,12 @@ function GridMenuItems({ ctrl, zone, onCondFormat }: GridContextMenuProps) {
           Fit to data
         </ContextMenuItem>
       ) : null}
+      <ContextMenuItem icon={Funnel} shortcut="mod+shift+f" onSelect={() => void ctrl.toggleFilter()}>
+        {ctrl.filter ? 'Turn filter off' : 'Turn filter on'}
+      </ContextMenuItem>
+      <ContextMenuItem icon={ChartColumn} onSelect={() => void ctrl.insertChart()}>
+        Insert chart
+      </ContextMenuItem>
       <ContextMenuSeparator />
       {merged ? (
         <ContextMenuItem icon={SplitSquareHorizontal} onSelect={() => void ctrl.merge(false)}>

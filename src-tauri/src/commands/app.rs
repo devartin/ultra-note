@@ -105,6 +105,49 @@ pub async fn app_ready(
     Ok(())
 }
 
+/// After `app_settled`, the post-unlock jobs wait for this long without a data command (the first screen's own
+/// after-paint reads, such as Home's Money warm-up, go first)...
+pub const SETTLE_QUIET: std::time::Duration = std::time::Duration::from_millis(250);
+/// ...but no longer than this.
+pub const SETTLE_QUIET_MAX: std::time::Duration = std::time::Duration::from_millis(2500);
+
+/// `app_settled({})`: the first screen after an unlock has its data and has painted (`emp:route-ready`). Money's
+/// ledger is built right away (so the Money screens open warm, 3c perf M2), then the vault's post-unlock jobs
+/// (search index, integrity check, maintenance), held back so they do not compete with that screen, start once
+/// data commands have been quiet for [`SETTLE_QUIET`] (at most [`SETTLE_QUIET_MAX`] later; they start by themselves
+/// a few seconds after the unlock otherwise, or at once when a search needs the index). Safe to call at any time.
+#[tauri::command]
+pub async fn app_settled(app: AppHandle, req: Empty) -> ApiResult<()> {
+    let _ = req;
+    tauri::async_runtime::spawn(async move {
+        let h = app.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            // Not user activity: the warm-up must not hold the post-unlock jobs back by itself.
+            if let Ok(store) = h.state::<AppState>().session_quiet() {
+                super::finance::prewarm(&store);
+            }
+        })
+        .await;
+        let deadline = std::time::Instant::now() + SETTLE_QUIET_MAX;
+        loop {
+            let quiet = app.state::<AppState>().activity.last_activity().elapsed();
+            if quiet >= SETTLE_QUIET || std::time::Instant::now() >= deadline {
+                break;
+            }
+            // Sleep until the quiet spell could be over (a command meanwhile pushes it further), not on a fixed tick.
+            tokio::time::sleep((SETTLE_QUIET - quiet).max(std::time::Duration::from_millis(20)))
+                .await;
+        }
+        let state = app.state::<AppState>();
+        if let Some(store) = state.store_opt() {
+            store.background_go();
+        }
+        // Money's insights last, once the screens have gone quiet (3d M2): its metric cache is then warm.
+        super::finance::prewarm_insights_when_quiet(app.clone()).await;
+    });
+    Ok(())
+}
+
 /// `app_reveal_data_dir({})`: opens the data directory in the file manager.
 #[tauri::command]
 pub async fn app_reveal_data_dir(
@@ -116,7 +159,23 @@ pub async fn app_reveal_data_dir(
     let dir = state.paths.data_dir.clone();
     app.opener()
         .open_path(dir.to_string_lossy(), None::<&str>)
-        .map_err(|_| ApiError::new(ErrorCode::Io, "Could not open the data folder"))
+        .map_err(|_| ApiError::new(ErrorCode::Io, "Couldn’t open the data folder"))
+}
+
+/// `app_reveal_logs({})`: opens the logs folder (`<data>/logs`) in the file manager. Logs hold no content, titles or
+/// keys (see `logging`), so they can be attached to a bug report.
+#[tauri::command]
+pub async fn app_reveal_logs(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    req: Empty,
+) -> ApiResult<()> {
+    let _ = req;
+    let dir = state.paths.logs_dir();
+    std::fs::create_dir_all(&dir)?;
+    app.opener()
+        .open_path(dir.to_string_lossy(), None::<&str>)
+        .map_err(|_| ApiError::new(ErrorCode::Io, "Couldn’t open the logs folder"))
 }
 
 /// `app_quit({})`: persists state, locks and exits.
@@ -139,38 +198,121 @@ pub async fn app_quit(app: AppHandle, req: Empty) -> ApiResult<()> {
 }
 
 /// `app_check_update` result.
-#[derive(Debug, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateCheck {
     available: bool,
+    /// The running version.
+    current: String,
+    /// The latest published version (without a leading `v`).
     #[serde(skip_serializing_if = "Option::is_none")]
     version: Option<String>,
+    /// Release notes (Markdown), shortened.
     #[serde(skip_serializing_if = "Option::is_none")]
     notes: Option<String>,
+    /// The release page on github.com.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
 }
 
-fn updates_enabled(state: &AppState) -> bool {
-    let device = match state.store_opt() {
-        Some(s) => s.device_settings().ok(),
-        None => Some(state.pending_device_settings_resolved()),
-    };
-    device.is_some_and(|d| d.updates == "check")
+/// Keyless GitHub REST endpoint of the newest published (non-draft, non-prerelease) release.
+pub const LATEST_RELEASE_API: &str =
+    "https://api.github.com/repos/devartin/ultra-note/releases/latest";
+/// Release pages a result may link to.
+pub const RELEASES_PAGE: &str = "https://github.com/devartin/ultra-note/releases";
+/// Longest release-notes excerpt returned.
+const MAX_NOTES_CHARS: usize = 600;
+
+/// The part of a GitHub release object the check reads.
+#[derive(Debug, Deserialize)]
+pub struct GithubRelease {
+    tag_name: String,
+    #[serde(default)]
+    html_url: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
 }
 
-/// `app_check_update({})`: `OFFLINE` when update checks are off or offline mode is on (D-17). The updater is P1 and
-/// not part of this build, so an enabled check reports `UNSUPPORTED`.
+/// Parses `v1.2.3` / `1.2.3-beta.1` tags.
+fn parse_version(tag: &str) -> Option<semver::Version> {
+    let t = tag.trim();
+    semver::Version::parse(t.strip_prefix(['v', 'V']).unwrap_or(t)).ok()
+}
+
+/// Compares a release with the running version. Drafts, prereleases and unparsable tags are never offered; the
+/// release page link must stay on this repository's releases.
+#[must_use]
+pub fn compare_release(current: &str, release: &GithubRelease) -> UpdateCheck {
+    let cur = parse_version(current);
+    let latest = parse_version(&release.tag_name);
+    let available = !release.draft
+        && !release.prerelease
+        && matches!((&cur, &latest), (Some(c), Some(l)) if l > c);
+    let url = release
+        .html_url
+        .as_deref()
+        .filter(|u| u.starts_with(&format!("{RELEASES_PAGE}/")) && !u.contains(".."))
+        .map_or_else(|| format!("{RELEASES_PAGE}/latest"), str::to_owned);
+    let notes = release
+        .body
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+        .map(|b| {
+            let mut n: String = b.chars().take(MAX_NOTES_CHARS).collect();
+            if b.chars().count() > MAX_NOTES_CHARS {
+                n.push('…');
+            }
+            n
+        });
+    UpdateCheck {
+        available,
+        current: current.to_owned(),
+        version: latest.map(|v| v.to_string()),
+        notes: available.then_some(notes).flatten(),
+        url: Some(url),
+    }
+}
+
+/// `app_check_update({})`: asks GitHub for the latest release through NetGuard (the `updater` connector: keyless,
+/// `Ultranote/<version>` user agent, logged in the request log) and compares versions. Only the user's own action or
+/// their "Check for updates automatically" switch triggers it (D-17); `OFFLINE` while offline mode is on, and network
+/// failures come back as `NETWORK` so the UI can say so calmly. Repositories without a release answer "up to date".
 #[tauri::command]
 pub async fn app_check_update(state: State<'_, AppState>, req: Empty) -> ApiResult<UpdateCheck> {
     let _ = req;
     if state.net.is_offline() {
-        return Err(ApiError::new(ErrorCode::Offline, "Offline mode is on"));
+        // The one offline wording (`From<IntegrationError>`; the browser preview says the same).
+        return Err(emp_integrations::IntegrationError::Offline.into());
     }
-    if !updates_enabled(&state) {
-        return Err(ApiError::new(ErrorCode::Offline, "Update checks are off"));
+    let current = env!("CARGO_PKG_VERSION");
+    let url =
+        url::Url::parse(LATEST_RELEASE_API).map_err(|_| ApiError::internal("release endpoint"))?;
+    let request = emp_integrations::netguard::NetRequest::get(
+        emp_integrations::netguard::ConnectorId::Updater,
+        url,
+        "/repos/{owner}/{repo}/releases/latest",
+    )
+    .header("Accept", "application/vnd.github+json")
+    .header("X-GitHub-Api-Version", "2022-11-28")
+    .timeout(Duration::from_secs(15));
+    let resp = state.net.send(request).await?;
+    if resp.status == 404 {
+        // No published release yet.
+        return Ok(UpdateCheck {
+            available: false,
+            current: current.to_owned(),
+            version: None,
+            notes: None,
+            url: Some(format!("{RELEASES_PAGE}/latest")),
+        });
     }
-    Err(ApiError::unsupported(
-        "Automatic updates are not available in this build",
-    ))
+    let release: GithubRelease = resp.error_for_status()?.json()?;
+    Ok(compare_release(current, &release))
 }
 
 /// `app_install_update` request.
@@ -189,7 +331,8 @@ pub async fn app_install_update(
 ) -> ApiResult<crate::jobs::JobRef> {
     let _ = req;
     if state.net.is_offline() {
-        return Err(ApiError::new(ErrorCode::Offline, "Offline mode is on"));
+        // The one offline wording (`From<IntegrationError>`; the browser preview says the same).
+        return Err(emp_integrations::IntegrationError::Offline.into());
     }
     Err(ApiError::unsupported(
         "Automatic updates are not available in this build",
@@ -209,7 +352,7 @@ fn launch(app: &AppHandle, target: &ExternalUrl) -> ApiResult<()> {
     tracing::info!(host_hash = %crate::logging::hash_for_log(&target.punycode), "opening external link");
     app.opener()
         .open_url(target.url.clone(), None::<&str>)
-        .map_err(|_| ApiError::new(ErrorCode::Io, "Could not open the link"))
+        .map_err(|_| ApiError::new(ErrorCode::Io, "Couldn’t open the link"))
 }
 
 /// Starts the `open_external` flow for an already validated URL: opens remembered https hosts directly, otherwise
@@ -326,6 +469,10 @@ pub struct FilePickReq {
     purpose: PickPurpose,
     filters: Vec<DialogFilter>,
     multiple: bool,
+    /// 1.0: choose a folder instead of files (imports only: a Markdown or Obsidian folder). `filters` and `multiple`
+    /// are ignored.
+    #[serde(default)]
+    folder: bool,
 }
 
 /// `file_pick` purposes.
@@ -353,22 +500,41 @@ impl From<PickPurpose> for GrantPurpose {
     }
 }
 
-/// `file_pick({ purpose, filters, multiple }) → FileGrant[]`: the native open dialog, run from Rust (§9.14).
+/// `file_pick({ purpose, filters, multiple, folder? }) → FileGrant[]`: the native open dialog, run from Rust (§9.14).
+/// With `folder` (imports only) it is the native folder dialog and the grant is for that folder (a Markdown or
+/// Obsidian vault: `import_detect` reports `markdown_folder`).
 #[tauri::command]
 pub async fn file_pick(app: AppHandle, req: FilePickReq) -> ApiResult<Vec<FileGrant>> {
     check_filters(&req.filters)?;
     let purpose = GrantPurpose::from(req.purpose);
+    if req.folder && !matches!(req.purpose, PickPurpose::Import) {
+        return Err(ApiError::invalid("folder", "only imports can use a folder"));
+    }
     // Restoring a backup is possible while locked (it opens a new vault); everything else needs a session.
     if !matches!(purpose, GrantPurpose::Restore) {
         app.state::<AppState>().session()?;
     }
     let handle = app.clone();
     blocking(move || {
-        let mut b = with_filters(handle.dialog().file(), &req.filters);
+        let mut b = if req.folder {
+            let b = handle
+                .dialog()
+                .file()
+                .set_title("Choose a folder to import");
+            // Start in the home folder: GTK would otherwise open "Recent", where a folder can't be picked.
+            match handle.path().home_dir() {
+                Ok(home) => b.set_directory(home),
+                Err(_) => b,
+            }
+        } else {
+            with_filters(handle.dialog().file(), &req.filters)
+        };
         if let Some(w) = handle.get_webview_window(MAIN_WINDOW) {
             b = b.set_parent(&w);
         }
-        let picked = if req.multiple {
+        let picked = if req.folder {
+            b.blocking_pick_folder().into_iter().collect()
+        } else if req.multiple {
             b.blocking_pick_files().unwrap_or_default()
         } else {
             b.blocking_pick_file().into_iter().collect()
@@ -378,7 +544,7 @@ pub async fn file_pick(app: AppHandle, req: FilePickReq) -> ApiResult<Vec<FileGr
         for fp in picked.into_iter().take(validate::MAX_LIST) {
             let Ok(path) = fp.into_path() else { continue };
             let path = grants::canonicalize_for(&path, GrantMode::Read)?;
-            if !path.is_file() {
+            if !picked_kind_ok(&path, req.folder) {
                 continue;
             }
             out.push(state.grants.issue(path, purpose, GrantMode::Read)?);
@@ -386,6 +552,15 @@ pub async fn file_pick(app: AppHandle, req: FilePickReq) -> ApiResult<Vec<FileGr
         Ok(out)
     })
     .await
+}
+
+/// A picked path is used only when it is what was asked for: a regular file, or a folder for a folder pick.
+fn picked_kind_ok(path: &std::path::Path, folder: bool) -> bool {
+    if folder {
+        path.is_dir()
+    } else {
+        path.is_file()
+    }
 }
 
 /// `file_save_grant` request.
@@ -423,7 +598,7 @@ pub fn sanitize_file_name(name: &str) -> String {
     let trimmed = cleaned.trim().trim_matches('.').trim();
     let mut out: String = trimmed.chars().take(200).collect();
     if out.is_empty() {
-        out = "Ultra Note export".into();
+        out = "Ultranote export".into();
     }
     out
 }
@@ -520,8 +695,8 @@ mod tests {
             sanitize_file_name("Notes/2026: Q1?.md"),
             "Notes-2026- Q1-.md"
         );
-        assert_eq!(sanitize_file_name("..."), "Ultra Note export");
-        assert_eq!(sanitize_file_name("  "), "Ultra Note export");
+        assert_eq!(sanitize_file_name("..."), "Ultranote export");
+        assert_eq!(sanitize_file_name("  "), "Ultranote export");
         assert_eq!(sanitize_file_name("../../etc/passwd"), "-..-etc-passwd");
         assert!(sanitize_file_name(&"a".repeat(500)).chars().count() <= 200);
     }
@@ -543,6 +718,62 @@ mod tests {
             extensions: vec!["*".into()],
         }];
         assert!(check_filters(&any).is_ok());
+    }
+
+    fn release(tag: &str, url: Option<&str>) -> GithubRelease {
+        GithubRelease {
+            tag_name: tag.into(),
+            html_url: url.map(str::to_owned),
+            body: Some("## Fixes\n- Faster".into()),
+            draft: false,
+            prerelease: false,
+        }
+    }
+
+    #[test]
+    fn release_comparison() {
+        let newer = compare_release(
+            "1.0.0",
+            &release(
+                "v1.2.0",
+                Some("https://github.com/devartin/ultra-note/releases/tag/v1.2.0"),
+            ),
+        );
+        assert!(newer.available);
+        assert_eq!(newer.version.as_deref(), Some("1.2.0"));
+        assert_eq!(
+            newer.url.as_deref(),
+            Some("https://github.com/devartin/ultra-note/releases/tag/v1.2.0")
+        );
+        assert!(newer.notes.as_deref().unwrap().contains("Faster"));
+        // Same, older, prerelease suffix ordering.
+        assert!(!compare_release("1.2.0", &release("v1.2.0", None)).available);
+        assert!(!compare_release("1.3.0", &release("1.2.9", None)).available);
+        assert!(compare_release("1.0.0-beta.2", &release("1.0.0", None)).available);
+        assert!(!compare_release("1.0.0", &release("1.0.0-rc.1", None)).available);
+        // Garbage tags and foreign links.
+        let odd = compare_release(
+            "1.0.0",
+            &release("nightly", Some("https://evil.example/releases/x")),
+        );
+        assert!(!odd.available);
+        assert_eq!(odd.version, None);
+        assert_eq!(
+            odd.url.as_deref(),
+            Some("https://github.com/devartin/ultra-note/releases/latest")
+        );
+        let mut pre = release("v9.0.0", None);
+        pre.prerelease = true;
+        assert!(!compare_release("1.0.0", &pre).available);
+        // Long notes are shortened; the wire shape is camelCase.
+        let mut long = release("v2.0.0", None);
+        long.body = Some("x".repeat(5000));
+        let r = compare_release("1.0.0", &long);
+        assert!(r.notes.as_deref().unwrap().chars().count() <= MAX_NOTES_CHARS + 1);
+        let wire = serde_json::to_value(&r).unwrap();
+        assert_eq!(wire["available"], true);
+        assert_eq!(wire["current"], "1.0.0");
+        assert!(wire.get("url").is_some());
     }
 
     #[test]
@@ -569,5 +800,23 @@ mod tests {
             }))
             .is_err()
         );
+        assert!(!r.folder);
+        let f: FilePickReq = serde_json::from_value(serde_json::json!({
+            "purpose": "import", "filters": [], "multiple": false, "folder": true
+        }))
+        .unwrap();
+        assert!(f.folder && matches!(f.purpose, PickPurpose::Import));
+    }
+
+    #[test]
+    fn folder_picks_take_folders_and_file_picks_take_files() {
+        let dir = std::env::temp_dir();
+        let file = dir.join(format!("emp-pick-{}.md", std::process::id()));
+        std::fs::write(&file, "# x").unwrap();
+        assert!(picked_kind_ok(&dir, true));
+        assert!(!picked_kind_ok(&dir, false));
+        assert!(picked_kind_ok(&file, false));
+        assert!(!picked_kind_ok(&file, true));
+        std::fs::remove_file(&file).unwrap();
     }
 }

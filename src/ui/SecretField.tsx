@@ -34,6 +34,7 @@ export function SecretField(props: SecretFieldProps) {
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
+                // motion: iconSwap
                 transition={{ duration: 0.12 }}
                 style={{ display: "flex" }}
               >

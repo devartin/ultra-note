@@ -9,7 +9,7 @@ authors.workspace = true
 
 [features]
 default = ["io"]
-io = ["dep:calamine", "dep:rust_xlsxwriter", "dep:csv", "dep:csv-core", "dep:quick-xml", "dep:zip"]
+io = ["dep:calamine", "dep:cfb", "dep:rust_xlsxwriter", "dep:csv", "dep:csv-core", "dep:quick-xml", "dep:zip"]
 
 [dependencies]
 serde = { workspace = true, features = ["rc"] }
@@ -20,6 +20,7 @@ rustc-hash = "2"
 smallvec = { version = "1", features = ["serde"] }
 regex = { version = "1", default-features = false, features = ["std", "unicode-case", "unicode-perl"] }
 calamine = { version = "0.38", optional = true }
+cfb = { version = "0.14", optional = true }
 rust_xlsxwriter = { version = "0.104", optional = true }
 csv = { version = "1", optional = true }
 csv-core = { version = "0.1", optional = true }

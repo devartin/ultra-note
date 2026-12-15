@@ -2,7 +2,7 @@ import * as RCM from "@radix-ui/react-context-menu";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/cn";
 import { GlideHighlight } from "./GlideHighlight";
-import { floatingZ, useInOverlay } from "./layer";
+import { floatingZ, keepOpenForTopLayer, useInOverlay } from "./layer";
 import { makeMenuParts } from "./menuParts";
 
 const parts = makeMenuParts(RCM);
@@ -31,6 +31,9 @@ export function ContextMenuContent({ children, className, width }: { children: R
         collisionPadding={8}
         loop
         style={{ ...floatingZ(inOverlay), ...(width ? { width } : null) }}
+        // A press, focus or Escape in a toast is not outside the menu (ui/layer.ts, r4-sh-focus d).
+        onInteractOutside={keepOpenForTopLayer}
+        onEscapeKeyDown={keepOpenForTopLayer}
       >
         <GlideHighlight />
         {children}

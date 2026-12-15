@@ -5,8 +5,8 @@
  *
  * The inline snippet in index.html performs the same resolution before first paint; keep the two in sync.
  */
-import { crossfadeColors } from "@/ui/motion/themeTransition";
-import { isLinux } from "./platform";
+
+import { withoutTransitions } from "@/ui/motion/themeTransition";
 
 export type ThemePref = "system" | "light" | "dark" | "midnight";
 export type ResolvedTheme = "light" | "dark" | "midnight";
@@ -14,7 +14,6 @@ export type AccentName = "graphite" | "iris" | "ocean" | "jade" | "amber" | "rub
 export type MotionPref = "system" | "reduced" | "full";
 export type Density = "comfortable" | "compact";
 export type TextSize = "s" | "m" | "l";
-export type EffectsPref = "auto" | "full" | "reduced";
 export type ContrastPref = "system" | "more";
 export type NumberColors = "standard" | "cvd" | "eastasian" | "mono";
 
@@ -81,17 +80,12 @@ export function resolveMotion(pref: MotionPref): "full" | "reduced" {
   return pref;
 }
 
-export function resolveEffects(pref: EffectsPref): "full" | "reduced" {
-  if (pref === "auto") return mq("(prefers-reduced-transparency: reduce)") ? "reduced" : "full";
-  return pref;
-}
-
 /**
- * Backdrop blur is the one effect WebKitGTK can't afford, so Linux turns glass opaque (`data-glass="off"`) but keeps
- * the rest of the material (grain, edge light, specular, sheen). Everywhere else glass follows `data-effects`.
+ * Decorative effects (`data-effects`: highlight sweeps, pulsing dots, particles). Ultranote 1.0 has no effects
+ * setting (brief §2.4; there is no glass any more): they follow reduce motion and the OS "reduce transparency".
  */
-export function resolveGlass(): "on" | "off" {
-  return isLinux ? "off" : "on";
+export function resolveEffects(motion: MotionPref): "full" | "reduced" {
+  return resolveMotion(motion) === "reduced" || mq("(prefers-reduced-transparency: reduce)") ? "reduced" : "full";
 }
 
 export function resolveContrast(pref: ContrastPref): "normal" | "more" {
@@ -105,62 +99,56 @@ export function motionConfigValue(pref: MotionPref): "user" | "always" | "never"
 }
 
 let current: BootPrefs = DEFAULT_BOOT;
-let effectsPref: EffectsPref = "auto";
 let contrastPref: ContrastPref = "system";
-/** Set by the frame monitor (§4.4); cleared when it recovers. */
-let degraded = false;
 
 function setAttr(name: string, value: string) {
   const el = document.documentElement;
   if (el.getAttribute(name) !== value) el.setAttribute(name, value);
 }
 
+/** Whether setting these attributes would change any of them (a colour change, when they are colour attributes). */
+function changes(attrs: Record<string, string | undefined>): boolean {
+  const el = document.documentElement;
+  return Object.entries(attrs).some(([k, v]) => v !== undefined && el.hasAttribute(k) && el.getAttribute(k) !== v);
+}
+
 /** Apply boot prefs to <html> data-* attributes (§3). Idempotent. */
-let applied = false;
 export function applyBootPrefs(p: BootPrefs): void {
-  const root = document.documentElement;
-  // 240ms colour crossfade on accent change (§3.2): one root View Transition, armed here and picked up in a microtask.
-  if (applied && root.getAttribute("data-accent") !== p.accent) crossfadeColors(240);
-  applied = true;
   current = p;
-  setAttr("data-theme", resolveTheme(p.theme));
-  setAttr("data-accent", p.accent);
-  setAttr("data-motion", resolveMotion(p.motion));
-  setAttr("data-density", p.density);
-  setAttr("data-text-size", p.textSize);
-  document.documentElement.style.colorScheme = resolveTheme(p.theme) === "light" ? "light" : "dark";
+  const theme = resolveTheme(p.theme);
+  const apply = () => {
+    setAttr("data-theme", theme);
+    setAttr("data-accent", p.accent);
+    setAttr("data-motion", resolveMotion(p.motion));
+    setAttr("data-effects", resolveEffects(p.motion));
+    setAttr("data-density", p.density);
+    setAttr("data-text-size", p.textSize);
+    document.documentElement.style.colorScheme = theme === "light" ? "light" : "dark";
+  };
+  // Theme and accent changes apply at once, with no hover transition catching them (brief §4, register themeSwitch).
+  if (changes({ "data-theme": theme, "data-accent": p.accent })) withoutTransitions(apply);
+  else apply();
 }
 
 /** Device-setting attributes that are not part of the boot cache. */
 export function applyAppearance(opts: {
-  effects?: EffectsPref;
   contrast?: ContrastPref;
   numberColors?: NumberColors;
   readableFont?: boolean;
   letterSpacing?: boolean;
 }): void {
-  if (opts.effects) effectsPref = opts.effects;
   if (opts.contrast) contrastPref = opts.contrast;
-  setAttr("data-effects", degraded && effectsPref === "auto" ? "reduced" : resolveEffects(effectsPref));
-  setAttr("data-glass", resolveGlass());
-  setAttr("data-contrast", resolveContrast(contrastPref));
-  if (opts.numberColors) setAttr("data-numbers", opts.numberColors);
-  if (opts.readableFont !== undefined) setAttr("data-readable", opts.readableFont ? "on" : "off");
-  if (opts.letterSpacing !== undefined) setAttr("data-letter-spacing", opts.letterSpacing ? "wide" : "normal");
-}
-
-/** Force effects to reduced at runtime (frame-drop monitor, §4.4) while the preference is `auto`. */
-export function degradeEffects(): void {
-  if (effectsPref !== "auto") return;
-  degraded = true;
-  setAttr("data-effects", "reduced");
-}
-
-/** Undo a frame-monitor degrade (the monitor re-arms after sustained smooth frames) while the pref is `auto`. */
-export function restoreEffects(): void {
-  if (!degraded) return;
-  degraded = false;
-  if (effectsPref === "auto") setAttr("data-effects", resolveEffects("auto"));
+  const contrast = resolveContrast(contrastPref);
+  const apply = () => {
+    setAttr("data-effects", resolveEffects(current.motion));
+    setAttr("data-contrast", contrast);
+    if (opts.numberColors) setAttr("data-numbers", opts.numberColors);
+    if (opts.readableFont !== undefined) setAttr("data-readable", opts.readableFont ? "on" : "off");
+    if (opts.letterSpacing !== undefined) setAttr("data-letter-spacing", opts.letterSpacing ? "wide" : "normal");
+  };
+  // Contrast and number colours are colour changes too: at once, like the theme.
+  if (changes({ "data-contrast": contrast, "data-numbers": opts.numberColors })) withoutTransitions(apply);
+  else apply();
 }
 
 export function getBootPrefs(): BootPrefs {

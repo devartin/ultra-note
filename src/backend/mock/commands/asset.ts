@@ -56,7 +56,7 @@ export const handlers: MockHandlers = {
   },
 
   asset_import_url: async (req, ctx) => {
-    if (ctx.isOffline()) throw new BackendError('OFFLINE', 'Offline mode is on');
+    if (ctx.isOffline()) throw new BackendError('OFFLINE', 'Offline mode is on, so nothing was sent. You can turn it off in Settings, Privacy & security.');
     if (vaultSettings(ctx).remoteImages === 'block') throw new BackendError('INVALID', 'Remote images are blocked in Settings');
     let url: URL;
     try {
@@ -70,7 +70,7 @@ export const handlers: MockHandlers = {
     try {
       res = await fetch(url.href, { credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'follow' });
     } catch {
-      throw new BackendError('NETWORK', `Couldn't reach ${url.hostname}`);
+      throw new BackendError('NETWORK', `Couldn’t reach ${url.hostname}`);
     }
     const type = (res.headers.get('content-type') ?? '').split(';')[0].trim();
     logNetwork(ctx, { connector: 'remote-image', method: 'GET', host: url.hostname, path: url.pathname, status: res.status, bytes: Number(res.headers.get('content-length') ?? 0) });

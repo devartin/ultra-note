@@ -5,6 +5,7 @@
 import Decimal from 'decimal.js-light';
 import { differenceInCalendarDays, format as dfmt, formatDistanceStrict, isValid } from 'date-fns';
 import type { CellValue, Property, RecurrenceValue } from '@/backend/types';
+import { formatDate as wsDate, formatTime as wsTime } from '@/lib/dates';
 import { formatCurrency, formatNumber, MINUS } from '@/lib/format';
 import { cellNumber, optionById, parseDateString, plainText } from './values';
 
@@ -48,6 +49,28 @@ export function moneyCurrency(p: Property | undefined, c?: CellValue | null): st
   return String(p?.config?.currency ?? 'USD');
 }
 
+/**
+ * The currency of a formula's number (DB-26): the formula uses money properties of one currency and divides only by
+ * plain numbers, so `prop("Price") * 2` or `prop("Price") - prop("Discount")` is money, `prop("Spent") / prop("Budget")`
+ * is a ratio. Null when the result is not money.
+ */
+export function formulaCurrency(p: Property, props: readonly Property[]): string | null {
+  if (p.type !== 'formula') return null;
+  const expr = String(p.config.expression ?? '');
+  if (!expr) return null;
+  const currencies = new Set<string>();
+  const refs = expr.matchAll(/prop\(\s*"((?:[^"\\]|\\.)*)"\s*\)/g);
+  for (const m of refs) {
+    const ref = m[1].replace(/\\"/g, '"');
+    const target = ref.startsWith('#') ? props.find((x) => x.id === ref.slice(1)) : props.find((x) => x.name === ref);
+    if (target?.type === 'money') currencies.add(moneyCurrency(target));
+  }
+  if (currencies.size !== 1) return null;
+  // Division by anything but a number literal makes a ratio.
+  if (/\/(?!\s*[0-9.]+(?![\w(]))/.test(expr.replace(/"(?:[^"\\]|\\.)*"/g, '""'))) return null;
+  return [...currencies][0];
+}
+
 export function formatMoneyValue(amount: string | number, currency: string, decimals?: number): string {
   let n: number;
   try {
@@ -86,31 +109,53 @@ export function formatClock(ts: number, clock: 12 | 24 = 12): string {
   return clock === 24 ? dfmt(d, 'HH:mm') : dfmt(d, d.getMinutes() === 0 ? 'h a' : 'h:mm a');
 }
 
+/**
+ * A date, created-time or edited-time property without its own format follows Settings (Region, Date format, Clock;
+ * `@/lib/dates`); a format or clock set on the property wins.
+ */
+function propDateFormat(p?: Property): DateFormat | null {
+  const f = p?.config?.format;
+  return typeof f === 'string' && f ? (f as DateFormat) : null;
+}
+
+function propClock(p?: Property): 12 | 24 | null {
+  const c = Number(p?.config?.clock);
+  return c === 12 || c === 24 ? c : null;
+}
+
+function dayIn(ts: number, fmt: DateFormat | null, now: number): string {
+  return fmt ? formatDay(ts, fmt, now) : wsDate(ts);
+}
+
+function clockIn(ts: number, clock: 12 | 24 | null): string {
+  return clock ? formatClock(ts, clock) : wsTime(ts);
+}
+
 export function formatDateCell(
   v: { start: string; end?: string; time: boolean } | null,
   p?: Property,
   now = Date.now(),
 ): string {
   if (!v) return '';
-  const fmt = (p?.config?.format as DateFormat) ?? 'full';
-  const clock = (p?.config?.clock as 12 | 24) ?? 12;
+  const fmt = propDateFormat(p);
+  const clock = propClock(p);
   const one = (s: string) => {
     const ts = parseDateString(s);
     if (ts === null) return '';
-    return v.time ? `${formatDay(ts, fmt, now)} ${formatClock(ts, clock)}` : formatDay(ts, fmt, now);
+    return v.time ? `${dayIn(ts, fmt, now)} ${clockIn(ts, clock)}` : dayIn(ts, fmt, now);
   };
   return v.end && v.end !== v.start ? `${one(v.start)} → ${one(v.end)}` : one(v.start);
 }
 
 export function formatTimestamp(ts: number, p?: Property, now = Date.now()): string {
   if (!ts) return '';
-  const fmt = (p?.config?.format as DateFormat) ?? 'full';
+  const fmt = propDateFormat(p);
   if (fmt === 'relative') {
     const diff = now - ts;
     if (Math.abs(diff) < 60_000) return 'Just now';
     if (diff > 0 && diff < 7 * 86_400_000) return formatDistanceStrict(ts, now) + ' ago';
   }
-  return `${formatDay(ts, fmt === 'relative' ? 'full' : fmt, now)} ${formatClock(ts, (p?.config?.clock as 12 | 24) ?? 12)}`;
+  return `${dayIn(ts, fmt === 'relative' ? 'full' : fmt, now)} ${clockIn(ts, propClock(p))}`;
 }
 
 const FREQ_LABEL: Record<string, [string, string]> = {

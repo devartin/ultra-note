@@ -42,7 +42,7 @@ export function useReducedMotionPref(): boolean {
   return useSyncExternalStore(subscribeRootAttrs, isReducedMotion, () => false);
 }
 
-/** True when effects are reduced: no glass, shadows capped at elev-2, no particles (§4.4). */
+/** True when effects are reduced (reduce motion or the OS "reduce transparency"): no decorative effects (§4.4). */
 export function isReducedEffects(): boolean {
   return attr("data-effects") === "reduced";
 }

@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { createMockBackend } from '@/backend/mock';
 import type { DbQueryResult, DbSchema, RowDTO } from '@/backend/types';
 import { compile, evaluate, toComputed, type FormulaHost } from './formula';
-import { parseCsv, inferType } from './csv';
+import { parseCsv } from './csv';
+import { inferColumnType } from '@/backend/mock/lib/tableImport';
 import { plainText } from './values';
 
 const host: FormulaHost = { now: Date.UTC(2026, 10, 26), value: () => null, resolveRow: () => null };
@@ -31,11 +32,17 @@ describe('formula engine', () => {
 });
 
 describe('csv', () => {
-  it('parses quotes and infers types', () => {
+  // Column types come from the port of Rust's `infer_type` (backend/mock/lib/tableImport.ts, checked against Rust by
+  // importParity.test.ts); csv.ts only reads the file (r5-csv-dead removed its older guesser).
+  it('parses quotes, and the parsed columns infer as on desktop', () => {
     const rows = parseCsv('Name,Amount,When\n"Smith, J",$12.50,2026-01-02\nLee,$3,2026-02-03\n');
-    expect(rows[1][0]).toBe('Smith, J');
-    expect(inferType(['$12.50', '$3'], false)).toBe('money');
-    expect(inferType(['2026-01-02', '2026-02-03'], false)).toBe('date');
+    expect(rows).toEqual([
+      ['Name', 'Amount', 'When'],
+      ['Smith, J', '$12.50', '2026-01-02'],
+      ['Lee', '$3', '2026-02-03'],
+    ]);
+    expect(inferColumnType(rows.slice(1).map((r) => r[1]))).toBe('money');
+    expect(inferColumnType(rows.slice(1).map((r) => r[2]))).toBe('date');
   });
 });
 

@@ -19,6 +19,15 @@ use crate::{Progress, Result, Store, StoreError};
 
 /// Copy buffer size.
 const BUF: usize = 64 * 1024;
+/// Store-internal kv namespace (never reachable from the webview) holding the chosen snapshot folder.
+const SNAPSHOT_NS: &str = "snapshots";
+/// Key of the chosen snapshot folder (an absolute path string).
+const SNAPSHOT_FOLDER_KEY: &str = "folder";
+/// Key of the folders chosen before the current one (a JSON array of absolute path strings, oldest first). Their
+/// snapshots stay where they are and keep being listed, verified and restorable; retention never touches them.
+const SNAPSHOT_EARLIER_KEY: &str = "earlier";
+/// At most this many earlier folders are remembered (the oldest is forgotten first, its files stay on disk).
+const EARLIER_MAX: usize = 16;
 
 /// `snapshot_list` entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -32,7 +41,8 @@ pub struct SnapshotInfo {
     pub bytes: u64,
     /// Schema version.
     pub schema_version: i64,
-    /// `local` (vault directory) or `folder` (user folder; set by the app).
+    /// `local` (the vault's own `snapshots/` directory), `folder` (the folder chosen now) or `earlier` (a folder
+    /// chosen before; new snapshots no longer go there).
     pub location: String,
 }
 
@@ -370,7 +380,7 @@ impl Store {
         let now = self.now();
         let schema = crate::db::migrate::LATEST_VERSION;
         let id = format!("{now}-v{schema}");
-        let dir = self.inner.paths.snapshots();
+        let (dir, _) = self.snapshot_target()?;
         crate::vault::create_private_dir(&dir)?;
         self.backup_write(
             &dir.join(format!("{id}.empsnap")),
@@ -382,7 +392,8 @@ impl Store {
             progress,
         )?;
         let settings = self.vault_settings()?.snapshots;
-        self.snapshot_prune(
+        prune_dir(
+            &dir,
             settings.keep_daily,
             settings.keep_weekly,
             settings.keep_monthly,
@@ -390,48 +401,181 @@ impl Store {
         Ok(id)
     }
 
-    /// `snapshot_list`, newest first.
+    /// The subfolder of a chosen folder that this vault's snapshots go to: `Ultranote snapshots <id>`, plus the
+    /// vault's directory name when that is not its id. A restored copy (`restored-<ms>`) keeps the vault id of the
+    /// workspace it came from, so without this both would write to, and prune, the same folder.
+    fn snapshot_subfolder_name(&self) -> String {
+        let hex = self.inner.vault_id.to_hex();
+        let short = hex.get(..8).unwrap_or(&hex);
+        match self.inner.paths.root().file_name().and_then(|n| n.to_str()) {
+            Some(dir) if !dir.is_empty() && dir != hex => {
+                format!("Ultranote snapshots {short} {dir}")
+            }
+            _ => format!("Ultranote snapshots {short}"),
+        }
+    }
+
+    /// The chosen folder as stored, whichever vault directory stored it.
+    fn stored_snapshot_folder(&self) -> Result<Option<PathBuf>> {
+        Ok(self
+            .kv_get_any(SNAPSHOT_NS, SNAPSHOT_FOLDER_KEY)?
+            .and_then(|v| v.as_str().map(PathBuf::from))
+            .filter(|p| p.is_absolute()))
+    }
+
+    /// The folder snapshots are written to when the user chose one (`<chosen>/Ultranote snapshots <id>/`), or
+    /// `None` for the vault's own `snapshots/` directory. A folder chosen by the workspace this one was restored
+    /// from is not this vault's: it is listed as an earlier folder and never written to or pruned.
+    pub fn snapshot_folder(&self) -> Result<Option<PathBuf>> {
+        let name = self.snapshot_subfolder_name();
+        Ok(self
+            .stored_snapshot_folder()?
+            .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some(name.as_str())))
+    }
+
+    /// Folders chosen before the current one, oldest first (see [`SNAPSHOT_EARLIER_KEY`]).
+    pub fn snapshot_earlier_folders(&self) -> Result<Vec<PathBuf>> {
+        Ok(self
+            .kv_get_any(SNAPSHOT_NS, SNAPSHOT_EARLIER_KEY)?
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|v| v.as_str().map(PathBuf::from))
+            .filter(|p| p.is_absolute())
+            .collect())
+    }
+
+    /// Records the earlier folders: `retire` joins the list (it was the chosen folder until now), `current` leaves
+    /// it (chosen again).
+    fn update_earlier_folders(&self, retire: Option<&Path>, current: Option<&Path>) -> Result<()> {
+        let mut list = self.snapshot_earlier_folders()?;
+        let before = list.clone();
+        if let Some(old) = retire
+            && Some(old) != current
+            && old != self.inner.paths.snapshots()
+        {
+            list.retain(|p| p != old);
+            list.push(old.to_path_buf());
+        }
+        if let Some(cur) = current {
+            list.retain(|p| p != cur);
+        }
+        if list.len() > EARLIER_MAX {
+            list.drain(..list.len() - EARLIER_MAX);
+        }
+        if list == before {
+            return Ok(());
+        }
+        let value = list
+            .iter()
+            .filter_map(|p| p.to_str().map(|s| serde_json::Value::String(s.to_owned())))
+            .collect();
+        self.kv_set_any(
+            SNAPSHOT_NS,
+            SNAPSHOT_EARLIER_KEY,
+            serde_json::Value::Array(value),
+            None,
+        )
+    }
+
+    /// Chooses where snapshots go. `Some(folder)` must be an existing, writable directory the user picked (the app
+    /// gets it from the native folder dialog); snapshots then go to a subfolder named after this vault, so one folder
+    /// can serve several workspaces. `None` goes back to the vault directory. Existing snapshots stay where they are
+    /// and keep being listed (the folder chosen until now is remembered as an earlier folder). Returns the snapshot
+    /// directory in use.
+    pub fn set_snapshot_folder(&self, folder: Option<&Path>) -> Result<PathBuf> {
+        self.session()?;
+        let previous = self.stored_snapshot_folder()?;
+        let Some(folder) = folder else {
+            self.update_earlier_folders(previous.as_deref(), None)?;
+            delete_kv(self)?;
+            return Ok(self.inner.paths.snapshots());
+        };
+        if !folder.is_absolute() || !folder.is_dir() {
+            return Err(StoreError::invalid_field(
+                "folder",
+                "choose an existing folder",
+            ));
+        }
+        let dir = folder.join(self.snapshot_subfolder_name());
+        crate::vault::create_private_dir(&dir)?;
+        // Prove the folder takes files before relying on it (read-only mounts, permission problems).
+        let probe = dir.join(format!(".write-test-{}", new_id()));
+        crate::vault::create_private_file(&probe)?;
+        let _ = std::fs::remove_file(&probe);
+        let path = dir
+            .to_str()
+            .ok_or_else(|| {
+                StoreError::invalid_field("folder", "the folder name is not valid Unicode")
+            })?
+            .to_owned();
+        self.update_earlier_folders(previous.as_deref(), Some(&dir))?;
+        self.kv_set_any(
+            SNAPSHOT_NS,
+            SNAPSHOT_FOLDER_KEY,
+            serde_json::Value::String(path),
+            None,
+        )?;
+        Ok(dir)
+    }
+
+    /// Where the next snapshot is written, and whether that is the chosen folder. A chosen folder that is not
+    /// reachable right now (an unplugged drive, an unmounted share) falls back to the vault directory, so automatic
+    /// snapshots keep happening.
+    pub fn snapshot_target(&self) -> Result<(PathBuf, bool)> {
+        match self.snapshot_folder()? {
+            Some(dir) if dir.is_dir() => Ok((dir, true)),
+            Some(dir) if dir.parent().is_some_and(Path::is_dir) => Ok((dir, true)),
+            _ => Ok((self.inner.paths.snapshots(), false)),
+        }
+    }
+
+    /// Snapshot directories with their `location` label: the vault directory, the earlier folders (oldest first),
+    /// then the chosen folder. Each directory appears once.
+    fn snapshot_dirs(&self) -> Result<Vec<(PathBuf, &'static str)>> {
+        let local = self.inner.paths.snapshots();
+        let chosen = self.snapshot_folder()?;
+        let mut dirs = vec![(local.clone(), "local")];
+        let mut earlier = self.snapshot_earlier_folders()?;
+        // The folder the workspace this one was restored from chose: its backups are listed, never touched.
+        if let Some(stored) = self.stored_snapshot_folder()?
+            && chosen.is_none()
+        {
+            earlier.push(stored);
+        }
+        for dir in earlier {
+            if dir != local && Some(&dir) != chosen.as_ref() && !dirs.iter().any(|(d, _)| *d == dir)
+            {
+                dirs.push((dir, "earlier"));
+            }
+        }
+        if let Some(folder) = chosen
+            && folder != local
+        {
+            dirs.push((folder, "folder"));
+        }
+        Ok(dirs)
+    }
+
+    /// `snapshot_list`, newest first, across the vault directory, the earlier folders and the chosen folder.
     pub fn snapshot_list(&self) -> Result<Vec<SnapshotInfo>> {
         self.session()?;
-        let dir = self.inner.paths.snapshots();
         let mut out = Vec::new();
-        if !dir.exists() {
-            return Ok(out);
-        }
-        for e in std::fs::read_dir(&dir)? {
-            let p = e?.path();
-            if p.extension().and_then(|x| x.to_str()) != Some("empsnap") {
-                continue;
+        for (dir, location) in self.snapshot_dirs()? {
+            match list_dir(&dir, location) {
+                Ok(found) => out.extend(found),
+                // An earlier folder on a drive that can't be read right now is skipped, not an error.
+                Err(_) if location == "earlier" => {}
+                Err(e) => return Err(e),
             }
-            let Some(stem) = p.file_stem().and_then(|x| x.to_str()) else {
-                continue;
-            };
-            let Some((at, ver)) = stem.split_once("-v") else {
-                continue;
-            };
-            let (Ok(at), Ok(ver)) = (at.parse::<i64>(), ver.parse::<i64>()) else {
-                continue;
-            };
-            let mut bytes = std::fs::metadata(&p)?.len();
-            let bd = blobs_dir(&p);
-            if bd.is_dir() {
-                for b in std::fs::read_dir(&bd)? {
-                    bytes += b?.metadata()?.len();
-                }
-            }
-            out.push(SnapshotInfo {
-                id: stem.to_owned(),
-                at,
-                bytes,
-                schema_version: ver,
-                location: "local".into(),
-            });
         }
         out.sort_by_key(|s| std::cmp::Reverse(s.at));
+        out.dedup_by(|a, b| a.id == b.id);
         Ok(out)
     }
 
-    /// Path of a snapshot by id.
+    /// Path of a snapshot by id (the chosen folder first, then the earlier folders, newest first, then the vault
+    /// directory).
     pub fn snapshot_path(&self, id: &str) -> Result<PathBuf> {
         if id.is_empty()
             || !id
@@ -440,27 +584,22 @@ impl Store {
         {
             return Err(StoreError::invalid_field("id", "invalid snapshot id"));
         }
-        let p = self.inner.paths.snapshots().join(format!("{id}.empsnap"));
-        if !p.is_file() {
-            return Err(StoreError::NotFound("snapshot"));
+        for (dir, _) in self.snapshot_dirs()?.into_iter().rev() {
+            let p = dir.join(format!("{id}.empsnap"));
+            if p.is_file() {
+                return Ok(p);
+            }
         }
-        Ok(p)
+        Err(StoreError::NotFound("snapshot"))
     }
 
-    /// Deletes snapshots outside the retention policy. Returns how many were removed.
+    /// Deletes snapshots outside the retention policy where new snapshots are written now (the chosen folder, or
+    /// the vault directory). Snapshots in the other locations are never pruned: choosing a new folder keeps the
+    /// earlier backups where they are. Returns how many were removed.
     pub fn snapshot_prune(&self, daily: u32, weekly: u32, monthly: u32) -> Result<usize> {
-        let list: Vec<(String, i64)> = self
-            .snapshot_list()?
-            .into_iter()
-            .map(|s| (s.id, s.at))
-            .collect();
-        let del = retention_plan(&list, daily, weekly, monthly);
-        for id in &del {
-            let p = self.inner.paths.snapshots().join(format!("{id}.empsnap"));
-            let _ = std::fs::remove_dir_all(blobs_dir(&p));
-            let _ = std::fs::remove_file(&p);
-        }
-        Ok(del.len())
+        self.session()?;
+        let (dir, _) = self.snapshot_target()?;
+        prune_dir(&dir, daily, weekly, monthly)
     }
 
     /// `snapshot_verify`: checks the MAC, manifest and blob hashes of a snapshot with the session keys.
@@ -478,6 +617,63 @@ impl Store {
             Err(e) => Err(e),
         }
     }
+}
+
+/// The `.empsnap` files directly in `dir` (none when it does not exist).
+fn list_dir(dir: &Path, location: &str) -> Result<Vec<SnapshotInfo>> {
+    let mut out = Vec::new();
+    if !dir.is_dir() {
+        return Ok(out);
+    }
+    for e in std::fs::read_dir(dir)? {
+        let p = e?.path();
+        if p.extension().and_then(|x| x.to_str()) != Some("empsnap") {
+            continue;
+        }
+        let Some(stem) = p.file_stem().and_then(|x| x.to_str()) else {
+            continue;
+        };
+        let Some((at, ver)) = stem.split_once("-v") else {
+            continue;
+        };
+        let (Ok(at), Ok(ver)) = (at.parse::<i64>(), ver.parse::<i64>()) else {
+            continue;
+        };
+        let mut bytes = std::fs::metadata(&p)?.len();
+        let bd = blobs_dir(&p);
+        if bd.is_dir() {
+            for b in std::fs::read_dir(&bd)? {
+                bytes += b?.metadata()?.len();
+            }
+        }
+        out.push(SnapshotInfo {
+            id: stem.to_owned(),
+            at,
+            bytes,
+            schema_version: ver,
+            location: location.into(),
+        });
+    }
+    Ok(out)
+}
+
+/// Applies retention to the snapshots in one directory. Returns how many were removed.
+fn prune_dir(dir: &Path, daily: u32, weekly: u32, monthly: u32) -> Result<usize> {
+    let list: Vec<(String, i64)> = list_dir(dir, "")?
+        .into_iter()
+        .map(|s| (s.id, s.at))
+        .collect();
+    let del = retention_plan(&list, daily, weekly, monthly);
+    for id in &del {
+        let p = dir.join(format!("{id}.empsnap"));
+        let _ = std::fs::remove_dir_all(blobs_dir(&p));
+        let _ = std::fs::remove_file(&p);
+    }
+    Ok(del.len())
+}
+
+fn delete_kv(store: &Store) -> Result<()> {
+    crate::repo::kv::delete_internal(store, SNAPSHOT_NS, SNAPSHOT_FOLDER_KEY)
 }
 
 /// `<file>.blobs/` beside a snapshot.

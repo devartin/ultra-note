@@ -3,7 +3,8 @@
  * utilisation, APRs and reconciliation against a statement balance. Investment accounts are valued by Portfolio
  * when it is installed (§16.8). Net worth history lives at the foot of this tab (PROGRAMME-v3 K4).
  */
-import { ExternalLink, Scale } from "lucide-react";
+import { appName } from "@/features/lifeapps/identity";
+import { ExternalLink, Plus, Scale } from "lucide-react";
 import { lazy, Suspense, useMemo, useState } from "react";
 import type { Id } from "@/backend/types";
 import { Sparkline } from "@/charts/Sparkline";
@@ -15,15 +16,16 @@ import { Button } from "@/ui/Button";
 import { Sensitive } from "@/ui/Sensitive";
 import { Skeleton } from "@/ui/Skeleton";
 import { Tooltip } from "@/ui/Tooltip";
-import { daysBetween, fmtMoney, fmtPct, num, toMoney, todayIso, fmtWhole } from "../shared/format";
+import { dayLabel, daysBetween, fmtMoney, fmtPct, num, toMoney, todayIso, fmtWhole } from "../shared/format";
 import { Figure } from "../shared/Figure";
 import { baseCurrency } from "../shared/currency";
 import { ACCOUNT_GLYPH, Glyph, Section } from "../shared/ui";
-import { ACCOUNT_TYPE_LABEL, DEBT_TYPES, useLedgerCtx, type Account } from "./ledger";
+import { ACCOUNT_TYPE_LABEL, DEBT_TYPES, sumCents, useLedgerCtx, type Account } from "./ledger";
 import { useMoney } from "./MoneyHQ";
 
 const NetWorth = lazy(() => import("./NetWorth"));
 const ReconcileDialog = lazy(() => import("./ReconcileDialog"));
+const AddAccount = lazy(() => import("./AddAccount"));
 
 const GROUPS: { key: string; title: string; types: string[] }[] = [
   { key: "cash", title: "Cash", types: ["checking", "savings", "cash"] },
@@ -34,30 +36,12 @@ const GROUPS: { key: string; title: string; types: string[] }[] = [
 
 export default function Accounts() {
   const l = useLedgerCtx();
-  const { reloadOverview, overview } = useMoney();
+  const { reloadOverview, overview, instanceId } = useMoney();
   const pfInstance = useWorkspace((s) => s.lifeapps.find((i) => i.appId === "portfolio")?.id);
   const [reconciling, setReconciling] = useState<Account | null>(null);
-  const history = useMemo(() => {
-    // 90-day daily balances per account, walking back from today's balance.
-    const today = todayIso();
-    const out = new Map<Id, number[]>();
-    for (const a of l.accounts) {
-      const days: number[] = [];
-      let bal = a.balance;
-      const txs = l.txns.filter((t) => t.accountId === a.id);
-      let k = 0;
-      for (let d = 0; d < 90; d++) {
-        const day = shift(today, -d);
-        days.push(bal);
-        while (k < txs.length && txs[k].date >= day) {
-          bal -= txs[k].amount;
-          k++;
-        }
-      }
-      out.set(a.id, days.reverse());
-    }
-    return out;
-  }, [l.accounts, l.txns]);
+  const [adding, setAdding] = useState(false);
+  // 90-day daily balances per account, computed by the backend (`finance_ledger`).
+  const history = useMemo(() => new Map<Id, number[]>(l.accounts.map((a) => [a.id, a.history])), [l.accounts]);
   // One source of truth: the tiles are the backend's net-worth figures (`finance_overview`), never re-derived here.
   // Investment accounts are replaced by Portfolio's market value when the backend counted it (`investments`), shown
   // once on the first open investment account — the same rule the backend applies (see FinanceOverview.netWorth).
@@ -80,17 +64,22 @@ export default function Accounts() {
     : undefined;
   return (
     <div className="flex flex-col gap-4">
-      <div className="fh-kpis" style={{ gridTemplateColumns: "repeat(3, minmax(0, 1fr))" }}>
+      <div className="fh-kpis fh-kpis-3">
         <SummaryTile id="assets" label="Assets" value={assets} currency={base} />
         <SummaryTile id="debts" label="Debts" value={liabilities} currency={base} />
         <SummaryTile id="networth" label="Net worth" value={netWorth} currency={base} emphasis inputs={nwInputs} note={foreignNote} />
       </div>
       {foreignNote ? <p className="text-caption text-tertiary -mt-2">{foreignNote}</p> : null}
+      <div className="flex items-center justify-end -mb-2">
+        <Button size="sm" variant="secondary" icon={Plus} onClick={() => setAdding(true)}>
+          Add account
+        </Button>
+      </div>
       <div className="flex flex-col gap-4">
         {GROUPS.map((g) => {
           const list = l.accounts.filter((a) => g.types.includes(a.type) && !a.closed);
           if (!list.length) return null;
-          const total = list.reduce((s, a) => s + (valueOf(a) ?? 0), 0);
+          const total = sumCents(list.map((a) => valueOf(a) ?? 0));
           return (
             <Section key={g.key} title={g.title} actions={<span className="text-body-sm font-semibold tabular"><Sensitive>{fmtMoney(total)}</Sensitive></span>} pad={false}>
               <div className="pb-2">
@@ -106,11 +95,13 @@ export default function Accounts() {
           <Section title="Investments" actions={<span className="text-body-sm font-semibold tabular"><Sensitive>{fmtMoney(pfValue)}</Sensitive></span>} pad={false}>
             <div className="fh-acct">
               <Glyph name={ACCOUNT_GLYPH.investment} color="blue" size={36} />
-              <div className="min-w-0 flex-1 text-body font-medium">Portfolio</div>
+              <div className="fh-acct-main text-body font-medium">{appName("portfolio")}</div>
               <Button size="xs" variant="ghost" iconRight={ExternalLink} onClick={() => pfInstance && navigate({ t: "app", instanceId: pfInstance })}>
-                Valued by Portfolio
+                Valued by {appName("portfolio")}
               </Button>
-              <Amount value={toMoney(pfValue)} className="text-body font-semibold w-[130px]" align="end" />
+              <div className="fh-acct-val">
+                <Amount value={toMoney(pfValue)} className="text-body font-semibold" align="end" />
+              </div>
             </div>
           </Section>
         ) : null}
@@ -120,6 +111,11 @@ export default function Accounts() {
           <NetWorth />
         </Suspense>
       </div>
+      {adding ? (
+        <Suspense fallback={null}>
+          <AddAccount instanceId={instanceId} onClose={() => setAdding(false)} onCreated={() => { l.reload(); reloadOverview(); }} />
+        </Suspense>
+      ) : null}
       {reconciling ? (
         <Suspense fallback={null}>
           <ReconcileDialog
@@ -135,12 +131,6 @@ export default function Accounts() {
       ) : null}
     </div>
   );
-}
-
-function shift(day: string, n: number): string {
-  const d = new Date(`${day}T12:00:00`);
-  d.setDate(d.getDate() + n);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
 function SummaryTile({ id, label, value, currency, emphasis, inputs, note }: { id: "assets" | "debts" | "networth"; label: string; value: number | null; currency: string; emphasis?: boolean; inputs?: { label: string; value: string }[]; note?: string }) {
@@ -169,7 +159,7 @@ function AccountRow({ a, value, spark, viaPortfolio, pfInstance, onReconcile }: 
   return (
     <div className="fh-acct">
       <Glyph name={ACCOUNT_GLYPH[a.type]} color={debt ? "orange" : a.type === "investment" ? "blue" : "green"} size={36} />
-      <div className="min-w-0 flex-1">
+      <div className="fh-acct-main">
         <div className="flex items-center gap-2">
           <span className="truncate text-body font-medium">{a.name}</span>
           {a.onBudget ? <Badge tone="outline">On budget</Badge> : null}
@@ -198,15 +188,18 @@ function AccountRow({ a, value, spark, viaPortfolio, pfInstance, onReconcile }: 
           </Tooltip>
         ) : viaPortfolio ? (
           <Button size="xs" variant="ghost" iconRight={ExternalLink} onClick={() => pfInstance && navigate({ t: "app", instanceId: pfInstance })}>
-            Valued by Portfolio
+            Valued by {appName("portfolio")}
           </Button>
         ) : a.onBudget ? (
+          // "Reconciled" is bank jargon: the figure says what it means and how to do it (MO-N02).
           <span className="text-caption text-tertiary" style={{ fontWeight: 400 }}>
-            {reconciledAgo === null ? "Never reconciled" : reconciledAgo === 0 ? "Reconciled today" : `Reconciled ${reconciledAgo} days ago`}
+            <Figure id="acct.reconciled" inputs={a.reconciled ? [{ label: "Last checked", value: dayLabel(a.reconciled, true), sensitive: false }] : undefined}>
+              {reconciledAgo === null ? "Never reconciled" : reconciledAgo === 0 ? "Reconciled today" : `Reconciled ${reconciledAgo} days ago`}
+            </Figure>
           </span>
         ) : null}
       </div>
-      <div className="flex flex-col items-end w-[130px] flex-none">
+      <div className="fh-acct-val">
         {value === null ? (
           <span className="text-caption text-tertiary" style={{ fontWeight: 400 }}>
             In the Portfolio value
@@ -215,16 +208,21 @@ function AccountRow({ a, value, spark, viaPortfolio, pfInstance, onReconcile }: 
           <Amount value={toMoney(value)} className="text-body font-semibold" align="end" />
         )}
         {!viaPortfolio && Math.abs(a.cleared - a.balance) > 0.004 ? (
+          // What "cleared" means, and why it differs from the balance above it (MO-N02).
           <span className="text-caption text-tertiary tabular" style={{ fontWeight: 400 }}>
-            <Sensitive>{fmtMoney(a.cleared)}</Sensitive> cleared
+            <Figure id="acct.cleared" inputs={[{ label: "Balance", value: fmtMoney(a.balance) }, { label: "Not cleared yet", value: fmtMoney(Math.round((a.balance - a.cleared) * 100) / 100) }]}>
+              <Sensitive>{fmtMoney(a.cleared)}</Sensitive> cleared
+            </Figure>
           </span>
         ) : null}
       </div>
-      <div className="w-[96px] flex justify-end flex-none">
+      <div className="fh-acct-act">
         {a.onBudget ? (
-          <Button size="xs" variant="secondary" icon={Scale} onClick={onReconcile}>
-            Reconcile
-          </Button>
+          <Tooltip content="Check this account against a bank statement">
+            <Button size="xs" variant="secondary" icon={Scale} onClick={onReconcile}>
+              Reconcile
+            </Button>
+          </Tooltip>
         ) : null}
       </div>
     </div>

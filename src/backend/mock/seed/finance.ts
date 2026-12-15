@@ -22,8 +22,9 @@ import type { KnownServices, MockCtx } from '../ctx';
 import { closeOn, instrument } from '../market';
 import { createRng, type Rng } from '../rng';
 import { TAX_DEDUCTION_CATEGORIES, type TaxDeductionCategory } from '../../taxDeductions';
+import { vaultSettings } from '../lib/settings';
 
-const TAX_CATEGORY_COLORS: Record<TaxDeductionCategory['key'], BlockColor> = {
+export const TAX_CATEGORY_COLORS: Record<TaxDeductionCategory['key'], BlockColor> = {
   charity: 'pink',
   medical: 'red',
   salt: 'blue',
@@ -67,7 +68,8 @@ export interface TaxSet {
   id: Id;
   instanceId: Id | null;
   rootPageId: Id | null;
-  dbs: { documents: Id; deductions: Id; payments: Id };
+  /** No estimated payments outside the United States (the Generic organizer). */
+  dbs: { documents: Id; deductions: Id; payments?: Id };
   year: number;
   createdAt: number;
 }
@@ -519,6 +521,9 @@ function seedMoneySample(ctx: MockCtx, set: FinSet): void {
   for (const a of ACCOUNTS) {
     const r = createRow(ctx, set.dbs.accounts, {
       silent: true,
+      // Sample data like every row of the sample set, as desktop flags its sample accounts: "Remove sample data"
+      // takes them away with their transactions.
+      sample: true,
       values: {
         [primary(set.dbs.accounts)]: V.text(a.name),
         [A['acct.type']]: V.sel(a.type),
@@ -779,7 +784,39 @@ export function provisionPortfolio(ctx: MockCtx, o: ProvisionOpts): PfSet {
   const set: PfSet = { id: ctx.id(), instanceId: o.instanceId, rootPageId: o.parentId, dbs: { accounts: accounts.db.id, securities: securities.db.id, txns: txns.db.id, targets: targets.db.id }, benchmark: 'EMP500:INDEX', createdAt: now };
   pfSets(ctx).insert(set);
   if (o.sample) seedPortfolioSample(ctx, set);
+  // Desktop makes the setup's accounts with or without sample data; the demo seed's curated accounts stand in for
+  // its own answers.
+  if (!(o.sample && ctx.seeding)) addSetupAccounts(ctx, set);
   return set;
+}
+
+/**
+ * portfolio.json's `inv_accounts` rows: one account per setup answer (`answers.accounts`), as desktop makes them.
+ * "Basis method" stays empty, so the account uses the method chosen in setup (r3-fin-basis). With sample data, a
+ * sample account of the same name stands for the answer's account (no two "Roth IRA" rows).
+ */
+function addSetupAccounts(ctx: MockCtx, set: PfSet): void {
+  const inst = set.instanceId ? ctx.services.get<{ get(id: Id): { answers?: Record<string, unknown> } | undefined }>('lifeapp.api')?.get(set.instanceId) : undefined;
+  const answered = inst?.answers?.accounts;
+  const list = Array.isArray(answered) ? (answered as Record<string, unknown>[]) : [];
+  const A = roleIds(ctx, set.dbs.accounts);
+  const P = ctx.db.table<DbRecord>('db_databases').require(set.dbs.accounts).primaryPropId;
+  const str = (v: unknown, d: string) => (typeof v === 'string' && v.trim() ? v.trim() : d);
+  const titleOf = (r: RowRecord) => {
+    const v = r.values[P] as { t?: string; v?: { text?: string }[] } | undefined;
+    return v?.t === 'text' && Array.isArray(v.v) ? v.v.map((x) => x.text ?? '').join('') : '';
+  };
+  const taken = new Set(ctx.db.table<RowRecord>('db_rows').filter((r) => r.databaseId === set.dbs.accounts && !r.deletedAt).map((r) => titleOf(r).trim().toLowerCase()));
+  for (const a of list) {
+    if (!a || typeof a !== 'object') continue;
+    const name = str(a.name, 'Account');
+    if (taken.has(name.toLowerCase())) continue;
+    taken.add(name.toLowerCase());
+    createRow(ctx, set.dbs.accounts, {
+      silent: true,
+      values: { [P]: V.text(name), [A['iacct.broker']]: V.text(str(a.broker, '')), [A['iacct.type']]: V.sel(str(a.type, 'taxable')), [A['iacct.tax']]: V.sel(str(a.taxTreatment, 'taxable')), [A['iacct.currency']]: V.text(str(a.currency, 'USD')) },
+    });
+  }
 }
 
 function labelOf(id: string): string {
@@ -805,7 +842,7 @@ function seedPortfolioSample(ctx: MockCtx, set: PfSet): void {
   ];
   const acctId = new Map<string, Id>();
   for (const a of accts) {
-    const r = createRow(ctx, set.dbs.accounts, { silent: true, sample: true, values: { [P(set.dbs.accounts)]: V.text(a.name), [A['iacct.broker']]: V.text(a.broker), [A['iacct.type']]: V.sel(a.type), [A['iacct.tax']]: V.sel(a.tax), [A['iacct.basis']]: V.sel('fifo'), [A['iacct.currency']]: V.text('USD') } });
+    const r = createRow(ctx, set.dbs.accounts, { silent: true, sample: true, values: { [P(set.dbs.accounts)]: V.text(a.name), [A['iacct.broker']]: V.text(a.broker), [A['iacct.type']]: V.sel(a.type), [A['iacct.tax']]: V.sel(a.tax), [A['iacct.currency']]: V.text('USD') } });
     acctId.set(a.key, r.id);
   }
   const held = ['AXIS:ARCX', 'TERRA:ARCX', 'MERI:ARCX', 'LEDG:ARCX', 'BRIX:XNYS', 'EMPX:XNAS', 'NOVA:XNAS', 'BTC:CRYPTO'];
@@ -938,7 +975,7 @@ function seedPortfolioSample(ctx: MockCtx, set: PfSet): void {
 
 // ───────────────────────────────────────────────────────────────────────────── Tax Organizer
 
-export function provisionTax(ctx: MockCtx, o: ProvisionOpts & { year?: number }): TaxSet {
+export function provisionTax(ctx: MockCtx, o: ProvisionOpts & { year?: number; country?: string }): TaxSet {
   const existing = o.instanceId ? taxSets(ctx).find((s) => s.instanceId === o.instanceId) : undefined;
   if (existing) return existing;
   const now = ctx.clock.now();
@@ -946,11 +983,17 @@ export function provisionTax(ctx: MockCtx, o: ProvisionOpts & { year?: number })
   const year = o.year ?? (today.slice(5) < '04-16' ? Number(today.slice(0, 4)) - 1 : Number(today.slice(0, 4)));
   const ws = o.workspaceId ?? ctx.workspaceId();
   const common = { workspaceId: ws, parentId: o.parentId, appInstanceId: o.instanceId ?? undefined, createdAt: now - 120 * DAY, silent: true };
+  // Outside the United States Taxes is the Generic organizer, as on desktop (tax-organizer.json `when`, r3-x-taxseed):
+  // plain titles, no US pack wording, no US-only deduction categories, no Estimated payments table, amounts in the
+  // workspace currency and sample rows without US forms.
+  const us = (o.country ?? 'US').toUpperCase() === 'US';
+  const currency = us ? 'USD' : vaultSettings(ctx).baseCurrency || 'USD';
+  const titled = (t: string) => (us ? `Tax ${year} · ${t}` : t);
   const docs = createDatabase(ctx, {
     ...common,
-    title: `Tax ${year} · Document checklist`,
+    title: titled('Document checklist'),
     icon: lucide('folder-check', 'yellow'),
-    description: 'Generated from the US pack and your answers. Status moves Expected → Received → Reviewed → Sent to preparer.',
+    description: us ? 'Generated from the US pack and your answers. Status moves Expected → Received → Reviewed → Sent to preparer.' : 'Every form you expect, when it should arrive, and where it is.',
     properties: [
       { name: 'Document', type: 'title', role: 'taxdoc.name' },
       { name: 'Issuer', type: 'text', role: 'taxdoc.issuer' },
@@ -962,16 +1005,18 @@ export function provisionTax(ctx: MockCtx, o: ProvisionOpts & { year?: number })
     ],
     views: [{ name: 'Checklist', layout: 'table' }, { name: 'By status', layout: 'board' }],
   });
+  // The same keys and names as the desktop manifest (`TAX_DEDUCTION_CATEGORIES`, held by the parity test); the US-only
+  // ones (State & local taxes, HSA, Traditional IRA: tax-organizer.json options with `when`) only in the US.
+  const US_ONLY: readonly string[] = ['salt', 'hsa', 'ira'];
   const deductions = createDatabase(ctx, {
     ...common,
-    title: `Tax ${year} · Deductions & credits`,
+    title: titled('Deductions & credits'),
     icon: lucide('hand-coins', 'yellow'),
     properties: [
       { name: 'Description', type: 'title', role: 'taxded.desc' },
       { name: 'Date', type: 'date', role: 'taxded.date' },
-      // The same keys and names as the desktop manifest (`TAX_DEDUCTION_CATEGORIES`, held by the parity test).
-      { name: 'Category', type: 'select', role: 'taxded.category', config: { options: TAX_DEDUCTION_CATEGORIES.map((c) => ({ id: c.key, name: c.name, color: TAX_CATEGORY_COLORS[c.key] })) } },
-      { name: 'Amount', type: 'money', role: 'taxded.amount', config: { currency: 'USD' } },
+      { name: 'Category', type: 'select', role: 'taxded.category', config: { options: TAX_DEDUCTION_CATEGORIES.filter((c) => us || !US_ONLY.includes(c.key)).map((c) => ({ id: c.key, name: c.name, color: TAX_CATEGORY_COLORS[c.key] })) } },
+      { name: 'Amount', type: 'money', role: 'taxded.amount', config: { currency } },
       // A fraction (1 = 100%), as on desktop.
       { name: 'Deductible %', type: 'number', role: 'taxded.pct', config: { format: 'percent' } },
       { name: 'Payee', type: 'text', role: 'taxded.payee' },
@@ -979,22 +1024,51 @@ export function provisionTax(ctx: MockCtx, o: ProvisionOpts & { year?: number })
       { name: 'Tax year', type: 'number', role: 'taxded.year' },
     ],
   });
-  const payments = createDatabase(ctx, {
-    ...common,
-    title: `Tax ${year} · Estimated payments`,
-    icon: lucide('calendar-check', 'yellow'),
-    properties: [
-      { name: 'Period', type: 'title', role: 'taxpay.period' },
-      { name: 'Due date', type: 'date', role: 'taxpay.due' },
-      { name: 'Paid amount', type: 'money', role: 'taxpay.amount', config: { currency: 'USD' } },
-      { name: 'Paid date', type: 'date', role: 'taxpay.date' },
-      { name: 'Method', type: 'select', role: 'taxpay.method', config: { options: [{ id: 'direct_pay', name: 'IRS Direct Pay', color: 'blue' }, { id: 'eftps', name: 'EFTPS', color: 'purple' }, { id: 'check', name: 'Check', color: 'gray' }] } },
-    ],
-  });
-  const set: TaxSet = { id: ctx.id(), instanceId: o.instanceId, rootPageId: o.parentId, dbs: { documents: docs.db.id, deductions: deductions.db.id, payments: payments.db.id }, year, createdAt: now };
+  const payments = us
+    ? createDatabase(ctx, {
+        ...common,
+        title: titled('Estimated payments'),
+        icon: lucide('calendar-check', 'yellow'),
+        properties: [
+          { name: 'Period', type: 'title', role: 'taxpay.period' },
+          { name: 'Due date', type: 'date', role: 'taxpay.due' },
+          { name: 'Paid amount', type: 'money', role: 'taxpay.amount', config: { currency: 'USD' } },
+          { name: 'Paid date', type: 'date', role: 'taxpay.date' },
+          { name: 'Method', type: 'select', role: 'taxpay.method', config: { options: [{ id: 'direct_pay', name: 'IRS Direct Pay', color: 'blue' }, { id: 'eftps', name: 'EFTPS', color: 'purple' }, { id: 'check', name: 'Check', color: 'gray' }] } },
+        ],
+      })
+    : null;
+  const set: TaxSet = { id: ctx.id(), instanceId: o.instanceId, rootPageId: o.parentId, dbs: { documents: docs.db.id, deductions: deductions.db.id, ...(payments ? { payments: payments.db.id } : {}) }, year, createdAt: now };
   taxSets(ctx).insert(set);
-  if (o.sample) seedTaxSample(ctx, set);
+  if (o.sample) (us ? seedTaxSample : seedGenericTaxSample)(ctx, set);
   return set;
+}
+
+/**
+ * Sample rows of the Generic organizer outside the United States, as crates/emp-store's sample generator makes them
+ * (two documents, two deductions; its two sample deadlines go on the app's Deadlines table): no W-2, 1099s or HSA.
+ */
+function seedGenericTaxSample(ctx: MockCtx, set: TaxSet): void {
+  const dbs = ctx.db.table<DbRecord>('db_databases');
+  const P = (id: Id) => dbs.require(id).primaryPropId;
+  const D = roleIds(ctx, set.dbs.documents);
+  const X = roleIds(ctx, set.dbs.deductions);
+  const day = (n: number) => ctx.clock.today(ctx.clock.now() + n * DAY);
+  const docs: [string, string, string, string, string?][] = [
+    ['Income statement from your employer', 'Former employer', day(-30), 'expected'],
+    ['Bank interest statement', 'Sample Bank', day(-40), 'received', 'Interest 212'],
+  ];
+  for (const [doc, issuer, by, status, summary] of docs) {
+    createRow(ctx, set.dbs.documents, { silent: true, sample: true, values: { [P(set.dbs.documents)]: V.text(doc), [D['taxdoc.issuer']]: V.text(issuer), [D['taxdoc.for']]: V.text('self'), [D['taxdoc.expected']]: V.date(by), [D['taxdoc.status']]: V.status(status), ...(summary ? { [D['taxdoc.summary']]: V.text(summary) } : {}) } });
+  }
+  const ded: [string, string, string, number][] = [
+    ['Laptop for client work', day(-60), 'business', 1_240_00],
+    ['Food bank donation', day(-20), 'charity', 300_00],
+  ];
+  const currency = vaultSettings(ctx).baseCurrency || 'USD';
+  for (const [desc, date, cat, amt] of ded) {
+    createRow(ctx, set.dbs.deductions, { silent: true, sample: true, values: { [P(set.dbs.deductions)]: V.text(desc), [X['taxded.date']]: V.date(date), [X['taxded.category']]: V.sel(cat), [X['taxded.amount']]: V.money(amt, currency), [X['taxded.pct']]: V.num(1) } });
+  }
 }
 
 function seedTaxSample(ctx: MockCtx, set: TaxSet): void {
@@ -1002,7 +1076,8 @@ function seedTaxSample(ctx: MockCtx, set: TaxSet): void {
   const P = (id: Id) => dbs.require(id).primaryPropId;
   const D = roleIds(ctx, set.dbs.documents);
   const X = roleIds(ctx, set.dbs.deductions);
-  const Q = roleIds(ctx, set.dbs.payments);
+  const payDb = set.dbs.payments;
+  const Q = payDb ? roleIds(ctx, payDb) : {};
   const y = set.year;
   const next = y + 1;
   const docs: [string, string, string, string, string, string?][] = [
@@ -1014,7 +1089,8 @@ function seedTaxSample(ctx: MockCtx, set: TaxSet): void {
     ['1098-E', 'Federal Direct', 'Student loan interest', `${next}-01-31`, 'expected'],
     ['5498', 'Harbor Brokerage', 'Roth IRA contributions', `${next}-05-31`, 'expected'],
     ['1099-K', 'Ledgerline Exchange', 'Crypto platform activity', `${next}-01-31`, 'na', 'Below reporting threshold'],
-    [`Prior-year return (${y - 1})`, 'Self', 'Safe-harbor amounts', `${y}-04-15`, 'reviewed', 'AGI and total tax for safe harbor'],
+    // tax-organizer.json's `prior-return` row, named as desktop names it (a setup's answer row of this name stands for it).
+    ['Last year’s tax return', 'Self', 'Safe-harbor amounts', `${y}-04-15`, 'reviewed', 'AGI and total tax for safe harbor'],
   ];
   for (const [doc, issuer, purpose, by, status, notes] of docs) {
     createRow(ctx, set.dbs.documents, { silent: true, sample: true, values: { [P(set.dbs.documents)]: V.text(doc), [D['taxdoc.issuer']]: V.text(issuer), [D['taxdoc.for']]: V.text(purpose), [D['taxdoc.expected']]: V.date(by), [D['taxdoc.status']]: V.status(status), ...(notes ? { [D['taxdoc.notes']]: V.text(notes) } : {}) } });
@@ -1040,11 +1116,14 @@ function seedTaxSample(ctx: MockCtx, set: TaxSet): void {
     ['Q3', `${y}-09-15`, 900_00, `${y}-09-14`],
     ['Q4', `${next}-01-15`, null, null],
   ];
-  for (const [period, due, amt, paid] of pays) {
-    createRow(ctx, set.dbs.payments, { silent: true, sample: true, values: { [P(set.dbs.payments)]: V.text(period), [Q['taxpay.due']]: V.date(due), ...(amt ? { [Q['taxpay.amount']]: V.money(amt), [Q['taxpay.method']]: V.sel('direct_pay') } : {}), ...(paid ? { [Q['taxpay.date']]: V.date(paid) } : {}) } });
+  for (const [period, due, amt, paid] of payDb ? pays : []) {
+    createRow(ctx, payDb as Id, { silent: true, sample: true, values: { [P(payDb as Id)]: V.text(period), [Q['taxpay.due']]: V.date(due), ...(amt ? { [Q['taxpay.amount']]: V.money(amt), [Q['taxpay.method']]: V.sel('direct_pay') } : {}), ...(paid ? { [Q['taxpay.date']]: V.date(paid) } : {}) } });
   }
-  // Household profile (wizard answers) used by the estimator; editable in the hub.
-  kvWrite(ctx, 'ui.tax', 'profile', {
+  // The demo's household profile (what its wizard answers say, plus the incomes the estimator works from), kept as
+  // the hub keeps an app's own profile: `profile:<instance>`. Only the demo seed writes one: desktop's sample data
+  // writes no profile, so a Taxes set up with sample data opens on its own answers, as on desktop.
+  if (!ctx.seeding || ctx.seedKind !== 'demo' || !set.instanceId) return;
+  kvWrite(ctx, 'ui.tax', `profile:${set.instanceId}`, {
     v: 1,
     packId: `us-federal-${y}`,
     year: y,
@@ -1156,6 +1235,9 @@ export function seed(ctx: MockCtx): void {
   ctx.seedRefs.set('finance.instance.moneyHq', money.instanceId);
   ctx.seedRefs.set('finance.instance.portfolio', pf.instanceId);
   ctx.seedRefs.set('finance.instance.tax', tax.instanceId);
+  // Portfolio's Lots database holds the sample's open lots from the start, as desktop's upkeep fills it right after
+  // setup (the last seed step, so no seeded id moves).
+  ctx.services.get<(c: MockCtx) => void>('portfolio.syncAllLots')?.(ctx);
   ctx.pages.emitTree(ws, [money.rootPageId, pf.rootPageId, tax.rootPageId]);
 }
 

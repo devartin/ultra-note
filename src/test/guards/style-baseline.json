@@ -18,31 +18,25 @@
     "tofixed_finance": "toFixed( in finance features (use the money/number formatters)"
   },
   "totals": {
-    "color_literal": 434,
-    "shadow_literal": 411,
-    "gradient": 146,
-    "backdrop_filter": 20,
-    "keyframes": 72,
-    "infinite_animation": 6,
+    "color_literal": 142,
+    "shadow_literal": 67,
+    "gradient": 7,
+    "backdrop_filter": 0,
+    "keyframes": 25,
+    "infinite_animation": 5,
     "transition_all": 0,
-    "font_weight_off_scale": 45,
-    "radius_off_scale": 193,
-    "uppercase": 16,
-    "inline_style": 415,
+    "font_weight_off_scale": 1,
+    "radius_off_scale": 26,
+    "uppercase": 1,
+    "inline_style": 340,
     "usd_literal": 58,
-    "sparkles_import": 3,
-    "deltapill_import": 9,
-    "tofixed_finance": 60
+    "sparkles_import": 1,
+    "deltapill_import": 1,
+    "tofixed_finance": 37
   },
   "files": {
-    "src/App.css": {
-      "color_literal": 19,
-      "radius_off_scale": 1,
-      "shadow_literal": 1
-    },
     "src/app/App.tsx": {
-      "inline_style": 2,
-      "radius_off_scale": 1
+      "inline_style": 1
     },
     "src/charts/Area.tsx": {
       "usd_literal": 1
@@ -107,22 +101,7 @@
       "radius_off_scale": 2
     },
     "src/features/calendar/calendar.css": {
-      "color_literal": 30,
-      "font_weight_off_scale": 4,
-      "gradient": 14,
-      "keyframes": 2,
-      "radius_off_scale": 11,
-      "shadow_literal": 26
-    },
-    "src/features/databases/databases.css": {
-      "backdrop_filter": 4,
-      "color_literal": 33,
-      "font_weight_off_scale": 5,
-      "gradient": 31,
-      "keyframes": 7,
-      "radius_off_scale": 26,
-      "shadow_literal": 96,
-      "uppercase": 3
+      "keyframes": 1
     },
     "src/features/databases/engine/aggregate.ts": {
       "usd_literal": 1
@@ -144,7 +123,7 @@
       "usd_literal": 1
     },
     "src/features/databases/properties/CellView.tsx": {
-      "inline_style": 4
+      "inline_style": 3
     },
     "src/features/databases/properties/OptionPicker.tsx": {
       "inline_style": 1
@@ -173,22 +152,8 @@
     "src/features/databases/views/TableView.tsx": {
       "inline_style": 23
     },
-    "src/features/editor/DailyNote.tsx": {
-      "radius_off_scale": 1
-    },
-    "src/features/editor/PageView.tsx": {
-      "radius_off_scale": 1
-    },
     "src/features/editor/dev/preview.tsx": {
       "usd_literal": 2
-    },
-    "src/features/editor/editor-v2.css": {
-      "backdrop_filter": 8,
-      "color_literal": 23,
-      "gradient": 22,
-      "keyframes": 14,
-      "radius_off_scale": 3,
-      "shadow_literal": 46
     },
     "src/features/editor/menus/BlockHandle.tsx": {
       "inline_style": 1
@@ -208,20 +173,11 @@
     "src/features/editor/menus/OverlayHost.tsx": {
       "inline_style": 1
     },
-    "src/features/editor/menus/slashItems.ts": {
-      "sparkles_import": 1
-    },
     "src/features/editor/nodeviews/ImageView.tsx": {
       "inline_style": 2
     },
-    "src/features/editor/nodeviews/sources.tsx": {
-      "sparkles_import": 1
-    },
     "src/features/editor/page/Cover.tsx": {
       "inline_style": 1
-    },
-    "src/features/editor/page/HistoryDrawer.tsx": {
-      "radius_off_scale": 1
     },
     "src/features/finance/DebtPlanner.tsx": {
       "inline_style": 7,
@@ -231,10 +187,10 @@
       "inline_style": 9
     },
     "src/features/finance/Forecast.tsx": {
-      "inline_style": 8
+      "inline_style": 5
     },
     "src/features/finance/ImportWizard/ImportWizard.tsx": {
-      "inline_style": 10
+      "inline_style": 8
     },
     "src/features/finance/MoneyHQ/Accounts.tsx": {
       "inline_style": 10,
@@ -242,17 +198,14 @@
     },
     "src/features/finance/MoneyHQ/Budget.tsx": {
       "inline_style": 4,
-      "tofixed_finance": 7
+      "tofixed_finance": 4
     },
     "src/features/finance/MoneyHQ/Goals.tsx": {
-      "inline_style": 3,
-      "tofixed_finance": 6
+      "inline_style": 1,
+      "tofixed_finance": 3
     },
     "src/features/finance/MoneyHQ/MoneyHQ.tsx": {
       "inline_style": 2
-    },
-    "src/features/finance/MoneyHQ/NetWorth.tsx": {
-      "deltapill_import": 1
     },
     "src/features/finance/MoneyHQ/Overview.tsx": {
       "inline_style": 1,
@@ -263,33 +216,25 @@
     },
     "src/features/finance/MoneyHQ/Transactions.tsx": {
       "inline_style": 5,
-      "tofixed_finance": 5
+      "tofixed_finance": 4
     },
     "src/features/finance/MoneyHQ/insights.ts": {
       "tofixed_finance": 2
     },
     "src/features/finance/MoneyHQ/ledger.ts": {
-      "tofixed_finance": 5
+      "tofixed_finance": 3
     },
     "src/features/finance/MoneyHQ/widgets.tsx": {
-      "inline_style": 8
+      "inline_style": 2
     },
     "src/features/finance/Rules/RulesEditor.tsx": {
       "inline_style": 2
-    },
-    "src/features/finance/shared/SpendWheel.tsx": {
-      "color_literal": 1,
-      "inline_style": 10,
-      "tofixed_finance": 1
     },
     "src/features/finance/shared/charts.tsx": {
       "inline_style": 1
     },
     "src/features/finance/shared/finance.css": {
-      "backdrop_filter": 2,
-      "color_literal": 4,
-      "gradient": 2,
-      "keyframes": 4
+      "keyframes": 1
     },
     "src/features/finance/shared/format.ts": {
       "tofixed_finance": 3
@@ -297,21 +242,8 @@
     "src/features/finance/shared/ui.tsx": {
       "inline_style": 2
     },
-    "src/features/integrations/GoogleSetupSheet.tsx": {
-      "inline_style": 2,
-      "uppercase": 1
-    },
     "src/features/integrations/NetworkLog.tsx": {
       "inline_style": 3
-    },
-    "src/features/integrations/integrations.css": {
-      "color_literal": 38,
-      "font_weight_off_scale": 1,
-      "gradient": 13,
-      "keyframes": 6,
-      "radius_off_scale": 15,
-      "shadow_literal": 30,
-      "uppercase": 1
     },
     "src/features/lifeapps/AppTile.tsx": {
       "inline_style": 1
@@ -325,18 +257,9 @@
     "src/features/lifeapps/WizardSheet.tsx": {
       "color_literal": 1,
       "inline_style": 3,
-      "uppercase": 1,
       "usd_literal": 1
     },
-    "src/features/lifeapps/apps/Habits.tsx": {
-      "radius_off_scale": 1
-    },
-    "src/features/lifeapps/apps/LifeOS.tsx": {
-      "inline_style": 1,
-      "radius_off_scale": 1
-    },
     "src/features/lifeapps/apps/Studio.tsx": {
-      "gradient": 1,
       "inline_style": 4,
       "shadow_literal": 2
     },
@@ -353,13 +276,8 @@
       "color_literal": 7
     },
     "src/features/lifeapps/lifeapps.css": {
-      "color_literal": 28,
-      "font_weight_off_scale": 21,
-      "gradient": 14,
-      "keyframes": 2,
-      "radius_off_scale": 37,
-      "shadow_literal": 30,
-      "uppercase": 2
+      "color_literal": 2,
+      "keyframes": 1
     },
     "src/features/lifeapps/mock/env.ts": {
       "usd_literal": 2
@@ -370,59 +288,33 @@
     "src/features/lifeapps/mock/metrics.ts": {
       "usd_literal": 3
     },
-    "src/features/lifeapps/mock/workbooks.ts": {
-      "color_literal": 8
-    },
     "src/features/lifeapps/steps/fields.tsx": {
       "usd_literal": 1
     },
     "src/features/markets/CandleChart.tsx": {
-      "inline_style": 1,
-      "tofixed_finance": 1
+      "inline_style": 1
     },
     "src/features/markets/MarketsPage.tsx": {
-      "deltapill_import": 1,
-      "inline_style": 1,
-      "tofixed_finance": 5
-    },
-    "src/features/markets/QuoteTile.tsx": {
-      "deltapill_import": 1,
-      "tofixed_finance": 1
-    },
-    "src/features/markets/markets.css": {
-      "backdrop_filter": 2
+      "inline_style": 1
     },
     "src/features/portfolio/HoldingPage.tsx": {
-      "deltapill_import": 2,
-      "inline_style": 2,
-      "radius_off_scale": 1,
+      "inline_style": 1,
       "tofixed_finance": 1
     },
     "src/features/portfolio/Holdings.tsx": {
-      "deltapill_import": 1,
       "inline_style": 4,
       "tofixed_finance": 1
     },
     "src/features/portfolio/IPS.tsx": {
       "inline_style": 3
     },
-    "src/features/portfolio/Performance.tsx": {
-      "deltapill_import": 1
-    },
     "src/features/portfolio/PortfolioDashboard.tsx": {
-      "deltapill_import": 1,
-      "inline_style": 10,
-      "tofixed_finance": 8
+      "inline_style": 4,
+      "tofixed_finance": 5
     },
     "src/features/portfolio/RebalancePlanner.tsx": {
       "inline_style": 5,
       "tofixed_finance": 2
-    },
-    "src/features/portfolio/portfolio.css": {
-      "color_literal": 1
-    },
-    "src/features/search/CommandPalette.tsx": {
-      "inline_style": 1
     },
     "src/features/search/calc.ts": {
       "usd_literal": 1
@@ -431,42 +323,25 @@
       "color_literal": 7,
       "inline_style": 2
     },
-    "src/features/search/palette.css": {
-      "color_literal": 3,
-      "gradient": 2,
-      "keyframes": 2,
-      "shadow_literal": 5
-    },
     "src/features/settings/SettingsPage.tsx": {
-      "radius_off_scale": 2
+      "radius_off_scale": 1
     },
     "src/features/settings/sections/Appearance.tsx": {
-      "color_literal": 48,
-      "gradient": 2,
-      "inline_style": 21
-    },
-    "src/features/settings/sections/Editor.tsx": {
-      "inline_style": 1
+      "color_literal": 14,
+      "inline_style": 5
     },
     "src/features/settings/sections/General.tsx": {
       "usd_literal": 1
-    },
-    "src/features/settings/security/SecurityCenter.tsx": {
-      "inline_style": 4
     },
     "src/features/settings/security/dialogs.tsx": {
       "inline_style": 3,
       "sparkles_import": 1
     },
     "src/features/settings/settings.css": {
-      "color_literal": 45,
-      "font_weight_off_scale": 13,
-      "gradient": 20,
-      "infinite_animation": 2,
-      "keyframes": 9,
-      "radius_off_scale": 29,
-      "shadow_literal": 49,
-      "uppercase": 7
+      "color_literal": 7,
+      "infinite_animation": 1,
+      "keyframes": 1,
+      "shadow_literal": 9
     },
     "src/features/sheets/CondFormatPopover.tsx": {
       "color_literal": 4,
@@ -474,7 +349,7 @@
       "inline_style": 3
     },
     "src/features/sheets/FormulaAssist.tsx": {
-      "inline_style": 2
+      "inline_style": 1
     },
     "src/features/sheets/GridView.tsx": {
       "inline_style": 1
@@ -499,15 +374,8 @@
       "gradient": 1
     },
     "src/features/sheets/sheets.css": {
-      "backdrop_filter": 2,
-      "color_literal": 4,
-      "gradient": 8,
-      "keyframes": 1,
-      "radius_off_scale": 10,
-      "shadow_literal": 20
-    },
-    "src/features/shell/ErrorBoundary.tsx": {
-      "inline_style": 1
+      "radius_off_scale": 3,
+      "shadow_literal": 9
     },
     "src/features/shell/ImportDialog.tsx": {
       "inline_style": 2
@@ -515,18 +383,10 @@
     "src/features/shell/OpenExternalPrompt.tsx": {
       "inline_style": 1
     },
-    "src/features/shell/PageActions.tsx": {
-      "inline_style": 1
-    },
     "src/features/shell/PageIcon.tsx": {
       "inline_style": 2
     },
     "src/features/shell/RightPanel.tsx": {
-      "inline_style": 2,
-      "shadow_literal": 1
-    },
-    "src/features/shell/RouteSkeleton.tsx": {
-      "gradient": 2,
       "inline_style": 1
     },
     "src/features/shell/Shell.tsx": {
@@ -536,33 +396,21 @@
       "inline_style": 1
     },
     "src/features/shell/Sidebar/PageTree.tsx": {
-      "inline_style": 5
+      "inline_style": 4
     },
     "src/features/shell/Sidebar/Sidebar.tsx": {
-      "inline_style": 5,
-      "shadow_literal": 1
-    },
-    "src/features/shell/Sidebar/lifeAppIdentity.ts": {
-      "color_literal": 7
-    },
-    "src/features/shell/TemplatesDialog.tsx": {
-      "inline_style": 1
-    },
-    "src/features/shell/TrashPage.tsx": {
-      "inline_style": 1
+      "inline_style": 3
     },
     "src/features/shell/chrome.css": {
       "color_literal": 4
     },
     "src/features/shell/shell.css": {
-      "backdrop_filter": 2,
-      "color_literal": 15,
-      "gradient": 7,
-      "keyframes": 3,
-      "shadow_literal": 15
+      "color_literal": 2,
+      "gradient": 2,
+      "keyframes": 1
     },
     "src/features/taxes/Estimator.tsx": {
-      "inline_style": 12,
+      "inline_style": 11,
       "tofixed_finance": 1
     },
     "src/features/taxes/QuarterlyPlan.tsx": {
@@ -570,13 +418,10 @@
       "tofixed_finance": 2
     },
     "src/features/taxes/TaxHub.tsx": {
-      "inline_style": 7
+      "inline_style": 5
     },
     "src/features/taxes/data.ts": {
-      "tofixed_finance": 6
-    },
-    "src/features/taxes/taxes.css": {
-      "shadow_literal": 1
+      "tofixed_finance": 3
     },
     "src/features/vault/AppMark.tsx": {
       "color_literal": 36,
@@ -586,14 +431,10 @@
       "inline_style": 1
     },
     "src/features/vault/Onboarding/steps.tsx": {
-      "inline_style": 3
+      "inline_style": 1
     },
     "src/features/vault/PasswordField.tsx": {
       "inline_style": 5
-    },
-    "src/features/vault/RecoveryCeremony.tsx": {
-      "color_literal": 6,
-      "inline_style": 3
     },
     "src/features/vault/RecoveryUnlock.tsx": {
       "inline_style": 1
@@ -617,32 +458,34 @@
       "infinite_animation": 2,
       "keyframes": 4,
       "radius_off_scale": 1,
-      "shadow_literal": 12
+      "shadow_literal": 11
     },
     "src/styles/editor.css": {
-      "color_literal": 4,
       "gradient": 1,
       "infinite_animation": 1,
-      "keyframes": 3,
-      "radius_off_scale": 34,
-      "shadow_literal": 39,
+      "keyframes": 2,
+      "radius_off_scale": 4,
+      "shadow_literal": 1,
       "uppercase": 1
+    },
+    "src/styles/grid-shared.css": {
+      "radius_off_scale": 2,
+      "shadow_literal": 2
     },
     "src/styles/grid.css": {
       "font_weight_off_scale": 1,
-      "gradient": 2,
-      "radius_off_scale": 13,
-      "shadow_literal": 25
+      "gradient": 1,
+      "radius_off_scale": 11,
+      "shadow_literal": 21
     },
     "src/styles/material.css": {
-      "gradient": 2,
       "shadow_literal": 8
     },
     "src/styles/print.css": {
       "color_literal": 9
     },
     "src/styles/theme.css": {
-      "keyframes": 15
+      "keyframes": 14
     },
     "src/ui/Avatar.tsx": {
       "inline_style": 2

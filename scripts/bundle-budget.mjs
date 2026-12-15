@@ -3,7 +3,10 @@
  * Bundle budget (PROGRAMME-v3 K6; chair: +5% per chunk, a new chunk > 50 KB fails, Home boot > +3% fails).
  *
  *   npx vite build && node scripts/bundle-budget.mjs          check dist/ against scripts/bundle-baseline.json
- *   npm run budget:update                                       re-snapshot the baseline from the current dist/
+ *   npm run budget:update -- --reason "why it grew"             re-snapshot the baseline from the current dist/
+ *
+ * A re-snapshot keeps the baseline's `history` and appends the reason with the old → new numbers, so the reviewed
+ * baseline says why each accepted growth happened (an update without --reason is refused).
  *
  * Chunks are keyed by file name without the content hash (`HomePage-AbCd1234.js` → `HomePage.js`); chunks that share
  * a name are summed. Sizes are gzip level 9 of the built bytes. Checks:
@@ -85,13 +88,32 @@ const totals = {
 };
 
 const current = {
-  description: 'Bundle budget baseline (gzip -9 bytes). Regenerate with `npm run budget:update` after an intended change; reviewers see the diff.',
+  description: 'Bundle budget baseline (gzip -9 bytes). Regenerate with `npm run budget:update -- --reason "…"` after an intended change; reviewers see the diff and the history.',
   homeBoot: { gzip: bootGzip, files: boot.size, entryChunks: BOOT_ROUTE_CHUNKS },
   totals,
   chunks: Object.fromEntries(Object.entries(chunks).sort(([a], [b]) => a.localeCompare(b)).map(([k, c]) => [k, c.gzip])),
 };
 
 if (flag('--update')) {
+  const reason = opt('--reason', '').trim();
+  if (!reason) fail('A re-snapshot needs a reason: npm run budget:update -- --reason "what grew and why".');
+  const prev = existsSync(BASELINE) ? JSON.parse(readFileSync(BASELINE, 'utf8')) : null;
+  const grew = prev
+    ? Object.entries(chunks)
+        .filter(([k, c]) => prev.chunks[k] !== undefined && c.gzip > prev.chunks[k] * (1 + CHUNK_TOLERANCE) && c.gzip - prev.chunks[k] > CHUNK_SLACK_BYTES)
+        .map(([k, c]) => `${k} ${kb(prev.chunks[k])} → ${kb(c.gzip)}`)
+    : [];
+  current.history = [
+    ...(prev?.history ?? []),
+    {
+      date: new Date().toISOString().slice(0, 10),
+      reason,
+      homeBoot: prev ? `${kb(prev.homeBoot.gzip)} → ${kb(bootGzip)}` : kb(bootGzip),
+      js: prev ? `${kb(prev.totals.js)} → ${kb(totals.js)}` : kb(totals.js),
+      css: prev ? `${kb(prev.totals.css)} → ${kb(totals.css)}` : kb(totals.css),
+      ...(grew.length ? { grew } : {}),
+    },
+  ];
   writeFileSync(BASELINE, JSON.stringify(current, null, 2) + '\n');
   console.log(`Wrote ${relative(ROOT, BASELINE)}: ${Object.keys(chunks).length} chunks, Home boot ${kb(bootGzip)} (${boot.size} files), JS ${kb(totals.js)}, CSS ${kb(totals.css)}.`);
   process.exit(0);

@@ -21,7 +21,6 @@
 
 /* Calendar month view (§5.11) */
 .emp-month-cell { min-height: 112px; border-right: 1px solid var(--border-subtle); border-bottom: 1px solid var(--border-subtle); padding: 6px; }
-.emp-month-today { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 9999px; background: var(--accent-solid); color: var(--accent-contrast); font-weight: 600; }
 .emp-event-chip { height: 20px; border-radius: 4px; padding: 0 6px; font-size: calc(12rem / 14); display: flex; align-items: center; gap: 4px; white-space: nowrap; overflow: hidden; }
 
 /* ───────────────────────────── Spreadsheet (§5.11 "Sheet grid (canvas)") ───────────────────────────── */
@@ -68,7 +67,6 @@
 .emp-tb-fmt { min-width: 92px; justify-content: space-between; }
 .emp-tb-fmt-label { min-width: 56px; text-align: left; font-variant-numeric: tabular-nums; }
 .emp-fmt-sample { color: var(--text-tertiary); font-variant-numeric: tabular-nums; font-size: 12px; }
-.emp-menu-item.is-current .emp-menu-label { color: var(--accent-text); font-weight: 500; }
 .emp-fmt-custom { display: flex; align-items: center; gap: 8px; padding: 4px 6px 4px; }
 .emp-fmt-custom-input {
   flex: 1; min-width: 0; height: 28px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--border);
@@ -84,7 +82,7 @@
   width: 22px; height: 22px; border-radius: 6px; border: 1px solid var(--border-field); box-shadow: none; cursor: pointer;
   transition: border-color var(--dur-hover-out) var(--ease-out);
 }
-.emp-swatch-pop .emp-swatch:hover { border-color: var(--border-strong); transition-duration: 0ms; }
+.emp-swatch-pop .emp-swatch:hover { border-color: var(--border-strong); transition-duration: var(--dur-hover); }
 .emp-swatch-pop .emp-swatch.is-current { box-shadow: 0 0 0 2px var(--bg-overlay), 0 0 0 3.5px var(--accent-solid); }
 .emp-swatch-pop .emp-swatch.is-none { background: var(--bg-canvas); overflow: hidden; }
 .emp-swatch-pop .emp-swatch.is-none::after {
@@ -209,22 +207,6 @@
   position: absolute; top: 10px; right: 18px; z-index: 6; width: 420px; padding: 6px; border-radius: 12px;
   background: var(--bg-overlay); box-shadow: var(--elev-3); display: flex; flex-direction: column; gap: 4px; transform-origin: top right;
 }
-.emp-find-row { display: flex; align-items: center; gap: 4px; }
-.emp-find-expand svg { transition: transform var(--dur-base) var(--ease-out); }
-.emp-find-expand.is-open svg { transform: rotate(90deg); }
-.emp-find-spacer { width: 24px; flex: none; }
-.emp-find-field {
-  flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; height: 30px; padding: 0 4px 0 10px; border-radius: 8px;
-  background: var(--bg-surface-1); box-shadow: inset 0 0 0 1px var(--border); transition: box-shadow var(--dur-fast) var(--ease-out);
-}
-.emp-find-field:focus-within { box-shadow: inset 0 0 0 1px var(--accent-solid), 0 0 0 3px color-mix(in oklab, var(--accent-solid) 22%, transparent); }
-.emp-find-input { flex: 1; min-width: 0; height: 100%; background: transparent; border: none; outline: none; color: var(--text-primary); font: 400 13px/1 var(--font-ui); }
-.emp-find-input::placeholder { color: var(--text-tertiary); }
-.emp-find-count { flex: none; font: 500 11.5px/1 var(--font-ui); font-variant-numeric: tabular-nums; color: var(--text-tertiary); padding: 0 4px; }
-.emp-find-opt { width: 24px; height: 24px; display: grid; place-items: center; border-radius: 5px; color: var(--text-tertiary); transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out); }
-.emp-find-opt:hover { background: var(--state-hover); color: var(--text-primary); }
-.emp-find-opt.is-on { background: var(--accent-soft); color: var(--accent-text); }
-.emp-find-note { padding: 2px 8px 2px 34px; font: 500 11.5px/16px var(--font-ui); color: var(--text-tertiary); }
 
 /* Footer: sheet tabs + status */
 .emp-wb-footer {
@@ -287,7 +269,7 @@
   transition: box-shadow var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 .emp-cf-scale:hover { box-shadow: inset 0 0 0 1px var(--accent-border), 0 0 0 3px var(--accent-soft); color: var(--text-primary); }
-.emp-cf-scale:active { transform: scale(0.985); }
+.emp-cf-scale:active { transform: scale(var(--press-scale)); }
 .emp-cf-scale-swatch { height: 18px; border-radius: 5px; box-shadow: inset 0 0 0 1px var(--border-subtle); }
 .emp-cf-scale-label { font: 500 11.5px/14px var(--font-ui); }
 .emp-cf-bars { display: flex; flex-direction: column; gap: 2px; height: 18px; justify-content: center; }

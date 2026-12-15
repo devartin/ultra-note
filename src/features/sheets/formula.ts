@@ -69,6 +69,8 @@ export function completionAt(text: string, caret: number): CompletionContext | n
   if (last.t !== 'name' && last.t !== 'ref' && last.t !== 'bool') return null;
   if (last.e !== caret) return null;
   if (!/^[A-Za-z_][A-Za-z0-9_.]*$/.test(last.v)) return null;
+  // A cell reference (B4, AA10) is not the start of a function or name.
+  if (last.t === 'ref' && /^\$?[A-Za-z]{1,3}\$?\d+$/.test(last.v)) return null;
   // Only after an operator, '(', ',' or '='.
   let prev: Token | undefined;
   for (let i = toks.length - 2; i >= 0; i--) {
@@ -165,4 +167,41 @@ export function rankFunctions(list: SheetFunctionInfo[], prefix: string, names: 
     .filter((x) => x.s < 99);
   const nm = names.map((n) => ({ kind: 'name' as const, name: n.name, s: score(n.name.toUpperCase()) - 0.25 })).filter((x) => x.s < 99);
   return [...fns, ...nm].sort((a, b) => a.s - b.s || a.name.localeCompare(b.name)).slice(0, 8);
+}
+
+/** "ROUND needs 2 values, separated by commas." for the desktop's "ROUND takes 2 arguments". A function that takes
+ *  any number of values (SUM, CHOOSE, IFS: up to the 254 or 255 a formula allows) "needs at least 1 value" — the
+ *  limit is the spreadsheet's, not something to learn. */
+function arityText(name: string, min: number, max: number): string {
+  if (max === 0) return `${name} doesn’t take any values. Leave its brackets empty.`;
+  const s = (n: number) => (n === 1 ? '' : 's');
+  if (max >= 254) return `${name} needs at least ${min} value${s(min)}${min > 1 ? ', separated by commas' : ''}.`;
+  const sep = max > 1 ? ', separated by commas' : '';
+  if (min === max) return `${name} needs ${min} value${s(min)}${sep}.`;
+  if (min === 0) return `${name} takes up to ${max} value${s(max)}${sep}.`;
+  return `${name} needs ${min} to ${max} values${sep}.`;
+}
+
+/**
+ * A formula or cell error in plain words: the parser's position spans ("(at 3..4)") are dropped and the common
+ * messages are explained the way a newcomer would understand them.
+ */
+export function friendlyFormulaError(message: string): string {
+  const m = message.replace(/\s*\((?:at\s+)?\d+\.\.\d+\)\s*$/, '').trim();
+  const known: [RegExp, string | ((x: RegExpExecArray) => string)][] = [
+    [/^Unexpected end of formula$/i, 'This formula isn’t finished. Add the missing value or closing bracket.'],
+    [/^Unexpected token$/i, 'Something in this formula is out of place. Check for a missing operator, comma or bracket.'],
+    [/^Expected , or \)$/i, 'A comma or a closing bracket is missing.'],
+    [/^Expected \($/i, 'Add an opening bracket after the function name.'],
+    [/^Expected , ; or \}$/i, 'A list in braces needs commas or semicolons between its values.'],
+    [/^Unexpected character '(.+)'$/i, (x) => `This formula can’t use the character “${x[1]}”.`],
+    [/^Circular reference\.?$/i, 'This formula refers back to its own cell, directly or through other cells.'],
+    [/^Unknown function or name\.?$/i, 'There is no function or named range with that name. Check the spelling.'],
+    [/^([A-Z][A-Z0-9._]*) takes (\d+)(?: to (\d+))? arguments?$/, (x) => arityText(x[1], Number(x[2]), Number(x[3] ?? x[2]))],
+  ];
+  for (const [re, out] of known) {
+    const x = re.exec(m);
+    if (x) return typeof out === 'string' ? out : out(x);
+  }
+  return m;
 }

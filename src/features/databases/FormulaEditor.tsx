@@ -3,7 +3,7 @@
  * and a live preview of the first rows through `db_formula_check` (debounced; stale responses dropped).
  */
 import { AlertCircle, CheckCircle2, Sigma } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, latestRequest } from '@/backend';
 import type { FormulaCheckResult, Id, Property } from '@/backend/types';
 import { cn } from '@/lib/cn';
@@ -23,7 +23,8 @@ export interface FormulaEditorProps {
   expression: string;
   propertyId?: Id;
   title?: string;
-  onSave: (displayExpression: string) => void;
+  /** `resultType`: what the last check said the formula returns (number, money, text …), when it knew. */
+  onSave: (displayExpression: string, resultType?: string) => void;
 }
 
 const KIND_LABEL: Record<string, string> = { number: 'Number', money: 'Money', text: 'Text', bool: 'Checkbox', date: 'Date', list: 'List' };
@@ -87,18 +88,24 @@ export function FormulaEditor({ open, onOpenChange, databaseId, properties, expr
     return () => clearTimeout(h);
   }, [text, open, databaseId, latest]);
 
+  // The caret after an insertion is applied in the same commit as the new text, so fast typing never lands at the
+  // end of the field in between.
+  const caretAfter = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const el = ta.current;
+    if (caretAfter.current === null || !el) return;
+    el.focus();
+    el.setSelectionRange(caretAfter.current, caretAfter.current);
+    caretAfter.current = null;
+  }, [text]);
   const insert = (s: string, caretBack = 0) => {
     const el = ta.current;
     if (!el) return setText((t) => t + s);
     const a = el.selectionStart;
     const b = el.selectionEnd;
     const next = text.slice(0, a) + s + text.slice(b);
+    caretAfter.current = a + s.length - caretBack;
     setText(next);
-    requestAnimationFrame(() => {
-      el.focus();
-      const p = a + s.length - caretBack;
-      el.setSelectionRange(p, p);
-    });
   };
 
   const others = properties.filter((p) => p.id !== propertyId && p.type !== 'secret');
@@ -132,7 +139,7 @@ export function FormulaEditor({ open, onOpenChange, databaseId, properties, expr
           <Button variant="ghost" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button variant="primary" disabled={!!err || !text.trim()} onClick={() => onSave(text)} kbd="mod+enter">
+          <Button variant="primary" disabled={!!err || !text.trim()} onClick={() => onSave(text, res?.ok ? res.type : undefined)} kbd="mod+enter">
             Save formula
           </Button>
         </>
@@ -157,14 +164,21 @@ export function FormulaEditor({ open, onOpenChange, databaseId, properties, expr
               onKeyDown={(e) => {
                 if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                   e.preventDefault();
-                  if (!err && text.trim()) onSave(text);
-                } else if (e.key === '(' && !e.metaKey) {
-                  // auto-close parens
+                  if (!err && text.trim()) onSave(text, res?.ok ? res.type : undefined);
+                } else if ((e.key === ')' || e.key === '"') && ta.current && ta.current.selectionStart === ta.current.selectionEnd && text[ta.current.selectionStart] === e.key) {
+                  // Typing the closer that was auto-inserted steps over it.
                   e.preventDefault();
-                  insert('()', 1);
-                } else if (e.key === '"' && text[ta.current?.selectionStart ?? 0] !== '"') {
+                  const p = ta.current.selectionStart + 1;
+                  ta.current.setSelectionRange(p, p);
+                } else if ((e.key === '(' || e.key === '"') && !e.metaKey && !e.ctrlKey && ta.current) {
+                  // Auto-close only before whitespace, a closer or the end (never in the middle of a word).
+                  const at = ta.current.selectionStart;
+                  const next = text[at] ?? '';
+                  const prev = text[at - 1] ?? '';
+                  if (ta.current.selectionStart !== ta.current.selectionEnd || !(next === '' || /[\s),]/.test(next))) return;
+                  if (e.key === '"' && /[\w"]/.test(prev)) return;
                   e.preventDefault();
-                  insert('""', 1);
+                  insert(e.key === '(' ? '()' : '""', 1);
                 }
               }}
               placeholder='e.g. prop("Price") * prop("Quantity")'
@@ -181,7 +195,15 @@ export function FormulaEditor({ open, onOpenChange, databaseId, properties, expr
               </span>
             ) : res?.ok ? (
               <span className="flex items-center gap-1.5 text-secondary">
-                <CheckCircle2 size={14} className="text-gain-text" aria-hidden /> Returns <b className="text-primary font-medium">{KIND_LABEL[res.type ?? 'text'] ?? res.type}</b>
+                <CheckCircle2 size={14} className="text-gain-text" aria-hidden />{' '}
+                {/* A result whose kind depends on the row ("any") gets no label rather than jargon (DB-29). */}
+                {KIND_LABEL[res.type ?? 'text'] ? (
+                  <>
+                    Returns <b className="text-primary font-medium">{KIND_LABEL[res.type ?? 'text']}</b>
+                  </>
+                ) : (
+                  'The formula works'
+                )}
                 {checking ? <span className="text-tertiary"> · checking…</span> : null}
               </span>
             ) : (

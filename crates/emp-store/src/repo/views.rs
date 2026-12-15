@@ -193,6 +193,31 @@ fn strip_filter(f: crate::query::model::Filter, prop: &str) -> Option<crate::que
     }
 }
 
+/// Shows a property created outside a view (the other side of a two-way relation, a column added by an import) in
+/// the database's table views, after the columns already shown.
+pub(crate) fn show_in_table_views(
+    tx: &Connection,
+    codec: &Codec,
+    db_id: &str,
+    prop: &str,
+) -> Result<()> {
+    let ids: Vec<String> = load_views(tx, codec, db_id)?
+        .into_iter()
+        .filter(|v| v.layout == crate::query::model::Layout::Table)
+        .map(|v| v.id)
+        .collect();
+    for id in ids {
+        let r = load_view_row(tx, codec, &id)?;
+        if r.payload.visible_props.iter().any(|x| x == prop) {
+            continue;
+        }
+        let mut p = r.payload.clone();
+        p.visible_props.push(prop.to_owned());
+        save_view(tx, codec, &r, &p)?;
+    }
+    Ok(())
+}
+
 /// Removes every reference to a deleted property from the database's views.
 pub(crate) fn forget_property(
     tx: &Connection,
@@ -267,6 +292,17 @@ fn validate_view(p: &ViewPayload, props: &[crate::query::model::Property]) -> Re
 }
 
 impl Store {
+    /// Shows a property in the database's table views (see [`show_in_table_views`]).
+    pub(crate) fn db_show_in_table_views(&self, db_id: &str, prop: &str) -> Result<()> {
+        let s = self.session()?;
+        let (db, prop) = (db_id.to_owned(), prop.to_owned());
+        self.write(move |tx| {
+            show_in_table_views(tx, &s.codec, &db, &prop)?;
+            bump(tx, &db, true, false)
+        })?;
+        Ok(())
+    }
+
     /// `db_view_create`: a new view (copied from `from_view_id` when given). Calendar views default to the first
     /// date property; board views group by the first select / status property.
     pub fn db_view_create(
@@ -298,15 +334,25 @@ impl Store {
                     p.layout = layout;
                     p
                 }
-                None => ViewPayload::new(
-                    &name,
-                    layout,
-                    props
-                        .iter()
-                        .filter(|p| !p.hidden)
-                        .map(|p| p.id.clone())
-                        .collect(),
-                ),
+                None => {
+                    // Tables show every column; lists, cards and calendars stay readable with the title and the
+                    // first few properties (the rest are one click away in Properties).
+                    let limit = if layout == Layout::Table {
+                        usize::MAX
+                    } else {
+                        4
+                    };
+                    ViewPayload::new(
+                        &name,
+                        layout,
+                        props
+                            .iter()
+                            .filter(|p| !p.hidden)
+                            .take(limit)
+                            .map(|p| p.id.clone())
+                            .collect(),
+                    )
+                }
             };
             if layout == Layout::Calendar && p.calendar.is_none() {
                 p.calendar =

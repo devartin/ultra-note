@@ -3,9 +3,9 @@
  * preview → review with dedupe (exact skipped, possible duplicates in a review lane), transfer pairs and
  * categorisation (rule / learned / none, overridable) → rules & profile → import with progress.
  */
-import { AlertTriangle, ArrowLeftRight, ArrowRight, Check, ChevronLeft, Copy, FileSpreadsheet, FileUp, Wand2 } from "lucide-react";
+import { AlertTriangle, ArrowLeftRight, ArrowRight, Check, ChevronLeft, Copy, FileSpreadsheet, FileUp, Plus, Wand2 } from "lucide-react";
 import type React from "react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/backend";
 import type { FinanceImportPreview, FinanceImportStart, Id, ImportMapping } from "@/backend/types";
 import { cn } from "@/lib/cn";
@@ -30,14 +30,18 @@ import { rememberStatement } from "../shared/statements";
 import type { FinanceImportFile } from "./request";
 import { Sensitive } from "@/ui/Sensitive";
 import { Glyph } from "../shared/ui";
-import { useLedgerCtx, type Ledger } from "../MoneyHQ/ledger";
+import { DEBT_TYPES, useLedgerCtx, type Ledger } from "../MoneyHQ/ledger";
 import { CategoryPicker } from "../MoneyHQ/Transactions";
+
+const AddAccount = lazy(() => import("../MoneyHQ/AddAccount"));
 
 type Step = "file" | "map" | "review" | "rules" | "import";
 const STEPS: Step[] = ["file", "map", "review", "rules", "import"];
 const TITLES: Record<Step, string> = { file: "Choose a statement", map: "Match the columns", review: "Review transactions", rules: "Rules & profile", import: "Import" };
-type Role = "date" | "amount" | "debit" | "credit" | "payee" | "memo" | "balance" | "ignore";
-const ROLE_LABEL: Record<Role, string> = { date: "Date", amount: "Amount", debit: "Money out", credit: "Money in", payee: "Payee", memo: "Memo", balance: "Balance", ignore: "Ignore" };
+type Role = "date" | "amount" | "debit" | "credit" | "payee" | "memo" | "category" | "balance" | "ignore";
+const ROLE_LABEL: Record<Role, string> = { date: "Date", amount: "Amount", debit: "Money out", credit: "Money in", payee: "Payee", memo: "Memo", category: "Category", balance: "Balance", ignore: "Ignore" };
+/** The mapped roles (every role but "ignore"); `category` is the file's own category column (MO-N06). */
+const MAPPED: Role[] = ["date", "amount", "debit", "credit", "payee", "memo", "category", "balance"];
 const DATE_FORMATS = ["YYYY-MM-DD", "MM/DD/YYYY", "DD/MM/YYYY", "DD.MM.YYYY", "D MMM YYYY", "MM/DD'YY", "excel"];
 
 export default function ImportWizard({ instanceId, open, onOpenChange, initialFile }: { instanceId: Id; open: boolean; onOpenChange: (o: boolean) => void; initialFile?: FinanceImportFile }) {
@@ -54,9 +58,10 @@ export default function ImportWizard({ instanceId, open, onOpenChange, initialFi
   const [saveProfile, setSaveProfile] = useState(true);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
-  const [result, setResult] = useState<{ inserted: number; skipped: number; transfersLinked: number } | null>(null);
+  const [result, setResult] = useState<{ inserted: number; skipped: number; transfersLinked: number; openingBalance?: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const doneRef = useRef<HTMLDivElement>(null);
+  const [addingAccount, setAddingAccount] = useState(false);
 
   const [fileName, setFileName] = useState<string | undefined>(initialFile?.displayName);
   const startWith = async (file: FinanceImportFile) => {
@@ -69,9 +74,10 @@ export default function ImportWizard({ instanceId, open, onOpenChange, initialFi
       setAccountId(s.accountGuess ?? null);
       setFileName(file.displayName);
       setProfileName(s.profileMatch?.name ?? file.displayName.replace(/\.[a-z]+$/i, ""));
-      setStep(s.profileMatch ? "review" : "map");
+      // A known CSV layout skips the mapping, but only when the account is known too.
+      setStep(s.profileMatch && s.accountGuess ? "review" : "map");
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Couldn't read that file");
+      setError(e instanceof Error ? e.message : "Couldn’t read that file");
     } finally {
       setBusy(false);
     }
@@ -83,7 +89,7 @@ export default function ImportWizard({ instanceId, open, onOpenChange, initialFi
       if (!grants.length) return;
       await startWith({ grantId: grants[0].grantId, displayName: grants[0].displayName });
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Couldn't read that file");
+      setError(e instanceof Error ? e.message : "Couldn’t read that file");
     }
   };
   // Opened from the shell's Import (or ⌘K) with a file already chosen: start from it.
@@ -110,7 +116,7 @@ export default function ImportWizard({ instanceId, open, onOpenChange, initialFi
         setSkip(new Set(p.rows.filter((r) => r.duplicateOf || r.possibleDuplicate).map((r) => r.idx)));
         setError(null);
       } catch (e) {
-        if (live) setError(e instanceof Error ? e.message : "Couldn't parse with this mapping");
+        if (live) setError(e instanceof Error ? e.message : "Couldn’t parse with this mapping");
       } finally {
         if (live) setPreviewing(false);
       }
@@ -121,6 +127,25 @@ export default function ImportWizard({ instanceId, open, onOpenChange, initialFi
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
+
+  // Card exports often list purchases as positive amounts. For a card or loan, when most rows of a CSV read as money
+  // in, flip the signs once (the switch stays the user's to undo) and say so.
+  const flipChecked = useRef(new Set<string>());
+  const [flipped, setFlipped] = useState(false);
+  useEffect(() => {
+    if (!preview || !start || start.format !== "csv" || !accountId || !mapping) return;
+    const key = `${start.importId}:${accountId}`;
+    if (flipChecked.current.has(key)) return;
+    flipChecked.current.add(key);
+    const acct = l.acct.get(accountId);
+    if (!acct || !DEBT_TYPES.has(acct.type) || mapping.invert) return;
+    const amounts = preview.rows.map((r) => num(r.amount)).filter((x) => x !== 0);
+    if (amounts.length >= 3 && amounts.filter((x) => x > 0).length / amounts.length > 0.6) {
+      setMapping({ ...mapping, invert: true });
+      setFlipped(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preview]);
 
   const commit = async () => {
     if (!start || !mapping || !accountId) return;
@@ -133,7 +158,8 @@ export default function ImportWizard({ instanceId, open, onOpenChange, initialFi
         accountId,
         skip: [...skip],
         overrides,
-        saveProfileAs: saveProfile && profileName.trim() ? profileName.trim() : undefined,
+        // A layout profile only means something for CSV (OFX, QFX and QIF carry their own fields).
+        saveProfileAs: start.format === "csv" && saveProfile && profileName.trim() ? profileName.trim() : undefined,
         onEvent: (e) => {
           if (e.kind === "progress" && e.total) setProgress({ done: e.done, total: e.total });
         },
@@ -180,9 +206,15 @@ export default function ImportWizard({ instanceId, open, onOpenChange, initialFi
   );
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange} size="wizard" title="Import transactions" description={TITLES[step]} footer={footer} dismissible={step !== "import" || !!result}>
+    <Sheet open={open} onOpenChange={onOpenChange} size="wizard" title="Import transactions" description={step === "map" && start && start.format !== "csv" ? "Choose the account" : TITLES[step]} footer={footer} dismissible={step !== "import" || !!result}>
       <div className="flex flex-col gap-5">
         <Stepper total={STEPS.length} current={result ? STEPS.length : idx} />
+        {flipped && (step === "map" || step === "review") ? (
+          <div className="fh-alert" data-tone="info">
+            <ArrowLeftRight size={16} />
+            <span className="text-body-sm">Most amounts in this file read as money in, so the signs were flipped for this card: purchases count as money out. Turn off "Flip signs" if that is wrong.</span>
+          </div>
+        ) : null}
         {error ? (
           <div className="fh-alert" data-tone="warn">
             <AlertTriangle size={16} />
@@ -215,9 +247,17 @@ export default function ImportWizard({ instanceId, open, onOpenChange, initialFi
             ) : null}
 
             {step === "map" && start && mapping ? (
-              <MapStep start={start} mapping={mapping} setMapping={setMapping} accountId={accountId} setAccountId={setAccountId} accounts={l.accounts.map((a) => ({ value: a.id, label: a.name }))} preview={preview} previewing={previewing} />
+              <MapStep start={start} mapping={mapping} setMapping={setMapping} accountId={accountId} setAccountId={setAccountId} accounts={l.accounts.map((a) => ({ value: a.id, label: a.name }))} preview={preview} previewing={previewing} onAddAccount={() => setAddingAccount(true)} />
             ) : null}
 
+            {step === "review" && preview && start?.profileMatch ? (
+              // A recognised layout opens straight on review (MO-17): say which layout and account it used, so the
+              // account is never a guess; Back changes either.
+              <div className="flex items-center gap-2 flex-wrap mb-3" data-testid="import-profile-used">
+                <Badge tone="neutral">Profile: {start.profileMatch.name}</Badge>
+                <span className="text-body-sm text-secondary">Into {l.accounts.find((a) => a.id === accountId)?.name ?? "the chosen account"} · Back to change</span>
+              </div>
+            ) : null}
             {step === "review" && preview ? (
               <ReviewStep preview={preview} skip={skip} setSkip={setSkip} overrides={overrides} setOverrides={setOverrides} ledger={l} />
             ) : null}
@@ -225,6 +265,7 @@ export default function ImportWizard({ instanceId, open, onOpenChange, initialFi
             {step === "rules" && preview && start ? (
               <div className="flex flex-col gap-4">
                 <Summary preview={preview} skip={skip} />
+                {start.format === "csv" ? (
                 <div className="fh-card">
                   <div className="flex items-center gap-3">
                     <Switch checked={saveProfile} onCheckedChange={setSaveProfile} aria-label="Save mapping as a profile" />
@@ -237,6 +278,7 @@ export default function ImportWizard({ instanceId, open, onOpenChange, initialFi
                   </div>
                   {saveProfile ? <Input className="mt-3" label="Profile name" value={profileName} onChange={(e) => setProfileName(e.target.value)} /> : null}
                 </div>
+                ) : null}
                 <RuleSuggestions preview={preview} instanceId={instanceId} ledger={l} overrides={overrides} />
               </div>
             ) : null}
@@ -259,6 +301,11 @@ export default function ImportWizard({ instanceId, open, onOpenChange, initialFi
                       <div className="text-body-sm text-secondary tabular">
                         Statement balance <Sensitive>{fmtMoney(preview.statement.balance, preview.statement.currency)}</Sensitive>
                         {preview.statement.asOf ? ` on ${dayLabel(preview.statement.asOf, true)}` : ""} · ready to reconcile in Accounts
+                      </div>
+                    ) : null}
+                    {result.openingBalance && accountId ? (
+                      <div className="text-body-sm text-secondary tabular max-w-[420px]">
+                        {l.acct.get(accountId)?.name ?? "The account"} had no opening balance, so it was set to <Sensitive>{fmtMoney(result.openingBalance, preview?.statement?.currency)}</Sensitive> to match the statement.
                       </div>
                     ) : null}
                   </>
@@ -284,19 +331,34 @@ export default function ImportWizard({ instanceId, open, onOpenChange, initialFi
             ) : null}
         </div>
       </div>
+      {addingAccount ? (
+        <Suspense fallback={null}>
+          <AddAccount
+            instanceId={instanceId}
+            initialType={start?.format === "qfx" ? "credit_card" : "checking"}
+            onClose={() => setAddingAccount(false)}
+            onCreated={(id) => {
+              l.reload();
+              setAccountId(id);
+            }}
+          />
+        </Suspense>
+      ) : null}
     </Sheet>
   );
 }
 
-function MapStep({ start, mapping, setMapping, accountId, setAccountId, accounts, preview, previewing }: { start: FinanceImportStart; mapping: ImportMapping; setMapping: (m: ImportMapping) => void; accountId: Id | null; setAccountId: (id: Id) => void; accounts: { value: string; label: string }[]; preview: FinanceImportPreview | null; previewing: boolean }) {
+function MapStep({ start, mapping, setMapping, accountId, setAccountId, accounts, preview, previewing, onAddAccount }: { start: FinanceImportStart; mapping: ImportMapping; setMapping: (m: ImportMapping) => void; accountId: Id | null; setAccountId: (id: Id) => void; accounts: { value: string; label: string }[]; preview: FinanceImportPreview | null; previewing: boolean; onAddAccount: () => void }) {
   const cols = start.columns ?? start.sample[0]?.map((_, i) => `Column ${i + 1}`) ?? [];
+  // OFX, QFX and QIF carry their own fields: only the account is asked for, never a column mapping.
+  const structured = start.format !== "csv";
   const roleOf = (i: number): Role => {
-    for (const r of ["date", "amount", "debit", "credit", "payee", "memo", "balance"] as Role[]) if ((mapping as unknown as Record<string, unknown>)[r] === i) return r;
+    for (const r of MAPPED) if ((mapping as unknown as Record<string, unknown>)[r] === i) return r;
     return "ignore";
   };
   const setRole = (i: number, role: Role) => {
     const next = { ...mapping } as ImportMapping & Record<string, unknown>;
-    for (const r of ["date", "amount", "debit", "credit", "payee", "memo", "balance"]) if (next[r] === i) delete next[r];
+    for (const r of MAPPED) if (next[r] === i) delete next[r];
     if (role !== "ignore") next[role] = i;
     if (role === "amount") {
       delete next.debit;
@@ -318,9 +380,16 @@ function MapStep({ start, mapping, setMapping, accountId, setAccountId, accounts
         {previewing ? <Spinner size={14} className="ml-auto" /> : null}
       </div>
       <div className="grid grid-cols-2 gap-3">
-        <Select label="Import into" value={accountId} onValueChange={setAccountId} options={accounts} />
-        <Select label="Date format" value={mapping.dateFormat ?? "YYYY-MM-DD"} onValueChange={(v) => setMapping({ ...mapping, dateFormat: v })} options={DATE_FORMATS.map((f) => ({ value: f, label: f === "excel" ? "Excel serial number" : f }))} />
+        <div className="flex items-end gap-2">
+          <Select label="Import into" value={accountId} onValueChange={setAccountId} options={accounts} className="flex-1" />
+          <Button size="sm" variant="ghost" icon={Plus} onClick={onAddAccount}>
+            New account
+          </Button>
+        </div>
+        {structured ? null : <Select label="Date format" value={mapping.dateFormat ?? "YYYY-MM-DD"} onValueChange={(v) => setMapping({ ...mapping, dateFormat: v })} options={DATE_FORMATS.map((f) => ({ value: f, label: f === "excel" ? "Excel serial number" : f }))} />}
       </div>
+      {structured ? null : (
+      <>
       <div className="flex items-center gap-6">
         <Switch size="sm" checked={mapping.invert} onCheckedChange={(v) => setMapping({ ...mapping, invert: v })} label="Flip signs (card exports list purchases as positive)" />
         <Switch size="sm" checked={mapping.decimalComma} onCheckedChange={(v) => setMapping({ ...mapping, decimalComma: v })} label="Decimal comma (1.234,56)" />
@@ -354,9 +423,11 @@ function MapStep({ start, mapping, setMapping, accountId, setAccountId, accounts
           </tbody>
         </table>
       </div>
+      </>
+      )}
       <div>
         <div className="text-caption text-secondary mb-2" style={{ fontWeight: 500 }}>
-          How Ultra Note reads it
+          How Ultranote reads it
         </div>
         <div className="fh-parsed">
           {(preview?.rows ?? []).slice(0, 4).map((r) => (
@@ -367,7 +438,7 @@ function MapStep({ start, mapping, setMapping, accountId, setAccountId, accounts
               <Amount value={toMoney(r.amount)} signed={num(r.amount) > 0} align="end" />
             </div>
           ))}
-          {!preview?.rows.length ? <div className="text-body-sm text-tertiary">Pick at least a date, an amount and a payee column.</div> : null}
+          {!preview?.rows.length ? <div className="text-body-sm text-tertiary">{!accountId ? "Choose the account these transactions belong to." : structured ? "This statement has no transactions to import." : "Pick at least a date, an amount and a payee column."}</div> : null}
         </div>
       </div>
     </div>
@@ -405,7 +476,7 @@ function ReviewStep({ preview, skip, setSkip, overrides, setOverrides, ledger }:
       preview.rows.filter((r) => {
         if (lane === "review") return !!r.possibleDuplicate || !!r.duplicateOf;
         if (lane === "transfers") return !!r.transferPair;
-        if (lane === "uncat") return !r.transferPair && !(overrides[r.idx]?.categoryId ?? r.categoryId);
+        if (lane === "uncat") return !r.transferPair && !(overrides[r.idx]?.categoryId ?? r.categoryId) && !(r.splits?.length && r.splits.every((x) => x.categoryId));
         return true;
       }),
     [preview.rows, lane, overrides],
@@ -420,6 +491,11 @@ function ReviewStep({ preview, skip, setSkip, overrides, setOverrides, ledger }:
   return (
     <div className="flex flex-col gap-3">
       <Summary preview={preview} skip={skip} />
+      {preview.unsplit ? (
+        <div className="text-body-sm text-secondary" data-testid="import-unsplit">
+          {preview.unsplit === 1 ? "1 transaction has" : `${preview.unsplit.toLocaleString()} transactions have`} split lines that don’t add up to the total, so {preview.unsplit === 1 ? "it imports" : "they import"} as one transaction. You can split {preview.unsplit === 1 ? "it" : "them"} afterwards.
+        </div>
+      ) : null}
       <Segmented
         size="sm"
         value={lane}
@@ -437,6 +513,11 @@ function ReviewStep({ preview, skip, setSkip, overrides, setOverrides, ledger }:
           const catId = overrides[r.idx]?.categoryId ?? r.categoryId;
           const cat = catId ? ledger.cat.get(catId) : undefined;
           const skipped = skip.has(r.idx);
+          // The file's split lines (QIF `S`/`$`) import as the row's split parts unless one category is picked (MO-16).
+          const splits = !overrides[r.idx]?.categoryId && r.splits?.length ? r.splits : null;
+          const splitText = splits
+            ?.map((x) => `${(x.categoryId ? ledger.cat.get(x.categoryId)?.name : null) ?? (x.label ? `${x.label} (uncategorised)` : "Uncategorised")} ${fmtMoney(Math.abs(num(x.amount)))}`)
+            .join(" · ");
           return (
             <div key={r.idx} className="fh-review-row" data-skipped={skipped ? "" : undefined}>
               <Checkbox checked={!skipped} onCheckedChange={() => toggle(r.idx)} aria-label={skipped ? "Include" : "Skip"} disabled={!!r.duplicateOf} />
@@ -444,7 +525,7 @@ function ReviewStep({ preview, skip, setSkip, overrides, setOverrides, ledger }:
               <span className="flex-1 min-w-0">
                 <span className="block truncate text-body-sm font-medium">{r.payee}</span>
                 <span className="block truncate text-caption text-tertiary" style={{ fontWeight: 400 }}>
-                  {r.rawPayee}
+                  {splits ? <span data-testid="import-split-lines">Split: {splitText}</span> : r.rawPayee}
                 </span>
               </span>
               {r.duplicateOf ? (
@@ -452,7 +533,7 @@ function ReviewStep({ preview, skip, setSkip, overrides, setOverrides, ledger }:
                   Already imported
                 </Badge>
               ) : r.possibleDuplicate ? (
-                <Tooltip content="Same amount within 3 days and a near-identical payee. Include it only if it's a separate purchase.">
+                <Tooltip content="Same amount within 3 days and a near-identical payee. Include it only if it’s a separate purchase.">
                   <span tabIndex={0}>
                     <Badge tone="warning" icon={AlertTriangle}>
                       Possible duplicate
@@ -469,9 +550,9 @@ function ReviewStep({ preview, skip, setSkip, overrides, setOverrides, ledger }:
                   value={catId ?? null}
                   onChange={(c) => setOverrides({ ...overrides, [r.idx]: { categoryId: c ?? undefined } })}
                   trigger={
-                    <button type="button" className="fh-chip" data-kind={cat ? "cat" : "none"} style={cat ? ({ "--chip-c": `var(--block-${cat.color}-text)`, "--chip-bg": `var(--block-${cat.color}-bg)` } as React.CSSProperties) : undefined}>
+                    <button type="button" className="fh-chip" data-kind={cat ? "cat" : splits ? "split" : "none"} aria-label={splits ? `Split into ${splits.length} parts. Choose one category instead` : undefined} style={cat ? ({ "--chip-c": `var(--block-${cat.color}-text)`, "--chip-bg": `var(--block-${cat.color}-bg)` } as React.CSSProperties) : undefined}>
                       {cat ? <Glyph name={cat.icon} color={cat.color} size={14} className="!bg-transparent" /> : null}
-                      <span className="truncate max-w-[130px]">{cat ? cat.name : "Categorise"}</span>
+                      <span className="truncate max-w-[130px]">{cat ? cat.name : splits ? `Split · ${splits.length} parts` : "Categorise"}</span>
                       {cat && !overrides[r.idx] ? <span className="fh-conf" data-c={r.confidence}>{r.confidence === "rule" ? "rule" : r.confidence === "learned" ? "learned" : ""}</span> : null}
                     </button>
                   }
@@ -503,13 +584,29 @@ function RuleSuggestions({ preview, instanceId, ledger, overrides }: { preview: 
     }
     return [...m.values()].filter((e) => e.n >= 2 && e.categoryId).sort((a, b) => b.n - a.n).slice(0, 6);
   }, [preview.rows, overrides]);
+  // Why there is nothing to suggest: repeats without a category yet, repeats a rule already covers, or no repeats.
+  const why = useMemo(() => {
+    const n = new Map<string, { n: number; cat: boolean; rule: boolean }>();
+    for (const r of preview.rows) {
+      if (r.transferPair || r.duplicateOf) continue;
+      const e = n.get(r.payee) ?? { n: 0, cat: false, rule: false };
+      e.n++;
+      e.cat ||= !!(overrides[r.idx]?.categoryId ?? r.categoryId);
+      e.rule ||= r.confidence === "rule";
+      n.set(r.payee, e);
+    }
+    const repeats = [...n.values()].filter((e) => e.n >= 2);
+    if (repeats.some((e) => !e.cat)) return "Give a repeated payee a category in the review step and a rule is suggested here.";
+    if (repeats.length) return "Every repeat is already covered by a rule.";
+    return "No payee appears more than once in this file.";
+  }, [preview.rows, overrides]);
   const create = async (s: { payee: string; categoryId?: Id }) => {
     if (!s.categoryId) return;
     try {
       await api.finance.ruleUpsert({ instanceId, rule: { name: `${s.payee} → ${ledger.cat.get(s.categoryId)?.name ?? ""}`, priority: 20, when: { all: [{ field: "payee", op: "equals", value: s.payee }] }, then: { categoryId: s.categoryId }, continue: false } });
       setMade((x) => new Set(x).add(s.payee));
     } catch (e) {
-      notify.fromError(e, "Couldn't create the rule");
+      notify.fromError(e, "Couldn’t create the rule");
     }
   };
   return (
@@ -540,7 +637,7 @@ function RuleSuggestions({ preview, instanceId, ledger, overrides }: { preview: 
           })}
         </div>
       ) : (
-        <div className="text-body-sm text-tertiary">Every repeat is already covered by a rule.</div>
+        <div className="text-body-sm text-tertiary">{why}</div>
       )}
     </div>
   );

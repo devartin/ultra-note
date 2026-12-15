@@ -5,7 +5,7 @@
  * a "big" list), recalculates only the dirty closure of an edit (with change cut-off), handles dynamic-array spill
  * (`#SPILL!` when blocked), detects cycles (`#CIRC!`) and evaluates conditional formats.
  */
-import type { BlockColor, CellStyle, CondFormatRule, Rect, SortKey } from '@/backend/types';
+import type { BlockColor, CellStyle, CondFormatRule, Rect, SheetChart, SheetFilterColumn, SortKey } from '@/backend/types';
 import { cellKey, keyCol, keyRow, MAX_COLS, MAX_ROWS, parseRect, rectContains, rectsIntersect, splitSheetRef } from './addr';
 import { FUNCTIONS, scalar, type FnCtx, type Thunk } from './functions';
 import { formatScalar } from './numfmt';
@@ -52,6 +52,10 @@ export interface SheetData {
   rowHeights: Record<string, number>;
   merges: Rect[];
   cf: CondFormatRule[];
+  /** Floating charts (left out when there are none). */
+  charts?: SheetChart[];
+  /** The autofilter, without its computed hidden rows (left out when off). */
+  filter?: { rect: Rect; cols: SheetFilterColumn[] };
 }
 
 export interface WorkbookData {
@@ -70,6 +74,29 @@ export interface CalcEnv {
 interface Dep {
   sheetId: string;
   rect: Rect;
+}
+
+/** The number format a formula implies when its cell is left on General, as in Excel and Rust (`implicit_format`): a
+ *  date from `=DATE(…)`, `=TODAY()`, `=EDATE(…)` …, a time from `=TIME(…)`. Only for a call that is the whole formula. */
+function implicitFormat(ast: Node): string | undefined {
+  if (ast.k !== 'call') return undefined;
+  switch (ast.name.toUpperCase()) {
+    case 'DATE':
+    case 'TODAY':
+    case 'EDATE':
+    case 'EOMONTH':
+    case 'DATEVALUE':
+    case 'WORKDAY':
+    case 'WORKDAY.INTL':
+      return 'yyyy-mm-dd';
+    case 'NOW':
+      return 'yyyy-mm-dd hh:mm';
+    case 'TIME':
+    case 'TIMEVALUE':
+      return 'h:mm';
+    default:
+      return undefined;
+  }
 }
 
 class Cell {
@@ -381,7 +408,8 @@ export class Calc {
     return sh && rect ? { sheetId: sh.id, rect } : null;
   }
 
-  private dependents(sheetId: string, rect: Rect): Cell[] {
+  /** Cells whose dependencies meet `rect`, leaving out those in `skip` (already dirty: no need to test them). */
+  private dependents(sheetId: string, rect: Rect, skip?: Set<Cell>): Cell[] {
     const out = new Set<Cell>();
     const rows = Math.floor(rect.r1 / BR) - Math.floor(rect.r0 / BR) + 1;
     const cols = Math.floor(rect.c1 / BC) - Math.floor(rect.c0 / BC) + 1;
@@ -393,12 +421,12 @@ export class Calc {
       for (let br = Math.floor(rect.r0 / BR); br <= Math.floor(rect.r1 / BR); br++)
         for (let bc = Math.floor(rect.c0 / BC); bc <= Math.floor(rect.c1 / BC); bc++) {
           const set = this.index.get(`${sheetId}:${br}:${bc}`);
-          if (set) for (const c of set) if (!out.has(c) && test(c)) out.add(c);
+          if (set) for (const c of set) if (!skip?.has(c) && !out.has(c) && test(c)) out.add(c);
         }
     } else {
-      for (const set of this.index.values()) for (const c of set) if (!out.has(c) && test(c)) out.add(c);
+      for (const set of this.index.values()) for (const c of set) if (!skip?.has(c) && !out.has(c) && test(c)) out.add(c);
     }
-    for (const c of this.big) if (!out.has(c) && test(c)) out.add(c);
+    for (const c of this.big) if (!skip?.has(c) && !out.has(c) && test(c)) out.add(c);
     return [...out];
   }
 
@@ -406,7 +434,7 @@ export class Calc {
     const queue = [...seeds];
     while (queue.length) {
       const p = queue.pop()!;
-      for (const d of this.dependents(p.sheetId, p.rect)) {
+      for (const d of this.dependents(p.sheetId, p.rect, this.dirty)) {
         if (this.dirty.has(d)) continue;
         this.dirty.add(d);
         queue.push({ sheetId: d.sheet.id, rect: d.spill ?? d.want ?? { r0: d.r, c0: d.c, r1: d.r, c1: d.c } });
@@ -791,7 +819,9 @@ export class Calc {
     if (cell && cell.input !== '') {
       if (this.dirty.has(cell)) this.ensure(cell);
       const st = this.style(cell.style);
-      const fmt = formatScalar(cell.value, st.numFmt);
+      const general = !st.numFmt || /^general$/i.test(st.numFmt);
+      const code = general && typeof cell.value === 'number' && cell.ast ? (implicitFormat(cell.ast) ?? st.numFmt) : st.numFmt;
+      const fmt = formatScalar(cell.value, code);
       return { r, c, d: fmt.text, k: kindOf(cell.value), f: cell.formula ? 1 : 0, s: cell.style, value: cell.value };
     }
     const owner = sh.spillOwner.get(k);

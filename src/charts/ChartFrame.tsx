@@ -43,7 +43,8 @@ export function privateSummary(summary: string, title?: string): string {
   return `${base || "Chart"}: values hidden`;
 }
 
-const DEFAULT_EMPTY = "Add 2+ transactions to see your trend";
+// Plain and true for any series: a trend needs two points (fix1 e2e-b#5 — charts with a better reason pass their own).
+const DEFAULT_EMPTY = "Not enough history to draw a trend yet";
 
 /** ≥30% of the box is inside the viewport (the IntersectionObserver threshold below, checked synchronously). */
 function inView(el: HTMLElement): boolean {
@@ -137,9 +138,15 @@ export function ChartFrame({ height, summary: rawSummary, title, loading, empty,
         data-entering={phase === "entering" ? "" : undefined}
       >
         {hasTable ? (
-          <div className="emp-chart-chip flex items-center gap-1">
+          // While it is invisible the chip takes no clicks: a hero chart's chip sits above the plot, over whatever is
+          // there (the hero's range options in a narrow page), so it only catches the pointer once hovering the chart
+          // or focusing the button shows it (r1-fin-r4#1). A hero chip's bottom padding joins it to the plot, so the
+          // pointer can travel from the chart to the chip without the chip switching off on the way.
+          // Showing the table, the chip ("View as chart") takes its own row above it, always visible: floating over the
+          // table it covered the last column's header ("Debts" read "De").
+          <div className={cn("emp-chart-chip pointer-events-none flex items-center gap-1", asTable && "justify-end mb-1")} style={asTable ? { position: "static" } : undefined}>
             {hasTable ? (
-              <span className="opacity-0 group-hover/chart:opacity-100 focus-within:opacity-100 transition-opacity duration-150">
+              <span className={cn(asTable ? "pointer-events-auto" : "pointer-events-none opacity-0 group-hover/chart:pointer-events-auto group-hover/chart:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 transition-opacity duration-150", hero && !asTable && "pb-2")}>
                 <IconButton size="xs" icon={Table2} label={asTable ? "View as chart" : "View as table"} active={asTable} onClick={() => setAsTable((v) => !v)} />
               </span>
             ) : null}

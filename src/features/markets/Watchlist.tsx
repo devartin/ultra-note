@@ -20,7 +20,7 @@ import { ticker, useWatchlists, useWatchlistsLoaded } from "./data";
 import { QuoteRow } from "./QuoteTile";
 import { SymbolSearch } from "./SymbolSearch";
 
-export function WatchlistPanel({ selected, onSelect }: { selected?: SymbolKey; onSelect: (s: SymbolKey) => void }) {
+export function WatchlistPanel({ selected, onSelect, unavailable }: { selected?: SymbolKey; onSelect: (s: SymbolKey) => void; unavailable?: boolean }) {
   const lists = useWatchlistsLoaded();
   const loaded = useWatchlists((s) => s.loaded);
   const [active, setActive] = useState<string | null>(null);
@@ -30,6 +30,7 @@ export function WatchlistPanel({ selected, onSelect }: { selected?: SymbolKey; o
     if (!active && lists.length) setActive(lists[0].id);
   }, [lists, active]);
   const list = lists.find((l) => l.id === active) ?? lists[0];
+  const listShape = list ? `${list.id}:${list.symbols.map((s) => s.key).join("|")}` : "";
   return (
     <section className="fh-card fh-card-flush mk-watch">
       <div className="px-4 pt-4 pb-3 flex flex-col gap-3">
@@ -53,10 +54,13 @@ export function WatchlistPanel({ selected, onSelect }: { selected?: SymbolKey; o
           <AnimatePresence initial={false} mode="popLayout">
             <GlideHighlight key="__glide" selector=".mk-row.is-selected" tone="slab" attributes={["class"]} />
             {list.symbols.map((s) => (
-              // compositor-only: rows fade/rise in, neighbours glide by `layout` transforms, exits pop out and fade
-              <m.div key={s.key} layout="position" initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, transition: { duration: 0.12, ease: [0.4, 0, 1, 1] } }} transition={{ duration: 0.2, ease: [0.2, 0, 0, 1] }}>
+              // compositor-only: rows fade/rise in, neighbours glide by `layout` transforms, exits pop out and fade. Only a
+              // change to the list moves them (`layoutDependency`): the Markets banner appearing above used to slide every
+              // row down from where it was, and the selection plate, measured mid-slide, stayed behind.
+              <m.div key={s.key} layout="position" layoutDependency={listShape} initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, transition: { duration: 0.12, ease: [0.4, 0, 1, 1] } }} transition={{ duration: 0.2, ease: [0.2, 0, 0, 1] }}>
                 <QuoteRow
                   symbol={s.key}
+                  unavailable={unavailable}
                   selected={s.key === selected}
                   onClick={() => onSelect(s.key)}
                   trailing={

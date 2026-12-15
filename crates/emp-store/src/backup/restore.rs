@@ -174,7 +174,7 @@ fn verify_mac(inner: &Path, h: &Header, sqlite_part: &Path, keys: &VaultKeys) ->
     if mac.verify(&tag) {
         Ok(())
     } else {
-        Err(integrity("the backup's authentication tag does not verify"))
+        Err(integrity("the backup’s authentication tag does not verify"))
     }
 }
 
@@ -268,13 +268,13 @@ fn check_against_db(conn: &rusqlite::Connection, h: &Header, keys: &VaultKeys) -
     }
     if !verify(conn, keys)?.ok() {
         return Err(integrity(
-            "the database's integrity manifest does not verify",
+            "the database’s integrity manifest does not verify",
         ));
     }
     // `vault_meta.encryption` and the other header keys are not in the state MAC; an edited flag would otherwise be
     // carried into the restored vault.
     if !verify_header_mac(conn, keys)? {
-        return Err(integrity("the backup's vault header does not verify"));
+        return Err(integrity("the backup’s vault header does not verify"));
     }
     Ok(())
 }
@@ -337,6 +337,10 @@ pub fn restore_backup(
     if result.is_err() {
         let _ = std::fs::remove_file(target_dir.join("vault.db"));
         let _ = std::fs::remove_dir_all(target_dir.join("assets"));
+        // Leave nothing behind for a failed attempt (a wrong password): `remove_dir` only removes empty folders, so
+        // anything that was already there stays.
+        let _ = std::fs::remove_dir(target_dir.join("tmp"));
+        let _ = std::fs::remove_dir(target_dir);
     }
     result
 }
@@ -367,7 +371,7 @@ fn restore_inner(
         let conn = open_untrusted(&db_stage)?;
         // 3. Exactly the expected objects (including their `CREATE` text).
         verify_schema(&conn)
-            .map_err(|_| integrity("the backup's database has unexpected schema objects"))?;
+            .map_err(|_| integrity("the backup’s database has unexpected schema objects"))?;
         let raw_id = meta_get(&conn, "vault_id")?.ok_or_else(|| integrity("vault id missing"))?;
         let vault_id = VaultId::from_slice(&raw_id)?;
         if vault_id.to_hex() != h.manifest.vault_id {

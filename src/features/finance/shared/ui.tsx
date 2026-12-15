@@ -33,6 +33,38 @@ const GLYPHS: Record<string, IconComponent> = {
   calculator: Calculator, "hand-coins": HandCoins, "circle-dollar-sign": CircleDollarSign,
 };
 
+/** Category glyphs by name, for categories stored without their own icon (they all read the default dollar sign). */
+const CATEGORY_GLYPH: [RegExp, string][] = [
+  [/rent|mortgage|housing|home/i, "home"],
+  [/utilit|electric|power|gas bill|water/i, "zap"],
+  [/internet|wifi|phone|mobile/i, "wifi"],
+  [/insurance/i, "shield"],
+  [/grocer|food at home/i, "shopping-basket"],
+  [/dining|restaurant|eat|coffee/i, "utensils"],
+  [/fuel|gas$|petrol/i, "fuel"],
+  [/transport|car|auto|transit/i, "car"],
+  [/medical|health|doctor|pharma/i, "heart-pulse"],
+  [/entertain|movie|stream|fun/i, "clapperboard"],
+  [/shopping|clothes|household/i, "shopping-bag"],
+  [/subscription/i, "repeat"],
+  [/travel|holiday|vacation/i, "plane"],
+  [/gift|holidays|donat|charit/i, "gift"],
+  [/emergency/i, "life-buoy"],
+  [/debt|loan|credit/i, "credit-card"],
+  [/invest|retire/i, "trending-up"],
+  [/saving/i, "piggy-bank"],
+  [/education|school|tuition/i, "graduation-cap"],
+  [/tax/i, "landmark"],
+  [/paycheck|salary|wage|income|bonus/i, "wallet"],
+  [/personal|care|hobb/i, "palette"],
+];
+
+/** The glyph of a category: its own icon, else one that fits its name. */
+export function categoryGlyph(name: string, icon: string | undefined): string {
+  if (icon && icon !== "circle-dollar-sign") return icon;
+  return CATEGORY_GLYPH.find(([re]) => re.test(name))?.[1] ?? "circle-dollar-sign";
+}
+
 export function glyphFor(name: string | undefined): IconComponent {
   return (name && GLYPHS[name]) || CircleDollarSign;
 }
@@ -98,18 +130,26 @@ export interface HubPageProps<T extends string> {
   children: ReactNode;
   footer?: ReactNode;
   wide?: boolean;
+  /** The app's menu (lifeapps/AppMenu: sample data, detach, uninstall): it ends the header's actions. Passed in by
+   *  the hubs, so this module (which Home also loads) doesn't pull the menu and its dialogs into Home's chunks. */
+  menu?: ReactNode;
 }
 
-export function HubPage<T extends string>({ title, subtitle, actions, tabs, tab, onTab, children, footer, wide }: HubPageProps<T>) {
+export function HubPage<T extends string>({ title, subtitle, actions, tabs, tab, onTab, children, footer, wide, menu }: HubPageProps<T>) {
   // Tab changes are constant-class (K3 C0): the new panel is present at frame 1, no slide or fade.
   return (
     <div className={cn("fh-page", wide && "fh-page-wide")}>
       <header className="fh-head">
-        <div className="min-w-0 flex-1">
+        <div className="fh-head-main">
           <h1 className="fh-title">{title}</h1>
           {subtitle ? <div className="fh-subtitle">{subtitle}</div> : null}
         </div>
-        {actions ? <div className="fh-head-actions">{actions}</div> : null}
+        {actions || menu ? (
+          <div className="fh-head-actions">
+            {actions}
+            {menu}
+          </div>
+        ) : null}
       </header>
       {tabs && tab !== undefined && onTab ? <Tabs value={tab} onValueChange={onTab} items={tabs} className="fh-tabs" aria-label="Sections" /> : null}
       <div key={String(tab ?? "")} className="fh-body">
@@ -118,6 +158,16 @@ export function HubPage<T extends string>({ title, subtitle, actions, tabs, tab,
       {footer}
     </div>
   );
+}
+
+/**
+ * A placeholder for a secondary part of a screen that arrives after its first frame (Money's Overview charts,
+ * spending and insights, 3d M1). It looks like a skeleton block but, unlike `ui/Skeleton`, it is not counted as
+ * loading by `emp:route-ready`, which marks the screen's primary content. Use `Skeleton` for anything that is part
+ * of the first frame.
+ */
+export function Pending({ kind }: { kind: "row" | "card" | "chart" }) {
+  return <span aria-hidden className="fh-pending" data-kind={kind} />;
 }
 
 export function Section({ title, subtitle, actions, children, className, pad = true, id }: { title?: ReactNode; subtitle?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string; pad?: boolean; id?: string }) {
@@ -129,7 +179,7 @@ export function Section({ title, subtitle, actions, children, className, pad = t
             {title ? <h2 className="fh-card-title">{title}</h2> : null}
             {subtitle ? <div className="fh-card-sub">{subtitle}</div> : null}
           </div>
-          {actions ? <div className="flex items-center gap-1.5 flex-none">{actions}</div> : null}
+          {actions ? <div className="flex flex-wrap items-center gap-1.5 flex-none max-w-full">{actions}</div> : null}
         </div>
       ) : null}
       {children}
@@ -213,7 +263,7 @@ const SEV: Record<Insight["severity"], { icon: IconComponent; tone: "info" | "ac
  * An insight: its title is the fact, and the title itself discloses the "why" (inputs and the reasoning) in a kit
  * Popover — no separate "Show math" button (N-MO3).
  */
-export function InsightCard({ insight, onMute, compact }: { insight: Insight; onMute?: (i: Insight) => void; compact?: boolean }) {
+export function InsightCard({ insight, onMute, compact, onAction }: { insight: Insight; onMute?: (i: Insight) => void; compact?: boolean; onAction?: (a: Insight["actions"][number]) => void }) {
   const s = SEV[insight.severity];
   const I = s.icon;
   const hasWhy = !!(insight.math?.length || insight.body);
@@ -259,7 +309,7 @@ export function InsightCard({ insight, onMute, compact }: { insight: Insight; on
         {insight.actions.length ? (
           <div className="flex flex-wrap items-center gap-1.5 mt-2">
             {insight.actions.slice(0, 2).map((a) => (
-              <Button key={a.label} size="xs" variant="ghost" iconRight={ChevronRight} onClick={() => navigate(a.route)}>
+              <Button key={a.label} size="xs" variant="ghost" iconRight={ChevronRight} onClick={() => (onAction ? onAction(a) : navigate(a.route))}>
                 {a.label}
               </Button>
             ))}

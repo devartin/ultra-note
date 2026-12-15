@@ -1,0 +1,2179 @@
+[
+ {
+  "id": "builtin:meeting-notes",
+  "title": "Meeting notes",
+  "icon": {
+   "t": "lucide",
+   "v": "notebook-pen"
+  },
+  "category": "Work",
+  "kind": "doc",
+  "doc": {
+   "type": "doc",
+   "attrs": {
+    "schemaVersion": 1
+   },
+   "content": [
+    {
+     "type": "blockGroup",
+     "content": [
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "5nerixukjjl0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "callout",
+         "attrs": {
+          "icon": {
+           "t": "lucide",
+           "v": "target"
+          },
+          "color": "blue"
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Date, attendees and the one question this meeting must answer."
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "op6q2b6jyqh0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "heading",
+         "attrs": {
+          "level": 2,
+          "toggle": false,
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Agenda"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "dbbw0qb1wzo0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "numberedItem",
+         "attrs": {
+          "start": null
+         }
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "9vsbrmtad780",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "heading",
+         "attrs": {
+          "level": 2,
+          "toggle": false,
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Notes"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "8yxxpqnnxv90",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "bulletItem"
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "rcrytlvv0x00",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "heading",
+         "attrs": {
+          "level": 2,
+          "toggle": false,
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Decisions"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "hwezv36lfd60",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "bulletItem"
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "2c8h2bx941d0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "heading",
+         "attrs": {
+          "level": 2,
+          "toggle": false,
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Action items"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "2t79852of7e0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "todoItem",
+         "attrs": {
+          "checked": false
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "id": "builtin:weekly-review",
+  "title": "Weekly review",
+  "icon": {
+   "t": "lucide",
+   "v": "repeat"
+  },
+  "category": "Personal",
+  "kind": "doc",
+  "doc": {
+   "type": "doc",
+   "attrs": {
+    "schemaVersion": 1
+   },
+   "content": [
+    {
+     "type": "blockGroup",
+     "content": [
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "o5akei9iz900",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "Twenty quiet minutes, once a week. Clear the decks, then choose what matters next.",
+           "marks": [
+            {
+             "type": "italic"
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "4z7xw5exar70",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "heading",
+         "attrs": {
+          "level": 2,
+          "toggle": false,
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Get clear"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "hca2imui4w60",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "todoItem",
+         "attrs": {
+          "checked": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Empty inboxes and capture loose notes"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "4zzje077df00",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "todoItem",
+         "attrs": {
+          "checked": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Review last week’s calendar"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "x6v8b9qx5c00",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "todoItem",
+         "attrs": {
+          "checked": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Review the next two weeks"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "t64o7dzegh00",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "heading",
+         "attrs": {
+          "level": 2,
+          "toggle": false,
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Reflect"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "5p1vftanvp70",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "toggle",
+         "attrs": {
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "What went well?"
+          }
+         ]
+        },
+        {
+         "type": "blockGroup",
+         "content": [
+          {
+           "type": "blockContainer",
+           "attrs": {
+            "id": "f9ld0o6tj400",
+            "color": null,
+            "bg": null,
+            "dir": "auto"
+           },
+           "content": [
+            {
+             "type": "paragraph"
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "t1p2ripipw00",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "toggle",
+         "attrs": {
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "What was hard, and why?"
+          }
+         ]
+        },
+        {
+         "type": "blockGroup",
+         "content": [
+          {
+           "type": "blockContainer",
+           "attrs": {
+            "id": "tzs6nv1nf6e0",
+            "color": null,
+            "bg": null,
+            "dir": "auto"
+           },
+           "content": [
+            {
+             "type": "paragraph"
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "4ayipmqukcc0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "heading",
+         "attrs": {
+          "level": 2,
+          "toggle": false,
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Next week’s three priorities"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "xphg18v0s200",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "numberedItem",
+         "attrs": {
+          "start": null
+         }
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "gl9cc244uqo0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "numberedItem",
+         "attrs": {
+          "start": null
+         }
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "60nw8oyr80f0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "numberedItem",
+         "attrs": {
+          "start": null
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "id": "builtin:project-brief",
+  "title": "Project brief",
+  "icon": {
+   "t": "lucide",
+   "v": "target"
+  },
+  "category": "Work",
+  "kind": "doc",
+  "doc": {
+   "type": "doc",
+   "attrs": {
+    "schemaVersion": 1
+   },
+   "content": [
+    {
+     "type": "blockGroup",
+     "content": [
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "ajz1u0xivat0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "callout",
+         "attrs": {
+          "icon": {
+           "t": "lucide",
+           "v": "lightbulb"
+          },
+          "color": "yellow"
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "One sentence: ",
+           "marks": [
+            {
+             "type": "bold"
+            }
+           ]
+          },
+          {
+           "type": "text",
+           "text": "what are we doing, for whom, and why now?"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "2hbygtfmhec0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "heading",
+         "attrs": {
+          "level": 2,
+          "toggle": false,
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Problem"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "la7ryky6qqh0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "paragraph"
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "tq5fc481ewl0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "heading",
+         "attrs": {
+          "level": 2,
+          "toggle": false,
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Goals"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "t0iqihaqwbc0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "bulletItem"
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "1wey0mjokwu0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "heading",
+         "attrs": {
+          "level": 2,
+          "toggle": false,
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Non-goals"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "563p7n2up3e0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "bulletItem"
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "hyy7j6zsw400",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "heading",
+         "attrs": {
+          "level": 2,
+          "toggle": false,
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Milestones"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "wtgobfqkblh0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "table",
+         "attrs": {
+          "headerRow": true,
+          "headerCol": false,
+          "colWidths": [],
+          "cellColors": {}
+         },
+         "content": [
+          {
+           "type": "tableRow",
+           "content": [
+            {
+             "type": "tableCell",
+             "content": [
+              {
+               "type": "text",
+               "text": "Milestone"
+              }
+             ]
+            },
+            {
+             "type": "tableCell",
+             "content": [
+              {
+               "type": "text",
+               "text": "Owner"
+              }
+             ]
+            },
+            {
+             "type": "tableCell",
+             "content": [
+              {
+               "type": "text",
+               "text": "Target date"
+              }
+             ]
+            }
+           ]
+          },
+          {
+           "type": "tableRow",
+           "content": [
+            {
+             "type": "tableCell"
+            },
+            {
+             "type": "tableCell"
+            },
+            {
+             "type": "tableCell"
+            }
+           ]
+          },
+          {
+           "type": "tableRow",
+           "content": [
+            {
+             "type": "tableCell"
+            },
+            {
+             "type": "tableCell"
+            },
+            {
+             "type": "tableCell"
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "xsh61erlju00",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "heading",
+         "attrs": {
+          "level": 2,
+          "toggle": false,
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Risks and open questions"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "o7zf68zffji0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "toggle",
+         "attrs": {
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Risk"
+          }
+         ]
+        },
+        {
+         "type": "blockGroup",
+         "content": [
+          {
+           "type": "blockContainer",
+           "attrs": {
+            "id": "iu71uzhvshm0",
+            "color": null,
+            "bg": null,
+            "dir": "auto"
+           },
+           "content": [
+            {
+             "type": "paragraph",
+             "content": [
+              {
+               "type": "text",
+               "text": "Likelihood, impact, mitigation."
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "id": "builtin:daily-journal",
+  "title": "Daily journal",
+  "icon": {
+   "t": "lucide",
+   "v": "sun"
+  },
+  "category": "Journal",
+  "kind": "doc",
+  "doc": {
+   "type": "doc",
+   "attrs": {
+    "schemaVersion": 1
+   },
+   "content": [
+    {
+     "type": "blockGroup",
+     "content": [
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "ojp00yyjox00",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "heading",
+         "attrs": {
+          "level": 3,
+          "toggle": false,
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Focus"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "wgp8whfs4v90",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "todoItem",
+         "attrs": {
+          "checked": false
+         }
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "dtbkdqruk0q0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "todoItem",
+         "attrs": {
+          "checked": false
+         }
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "5je76rz7oqb0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "todoItem",
+         "attrs": {
+          "checked": false
+         }
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "h5ekbpg0xte0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "heading",
+         "attrs": {
+          "level": 3,
+          "toggle": false,
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Notes"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "37k8rz9088i0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "paragraph"
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "coy66dul6q00",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "heading",
+         "attrs": {
+          "level": 3,
+          "toggle": false,
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "End of day"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "175xk45qnle0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "toggle",
+         "attrs": {
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "What went well?"
+          }
+         ]
+        },
+        {
+         "type": "blockGroup",
+         "content": [
+          {
+           "type": "blockContainer",
+           "attrs": {
+            "id": "0ifv7tkckg6j",
+            "color": null,
+            "bg": null,
+            "dir": "auto"
+           },
+           "content": [
+            {
+             "type": "paragraph"
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "id": "builtin:reading-notes",
+  "title": "Reading notes",
+  "icon": {
+   "t": "lucide",
+   "v": "library"
+  },
+  "category": "Learning",
+  "kind": "doc",
+  "doc": {
+   "type": "doc",
+   "attrs": {
+    "schemaVersion": 1
+   },
+   "content": [
+    {
+     "type": "blockGroup",
+     "content": [
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "f7dfe349qfq0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "table",
+         "attrs": {
+          "headerRow": false,
+          "headerCol": true,
+          "colWidths": [],
+          "cellColors": {}
+         },
+         "content": [
+          {
+           "type": "tableRow",
+           "content": [
+            {
+             "type": "tableCell",
+             "content": [
+              {
+               "type": "text",
+               "text": "Author"
+              }
+             ]
+            },
+            {
+             "type": "tableCell"
+            }
+           ]
+          },
+          {
+           "type": "tableRow",
+           "content": [
+            {
+             "type": "tableCell",
+             "content": [
+              {
+               "type": "text",
+               "text": "Started"
+              }
+             ]
+            },
+            {
+             "type": "tableCell"
+            }
+           ]
+          },
+          {
+           "type": "tableRow",
+           "content": [
+            {
+             "type": "tableCell",
+             "content": [
+              {
+               "type": "text",
+               "text": "Rating"
+              }
+             ]
+            },
+            {
+             "type": "tableCell",
+             "content": [
+              {
+               "type": "text",
+               "text": "☆☆☆☆☆"
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "ys080aznuf00",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "heading",
+         "attrs": {
+          "level": 2,
+          "toggle": false,
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "The big idea"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "4m8qqxy014c0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "paragraph"
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "a8sg71jhsru0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "heading",
+         "attrs": {
+          "level": 2,
+          "toggle": false,
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Highlights"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "7ppallgrg7j0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "quote"
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "itu9eyohw000",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "heading",
+         "attrs": {
+          "level": 2,
+          "toggle": false,
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "What I’ll do differently"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "48v7s9vp1rz0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "todoItem",
+         "attrs": {
+          "checked": false
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "id": "builtin:trip-planner",
+  "title": "Trip planner",
+  "icon": {
+   "t": "lucide",
+   "v": "plane"
+  },
+  "category": "Personal",
+  "kind": "doc",
+  "doc": {
+   "type": "doc",
+   "attrs": {
+    "schemaVersion": 1
+   },
+   "content": [
+    {
+     "type": "blockGroup",
+     "content": [
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "rzkvoibyv100",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "heading",
+         "attrs": {
+          "level": 2,
+          "toggle": false,
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Itinerary"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "0uafnbv2nz1o",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "table",
+         "attrs": {
+          "headerRow": true,
+          "headerCol": false,
+          "colWidths": [],
+          "cellColors": {}
+         },
+         "content": [
+          {
+           "type": "tableRow",
+           "content": [
+            {
+             "type": "tableCell",
+             "content": [
+              {
+               "type": "text",
+               "text": "Day"
+              }
+             ]
+            },
+            {
+             "type": "tableCell",
+             "content": [
+              {
+               "type": "text",
+               "text": "Plan"
+              }
+             ]
+            },
+            {
+             "type": "tableCell",
+             "content": [
+              {
+               "type": "text",
+               "text": "Booked"
+              }
+             ]
+            }
+           ]
+          },
+          {
+           "type": "tableRow",
+           "content": [
+            {
+             "type": "tableCell",
+             "content": [
+              {
+               "type": "text",
+               "text": "1"
+              }
+             ]
+            },
+            {
+             "type": "tableCell"
+            },
+            {
+             "type": "tableCell"
+            }
+           ]
+          },
+          {
+           "type": "tableRow",
+           "content": [
+            {
+             "type": "tableCell",
+             "content": [
+              {
+               "type": "text",
+               "text": "2"
+              }
+             ]
+            },
+            {
+             "type": "tableCell"
+            },
+            {
+             "type": "tableCell"
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "ilpfdtmuh1k0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "heading",
+         "attrs": {
+          "level": 2,
+          "toggle": false,
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Bookings"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "3dnf9571qnb0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "toggle",
+         "attrs": {
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Flights"
+          }
+         ]
+        },
+        {
+         "type": "blockGroup",
+         "content": [
+          {
+           "type": "blockContainer",
+           "attrs": {
+            "id": "pso8plihxa00",
+            "color": null,
+            "bg": null,
+            "dir": "auto"
+           },
+           "content": [
+            {
+             "type": "paragraph"
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "4qaxdjghcmb0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "toggle",
+         "attrs": {
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Stay"
+          }
+         ]
+        },
+        {
+         "type": "blockGroup",
+         "content": [
+          {
+           "type": "blockContainer",
+           "attrs": {
+            "id": "18hz6dfje750",
+            "color": null,
+            "bg": null,
+            "dir": "auto"
+           },
+           "content": [
+            {
+             "type": "paragraph"
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "evs8mdyyxyq0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "heading",
+         "attrs": {
+          "level": 2,
+          "toggle": false,
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Packing"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "lail0gmlh700",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "todoItem",
+         "attrs": {
+          "checked": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Passport"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "my4du7286gc0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "todoItem",
+         "attrs": {
+          "checked": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Chargers and adapters"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "94a158df9h60",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "todoItem",
+         "attrs": {
+          "checked": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Travel insurance details"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "id": "builtin:decision-log",
+  "title": "Decision log",
+  "icon": {
+   "t": "lucide",
+   "v": "scale"
+  },
+  "category": "Work",
+  "kind": "doc",
+  "doc": {
+   "type": "doc",
+   "attrs": {
+    "schemaVersion": 1
+   },
+   "content": [
+    {
+     "type": "blockGroup",
+     "content": [
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "aas647afewh0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "callout",
+         "attrs": {
+          "icon": {
+           "t": "lucide",
+           "v": "compass"
+          },
+          "color": "gray"
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Write the decision down before you make it. Future you will want the context."
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "pgw470kqx1q0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "heading",
+         "attrs": {
+          "level": 2,
+          "toggle": false,
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Context"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "amhs1n59j000",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "paragraph"
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "whswcqjkun80",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "heading",
+         "attrs": {
+          "level": 2,
+          "toggle": false,
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Options"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "lechflhwnrr0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "toggle",
+         "attrs": {
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Option A"
+          }
+         ]
+        },
+        {
+         "type": "blockGroup",
+         "content": [
+          {
+           "type": "blockContainer",
+           "attrs": {
+            "id": "ygkcu8b1kjo0",
+            "color": null,
+            "bg": null,
+            "dir": "auto"
+           },
+           "content": [
+            {
+             "type": "bulletItem",
+             "content": [
+              {
+               "type": "text",
+               "text": "Pros"
+              }
+             ]
+            }
+           ]
+          },
+          {
+           "type": "blockContainer",
+           "attrs": {
+            "id": "deo6h1a1w800",
+            "color": null,
+            "bg": null,
+            "dir": "auto"
+           },
+           "content": [
+            {
+             "type": "bulletItem",
+             "content": [
+              {
+               "type": "text",
+               "text": "Cons"
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "1095tl45gc8q",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "toggle",
+         "attrs": {
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Option B"
+          }
+         ]
+        },
+        {
+         "type": "blockGroup",
+         "content": [
+          {
+           "type": "blockContainer",
+           "attrs": {
+            "id": "dt36c4wdyo00",
+            "color": null,
+            "bg": null,
+            "dir": "auto"
+           },
+           "content": [
+            {
+             "type": "bulletItem",
+             "content": [
+              {
+               "type": "text",
+               "text": "Pros"
+              }
+             ]
+            }
+           ]
+          },
+          {
+           "type": "blockContainer",
+           "attrs": {
+            "id": "9vqlc9ap7ze0",
+            "color": null,
+            "bg": null,
+            "dir": "auto"
+           },
+           "content": [
+            {
+             "type": "bulletItem",
+             "content": [
+              {
+               "type": "text",
+               "text": "Cons"
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "wcpp857k4n00",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "heading",
+         "attrs": {
+          "level": 2,
+          "toggle": false,
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Decision"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "yt45by44or00",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "paragraph"
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "bmonuts01wu0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "heading",
+         "attrs": {
+          "level": 2,
+          "toggle": false,
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Revisit if…"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "c6otmv9zkyv0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "bulletItem"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "id": "builtin:one-on-one",
+  "title": "1:1 notes",
+  "icon": {
+   "t": "lucide",
+   "v": "handshake"
+  },
+  "category": "Work",
+  "kind": "doc",
+  "doc": {
+   "type": "doc",
+   "attrs": {
+    "schemaVersion": 1
+   },
+   "content": [
+    {
+     "type": "blockGroup",
+     "content": [
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "srez94xlbyg0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "heading",
+         "attrs": {
+          "level": 2,
+          "toggle": false,
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Their topics"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "1lh3bqqngbz0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "bulletItem"
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "uvng5k5wlgm0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "heading",
+         "attrs": {
+          "level": 2,
+          "toggle": false,
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "My topics"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "k914anpva500",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "bulletItem"
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "h6qvof6gjml0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "heading",
+         "attrs": {
+          "level": 2,
+          "toggle": false,
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Feedback"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "zyber8ntb6a0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "paragraph"
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "7flfafpxcd80",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "heading",
+         "attrs": {
+          "level": 2,
+          "toggle": false,
+          "collapsed": false
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Follow-ups"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "blockContainer",
+       "attrs": {
+        "id": "o3qk2l7fz7g0",
+        "color": null,
+        "bg": null,
+        "dir": "auto"
+       },
+       "content": [
+        {
+         "type": "todoItem",
+         "attrs": {
+          "checked": false
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ }
+]

@@ -5,8 +5,9 @@
 import { DndContext, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
 import { SortableContext, horizontalListSortingStrategy, useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { Eye, EyeOff, List, Palette, PenLine, Plus, Trash2 } from 'lucide-react';
+import { Check, Eye, EyeOff, List, Palette, PenLine, Plus, Trash2, X } from 'lucide-react';
 import { memo, useEffect, useRef, useState } from 'react';
+import { api, listen } from '@/backend';
 import type { BlockColor, SheetMeta } from '@/backend/types';
 import { cn } from '@/lib/cn';
 import { AlertDialog } from '@/ui/AlertDialog';
@@ -21,6 +22,51 @@ export interface SheetTabsProps {
   ctrl: GridController;
 }
 
+/**
+ * Whether a Spreadsheet Studio "Checks" sheet (A1 "Check", B1 "Result", one TRUE/FALSE per row below) currently
+ * passes: its tab turns green or red and says so, recalculated after every edit. Other sheets get no status.
+ */
+function useChecksStatus(ctrl: GridController): Map<string, boolean> {
+  const checks = ctrl.sheets.find((s) => !s.hidden && s.name.trim().toLowerCase() === 'checks');
+  // Edits bump `dataVersion`; switching sheets re-checks too (a change made while another sheet was open).
+  const version = useGridSelector(ctrl, (c) => (checks ? `${c.dataVersion}|${c.sheetId}` : ''));
+  const [status, setStatus] = useState<Map<string, boolean>>(new Map());
+  const id = checks?.id;
+  const name = checks?.name;
+  // Changes that don't come from this grid's own edits (undo elsewhere, another window, an import) count too.
+  const [outside, setOutside] = useState(0);
+  useEffect(() => {
+    if (!id) return;
+    return listen('sheet:changed', (e) => {
+      if (e.workbookId === ctrl.workbookId) setOutside((n) => n + 1);
+    });
+  }, [ctrl, id]);
+  useEffect(() => {
+    if (!id || !name) {
+      setStatus((m) => (m.size ? new Map() : m));
+      return;
+    }
+    let live = true;
+    // Evaluated on the Checks sheet itself (references resolve there).
+    const formula = '=IF(AND(A1="Check",B1="Result"),IFERROR(AND(B2:B200),FALSE),"")';
+    const t = window.setTimeout(() => {
+      api.sheet
+        .eval({ workbookId: ctrl.workbookId, sheetId: id, formula })
+        .then((r) => {
+          if (!live) return;
+          const d = String(r.display).toUpperCase();
+          setStatus(d === 'TRUE' || d === 'FALSE' ? new Map([[id, d === 'TRUE']]) : new Map());
+        })
+        .catch(() => live && setStatus(new Map()));
+    }, 250);
+    return () => {
+      live = false;
+      window.clearTimeout(t);
+    };
+  }, [ctrl, id, name, version, outside]);
+  return status;
+}
+
 /** Re-renders only when the sheet list or the current sheet changes — not on selection moves (the status bar on the
  *  right subscribes to the selection on its own). */
 export const SheetTabs = memo(function SheetTabs({ ctrl }: SheetTabsProps) {
@@ -30,6 +76,7 @@ export const SheetTabs = memo(function SheetTabs({ ctrl }: SheetTabsProps) {
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
   const visible = ctrl.sheets.filter((s) => !s.hidden);
   const hidden = ctrl.sheets.filter((s) => s.hidden);
+  const checks = useChecksStatus(ctrl);
 
   const onDragEnd = (e: DragEndEvent) => {
     const { active, over } = e;
@@ -71,6 +118,7 @@ export const SheetTabs = memo(function SheetTabs({ ctrl }: SheetTabsProps) {
                 <SheetTab
                   key={s.id}
                   sheet={s}
+                  checks={checks.get(s.id)}
                   active={s.id === ctrl.sheetId}
                   renaming={renaming === s.id}
                   canDelete={ctrl.sheets.length > 1}
@@ -111,6 +159,8 @@ export const SheetTabs = memo(function SheetTabs({ ctrl }: SheetTabsProps) {
 
 interface SheetTabProps {
   sheet: SheetMeta;
+  /** A Checks sheet's result: true when every check passes. */
+  checks?: boolean;
   active: boolean;
   renaming: boolean;
   canDelete: boolean;
@@ -123,7 +173,8 @@ interface SheetTabProps {
   onDelete(): void;
 }
 
-function SheetTab({ sheet, active, renaming, canDelete, canHide, onSelect, onRename, onRenameDone, onColor, onHide, onDelete }: SheetTabProps) {
+function SheetTab({ sheet, checks, active, renaming, canDelete, canHide, onSelect, onRename, onRenameDone, onColor, onHide, onDelete }: SheetTabProps) {
+  const color = checks === undefined ? sheet.color : checks ? 'green' : 'red';
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: sheet.id, disabled: renaming });
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [draft, setDraft] = useState(sheet.name);
@@ -143,7 +194,9 @@ function SheetTab({ sheet, active, renaming, canDelete, canHide, onSelect, onRen
           ref={setNodeRef}
           className={cn('emp-sheet-tab', active && 'is-active', isDragging && 'is-dragging')}
           style={{ transform: CSS.Translate.toString(transform), transition }}
-          data-color={sheet.color ?? undefined}
+          data-color={color ?? undefined}
+          data-checks={checks === undefined ? undefined : checks ? 'pass' : 'fail'}
+          title={checks === undefined ? undefined : checks ? 'All checks pass' : 'Some checks fail: open this sheet to see which'}
           onClick={() => !renaming && onSelect()}
           onDoubleClick={onRename}
           onKeyDown={(e) => {
@@ -160,7 +213,13 @@ function SheetTab({ sheet, active, renaming, canDelete, canHide, onSelect, onRen
           tabIndex={active ? 0 : -1}
         >
           {active ? <span className="emp-sheet-tab-bg" aria-hidden /> : null}
-          {sheet.color ? <span className="emp-sheet-tab-color" aria-hidden /> : null}
+          {checks !== undefined ? (
+            <span className="emp-sheet-tab-check" aria-hidden>
+              {checks ? <Check size={12} strokeWidth={2.5} /> : <X size={12} strokeWidth={2.5} />}
+            </span>
+          ) : color ? (
+            <span className="emp-sheet-tab-color" aria-hidden />
+          ) : null}
           {renaming ? (
             <input
               ref={inputRef}
@@ -179,7 +238,10 @@ function SheetTab({ sheet, active, renaming, canDelete, canHide, onSelect, onRen
               }}
             />
           ) : (
-            <span className="emp-sheet-tab-label">{sheet.name}</span>
+            <span className="emp-sheet-tab-label">
+              {sheet.name}
+              {checks !== undefined ? <span className="sr-only">{checks ? ', all checks pass' : ', some checks fail'}</span> : null}
+            </span>
           )}
         </div>
       </ContextMenuTrigger>

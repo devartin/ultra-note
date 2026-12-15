@@ -14,7 +14,9 @@ export function OpenExternalPrompt() {
   const [remember, setRemember] = useState(false);
   useEffect(() => setRemember(false), [prompt?.requestId]);
   if (!prompt) return null;
-  const answer = (allow: boolean) => void useUi.getState().answerOpenExternal(prompt.requestId, allow, allow && remember && !prompt.punycode);
+  // Rust sends the host in punycode (a string); only an internationalised (xn--) host can imitate another site (DB-13).
+  const lookAlike = /(^|\.)xn--/i.test(prompt.punycode);
+  const answer = (allow: boolean) => void useUi.getState().answerOpenExternal(prompt.requestId, allow, allow && remember && !lookAlike);
   let path = prompt.url;
   try {
     const u = new URL(prompt.url);
@@ -29,7 +31,7 @@ export function OpenExternalPrompt() {
       size="sm"
       alert
       title="Open this link in your browser?"
-      description="Links leave Ultra Note and open in your default browser."
+      description="Links leave Ultranote and open in your default browser."
       icon={<ExternalLink size={18} aria-hidden />}
       footer={
         <>
@@ -47,7 +49,7 @@ export function OpenExternalPrompt() {
           <span className="font-semibold">{prompt.host}</span>
           <span className="block text-tertiary">{path}</span>
         </div>
-        {prompt.punycode ? (
+        {lookAlike ? (
           <p className="flex gap-2 text-body-sm" style={{ color: "var(--warning-text)" }}>
             <AlertTriangle size={15} className="mt-0.5 flex-none" aria-hidden />
             This address uses characters that can imitate another site. Check it carefully before opening.

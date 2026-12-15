@@ -1,6 +1,6 @@
 /*
  * UI kit skins — Design Language v3 "Paper, ink and keys" (docs/DESIGN.md §5). Components in src/ui compose these
- * classes plus the recipes in material.css (.slab key, .keycap, .well, .panel, .glass-*). State is expressed through
+ * classes plus the recipes in material.css (.slab key, .keycap, .well, .panel, .layer-*). State is expressed through
  * data-* attributes (data-variant, data-size, data-state, data-invalid …) so every state is greppable.
  * Rules: flat by default; depth only on keys; shadows only on floating layers; ink is the only accent; hover is an
  * instant ink wash (out 120ms); nothing bounces, tilts, glows or staggers.
@@ -144,7 +144,7 @@
 }
 .emp-input[data-size="sm"] { --in-h: var(--control-sm); --in-px: 8px; font-size: calc(13rem / 14); }
 .emp-input[data-size="lg"] { --in-h: var(--control-lg); --in-px: 12px; }
-.emp-input:hover { --in-border: var(--border-field-hover); transition-duration: 0ms; }
+.emp-input:hover { --in-border: var(--border-field-hover); transition-duration: var(--dur-hover); }
 .emp-input:focus-within {
   --in-border: var(--ring);
   box-shadow: 0 0 0 1px var(--ring);
@@ -247,27 +247,33 @@
   border-radius: inherit;
   background: var(--lit-a);
   opacity: 0;
-  transition: opacity 80ms var(--ease-out);
+  transition: opacity var(--dur-reduced) var(--ease-out); /* motion: checkboxTick (the cap fades out in 80ms) */
   pointer-events: none;
 }
 .emp-check:is([data-state="checked"], [data-state="indeterminate"]) .emp-check-cap { opacity: 1; }
 .emp-check:is([data-state="checked"], [data-state="indeterminate"]) { border-color: var(--lit-a); }
 .emp-check-ind { position: relative; display: flex; align-items: center; justify-content: center; }
 .emp-check svg { width: 11px; height: 11px; overflow: visible; }
+/* the tick draws in 160ms (brief §4; register checkboxTick): Home and editor to-dos, database checkbox cells, Habits */
 .emp-check-tick,
 .emp-check-dash {
   stroke-dasharray: 1;
   stroke-dashoffset: 1;
-  transition: stroke-dashoffset 120ms var(--ease-out);
+  transition: stroke-dashoffset var(--dur-tick) var(--ease-out);
 }
 .emp-check[data-state="checked"] .emp-check-tick,
 .emp-check[data-state="indeterminate"] .emp-check-dash { stroke-dashoffset: 0; }
 .emp-check:focus-visible { outline: 2px solid var(--ring); outline-offset: var(--focus-offset); }
 .emp-check:disabled { opacity: 0.45; }
 .emp-check[data-error] { border-color: var(--loss); }
+/* The one task check (VIS-05): the same 16px box, round, for completing tasks (Home to-dos, database board cards);
+   Tasks and Habits draw the same ring (lifeapps.css .lo-check). The ink fill and the tick follow the box above. */
+.emp-check[data-shape="round"] { border-radius: var(--radius-full); }
+.emp-check[data-shape="round"]:hover:not(:disabled) { border-color: var(--text-secondary); }
+.emp-check[data-shape="round"]:is([data-state="checked"], [data-state="indeterminate"]):hover { border-color: var(--lit-a); }
 .emp-check-bar { width: 8px; height: 1.5px; border-radius: 1px; background: currentColor; }
-/* checking a to-do: the strike-through draws left to right in 150ms and the text fades to tertiary */
-.emp-check-label { position: relative; transition: color 150ms var(--ease-out); }
+/* checking a to-do: the strike-through draws left to right in 160ms with the tick, and the text fades to tertiary */
+.emp-check-label { position: relative; transition: color var(--dur-strike) var(--ease-out); }
 [data-celebrate][data-checked] .emp-check-label { color: var(--text-tertiary); }
 [data-celebrate] .emp-check-label::after {
   content: "";
@@ -279,9 +285,44 @@
   background: currentColor;
   transform: scaleX(0);
   transform-origin: left;
-  transition: transform 150ms var(--ease-out);
+  transition: transform var(--dur-strike) var(--ease-out);
 }
 [data-celebrate][data-checked] .emp-check-label::after { transform: scaleX(1); }
+
+/* ════════ Page icon / title morph (motion/pageMorph.ts; brief §4, register pageMorph): ghosts in a fixed layer fly
+   from the sidebar row to the page header while the real ones stay hidden. ════════ */
+.emp-morph-layer { position: fixed; inset: 0; z-index: 30; pointer-events: none; overflow: hidden; contain: strict; }
+.emp-morph-ghost {
+  position: fixed;
+  margin: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+  pointer-events: none;
+}
+.emp-morph-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.emp-morph-ghost.emp-page-icon { display: flex; align-items: center; justify-content: center; border: 0; padding: 0; background: transparent; }
+[data-morph-hidden] { visibility: hidden !important; }
+
+/* ════════ Disclosure (ui/Disclosure.tsx; brief §4): the body opens and closes in 160ms (grid rows + opacity), the caret
+   turns in 120ms. One recipe for database groups, editor toggles, Settings "More options" and the sidebar sections. ════════ */
+.emp-collapse {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows var(--dur-expand) var(--ease-out),
+    opacity var(--dur-expand) var(--ease-out);
+}
+.emp-collapse[data-closed],
+.emp-collapse[data-entering] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+.emp-collapse[data-entering] { transition: none; }
+.emp-collapse-inner { min-height: 0; overflow: hidden; }
+.emp-caret { flex: none; transition: transform var(--dur-caret) var(--ease-out); }
+.emp-caret[data-open]:not([data-flip]) { transform: rotate(90deg); }
+.emp-caret[data-open][data-flip] { transform: rotate(180deg); }
 
 /* ════════ Radio — a ring; checked = ink ring with an ink dot ════════ */
 .emp-radio {
@@ -324,7 +365,7 @@
   box-shadow: inset 0 0 0 1px var(--border);
   outline: 2px solid transparent;
   outline-offset: var(--focus-offset);
-  transition: background-color 120ms var(--ease-out);
+  transition: background-color var(--dur-hover-out) var(--ease-out);
 }
 .emp-switch::before { content: none; }
 .emp-switch[data-size="sm"] { --sw-w: 26px; --sw-h: 14px; --sw-thumb: 10px; --sw-travel: 12px; }
@@ -341,10 +382,12 @@
   background: var(--key-paper);
   box-shadow: var(--dome-shadow);
   transform: translateX(0);
-  transition: transform 140ms var(--ease-out);
+  transition: transform var(--dur-thumb) var(--ease-out);
 }
 .emp-switch[data-state="checked"] .emp-switch-thumb { transform: translateX(var(--sw-travel)); }
 :root:is([data-theme="dark"], [data-theme="midnight"]) .emp-switch[data-state="checked"] .emp-switch-thumb { background: var(--bg-canvas); }
+/* Dark off state (CRT-15): the paper thumb is the track's own colour there, so the switch read as an empty pill. */
+:root:is([data-theme="dark"], [data-theme="midnight"]) .emp-switch:not([data-state="checked"]) .emp-switch-thumb { background: var(--text-tertiary); }
 :root[data-motion="reduced"] .emp-switch-thumb { transition-duration: 0ms; }
 
 /* ════════ Slider — a 4px track, ink fill, paper thumb ════════ */
@@ -478,11 +521,26 @@
 .emp-tab-hover { display: none; }
 .emp-tab:hover { color: var(--text-primary); }
 .emp-tab[data-state="active"] { color: var(--text-primary); }
-.emp-tab[data-state="active"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--text-primary); }
+
 .emp-tab:disabled { opacity: 0.45; }
 .emp-tab svg { width: 14px; height: 14px; }
 .emp-tab:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; border-radius: var(--radius-xs); }
-.emp-tab-indicator { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--text-primary); }
+/* The active-tab underline: one bar per tab row that slides (TabSlider; brief §4: 140ms, transform only). A 1px-wide
+   bar scaled to the tab's width, so the slide never lays anything out. */
+.emp-tab-slider {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 2px;
+  background: var(--text-primary);
+  transform-origin: 0 0;
+  pointer-events: none;
+  z-index: 1;
+  transition: transform var(--dur-tab) var(--ease-out);
+}
+.emp-tab-slider[data-still] { transition: none; }
+.emp-tab-slider[data-hidden] { visibility: hidden; }
 .emp-tab-bar { display: none; }
 .emp-tab-count {
   font-size: 1rem;
@@ -491,20 +549,17 @@
 }
 .emp-tab-panel-motion { will-change: auto; }
 
-/* ════════ Floating surfaces: menu / popover / tooltip. Opaque paper, E2. Mouse-opened menus grow from their
-   origin (.97 → 1, 120ms); keyboard-opened ones appear at once (MotionProvider sets data-input). ════════ */
+/* ════════ Floating surfaces: menu / popover / tooltip. Opaque paper, E2. Menus, popovers and tooltips grow from their
+   origin (.98 → 1 + fade, 120ms; brief §4), opened with the pointer or the keyboard. Submenus open at once. ════════ */
 .emp-pop {
   transform-origin: var(
     --radix-dropdown-menu-content-transform-origin,
     var(--radix-popover-content-transform-origin, var(--radix-context-menu-content-transform-origin, var(--radix-tooltip-content-transform-origin, center)))
   );
 }
-.emp-pop[data-state="open"] { animation: emp-pop-in 120ms var(--ease-out) both; }
-.emp-pop[data-state="closed"] { animation: emp-fade-out 80ms var(--ease-in) forwards; }
+.emp-pop[data-state="open"] { animation: emp-pop-in var(--dur-menu) var(--ease-out) both; }
+.emp-pop[data-state="closed"] { animation: emp-fade-out var(--dur-reduced) var(--ease-in) forwards; /* motion: menuOpen (out 80ms) */ }
 .emp-pop[data-sub][data-state="open"] { animation: none; }
-:root[data-input="keyboard"] .emp-pop[data-state="open"],
-:root[data-motion="reduced"] .emp-pop[data-state="open"] { animation: none; }
-:root[data-motion="reduced"] .emp-pop[data-state="closed"] { animation: none; }
 
 .emp-menu {
   position: relative;
@@ -608,9 +663,10 @@
   align-items: center;
   gap: 8px;
   user-select: none;
+  transform-origin: var(--radix-tooltip-content-transform-origin, center);
 }
-.emp-tip[data-state="delayed-open"] { animation: emp-fade-in 80ms var(--ease-out) both; }
-.emp-tip[data-state="closed"] { animation: emp-fade-out 60ms var(--ease-in) forwards; }
+.emp-tip[data-state="delayed-open"] { animation: emp-pop-in var(--dur-menu) var(--ease-out) both; }
+.emp-tip[data-state="closed"] { animation: emp-fade-out var(--dur-micro) var(--ease-in) forwards; /* motion: tooltip (out 60ms) */ }
 /* Kbd chips inside the ink tooltip */
 .emp-tip .emp-kbd {
   color: color-mix(in oklab, var(--tooltip-fg) 78%, transparent);
@@ -707,7 +763,7 @@
   position: fixed;
   left: 50%;
   bottom: 18px;
-  z-index: 80;
+  z-index: var(--z-toast);
   width: 380px;
   max-width: calc(100vw - 32px);
   pointer-events: none;
@@ -764,12 +820,21 @@
   background: var(--border);
   overflow: hidden;
 }
+/* The time left before the toast leaves: a compositor animation (no JS per frame) that pauses with the toast. Its
+   length is the toast's own duration (inline animation-duration); it is a countdown, not motion, so reduced motion
+   hides it rather than shortening it. */
 .emp-toast-progress {
   position: absolute;
   inset: 0;
   background: color-mix(in oklab, var(--text-primary) 30%, transparent);
   transform-origin: left;
+  /* emp-grow-x played backwards: the bar empties from full width to nothing */
+  animation-name: emp-grow-x;
+  animation-direction: reverse;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
 }
+:root[data-motion="reduced"] .emp-toast-track { display: none; }
 
 /* ════════ Badge / tag / chip / avatar — printed, not raised ════════ */
 .emp-badge {
@@ -966,8 +1031,9 @@
 .emp-card[data-pad="lg"] { padding: 20px; }
 .emp-card.panel[data-flat],
 .emp-card.panel[data-framed] { border-color: var(--border); background: var(--bg-canvas); padding-inline: var(--card-pad); }
-.emp-card[data-interactive] { cursor: default; }
-.emp-card[data-interactive]:hover { background: var(--state-hover); transition-duration: 0ms; }
+.emp-card[data-interactive] { cursor: default; transition: background-color var(--dur-hover-out) var(--ease-out), transform var(--dur-release) var(--ease-out); }
+.emp-card[data-interactive]:hover { background: var(--state-hover); transition-duration: var(--dur-hover), var(--dur-release); }
+.emp-card[data-interactive]:active { transform: scale(var(--press-scale)); transition-duration: var(--dur-hover), var(--dur-press); }
 .emp-card[data-interactive]:focus-visible { outline: 2px solid var(--ring); outline-offset: var(--focus-offset); }
 .emp-card-header { display: flex; align-items: center; gap: 8px; min-height: 24px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
 .emp-card-title { font-size: 1rem; line-height: calc(20 / 14); font-weight: 600; letter-spacing: 0; flex: 1; min-width: 0; margin: 0; }
@@ -995,7 +1061,9 @@
 .emp-kpi-sym { font-size: 1em; font-weight: inherit; color: inherit; margin-right: 0; letter-spacing: 0; }
 .emp-kpi-sym[data-pos="suffix"] { margin-left: 0.2em; }
 .emp-kpi-frac { color: var(--text-secondary); font-weight: inherit; }
-.emp-kpi-foot { display: flex; align-items: center; gap: 6px; margin-top: 2px; font-size: calc(12rem / 14); color: var(--text-secondary); min-height: 16px; }
+.emp-kpi-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; margin-top: 2px; font-size: calc(12rem / 14); color: var(--text-secondary); min-height: 16px; }
+.emp-kpi-stale { display: inline-flex; align-items: center; gap: 4px; min-width: 0; color: var(--text-secondary); }
+.emp-kpi-stale svg { width: 12px; height: 12px; flex: none; }
 .emp-kpi-spark { margin: 8px 0 0; height: 32px; }
 
 /* Delta — written as text: "↗ $1,342 (4.6%)". No pill, no fill. */
@@ -1018,8 +1086,8 @@
 .emp-gain { color: var(--gain-text); }
 .emp-loss { color: var(--loss-text); }
 
-/* PriceFlash — the text tint fades back over 300ms (colour only) */
-.emp-flash { animation: emp-tint 300ms var(--ease-out); }
+/* PriceFlash — the text tint fades back over 200ms (colour only) */
+.emp-flash { animation: emp-tint var(--dur-moderate) var(--ease-out); /* motion: blockFlash */ }
 .emp-flash[data-dir="up"] { --flash-fg: var(--gain-text); }
 .emp-flash[data-dir="down"] { --flash-fg: var(--loss-text); }
 @keyframes emp-tint { from { color: var(--flash-fg, inherit); } }
@@ -1113,7 +1181,8 @@
 .emp-slab-layer[data-hidden] { opacity: 0; }
 .emp-slab-glyph[data-exploded] { transform: translateY(-4px); }
 .emp-slab-glyph[data-exploded] .emp-slab-layer { transform: translate(var(--lx, 0px), calc(var(--ly, 0px) + var(--k) * -1 * var(--gap))); }
-.emp-slab-glyph[data-animate] .emp-slab-layer { animation: emp-slab-settle 480ms var(--ease-out) both; animation-delay: calc(var(--k) * 60ms); }
+/* The layers settle together (brief §4: no staggered arrival). */
+.emp-slab-glyph[data-animate] .emp-slab-layer { animation: emp-slab-settle var(--dur-settle) var(--ease-out) both; }
 @keyframes emp-slab-settle { from { transform: translateY(calc(var(--drop) * -1)); opacity: 0; } 40% { opacity: 1; } }
 :root[data-motion="reduced"] .emp-slab-glyph .emp-slab-layer { animation: none; transition: none; }
 
@@ -1153,7 +1222,9 @@
   color: var(--text-primary);
 }
 .emp-choice.panel { border: 1px solid var(--border); }
-.emp-choice:hover { background: color-mix(in oklab, var(--bg-canvas), var(--text-primary) 3%); transition-duration: 0ms; }
+.emp-choice { transition: background-color var(--dur-hover-out) var(--ease-out), transform var(--dur-release) var(--ease-out); }
+.emp-choice:hover { background: color-mix(in oklab, var(--bg-canvas), var(--text-primary) 3%); transition-duration: var(--dur-hover), var(--dur-release); }
+.emp-choice:not(:disabled):active { transform: scale(var(--press-scale)); transition-duration: var(--dur-hover), var(--dur-press); }
 .emp-choice[data-state="checked"] { border-color: var(--text-primary); box-shadow: inset 0 0 0 1px var(--text-primary); }
 .emp-choice:disabled { opacity: 0.45; }
 .emp-choice:focus-visible { outline: 2px solid var(--ring); outline-offset: var(--focus-offset); }
@@ -1187,7 +1258,7 @@
 /* ════════ Scroll area — a thin ink thumb ════════ */
 .emp-scroll { position: relative; overflow: hidden; }
 .emp-scroll-viewport { width: 100%; height: 100%; border-radius: inherit; }
-.emp-scrollbar { display: flex; user-select: none; touch-action: none; padding: 2px; transition: opacity 200ms var(--ease-out); z-index: 5; }
+.emp-scrollbar { display: flex; user-select: none; touch-action: none; padding: 2px; transition: opacity var(--dur-moderate) var(--ease-out); /* motion: scrollbarFade */ z-index: 5; }
 .emp-scrollbar[data-orientation="vertical"] { width: 10px; }
 .emp-scrollbar[data-orientation="horizontal"] { height: 10px; flex-direction: column; }
 .emp-scrollbar[data-state="hidden"] { opacity: 0; }
@@ -1219,7 +1290,7 @@
   transition: opacity var(--dur-hover-out) var(--ease-out);
 }
 .emp-resize-handle[data-orientation="horizontal"]::after { left: 0; right: 0; top: 50%; bottom: auto; width: auto; height: 2px; margin: -1px 0 0; }
-.emp-resize-handle:hover::after { opacity: 1; transition-delay: 120ms; transition-duration: 0ms; }
+.emp-resize-handle:hover::after { opacity: 1; transition-delay: var(--dur-hover-out); /* motion: hover (a resize grip shows after a short rest) */ transition-duration: var(--dur-hover); }
 .emp-resize-handle[data-dragging]::after { opacity: 1; transition-delay: 0ms; }
 
 /* ════════ File drop zone — a dashed hairline field; drag-over = a solid ink frame ════════ */
@@ -1391,12 +1462,12 @@
 .emp-chart .recharts-cartesian-axis-tick-value,
 .emp-chart .emp-axis-tick { font-size: 11px; font-weight: 400; fill: var(--text-tertiary); font-variant-numeric: tabular-nums; }
 /* Lines draw in for ≤ 220ms on the first data load only (ChartFrame [data-entering]); bars grow from zero. */
-.emp-chart [data-entering] :is(.recharts-line, .recharts-area, .emp-reveal) { animation: emp-reveal-x 220ms var(--ease-out) both; }
-.emp-chart [data-entering] .emp-grow { transform-box: fill-box; transform-origin: 50% 100%; animation: emp-grow-y 220ms var(--ease-out) both; }
-.emp-chart [data-entering] .emp-grow-x { transform-box: fill-box; transform-origin: 0% 50%; animation: emp-grow-x 220ms var(--ease-out) both; }
-.emp-chart [data-entering] .emp-fade-enter { animation: emp-fade-in 150ms var(--ease-out) both; }
-.emp-chart [data-entering] .emp-pop-enter { animation: emp-fade-in 150ms var(--ease-out) both; }
-.emp-chart [data-entering] .recharts-pie-sector { animation: emp-fade-in 150ms var(--ease-out) both; }
+.emp-chart [data-entering] :is(.recharts-line, .recharts-area, .emp-reveal) { animation: emp-reveal-x var(--dur-chart) var(--ease-out) both; }
+.emp-chart [data-entering] .emp-grow { transform-box: fill-box; transform-origin: 50% 100%; animation: emp-grow-y var(--dur-chart) var(--ease-out) both; }
+.emp-chart [data-entering] .emp-grow-x { transform-box: fill-box; transform-origin: 0% 50%; animation: emp-grow-x var(--dur-chart) var(--ease-out) both; }
+.emp-chart [data-entering] .emp-fade-enter { animation: emp-fade-in var(--dur-base) var(--ease-out) both; }
+.emp-chart [data-entering] .emp-pop-enter { animation: emp-fade-in var(--dur-base) var(--ease-out) both; }
+.emp-chart [data-entering] .recharts-pie-sector { animation: emp-fade-in var(--dur-base) var(--ease-out) both; }
 @keyframes emp-grow-x { from { transform: scaleX(0); } }
 :root[data-motion="reduced"] .emp-chart [data-entering] * { animation: none !important; }
 .emp-chart-tooltip {
@@ -1435,12 +1506,13 @@
 .emp-pen { position: absolute; left: 0; top: 0; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 9999px; background: var(--chart-line); pointer-events: none; z-index: 3; }
 .emp-end-dot { transform-box: fill-box; transform-origin: center; }
 .emp-end-pulse { display: none; }
-.emp-fan-reveal [data-entering] .emp-fan-band .recharts-area-area { animation: emp-fade-in 200ms var(--ease-out) both; }
+.emp-fan-reveal [data-entering] .emp-fan-band .recharts-area-area { animation: emp-fade-in var(--dur-moderate) var(--ease-out) both; /* motion: chartFirstDraw */ }
 :root[data-motion="reduced"] .emp-fan-reveal .emp-fan-band .recharts-area-area { animation: none; }
 
 /* ════════ Primitives (tilt and magnet are retired: no-ops) ════════ */
 .emp-tilt { transform: none; }
-.emp-pressable:active { transform: translateY(0.5px); }
+.emp-pressable { transition: transform var(--dur-release) var(--ease-out); }
+.emp-pressable:active { transform: scale(var(--press-scale)); transition-duration: var(--dur-press); }
 :root[data-motion="reduced"] .emp-pressable:active { transform: none; }
 .emp-celebrate-badge {
   position: absolute;
@@ -1462,7 +1534,7 @@
 .emp-sep[data-orientation="vertical"] { width: 1px; align-self: stretch; background: var(--border); }
 .emp-link { color: var(--text-primary); text-decoration: underline; text-decoration-color: color-mix(in oklab, currentColor 40%, transparent); text-underline-offset: 3px; cursor: pointer; }
 .emp-link:hover { text-decoration-color: currentColor; }
-.emp-shake { animation: emp-shake 300ms var(--ease-out); }
+.emp-shake { animation: emp-shake 240ms var(--ease-out); } /* motion: shake */
 :root[data-motion="reduced"] .emp-shake { animation: none; }
 .emp-live-dot { opacity: 0; }
 
@@ -1472,10 +1544,10 @@
   border-color: var(--lit-a);
 }
 .emp-btn:not(.slab):not([data-variant="link"]) { position: relative; background: transparent; color: var(--text-secondary); transition: background-color var(--dur-hover-out) var(--ease-out), color var(--dur-hover-out) var(--ease-out); }
-.emp-btn:not(.slab):not([data-variant="link"]):hover { background: var(--state-hover); color: var(--text-primary); transition-duration: 0ms; }
+.emp-btn:not(.slab):not([data-variant="link"]):hover { background: var(--state-hover); color: var(--text-primary); transition-duration: var(--dur-hover); }
 .emp-btn:not(.slab):not([data-variant="link"]):active { background: var(--state-active); }
 button.emp-menu-item:not([role="menuitem"]):not([role="menuitemcheckbox"]):not([role="menuitemradio"]):not([role="option"]):hover,
 button.emp-menu-item.is-hi,
 button.emp-menu-item.is-sel { background: var(--state-hover); }
-.emp-spark-reveal { animation: emp-reveal-x 250ms var(--ease-out) both; }
+.emp-spark-reveal { animation: emp-reveal-x var(--dur-chart) var(--ease-out) both; }
 :root[data-motion="reduced"] .emp-spark-reveal { animation: none; }

@@ -50,28 +50,15 @@ pub struct DbChanged {
     /// Changed rows, when known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub row_ids: Option<Vec<String>>,
+    /// Sent only because a database this one reads through a relation changed (its own rows did not); omitted
+    /// when `false`. Listeners of the database's own values skip these.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub dependent: bool,
 }
 
-/// Every row of `database_id` in the order of `view_id` (or manual order), through query windows.
+/// Every row of `database_id` in the order of `view_id` (or manual order), in one pass over the cached world.
 pub fn all_rows(store: &Store, database_id: &str, view_id: Option<&str>) -> ApiResult<Vec<RowDto>> {
-    let mut out = Vec::new();
-    let mut offset = 0usize;
-    loop {
-        let mut q = QueryRequest::new(database_id, view_id, validate::MAX_WINDOW);
-        q.window.offset = offset;
-        match store.db_query(q)? {
-            QueryResponse::Rows(r) => {
-                let n = r.rows.len();
-                out.extend(r.rows);
-                offset += n;
-                if n == 0 || offset >= r.total {
-                    break;
-                }
-            }
-            QueryResponse::NotModified { .. } => break,
-        }
-    }
-    Ok(out)
+    Ok(store.db_query_all(database_id, view_id)?)
 }
 
 // ───────────────────────────────────────────────────────────────────────────── validation helpers
@@ -358,7 +345,7 @@ pub struct PropertyDeleteReq {
     also_dual: Option<bool>,
 }
 
-/// `db_property_delete({ id, alsoDual? }) → void` (soft: restorable from Trash).
+/// `db_property_delete({ id, alsoDual? }) → void` (soft-deleted in the store; the app offers no restore).
 #[tauri::command]
 pub async fn db_property_delete(app: AppHandle, req: PropertyDeleteReq) -> ApiResult<()> {
     validate::id("id", &req.id)?;
@@ -489,8 +476,9 @@ fn check_filter(field: &str, f: &Filter, depth: usize) -> ApiResult<()> {
 pub async fn db_query(app: AppHandle, req: QueryRequest) -> ApiResult<QueryResponse> {
     validate::id("databaseId", &req.database_id)?;
     validate::opt_id("viewId", req.view_id.as_deref())?;
-    if req.window.limit == 0 || req.window.limit > validate::MAX_WINDOW {
-        return Err(ApiError::invalid("window.limit", "must be 1–500"));
+    // `limit: 0` asks for groups, totals and footers only (board columns, "N rows" counts).
+    if req.window.limit > validate::MAX_WINDOW {
+        return Err(ApiError::invalid("window.limit", "must be 0–500"));
     }
     if let Some(o) = &req.override_ {
         if let Some(s) = &o.search {
@@ -592,6 +580,31 @@ pub async fn db_chart_data(app: AppHandle, req: ChartDataReq) -> ApiResult<Chart
 
 // ───────────────────────────────────────────────────────────────────────────── rows
 
+/// `db_rows_preview` request.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RowsPreviewReq {
+    ids: Vec<String>,
+}
+
+/// `db_rows_preview({ ids }) → Record<Id, { lines: { kind, text }[], imageId? }>`: board and gallery card previews in
+/// one call (rows without a page are left out).
+#[tauri::command]
+pub async fn db_rows_preview(
+    app: AppHandle,
+    req: RowsPreviewReq,
+) -> ApiResult<BTreeMap<String, emp_store::dbmodel::RowPreview>> {
+    validate::ids("ids", &req.ids, true)?;
+    validate::list_len("ids", req.ids.len(), validate::MAX_WINDOW)?;
+    blocking(move || {
+        Ok(app
+            .state::<AppState>()
+            .session()?
+            .db_rows_preview(&req.ids)?)
+    })
+    .await
+}
+
 /// `db_row_get({ id }) → { row, doc, docRev, databaseId, prevId?, nextId? }`.
 #[tauri::command]
 pub async fn db_row_get(app: AppHandle, req: IdReq) -> ApiResult<RowGet> {
@@ -675,13 +688,16 @@ pub async fn db_rows_delete(app: AppHandle, req: IdsReq) -> ApiResult<()> {
 pub async fn db_rows_restore(app: AppHandle, req: IdsReq) -> ApiResult<Vec<RowDto>> {
     let ids = req.ids;
     check_rows_window(&ids)?;
-    blocking(move || {
+    let rows = blocking(move || {
         let state = app.state::<AppState>();
         let store = state.session()?;
         let rows = store.db_rows_restore(&ids)?;
         Ok(rows)
     })
-    .await
+    .await;
+    // A restored row's overdue reminder fires now rather than at the ticker's next capped wake (as page_restore).
+    crate::background::wake();
+    rows
 }
 
 /// `db_rows_move` request.
@@ -1080,11 +1096,24 @@ mod tests {
             data_rev: 3,
             schema_rev: 2,
             row_ids: None,
+            dependent: false,
         })
         .unwrap();
         assert_eq!(
             v,
             json!({ "databaseId": "d", "dataRev": 3, "schemaRev": 2 })
+        );
+        let v = serde_json::to_value(DbChanged {
+            database_id: "d".into(),
+            data_rev: 3,
+            schema_rev: 2,
+            row_ids: None,
+            dependent: true,
+        })
+        .unwrap();
+        assert_eq!(
+            v,
+            json!({ "databaseId": "d", "dataRev": 3, "schemaRev": 2, "dependent": true })
         );
     }
 
@@ -1166,5 +1195,136 @@ mod tests {
         }))
         .unwrap();
         assert!(matches!(b.target, TableTarget::New { .. }));
+    }
+
+    /// `cargo test -p emp-app --release -- --ignored --nocapture money_overview_encrypted`: Money's Overview at 20k
+    /// transactions in an encrypted vault (ULTRANOTE-1.0 §5: ≤ 300 ms), through `all_rows`. Measures the first
+    /// Overview after a bulk write and the first one after unlock, which runs while the post-unlock jobs (integrity
+    /// check of every sealed row, search index build) decode the same rows on the same cores.
+    #[test]
+    #[ignore = "benchmark"]
+    fn money_overview_encrypted_bench() {
+        use crate::commands::finance::{
+            Ledger, clear_ledger_cache, load_instance, local_today, overview,
+        };
+        use emp_finance::period::YearMonth;
+        use std::time::Instant;
+
+        const PASSWORD: &str = "correct horse battery staple";
+        let dir = tempfile::tempdir().unwrap();
+        let opts = |background: bool| {
+            let mut o = emp_store::StoreOptions::new(dir.path().join("device.key"));
+            o.background_indexing = background;
+            o
+        };
+        let created = emp_store::Store::create(
+            dir.path(),
+            emp_store::CreateOptions {
+                password: Some(emp_crypto::SecretString::from(PASSWORD.to_owned())),
+                kdf: emp_crypto::KdfParams::INSECURE_TEST,
+                auto_lock: emp_store::model::AutoLock::default(),
+                workspace_name: Some("Test".into()),
+            },
+            opts(false),
+        )
+        .unwrap();
+        let mut store = created.store;
+        let ws = store.workspace_list().unwrap().remove(0).id;
+        let req: emp_store::LifeappInstall = serde_json::from_value(json!({
+            "appId": "money-hq", "answers": {}, "mode": "quick", "disabledKeys": [], "workspaceId": ws, "sampleData": false
+        }))
+        .unwrap();
+        let inst = store
+            .lifeapp_install(&req, &emp_store::NoProgress)
+            .unwrap()
+            .instance_id;
+        clear_ledger_cache();
+        let l = Ledger::load(&store, &inst).unwrap();
+        let acct = l.accounts[0].id.clone();
+        let cats: Vec<String> = l.categories.iter().map(|c| c.id.clone()).collect();
+        let (_, dbs) = load_instance(&store, &inst).unwrap();
+        let d = &dbs["transactions"];
+        let c = |role: &str, n: &str| d.col_id(role, &[n]).unwrap();
+        let (dt, am, ac, ca) = (
+            c("txn.date", "Date"),
+            c("txn.amount", "Amount"),
+            c("txn.account", "Account"),
+            c("txn.category", "Category"),
+        );
+        let raw = d
+            .col_id("txn.raw", &[])
+            .unwrap_or_else(|| d.title_id().to_owned());
+        let start: chrono::NaiveDate = "2021-01-01".parse().unwrap();
+        let rows: Vec<BTreeMap<String, CellValue>> = (0..20_000u32)
+            .map(|i| {
+                let day = start + chrono::Duration::days(i64::from(i / 11));
+                BTreeMap::from([
+                    (raw.clone(), CellValue::text(&format!("Payee {}", i % 300))),
+                    (
+                        dt.clone(),
+                        CellValue::Date {
+                            v: Some(emp_store::dbmodel::DateValue {
+                                start: day.to_string(),
+                                end: None,
+                                time: false,
+                                tz: None,
+                            }),
+                        },
+                    ),
+                    (
+                        am.clone(),
+                        CellValue::Money {
+                            v: Some(format!("-{}.{:02}", i % 90 + 1, i % 100)),
+                            cur: "USD".into(),
+                        },
+                    ),
+                    (
+                        ac.clone(),
+                        CellValue::Relation {
+                            v: vec![acct.clone()],
+                        },
+                    ),
+                    (
+                        ca.clone(),
+                        CellValue::Relation {
+                            v: vec![cats[i as usize % cats.len()].clone()],
+                        },
+                    ),
+                ])
+            })
+            .collect();
+        let db_id = d.id().to_owned();
+        for chunk in rows.chunks(1_000) {
+            store
+                .db_rows_insert_bulk(&db_id, chunk.to_vec(), None)
+                .unwrap();
+        }
+        let m = YearMonth::of(local_today(&store));
+        let time_overview = |store: &emp_store::Store| {
+            clear_ledger_cache();
+            let t = Instant::now();
+            let o = overview(store, &inst, m, None).unwrap();
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            drop(o);
+            ms
+        };
+        let after_write = time_overview(&store);
+        let t = Instant::now();
+        let _ = overview(&store, &inst, m, None).unwrap();
+        let cached = t.elapsed().as_secs_f64() * 1000.0;
+        let mut after_unlock = Vec::new();
+        for _ in 0..3 {
+            let root = store.paths().root().to_owned();
+            store.close().unwrap();
+            store = emp_store::Store::open(&root, opts(true)).unwrap();
+            store
+                .unlock(&emp_crypto::SecretString::from(PASSWORD.to_owned()))
+                .unwrap();
+            after_unlock.push(time_overview(&store));
+        }
+        println!(
+            "Money Overview, 20k transactions, encrypted: first after a bulk write {after_write:.1} ms, cached {cached:.1} ms, first after unlock (post-unlock jobs running) {after_unlock:.1?} ms"
+        );
+        assert!(after_unlock.iter().all(|ms| *ms > 0.0));
     }
 }

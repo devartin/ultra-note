@@ -20,8 +20,8 @@ use emp_crypto::TableTag;
 use emp_sheets::workbook::packed::Frozen;
 use emp_sheets::workbook::persist::{CellFile, NameFile, SheetFile, WorkbookFile};
 use emp_sheets::{
-    CacheHost, CalcSettings, CellStyle, Host, LintFinding, Rect, SheetError, SheetId, Value,
-    Workbook,
+    AutoFilter, CacheHost, CalcSettings, CellStyle, FilterColumn, Host, LintFinding, Rect,
+    SheetChart, SheetError, SheetId, Value, Workbook,
 };
 use parking_lot::{Mutex, RwLock};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -98,6 +98,9 @@ pub struct SheetPayload {
     /// Charts.
     #[serde(default)]
     pub charts: Vec<serde_json::Value>,
+    /// The sheet's filter (fix2: charts + filter).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<AutoFilter>,
     /// Last used row.
     #[serde(default)]
     pub max_row: u32,
@@ -139,6 +142,24 @@ pub struct SheetMeta {
     pub max_col: u32,
     /// Tab order.
     pub sort_key: String,
+    /// Charts floating over the sheet.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub charts: Vec<SheetChart>,
+    /// The sheet's filter, with the rows it hides.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filter: Option<FilterMeta>,
+}
+
+/// `SheetFilter` IPC DTO: a sheet's filter and the rows it currently hides.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilterMeta {
+    /// The filtered table (first row = header row).
+    pub rect: Rect,
+    /// Columns with a condition.
+    pub cols: Vec<FilterColumn>,
+    /// Hidden body rows as inclusive runs `[first, last]`.
+    pub hidden_rows: Vec<(u32, u32)>,
 }
 
 /// `sheet_workbook_get` result.
@@ -221,10 +242,23 @@ pub struct EvalResult {
 
 pub(crate) fn sheet_err(e: SheetError) -> StoreError {
     match e {
-        SheetError::NotFound(_) => StoreError::NotFound("sheet"),
+        // What is missing: a chart or a filter by name (a chart deleted in another window), else the sheet.
+        SheetError::NotFound(what) => StoreError::NotFound(match what.as_str() {
+            "chart" => "chart",
+            "filter" => "filter",
+            _ => "sheet",
+        }),
         SheetError::Invalid(m) | SheetError::Io(m) => StoreError::invalid(m),
         SheetError::Parse(p) => StoreError::invalid(p.message),
-        SheetError::TooLarge(_) => StoreError::TooLarge("sheet"),
+        SheetError::TooLarge(m) => StoreError::TooLarge(match m.as_str() {
+            "fill area" => "fill area",
+            "copy area" => "copy area",
+            "paste" => "paste",
+            // Imports: the file's cells (or the empty area between them) are above the cell limit.
+            _ => {
+                "spreadsheet (its used area, counting the empty cells between used ones, is above the import limit)"
+            }
+        }),
         SheetError::Internal(m) => StoreError::Internal(m),
     }
 }
@@ -288,6 +322,7 @@ fn sheet_payload(sf: &SheetFile, max_row: u32, max_col: u32) -> SheetPayload {
             .filter_map(|c| serde_json::to_value(c).ok())
             .collect(),
         charts: sf.charts.clone(),
+        filter: sf.filter.clone(),
         max_row,
         max_col,
     }
@@ -363,6 +398,12 @@ impl Engine {
                     frozen: i.frozen,
                     max_row: i.max_row,
                     max_col: i.max_col,
+                    charts: self.wb.charts(i.id).to_vec(),
+                    filter: self.wb.filter(i.id).map(|f| FilterMeta {
+                        rect: f.rect,
+                        cols: f.cols.clone(),
+                        hidden_rows: self.wb.filter_hidden_rows(i.id),
+                    }),
                 })
             })
             .collect()
@@ -533,6 +574,39 @@ fn apply_plan(tx: &Connection, codec: &Codec, wb_id: &str, plan: &Plan) -> Resul
     Ok(())
 }
 
+/// Copies a workbook's sheets, cells, styles and names to `new_wb` (whose `sheet` page the caller has inserted)
+/// inside a write transaction. Old → new sheet ids go to `ids`.
+pub(crate) fn copy_workbook_tx(
+    tx: &Connection,
+    codec: &Codec,
+    src_wb: &str,
+    new_wb: &str,
+    ids: &mut BTreeMap<String, String>,
+) -> Result<()> {
+    let src = load_engine(tx, codec, src_wb, current_host())?;
+    let wb = Workbook::from_file(src.wb.to_file(), current_host()).map_err(sheet_err)?;
+    let mut eng = Engine {
+        wb,
+        id: new_wb.to_owned(),
+        sheets: Vec::new(),
+        keys: HashMap::new(),
+        wb_rev: 0,
+        wb_hash: 0,
+        sheet_rev: HashMap::new(),
+        sheet_hash: HashMap::new(),
+        band_rev: HashMap::new(),
+        band_hash: HashMap::new(),
+    };
+    let plan = eng.plan()?;
+    apply_plan(tx, codec, new_wb, &plan)?;
+    for (old_uuid, sid) in &src.sheets {
+        if let Some(n) = eng.uuid(*sid) {
+            ids.insert(old_uuid.clone(), n.to_owned());
+        }
+    }
+    Ok(())
+}
+
 /// Loads a workbook from disk into a fresh engine.
 fn load_engine(
     conn: &Connection,
@@ -608,6 +682,7 @@ fn load_engine(
                 .filter_map(|c| serde_json::from_value(c).ok())
                 .collect(),
             charts: sp.charts,
+            filter: sp.filter,
         });
     }
     let file = WorkbookFile {
@@ -661,6 +736,16 @@ fn evict(s: &Arc<Session>, wb: &str) {
         .retain(|e| !(e.wb == wb && Weak::ptr_eq(&e.session, &w)));
 }
 
+/// Drops the cached engines of pages that were purged, so a later read finds the workbook gone instead of serving
+/// the engine from memory. (Trashed workbooks keep theirs: their data is unchanged and Trash still previews them.)
+pub(crate) fn forget_engines(s: &Arc<Session>, page_ids: &[String]) {
+    let w = Arc::downgrade(s);
+    ENGINES
+        .lock()
+        .1
+        .retain(|e| !(Weak::ptr_eq(&e.session, &w) && page_ids.contains(&e.wb)));
+}
+
 impl Store {
     /// Sets the formula host (clock, market / FX cache) used by workbooks loaded from now on.
     pub fn sheets_set_host(&self, host: Arc<dyn Host>) {
@@ -668,9 +753,12 @@ impl Store {
         prune_engines(true);
     }
 
-    /// Drops cached workbook engines (call on lock; engines of ended sessions are also dropped lazily).
+    /// Drops cached workbook engines and decoded databases / query results (call on lock; entries of ended
+    /// sessions are also dropped lazily).
     pub fn sheets_drop_cache(&self) {
         prune_engines(true);
+        crate::repo::databases::prune_worlds(true);
+        crate::repo::rows::prune_queries(true);
     }
 
     /// The cached engine of a workbook (loaded on first use).
@@ -739,6 +827,9 @@ impl Store {
             Ok(()) => {
                 g.commit(&plan);
                 let rev = g.rev();
+                drop(g);
+                // The write moved the spreadsheet's edited time (`apply_plan`).
+                self.page_edited(wb_id);
                 Ok((out, rev))
             }
             Err(e) => {

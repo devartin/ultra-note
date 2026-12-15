@@ -4,7 +4,7 @@
  */
 import { Check, Search } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@/lib/cn";
 import { formatCurrency } from "@/lib/format";
 import { ChoiceCard } from "@/ui/ChoiceCard";
@@ -12,9 +12,22 @@ import { Slider } from "@/ui/Slider";
 import { spring } from "@/ui/motion/tokens";
 import { iconByName } from "../identity";
 import { FieldInput } from "./fields";
-import { choiceKey, choiceOf, isObj, recommendedChoice, withChoice, type StepProps } from "./types";
+import { ListBuilder } from "./ListBuilder";
+import { choiceKey, choiceOf, isObj, orderFields, recommendedChoice, withChoice, type StepProps } from "./types";
 
-export function ChoiceCards({ step, value, onChange, recommendation, currency }: StepProps) {
+/** Extra fields that only apply to some choices (an even split only when splitting, an age only for age-based targets). */
+const EXTRA_WHEN: Record<string, (choice: string | null) => boolean> = {
+  splitPct: (c) => c === "partner_split",
+  age: (c) => c === "age_based",
+  custom: (c) => c === "custom",
+  calendar: (c) => c === "calendar" || c === "hybrid",
+  bandAbs: (c) => c === "threshold" || c === "hybrid",
+  bandRel: (c) => c === "threshold" || c === "hybrid",
+};
+/** Types for extra fields the manifests leave untyped. */
+const EXTRA_TYPE: Record<string, string> = { calendar: "enum(quarterly,semiannual,annual)" };
+
+export function ChoiceCards({ step, value, onChange, recommendation, currency, manifest }: StepProps) {
   const options = step.options ?? [];
   const current = choiceOf(step, value);
   const rec = recommendedChoice(step, recommendation);
@@ -22,8 +35,22 @@ export function ChoiceCards({ step, value, onChange, recommendation, currency }:
   const many = options.length > 6;
   const shown = useMemo(() => (q ? options.filter((o) => `${o.label} ${o.value} ${o.description ?? ""}`.toLowerCase().includes(q.toLowerCase())) : options), [q, options]);
   const key = choiceKey(step);
-  const obj = isObj(value) ? value : isObj(step.default) ? step.default : null;
-  const extras = key && obj ? Object.keys(obj).filter((k) => k !== key) : [];
+  const obj = isObj(value) ? { ...(isObj(step.default) ? step.default : {}), ...value } : isObj(step.default) ? step.default : null;
+  // Every other field of an object answer, in a fixed order (a step without options, such as the risk questions, is
+  // all fields), minus those that do not apply to the current choice.
+  const extras = obj ? orderFields(Object.keys(obj)).filter((k) => k !== key && (EXTRA_WHEN[k]?.(current) ?? true)) : [];
+  // A long list opens with its chosen option (the default, a recommendation or an earlier answer) in view, so the step
+  // never looks unanswered while its answer sits below the fold.
+  const body = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const box = body.current;
+    const on = box?.querySelector<HTMLElement>(".la-optrow.is-on");
+    if (!box || !on) return;
+    const top = on.getBoundingClientRect().top - box.getBoundingClientRect().top;
+    if (top < 0 || top + on.offsetHeight > box.clientHeight) box.scrollTop += top - (box.clientHeight - on.offsetHeight) / 2;
+    // On open only: choosing another option must not move the list under the pointer.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   return (
     <div className="flex flex-col gap-4">
@@ -33,7 +60,7 @@ export function ChoiceCards({ step, value, onChange, recommendation, currency }:
             <Search size={14} aria-hidden />
             <input value={q} onChange={(e) => setQ(e.currentTarget.value)} placeholder="Search" aria-label="Search options" />
           </label>
-          <div className="la-optlist-body">
+          <div ref={body} className="la-optlist-body">
             {shown.map((o) => {
               const on = current === o.value;
               return (
@@ -69,9 +96,18 @@ export function ChoiceCards({ step, value, onChange, recommendation, currency }:
       {extras.length ? (
         <div className="la-extras well" data-static="">
           {extras.map((k) => {
-            const type = step.itemSchema?.[k] ?? (typeof obj?.[k] === "number" ? "number" : typeof obj?.[k] === "boolean" ? "bool" : "text");
             const v = obj?.[k];
-            const set = (nv: unknown) => onChange({ ...(obj ?? {}), ...(isObj(value) ? value : {}), [k]: nv });
+            const set = (nv: unknown) => onChange({ ...(obj ?? {}), [k]: nv });
+            // A list inside the answer (custom targets): the item schema is the step's.
+            if (Array.isArray(v) && k !== "days") {
+              if (!step.itemSchema) return null;
+              return (
+                <div key={k} className="la-extras-list">
+                  <ListBuilder step={{ ...step, kind: "list_builder", default: [], options: [] }} value={v} onChange={set} answers={{}} manifest={manifest} currency={currency} />
+                </div>
+              );
+            }
+            const type = EXTRA_TYPE[k] ?? step.itemSchema?.[k] ?? (typeof v === "number" ? "number" : typeof v === "boolean" ? "bool" : Array.isArray(v) ? "multi" : "text");
             if (type === "number" && step.max !== undefined && (k === "extra" || step.max > 100)) {
               const n = typeof v === "number" ? v : 0;
               return (

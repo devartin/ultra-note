@@ -164,7 +164,7 @@ pub fn plan(
             (
                 (target - withholding - paid_total).max(Decimal::ZERO),
                 format!(
-                    "Safe harbor: {}% of last year's tax, minus expected withholding and payments made.",
+                    "Safe harbor: {}% of last year’s tax, minus expected withholding and payments made.",
                     (pct * Decimal::ONE_HUNDRED).normalize()
                 ),
             )
@@ -172,7 +172,7 @@ pub fn plan(
         QuarterlyMethod::Current90 => (
             (sh.current_year_pct * e.total_tax - withholding - paid_total).max(Decimal::ZERO),
             format!(
-                "{}% of this year's estimated tax, minus expected withholding and payments made.",
+                "{}% of this year’s estimated tax, minus expected withholding and payments made.",
                 (sh.current_year_pct * Decimal::ONE_HUNDRED).normalize()
             ),
         ),
@@ -223,9 +223,11 @@ pub fn plan(
             } else {
                 past_share
             };
-            let status = if paid_by[i] >= suggested && (suggested > Decimal::ZERO || *date < today)
-            {
+            // Nothing suggested and nothing paid is "no payment needed", never "Paid $0" or "late".
+            let status = if paid_by[i] > Decimal::ZERO && paid_by[i] >= suggested {
                 PeriodStatus::Paid
+            } else if suggested.is_zero() && paid_by[i].is_zero() {
+                PeriodStatus::Upcoming
             } else if *date < today {
                 PeriodStatus::Late
             } else if (*date - today).num_days() <= DUE_SOON_DAYS {
@@ -242,13 +244,15 @@ pub fn plan(
             }
         })
         .collect();
-    let mut note = format!("{base_note} Estimates for planning only.");
+    // No "estimates for planning only" here: the Taxes screens carry that disclaimer once, in their footer
+    // (fix round 2C, MO-N08).
+    let mut note = base_note;
     if let Some(min) = est.minimum_balance
         && e.balance < min
     {
         note.push_str(&format!(
             " With an estimated balance under {}, quarterly payments may not be required.",
-            min.normalize()
+            money_words(min, pack.currency.as_deref())
         ));
     }
     Ok(QuarterlyPlan {
@@ -262,6 +266,31 @@ pub fn plan(
         note,
         required_annual: required,
     })
+}
+
+/// A whole amount for prose: thousands grouped, with the currency's symbol (`$1,000`) or code (`1,000 SEK`).
+fn money_words(x: Decimal, currency: Option<&str>) -> String {
+    let rounded = round(x.abs(), 0, Rounding::HalfUp).normalize().to_string();
+    let digits = rounded.split('.').next().unwrap_or("0");
+    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(ch);
+    }
+    let sign = if x.is_sign_negative() && !x.is_zero() {
+        "-"
+    } else {
+        ""
+    };
+    match currency {
+        Some("USD") | Some("CAD") | Some("AUD") | Some("NZD") => format!("{sign}${grouped}"),
+        Some("EUR") => format!("{sign}€{grouped}"),
+        Some("GBP") => format!("{sign}£{grouped}"),
+        Some(code) => format!("{sign}{grouped} {code}"),
+        None => format!("{sign}{grouped}"),
+    }
 }
 
 #[cfg(test)]
@@ -313,7 +342,27 @@ mod tests {
         assert_eq!(even.required_annual, est().balance);
         let c90 = plan(&us, &req(QuarterlyMethod::Current90, vec![]), today, &cal).unwrap();
         assert!(c90.required_annual < even.required_annual);
-        assert!(c90.note.contains("Estimates for planning only"));
+        // The disclaimer is the screen's footer, not repeated in the plan's note (MO-N08).
+        assert!(!c90.note.contains("planning only"));
+        assert!(c90.note.starts_with("90% of this year"));
+    }
+
+    #[test]
+    fn minimum_balance_note_reads_as_money() {
+        let us = builtin("us-federal-2026").unwrap();
+        let cal = irs_calendar(2026);
+        let mut r = req(QuarterlyMethod::EvenSplit, vec![]);
+        r.estimate.balance = dec("400");
+        let p = plan(&us, &r, "2026-03-01".parse().unwrap(), &cal).unwrap();
+        assert!(
+            p.note
+                .contains("With an estimated balance under $1,000, quarterly payments"),
+            "{}",
+            p.note
+        );
+        assert_eq!(money_words(dec("1234567.6"), Some("SEK")), "1,234,568 SEK");
+        assert_eq!(money_words(dec("999"), Some("EUR")), "€999");
+        assert_eq!(money_words(dec("0"), None), "0");
     }
 
     #[test]

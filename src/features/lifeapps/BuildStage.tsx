@@ -1,10 +1,10 @@
 /**
- * S6 — "Life-app install builds the workspace" (docs/DESIGN.md §7). A glass-3 veil covers the content area and the
+ * S6 — "Life-app install builds the workspace" (docs/DESIGN.md §7). A layer-3 veil covers the content area and the
  * plan builds itself in front of the user: the app tile flies in from the wizard header, then every plan item drops in
  * as a wireframe slab (`settle`) and fills with its real content (crossfade). Cadence is 90ms per item, capped at
  * 2.4s, and the reveal can never run ahead of the real install progress. The progress groove is driven by real
- * progress events. On finish the tile pops a check with the mini-slab burst, an edge-light sweep crosses the header,
- * and the stage hands off to the app page (handoff.ts) — the veil lifts off the new hub and the tile lands in its
+ * progress events. On finish the tile pops a check with the mini-slab burst (1.0: no edge-light sweep, and the
+ * dashboard bars grow together, not one after another), and the stage hands off to the app page (handoff.ts) — the veil lifts off the new hub and the tile lands in its
  * header. Skippable at any time; under reduced motion everything crossfades in place.
  */
 import { Bell, Database, Eye, FileText, LayoutDashboard, Repeat, Sheet as SheetIcon, Target, Wand2 } from "lucide-react";
@@ -24,7 +24,7 @@ const KIND: Record<GenerationPlanItem["kind"], { label: string; plural: string; 
   dashboard: { label: "Dashboard", plural: "dashboards", icon: LayoutDashboard },
   page: { label: "Page", plural: "pages", icon: FileText },
   database: { label: "Database", plural: "databases", icon: Database },
-  sheet: { label: "Workbook", plural: "workbooks", icon: SheetIcon },
+  sheet: { label: "Spreadsheet", plural: "spreadsheets", icon: SheetIcon },
   goal: { label: "Goal", plural: "goals", icon: Target },
   view: { label: "View", plural: "views", icon: Eye },
   rule: { label: "Rule", plural: "rules", icon: Wand2 },
@@ -97,7 +97,7 @@ export function BuildStage({ appId, title, items, progress, label, done, error, 
     return () => window.clearTimeout(h);
   }, [revealed, filled, reduced, skip]);
 
-  // Finish: everything built and filled → check pop + mini-slab burst + sweep, then hand off.
+  // Finish: everything built and filled → check pop + mini-slab burst, then hand off.
   useEffect(() => {
     if (!done || error || ready || filled < total) return;
     const h = window.setTimeout(() => {
@@ -128,6 +128,7 @@ export function BuildStage({ appId, title, items, progress, label, done, error, 
     const dx = origin.left - to.left;
     const dy = origin.top - to.top;
     const easing = getComputedStyle(document.documentElement).getPropertyValue("--spring-settle").trim() || "cubic-bezier(.16,1,.3,1)";
+    // motion: lifeAppBuild
     el.animate([{ transform: `translate(${dx}px, ${dy}px) scale(${s})`, transformOrigin: "0 0" }, { transform: "translate(0,0) scale(1)", transformOrigin: "0 0" }], { duration: 560, easing });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -171,7 +172,8 @@ export function BuildStage({ appId, title, items, progress, label, done, error, 
         }
       }}
     >
-      <m.div className="la-stage-veil glass-3" initial={{ opacity: 0 }} animate={{ opacity: 1, transition: { duration: reduced ? 0.12 : 0.32, ease: [0.2, 0, 0, 1] } }} />
+      {/* motion: lifeAppBuild */}
+      <m.div className="la-stage-veil layer-3" initial={{ opacity: 0 }} animate={{ opacity: 1, transition: { duration: reduced ? 0.08 : 0.32, ease: [0.2, 0, 0, 1] } }} />
       <div className="la-stage-inner">
         <m.header className="la-stage-head panel" initial={reduced ? { opacity: 0 } : { opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0, transition: { ...spring.settle, delay: 0.06 } }}>
           <span ref={flyRef} className="relative inline-flex flex-none">
@@ -180,6 +182,7 @@ export function BuildStage({ appId, title, items, progress, label, done, error, 
               {ready ? (
                 <m.span key="ok" className="la-stage-check" initial={reduced ? { opacity: 0 } : { scale: 0, opacity: 0 }} animate={{ scale: 1, opacity: 1, transition: spring.pop }}>
                   <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden>
+                    {/* motion: lifeAppBuild */}
                     <m.path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" initial={{ pathLength: reduced ? 1 : 0 }} animate={{ pathLength: 1 }} transition={{ duration: 0.26, delay: 0.12, ease: [0.2, 0, 0, 1] }} />
                   </svg>
                 </m.span>
@@ -208,9 +211,9 @@ export function BuildStage({ appId, title, items, progress, label, done, error, 
             </Button>
           )}
           <div className="la-groove" aria-hidden>
+            {/* motion: lifeAppBuild */}
             <m.i initial={false} animate={{ scaleX: pct }} transition={reduced ? { duration: 0 } : { duration: 0.32, ease: [0.2, 0, 0, 1] }} style={{ originX: 0 }} />
           </div>
-          <span className="la-sweep" data-run={ready ? "" : undefined} aria-hidden />
         </m.header>
 
         <ul className="la-stage-grid" aria-label="What’s being created">
@@ -253,7 +256,7 @@ function BuildCard({ item, shown, filled, reduced, more }: { item: GenerationPla
       data-filled={filled ? "" : undefined}
       initial={false}
       animate={shown ? { opacity: 1, y: 0, scale: 1 } : reduced ? { opacity: 0 } : { opacity: 0, y: -18, scale: 0.96 }}
-      transition={shown ? (reduced ? { duration: 0.14 } : { ...spring.settle, opacity: { duration: 0.18 } }) : { duration: 0 }}
+      transition={shown ? (reduced ? { duration: 0.08 } : { ...spring.settle, opacity: { duration: 0.18 } }) : { duration: 0 }}
       aria-hidden={!shown}
     >
       <div className="la-bcard-layer la-bcard-wire" aria-hidden>
@@ -308,7 +311,7 @@ function KindArt({ kind }: { kind: GenerationPlanItem["kind"] }): ReactNode {
           </div>
           <div className="la-bcard-bars w-[38%]">
             {[0.5, 0.78, 0.62, 0.9, 0.7, 1, 0.84].map((h, k) => (
-              <span key={k} style={{ ["--h" as string]: h, ["--i" as string]: k } as CSSProperties} />
+              <span key={k} style={{ ["--h" as string]: h } as CSSProperties} />
             ))}
           </div>
         </div>

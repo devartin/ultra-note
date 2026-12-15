@@ -3,22 +3,30 @@
  *
  * - Detection is by name first (so CSV/XLSX/ICS grants stay unread for the importers that own them) and by content
  *   for zips: a Notion export is recognised by its 32-hex id suffixes; anything else with .md files is a folder.
- * - Markdown → EMP blocks: front matter (callout), headings, nested lists and to-dos, quotes and `> [!note]` callouts,
- *   fenced code (keeps the language; `emp-block` fences restore EMP blocks losslessly), `$$` math, GFM tables,
- *   images, `[[Wikilinks]]` / `[[Page|alias]]` → mentions resolved in pass 2, `#tags` → a "Tags" line.
+ * - Markdown → EMP blocks: a port of the desktop importer (crates/emp-store/src/import/markdown.rs) over the
+ *   CommonMark + GFM reader in features/editor/lib/commonmark.ts (pulldown-cmark's rules), so a file imports the same
+ *   in the preview as on desktop: front matter (callout), headings, nested lists and to-dos, quotes and `> [!note]`
+ *   callouts, fenced code (`emp-block` fences restore EMP blocks), `$$` math, GFM tables, images, `[[Wikilinks]]` →
+ *   mentions resolved in pass 2, `#tags` read from the source (not escaped `\#`, not numbers) → a "Tags" line.
+ *   markdownParity.json (written by the Rust test) checks both against the same files.
  * - Notion zips (nested Part-N.zip, limits from §9.16): HTML is preferred when present (details → toggle, aside →
- *   callout, column-list → columns, block colours, equations), databases come from CSV (preferring `_all.csv`) with
- *   inferred property types and row bodies from the sibling folder, attachments become assets, links between pages
- *   become mentions (unresolved ones are reported). The whole import is one `import_undo` unit.
+ *   callout, column-list → columns, block colours, equations), databases come from CSV (preferring `_all.csv`) through
+ *   the table import (`importRows`, as Rust's `import_rows`) with row bodies from the sibling folder, columns that link
+ *   to rows become relations (what matches nothing is counted per column, as on desktop), attachments become assets,
+ *   links between pages become mentions (unresolved ones are reported with the page they are on). The whole import is
+ *   one `import_undo` unit.
  */
 import { BackendError } from '../../errors';
-import type { BlockColor, CellValue, Id, ImportKind, PropType, TipTapDoc, TipTapNode } from '../../types';
+import type { BlockColor, CellValue, Id, ImportKind, TipTapDoc, TipTapNode } from '../../types';
 import type { GrantsService, MockCallCtx, MockCtx, MockHandlers } from '../ctx';
 import { b, makeDoc, SCHEMA_VERSION } from '../lib/doc';
 import { iconOf, lucide } from '../lib/icons';
 import type { DbApi } from './db';
-import { inferType, parseBool, parseCsv, parseDateInput, parseNumber } from '@/features/databases/engine/csv';
+import { cleanTitle, eqIgnoreAsciiCase, rustTrim, splitList } from '../lib/tableImport';
+import { detectDelimiter, parseCsv } from '@/features/databases/engine/csv';
 import { unzip } from '@/features/sheets/engine/xlsx';
+import { mdEvents, type AlertKind, type MdEvent, type MdTag } from '@/features/editor/lib/commonmark';
+import { CALLOUT_COLORS, calloutIcon } from './export';
 
 const MAX_ENTRIES = 10_000;
 const MAX_TOTAL = 512 * 1024 * 1024;
@@ -78,7 +86,15 @@ function jobIdOf(ctx: MockCallCtx): Id {
   return ctx.id();
 }
 
-// ───────────────────────────────────────────────────────────────────────────── inline markdown
+// ───────────────────────────────────────────────────────────────────────────── markdown → blocks
+
+/*
+ * The desktop app reads Markdown with pulldown-cmark and builds blocks from its events
+ * (`crates/emp-store/src/import/markdown.rs`, `convert`). The preview reads the same events (`mdEvents`, a CommonMark +
+ * GFM reader with pulldown's extensions and rules) and builds blocks the same way, so a file imports alike in both
+ * (fix round 2B, docs-2a2-r3#4): what Rust keeps, the preview keeps; what Rust drops or flattens, so does the preview.
+ * `markdownParity.json` holds cases the Rust tests produce; `markdownParity.test.ts` checks the preview against them.
+ */
 
 type Mark = NonNullable<TipTapNode['marks']>[number];
 
@@ -87,25 +103,16 @@ export interface MdContext {
   resolvePage?: (target: string) => Id | undefined;
   /** Resolve an image path to an asset id. */
   resolveAsset?: (path: string) => Id | undefined;
+  /** The title of a live (not trashed) page of the workspace with this id, for `emp://page/<id>` links (Rust
+   *  `Resolve::page_by_id`, fix round 5); `undefined` when there is none. */
+  resolvePageId?: (id: Id) => string | undefined;
+  /** `#tags` found in the text; when given, a "Tags: …" line is added at the end (as Rust's `tags_line`). */
   tags?: Set<string>;
   unresolved?: { title: string; ref: string }[];
 }
 
-const addMark = (nodes: TipTapNode[], m: Mark): TipTapNode[] =>
-  nodes.map((n) => (n.type === 'text' ? { ...n, marks: [...(n.marks ?? []), m] } : n));
-
-const INLINE = [
-  { re: /`([^`]+)`/, make: (m: RegExpExecArray): TipTapNode[] => [{ type: 'text', text: m[1], marks: [{ type: 'code' }] }] },
-  { re: /\$([^$\s][^$]*?)\$/, make: (m: RegExpExecArray): TipTapNode[] => [{ type: 'mathInline', attrs: { latex: m[1] } }] },
-  { re: /!\[\[([^\]]+)\]\]/, make: (m: RegExpExecArray): TipTapNode[] => [{ type: 'text', text: m[1] }] },
-  { re: /\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/, make: null },
-  { re: /\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/, make: null },
-  { re: /<(https?:\/\/[^>\s]+)>/, make: (m: RegExpExecArray): TipTapNode[] => [{ type: 'text', text: m[1], marks: [{ type: 'link', attrs: { href: m[1] } }] }] },
-  { re: /\*\*([^*]+(?:\*(?!\*)[^*]*)*)\*\*|__([^_]+)__/, make: null },
-  { re: /~~([^~]+)~~/, make: null },
-  { re: /(?<![\w*])\*([^*\s][^*]*?)\*(?!\*)|(?<![\w_])_([^_\s][^_]*?)_(?![\w_])/, make: null },
-  { re: /==([^=]+)==/, make: null },
-] as const;
+/** Nesting beyond this depth is flattened (Rust `MAX_NESTING`). */
+const MAX_NESTING = 40;
 
 function safeHref(href: string): string | null {
   const h = href.trim();
@@ -113,85 +120,105 @@ function safeHref(href: string): string | null {
   return null;
 }
 
-export function parseInline(src: string, cx: MdContext = {}): TipTapNode[] {
-  const out: TipTapNode[] = [];
-  let rest = src;
-  while (rest.length) {
-    let best: { idx: number; m: RegExpExecArray; k: number } | null = null;
-    INLINE.forEach((p, k) => {
-      const m = p.re.exec(rest);
-      if (m && (best === null || m.index < best.idx)) best = { idx: m.index, m, k };
-    });
-    if (!best) {
-      out.push({ type: 'text', text: rest });
-      break;
+/** Rust `url_allowed`: links that keep a link mark. */
+const allowedHref = (u: string) => /^(?:https?:\/\/|mailto:)/i.test(u.trim());
+const isRemote = (u: string) => /^https?:\/\//i.test(u);
+const trimWs = (s: string) => s.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
+const trimStartWs = (s: string) => s.replace(/^\p{White_Space}+/u, '');
+const trimEndWs = (s: string) => s.replace(/\p{White_Space}+$/u, '');
+const codePoints = (s: string) => Array.from(s).length;
+
+/** Rust `percent_decode`: `%20` → space, invalid sequences kept, the bytes read as UTF-8 (lossy). */
+export function percentDecode(s: string): string {
+  const bytes = new TextEncoder().encode(s);
+  const hex = (c: number | undefined) =>
+    c === undefined ? -1 : c >= 48 && c <= 57 ? c - 48 : c >= 65 && c <= 70 ? c - 55 : c >= 97 && c <= 102 ? c - 87 : -1;
+  const out: number[] = [];
+  for (let i = 0; i < bytes.length; i++) {
+    if (bytes[i] === 37) {
+      const h = hex(bytes[i + 1]);
+      const l = hex(bytes[i + 2]);
+      if (h >= 0 && l >= 0) {
+        out.push(h * 16 + l);
+        i += 2;
+        continue;
+      }
     }
-    const { idx, m, k } = best as { idx: number; m: RegExpExecArray; k: number };
-    if (idx > 0) out.push({ type: 'text', text: rest.slice(0, idx) });
-    const p = INLINE[k];
-    if (p.make) out.push(...p.make(m));
-    else if (k === 3) {
-      const target = m[1].trim();
-      const alias = m[2]?.trim();
-      const id = cx.resolvePage?.(target);
-      if (id) out.push({ type: 'mention', attrs: { kind: 'page', pageId: id, ...(alias ? { label: alias } : {}) } });
-      else {
-        cx.unresolved?.push({ title: alias ?? target, ref: target });
-        out.push({ type: 'text', text: alias ?? target });
-      }
-    } else if (k === 4) {
-      const label = parseInline(m[1], cx);
-      const href = decodeURI(m[2]);
-      const pageId = !/^[a-z]+:/i.test(href) ? cx.resolvePage?.(href) : undefined;
-      if (pageId) out.push({ type: 'mention', attrs: { kind: 'page', pageId } });
-      else {
-        const safe = safeHref(href);
-        if (safe) out.push(...addMark(label, { type: 'link', attrs: { href: safe } }));
-        else {
-          if (/\.(md|html)$/i.test(href)) cx.unresolved?.push({ title: m[1], ref: href });
-          out.push(...label);
-        }
-      }
-    } else if (k === 6) out.push(...addMark(parseInline(m[1] ?? m[2], cx), { type: 'bold' }));
-    else if (k === 7) out.push(...addMark(parseInline(m[1], cx), { type: 'strike' }));
-    else if (k === 8) out.push(...addMark(parseInline(m[1] ?? m[2], cx), { type: 'italic' }));
-    else if (k === 9) out.push(...addMark(parseInline(m[1], cx), { type: 'highlight', attrs: { color: 'yellow' } }));
-    rest = rest.slice(idx + m[0].length);
+    out.push(bytes[i]);
   }
-  if (cx.tags) for (const t of src.matchAll(/(?:^|\s)#([\p{L}][\p{L}\p{N}_/-]*)/gu)) cx.tags.add(t[1]);
-  // merge adjacent plain text
-  const merged: TipTapNode[] = [];
-  for (const n of out) {
-    const prev = merged[merged.length - 1];
-    if (prev && prev.type === 'text' && n.type === 'text' && !prev.marks && !n.marks) prev.text = (prev.text ?? '') + (n.text ?? '');
-    else if (n.type !== 'text' || n.text) merged.push(n);
+  return new TextDecoder().decode(new Uint8Array(out));
+}
+
+const unquote = (s: string) => (/^".*"$/s.test(s) && s.length >= 2 ? s.slice(1, -1) : /^'.*'$/s.test(s) && s.length >= 2 ? s.slice(1, -1) : s);
+
+/** Rust `parse_front_matter`: `key: value`, `key: [a, b]`, `key:` followed by `- item` lines. */
+export function parseFrontMatter(src: string): [string, string][] {
+  const out: [string, string][] = [];
+  for (const raw of src.split('\n')) {
+    const line = raw.replace(/\r$/, '');
+    const t = trimEndWs(line);
+    if (!trimWs(t) || trimStartWs(t).startsWith('#')) continue;
+    const ts = trimStartWs(t);
+    if (ts.startsWith('- ') && (line.startsWith(' ') || line.startsWith('-')) && out.length) {
+      const last = out[out.length - 1];
+      if (last[1]) last[1] += ', ';
+      last[1] += unquote(trimWs(ts.slice(2)));
+      continue;
+    }
+    const colon = t.indexOf(':');
+    if (colon < 0) continue;
+    const k = trimWs(t.slice(0, colon));
+    if (!k || (k.includes(' ') && new TextEncoder().encode(k).length > 64)) continue;
+    const v = trimWs(t.slice(colon + 1));
+    const value =
+      v.startsWith('[') && v.endsWith(']') && v.length >= 2
+        ? v
+            .slice(1, -1)
+            .split(',')
+            .map((x) => unquote(trimWs(x)))
+            .filter((x) => x)
+            .join(', ')
+        : unquote(v);
+    out.push([k, value]);
   }
-  return merged;
+  return out;
 }
 
-// ───────────────────────────────────────────────────────────────────────────── block markdown
-
-/** Alert/callout kinds → Lucide icons (no emoji; same names the Rust importer uses for GitHub alerts). */
-const CALLOUT_ICON: Record<string, string> = {
-  note: 'info', info: 'info', tip: 'lightbulb', hint: 'lightbulb', important: 'circle-alert', warning: 'triangle-alert', caution: 'octagon-x', danger: 'siren',
-  success: 'circle-check', question: 'circle-help', example: 'paperclip', quote: 'message-circle', abstract: 'clipboard-list', todo: 'square-check', bug: 'bug',
+/** GitHub alert → callout icon (Lucide) and colour, as Rust's `alert_icon`. */
+const ALERT: Record<AlertKind, [string, BlockColor]> = {
+  note: ['info', 'blue'],
+  tip: ['lightbulb', 'green'],
+  important: ['circle-alert', 'purple'],
+  warning: ['triangle-alert', 'yellow'],
+  caution: ['octagon-x', 'red'],
 };
-const CALLOUT_TONE: Record<string, BlockColor> = {
-  note: 'blue', info: 'blue', tip: 'green', hint: 'green', important: 'purple', warning: 'yellow', caution: 'orange',
-  danger: 'red', success: 'green', question: 'yellow', example: 'gray', quote: 'gray', abstract: 'gray', todo: 'blue', bug: 'red',
+/** Obsidian `[!kind]` names → the alert they read as (Rust `place`). */
+const obsidianAlert = (kind: string): AlertKind => {
+  switch (kind.toLowerCase()) {
+    case 'tip':
+    case 'hint':
+    case 'success':
+      return 'tip';
+    case 'important':
+      return 'important';
+    case 'warning':
+    case 'attention':
+      return 'warning';
+    case 'caution':
+    case 'danger':
+    case 'error':
+    case 'failure':
+      return 'caution';
+    default:
+      return 'note';
+  }
 };
 
-interface ListFrame {
-  indent: number;
-  node: TipTapNode;
-}
-
-function withChildren(node: TipTapNode, child: TipTapNode): void {
-  const content = node.content ?? (node.content = []);
-  const group = content[1];
-  if (group && group.type === 'blockGroup') (group.content ?? (group.content = [])).push(child);
-  else content.push({ type: 'blockGroup', content: [child] });
-}
+/** blockContent types of the document schema (Rust `emp_store::doc::SCHEMA`): what an `emp-block` fence may hold bare. */
+const BLOCK_CONTENT = new Set([
+  'paragraph', 'heading', 'bulletItem', 'numberedItem', 'todoItem', 'toggle', 'quote', 'callout', 'codeBlock', 'divider', 'mathBlock', 'table',
+  'columnList', 'pageRef', 'pageLink', 'image', 'file', 'toc', 'databaseView', 'chart', 'kpi', 'sheetEmbed', 'watchlist',
+]);
 
 function regenerateBlockIds(node: TipTapNode, gen: () => string): TipTapNode {
   const copy = structuredClone(node);
@@ -209,182 +236,669 @@ export interface ParsedMarkdown {
   blocks: TipTapNode[];
 }
 
-/** Markdown → blockContainers. `title` is the first H1 when `takeTitle`. */
-export function parseMarkdown(md: string, cx: MdContext = {}, opts: { takeTitle?: boolean; blockId?: () => string } = {}): ParsedMarkdown {
-  const lines = md.replace(/\r\n?/g, '\n').split('\n');
-  const blocks: TipTapNode[] = [];
-  const out: ParsedMarkdown = { blocks };
-  let i = 0;
+type FrameKind =
+  | { k: 'root' }
+  | { k: 'list'; ordered: number | null }
+  | { k: 'item'; ordered: number | null; checked: boolean | null }
+  | { k: 'quote'; callout: [unknown, BlockColor] | null }
+  | { k: 'flat' };
 
-  // front matter
-  if (lines[0]?.trim() === '---') {
-    const end = lines.findIndex((l, k) => k > 0 && l.trim() === '---');
-    if (end > 0) {
-      const fm: Record<string, string> = {};
-      for (const l of lines.slice(1, end)) {
-        const m = /^([\w .-]+):\s*(.*)$/.exec(l);
-        if (m) fm[m[1].trim()] = m[2].trim().replace(/^["']|["']$/g, '');
-      }
-      out.frontMatter = fm;
-      if (fm.title) out.title = fm.title;
-      i = end + 1;
+interface Frame {
+  kind: FrameKind;
+  content: TipTapNode | null;
+  children: TipTapNode[];
+}
+
+/** `emptyWiki`: `[[ ]]`, a wikilink with nothing in it, is no link and stays as written, `|` and label included (Rust
+ *  `EmptyWiki`). */
+type LinkState =
+  | { k: 'href' }
+  | { k: 'page'; id: Id | undefined; target: string; start: number }
+  | { k: 'image'; src: string }
+  | { k: 'emptyWiki'; start: number; target: string; pothole: boolean }
+  /** An `emp://page/<id>` link to a page of the workspace (Rust `Internal`, fix round 5). */
+  | { k: 'internal'; id: Id; title: string; block: boolean; start: number };
+
+/** Rust `parse_internal_href`: the page id and block of an `emp://page/<id>[#block]` link (an id is a record id). */
+function internalTarget(href: string): { id: Id; block: boolean } | null {
+  if (!href.startsWith('emp://page/')) return null;
+  const rest = href.slice('emp://page/'.length);
+  const at = rest.indexOf('#');
+  const id = at < 0 ? rest : rest.slice(0, at);
+  if (!id || id.length > 64 || !/^[0-9a-z:_-]+$/.test(id)) return null;
+  return { id, block: at >= 0 && at < rest.length - 1 };
+}
+
+const isCode = (n: TipTapNode) => !!n.marks?.some((m) => m.type === 'code');
+
+/** Text of inline nodes: text as is, a line break as `\n` (Rust `plain`). */
+const plain = (nodes: readonly TipTapNode[]) => nodes.map((n) => (n.type === 'text' ? (n.text ?? '') : n.type === 'hardBreak' ? '\n' : '')).join('');
+
+/** Nothing but the white space Markdown itself strips around a paragraph: spaces, tabs and line ends (Rust
+ *  `edge_blank` / `EDGE_SPACE`). An ideographic, no-break or em space is the text's own (fix round 2B r3). */
+const edgeBlank = (s: string) => !/[^ \t\n\r]/.test(s);
+
+/** A paragraph's text does not start or end with spaces, tabs or a line break (code keeps its spaces, and so does white
+ *  space leading the text that was written as a character reference: `keepLead`, and other white space), as Rust's
+ *  `trim_edges`. */
+function trimEdges(nodes: TipTapNode[], keepLead: boolean): void {
+  const blank = (n: TipTapNode) => n.type === 'hardBreak' || (n.type === 'text' && !isCode(n) && edgeBlank(n.text ?? ''));
+  while (!keepLead && nodes.length && blank(nodes[0])) nodes.shift();
+  while (nodes.length && blank(nodes[nodes.length - 1])) nodes.pop();
+  const first = nodes[0];
+  if (first && !keepLead && first.type === 'text' && !isCode(first) && first.text !== undefined) nodes[0] = { ...first, text: first.text.replace(/^[ \t\n\r]+/, '') };
+  const last = nodes[nodes.length - 1];
+  if (last && last.type === 'text' && !isCode(last) && last.text !== undefined) nodes[nodes.length - 1] = { ...last, text: last.text.replace(/[ \t\n\r]+$/, '') };
+}
+
+/** Adjacent text nodes with the same marks become one, as the editor keeps them: the parser hands an escaped character
+ *  over as text of its own (`Hi\!` is “Hi” then “!”), which must not split the stored text (Rust `join_texts`, fix round 5). */
+function joinTexts(nodes: TipTapNode[]): TipTapNode[] {
+  const out: TipTapNode[] = [];
+  for (const n of nodes) {
+    const prev = out[out.length - 1];
+    if (n.type === 'text' && prev?.type === 'text' && JSON.stringify(prev.marks ?? null) === JSON.stringify(n.marks ?? null) && JSON.stringify(prev.attrs ?? null) === JSON.stringify(n.attrs ?? null)) {
+      out[out.length - 1] = { ...prev, text: (prev.text ?? '') + (n.text ?? '') };
+      continue;
+    }
+    out.push(n);
+  }
+  return out;
+}
+
+/** Removes the first `n` characters of leading text nodes (Rust `strip_chars`). */
+function stripChars(nodes: TipTapNode[], count: number): void {
+  let n = count;
+  while (n > 0 && nodes.length && nodes[0].type === 'text') {
+    const chars = Array.from(nodes[0].text ?? '');
+    if (chars.length <= n) {
+      nodes.shift();
+      n -= chars.length;
+    } else {
+      nodes[0] = { ...nodes[0], text: chars.slice(n).join('') };
+      n = 0;
     }
   }
+}
 
-  let list: ListFrame[] = [];
-  let para: string[] = [];
-  const flushPara = () => {
-    if (!para.length) return;
-    const text = para.join('\n').trim();
-    para = [];
-    if (!text) return;
-    const content = parseInline(text.replace(/ {2,}\n/g, '\n'), cx).flatMap((n) => {
-      if (n.type !== 'text' || !n.text?.includes('\n')) return [n];
-      const parts = n.text.split('\n');
-      return parts.flatMap((p, k) => [...(k ? [{ type: 'hardBreak' } as TipTapNode] : []), ...(p ? [{ ...n, text: p }] : [])]);
-    });
-    blocks.push(b.p(content));
-  };
-  const push = (node: TipTapNode) => {
-    flushPara();
-    list = [];
-    blocks.push(node);
-  };
+const textNode = (text: string, marks: Mark[]): TipTapNode => (marks.length ? { type: 'text', text, marks: marks.map((m) => ({ ...m })) } : { type: 'text', text });
+/** An item's own node; a numbered one keeps its list's number, with or without text (Rust `place` / `flush_pending`). */
+const itemNode = (checked: boolean | null, ordered: number | null): TipTapNode =>
+  checked !== null ? { type: 'todoItem', attrs: { checked } } : ordered !== null ? { type: 'numberedItem', attrs: { start: ordered } } : { type: 'bulletItem' };
+const calloutNode = (icon: unknown, color: BlockColor): TipTapNode => ({ type: 'callout', attrs: { icon, color } as TipTapNode['attrs'] });
+/** A GitHub alert's look (Rust `alert_icon`): its Lucide icon and colour. */
+const alertLook = (k: AlertKind): [unknown, BlockColor] => [lucide(ALERT[k][0]), ALERT[k][1]];
 
-  for (; i < lines.length; i++) {
-    const line = lines[i];
-    const trimmed = line.trim();
+/** Rust `callout_comment`: the icon and colour of an `<!-- emp-callout {…} -->` comment, or null. */
+function calloutComment(html: string): [unknown, BlockColor] | [null, BlockColor] | null {
+  const m = /^<!--([\s\S]*)-->$/.exec(html.trim());
+  if (!m) return null;
+  const body = m[1].trim();
+  if (!body.startsWith('emp-callout')) return null;
+  let v: unknown;
+  try {
+    v = JSON.parse(body.slice('emp-callout'.length).trim());
+  } catch {
+    return null;
+  }
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+  const color = (v as { color?: unknown }).color;
+  if (typeof color !== 'string' || !CALLOUT_COLORS.includes(color)) return null;
+  const icon = calloutIcon((v as { icon?: unknown }).icon);
+  return [icon ? { t: icon[0], v: icon[1] } : null, color as BlockColor];
+}
 
-    // fenced code (and lossless emp-block fences)
-    const fence = /^(\s*)(```+|~~~+)\s*([\w+#.-]*)\s*$/.exec(line);
-    if (fence) {
-      const close = fence[2];
-      const lang = fence[3] || 'plain';
-      const body: string[] = [];
-      for (i++; i < lines.length && !lines[i].trim().startsWith(close); i++) body.push(lines[i].slice(Math.min(fence[1].length, lines[i].length - lines[i].trimStart().length)));
-      if (lang === 'emp-block') {
-        try {
-          const node = JSON.parse(body.join('\n')) as TipTapNode;
-          if (node && node.type === 'blockContainer') {
-            push(opts.blockId ? regenerateBlockIds(node, opts.blockId) : node);
-            continue;
-          }
-        } catch {
-          /* fall back to a code block */
+/** Rust `is_br`: inline `<br>`, `<br/>`, `<BR />`. */
+function isBr(html: string): boolean {
+  const l = html.trim().toLowerCase();
+  if (!l.startsWith('<br') || !l.endsWith('>') || l.length < 4) return false;
+  const r = l.slice(3, -1);
+  return /^[ \t\n/]*$/.test(r) && (r.match(/\//g) ?? []).length <= 1;
+}
+
+/** Markdown → blocks, event for event as Rust's `convert` builds them. */
+class MdBuilder {
+  frames: Frame[] = [{ kind: { k: 'root' }, content: null, children: [] }];
+  inline: TipTapNode[] = [];
+  marks: Mark[] = [];
+  links: LinkState[] = [];
+  code: { lang: string; body: string } | null = null;
+  heading: number | null = null;
+  table: TipTapNode[][][] | null = null;
+  displayMath: string[] = [];
+  htmlLines = false;
+  htmlComment = false;
+  /** The text being read starts with white space written as a character reference (`&#32;`): it is the text's own (Rust `ref_lead`). */
+  refLead = false;
+  pending: TipTapNode[] = [];
+  front: string | null = null;
+  frontDone: string | null = null;
+  title: string | null = null;
+  titleDropped = false;
+  firstBlock = true;
+  tags: string[] = [];
+
+  constructor(
+    private readonly cx: MdContext,
+    private readonly dropFirstH1: boolean,
+    private readonly blockId: (() => string) | undefined,
+  ) {}
+
+  wrap(content: TipTapNode, children: TipTapNode[] = []): TipTapNode {
+    const c = b.divider(this.blockId ? { id: this.blockId() } : undefined);
+    c.content = children.length ? [content, { type: 'blockGroup', content: children }] : [content];
+    return c;
+  }
+
+  listOrTop(): Frame {
+    for (let i = this.frames.length - 1; i >= 0; i--) if (this.frames[i].kind.k !== 'flat') return this.frames[i];
+    return this.frames[0];
+  }
+
+  pushContainer(c: TipTapNode) {
+    this.listOrTop().children.push(c);
+  }
+
+  /** Places a block: the first paragraph of an item or a quote becomes its content when it is the first block in it;
+   *  a paragraph after another block stays a nested block, in its place (Rust `place`, fix round 3 r2). */
+  place(block: TipTapNode) {
+    this.firstBlock = false;
+    const top = this.listOrTop();
+    if (!top.content && !top.children.length && block.type === 'paragraph') {
+      const kind = top.kind;
+      if (kind.k === 'item') {
+        top.content = { ...itemNode(kind.checked, kind.ordered), content: block.content ?? [] };
+        return;
+      }
+      if (kind.k === 'quote') {
+        const content = [...(block.content ?? [])];
+        let callout = kind.callout;
+        // Obsidian `> [!note] Title` (the marker may span several text nodes).
+        const head = plain(content);
+        const close = head.indexOf(']');
+        if (!callout && head.startsWith('[!') && close >= 2 && new TextEncoder().encode(head.slice(2, close)).length <= 20) {
+          callout = alertLook(obsidianAlert(head.slice(2, close)));
+          const afterTrim = trimStartWs(head.slice(close + 1).replace(/^[-+]+/, ''));
+          stripChars(content, codePoints(head) - codePoints(afterTrim));
+          if (content[0]?.type === 'hardBreak') content.shift();
         }
+        top.content = { ...(callout ? calloutNode(callout[0], callout[1]) : { type: 'quote' }), content };
+        return;
       }
-      push(b.code(body.join('\n'), lang.toLowerCase()));
-      continue;
     }
-
-    // $$ math
-    if (trimmed.startsWith('$$')) {
-      const one = /^\$\$(.+)\$\$$/.exec(trimmed);
-      if (one) {
-        push(b.math(one[1].trim()));
-        continue;
-      }
-      const body: string[] = [];
-      for (i++; i < lines.length && !lines[i].trim().startsWith('$$'); i++) body.push(lines[i]);
-      push(b.math(body.join('\n').trim()));
-      continue;
-    }
-
-    if (!trimmed) {
-      flushPara();
-      list = [];
-      continue;
-    }
-
-    // headings
-    const h = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(trimmed);
-    if (h) {
-      const level = Math.min(3, h[1].length) as 1 | 2 | 3;
-      if (opts.takeTitle && level === 1 && out.title === undefined && !blocks.length && !para.length) {
-        out.title = h[2];
-        continue;
-      }
-      const inl = parseInline(h[2], cx);
-      push(level === 1 ? b.h1(inl) : level === 2 ? b.h2(inl) : b.h3(inl));
-      continue;
-    }
-
-    // divider
-    if (/^(\*\s*){3,}$|^(-\s*){3,}$|^(_\s*){3,}$/.test(trimmed)) {
-      push(b.divider());
-      continue;
-    }
-
-    // block quote / callout
-    if (trimmed.startsWith('>')) {
-      const quoted: string[] = [];
-      for (; i < lines.length && lines[i].trim().startsWith('>'); i++) quoted.push(lines[i].trim().replace(/^>\s?/, ''));
-      i--;
-      const call = /^\[!(\w+)\][+-]?\s*(.*)$/.exec(quoted[0] ?? '');
-      if (call) {
-        const kind = call[1].toLowerCase();
-        const text = [call[2], ...quoted.slice(1)].filter(Boolean).join('\n');
-        push(b.callout(parseInline(text, cx), { icon: lucide(CALLOUT_ICON[kind] ?? 'lightbulb'), tone: CALLOUT_TONE[kind] ?? 'gray' }));
-      } else push(b.quote(parseInline(quoted.join('\n'), cx)));
-      continue;
-    }
-
-    // table
-    if (trimmed.startsWith('|') && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1] ?? '')) {
-      const cells = (l: string) => l.trim().replace(/^\|/, '').replace(/\|$/, '').split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|'));
-      const rows: string[][] = [cells(line)];
-      for (i += 2; i < lines.length && lines[i].trim().startsWith('|'); i++) rows.push(cells(lines[i]));
-      i--;
-      const width = Math.max(...rows.map((r) => r.length));
-      push(b.table(rows.map((r) => Array.from({ length: width }, (_, c) => parseInline(r[c] ?? '', cx)))));
-      continue;
-    }
-
-    // standalone image
-    const img = /^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)$/.exec(trimmed) ?? /^!\[\[([^\]|]+)(?:\|[^\]]*)?\]\]$/.exec(trimmed);
-    if (img) {
-      const path = decodeURI(img[2] ?? img[1]);
-      const assetId = cx.resolveAsset?.(path);
-      if (assetId) push(b.image(assetId, { caption: img[2] ? img[1] : '' }));
-      else {
-        const href = safeHref(path);
-        push(b.p(href ? [{ type: 'text', text: img[1] || path, marks: [{ type: 'link', attrs: { href } }] }] : [{ type: 'text', text: `Image: ${img[1] || path}` }]));
-      }
-      continue;
-    }
-
-    // lists
-    const li = /^(\s*)([-*+]|\d+[.)])\s+(\[[ xX]\]\s+)?(.*)$/.exec(line);
-    if (li) {
-      flushPara();
-      const indent = li[1].replace(/\t/g, '    ').length;
-      const inl = parseInline(li[4], cx);
-      const node = li[3] ? b.todo(inl, /x/i.test(li[3])) : /\d/.test(li[2]) ? b.numbered(inl) : b.bullet(inl);
-      while (list.length && list[list.length - 1].indent >= indent) list.pop();
-      if (list.length) withChildren(list[list.length - 1].node, node);
-      else blocks.push(node);
-      list.push({ indent, node });
-      continue;
-    }
-    // continuation of a list item
-    if (list.length && /^\s{2,}\S/.test(line) && !para.length) {
-      const last = list[list.length - 1].node.content?.[0];
-      if (last) last.content = [...(last.content ?? []), { type: 'hardBreak' }, ...parseInline(trimmed, cx)];
-      continue;
-    }
-
-    list = [];
-    para.push(line);
+    this.pushContainer(this.wrap(block));
   }
-  flushPara();
-  if (cx.tags?.size) blocks.push(b.p([{ type: 'text', text: 'Tags: ', marks: [{ type: 'bold' }] }, { type: 'text', text: Array.from(cx.tags).map((t) => `#${t}`).join(' ') }]));
-  if (out.frontMatter && Object.keys(out.frontMatter).length) {
-    const text = Object.entries(out.frontMatter)
-      .filter(([k]) => k !== 'title')
-      .map(([k, v]) => `${k}: ${v}`)
-      .join('\n');
-    if (text) blocks.unshift(b.callout([{ type: 'text', text }], { icon: lucide('clipboard-list'), tone: 'gray' }));
+
+  /** Rust `pop_mark`: the innermost mark of a kind. */
+  popMark(kind: string) {
+    for (let i = this.marks.length - 1; i >= 0; i--)
+      if (this.marks[i].type === kind) {
+        this.marks.splice(i, 1);
+        return;
+      }
   }
+
+  /** Rust `end_underline`: an `<u>` left open ends with its block. */
+  endUnderline() {
+    this.marks = this.marks.filter((m) => m.type !== 'underline');
+  }
+
+  /** Rust `callout_look`: an `emp-callout` comment right under a callout's alert line sets its icon and colour. */
+  calloutLook(html: string) {
+    const look = calloutComment(html);
+    const top = this.frames[this.frames.length - 1];
+    if (!look || top?.kind.k !== 'quote' || !top.kind.callout || top.content || top.children.length) return;
+    top.kind.callout = [look[0] ?? top.kind.callout[0], look[1]];
+  }
+
+  flushInline() {
+    this.endUnderline();
+    const keepLead = this.refLead;
+    this.refLead = false;
+    if (this.inline.every((n) => n.type === 'text' && edgeBlank(n.text ?? ''))) {
+      this.inline = [];
+      this.flushPending();
+      return;
+    }
+    const nodes = joinTexts(this.inline);
+    this.inline = [];
+    trimEdges(nodes, keepLead);
+    this.place({ type: 'paragraph', content: nodes });
+    this.flushPending();
+  }
+
+  flushPending() {
+    const p = this.pending;
+    this.pending = [];
+    for (const blk of p) this.pushContainer(this.wrap(blk));
+  }
+
+  text(t: string) {
+    if (!t || this.links[this.links.length - 1]?.k === 'image') return;
+    this.inline.push(textNode(t, this.marks));
+  }
+
+  readsText() {
+    return !this.code && this.front === null && this.links[this.links.length - 1]?.k !== 'image';
+  }
+
+  /** `#tags` in text written as is at `at` in the source: a `#` that starts a word there, then a letter (Rust `collect_tags`). */
+  collectTags(md: string, at: number, text: string) {
+    let i = 0;
+    for (const c of text) {
+      const pos = at + i;
+      i += c.length;
+      if (c !== '#') continue;
+      const prev = pos > 0 ? Array.from(md.slice(Math.max(0, pos - 2), pos)).pop() : undefined;
+      if (prev !== undefined && !/\p{White_Space}/u.test(prev)) continue;
+      const tag = /^[\p{Alphabetic}\p{N}_/-]*/u.exec(md.slice(pos + 1))?.[0] ?? '';
+      const first = Array.from(tag)[0];
+      if (first && /\p{Alphabetic}/u.test(first) && !this.tags.includes(tag) && this.tags.length < 200) this.tags.push(tag);
+    }
+  }
+
+  pushFrame(kind: FrameKind) {
+    this.frames.push({ kind: this.frames.length >= MAX_NESTING && kind.k !== 'list' ? { k: 'flat' } : kind, content: null, children: [] });
+  }
+
+  popFrame() {
+    const f = this.frames.pop();
+    if (!f) return;
+    const kind = f.kind;
+    switch (kind.k) {
+      case 'root':
+        return;
+      case 'flat':
+        if (f.content) this.pushContainer(this.wrap(f.content));
+        for (const c of f.children) this.pushContainer(c);
+        return;
+      case 'list':
+        for (const c of f.children) this.pushContainer(c);
+        return;
+      case 'item':
+        this.pushContainer(this.wrap(f.content ?? itemNode(kind.checked, kind.ordered), f.children));
+        return;
+      case 'quote':
+        this.pushContainer(this.wrap(f.content ?? (kind.callout ? calloutNode(kind.callout[0], kind.callout[1]) : { type: 'quote' }), f.children));
+        return;
+    }
+  }
+
+  event(ev: MdEvent) {
+    if (this.code) {
+      if (ev.t === 'text') {
+        this.code.body += ev.text;
+        return;
+      }
+      if (!(ev.t === 'end' && ev.tag.k === 'codeBlock')) return;
+    }
+    if (this.front !== null) {
+      if (ev.t === 'text') this.front += ev.text;
+      else if (ev.t === 'end' && ev.tag.k === 'metadata') {
+        this.frontDone = this.front;
+        this.front = null;
+      }
+      return;
+    }
+    switch (ev.t) {
+      case 'start':
+        return this.start(ev.tag);
+      case 'end':
+        return this.end(ev.tag);
+      case 'text':
+        return this.text(ev.text);
+      case 'code':
+        this.inline.push({ type: 'text', text: ev.text, marks: [...this.marks.map((m) => ({ ...m })), { type: 'code' }] });
+        return;
+      case 'inlineMath':
+        this.inline.push({ type: 'mathInline', attrs: { latex: ev.text } });
+        return;
+      case 'displayMath':
+        if (this.heading === null && this.table === null) this.displayMath.push(ev.text);
+        else this.inline.push({ type: 'mathInline', attrs: { latex: ev.text } });
+        return;
+      case 'html': {
+        // One event per line of an HTML block: its lines are one paragraph, broken where the source breaks them.
+        const first = !this.htmlLines;
+        this.htmlLines = true;
+        if ((first && ev.text.trimStart().startsWith('<!--')) || this.htmlComment) {
+          if (first) this.calloutLook(ev.text);
+          this.htmlComment = true;
+          return;
+        }
+        if (!first) this.inline.push({ type: 'hardBreak' });
+        // A line of only `<br>` is a line break, as inline (the export writes an empty paragraph so; Rust, fix round 5).
+        const line = ev.text.replace(/[\r\n]+$/, '');
+        if (isBr(line)) this.inline.push({ type: 'hardBreak' });
+        else this.text(line);
+        return;
+      }
+      case 'inlineHtml':
+        // `<br>` is a line break and `<u>…</u>` underlines, as the export writes them; other HTML stays as written.
+        if (ev.text.trimStart().startsWith('<!--')) return;
+        if (isBr(ev.text)) this.inline.push({ type: 'hardBreak' });
+        else if (ev.text.toLowerCase() === '<u>') this.marks.push({ type: 'underline' });
+        else if (ev.text.toLowerCase() === '</u>') this.popMark('underline');
+        else this.text(ev.text);
+        return;
+      case 'footnoteRef':
+        return this.text(`[^${ev.label}]`);
+      case 'softBreak':
+        return this.text(' ');
+      case 'hardBreak':
+        this.inline.push({ type: 'hardBreak' });
+        return;
+      case 'rule':
+        this.flushInline();
+        this.place({ type: 'divider' });
+        return;
+      case 'taskListMarker': {
+        const top = this.frames[this.frames.length - 1];
+        if (top?.kind.k === 'item') top.kind.checked = ev.checked;
+        return;
+      }
+    }
+  }
+
+  start(tag: MdTag) {
+    switch (tag.k) {
+      case 'paragraph':
+        return this.flushInline();
+      case 'heading':
+        this.flushInline();
+        this.heading = tag.level === 1 ? 1 : tag.level === 2 ? 2 : 3;
+        return;
+      case 'blockquote':
+        this.flushInline();
+        this.pushFrame({ k: 'quote', callout: tag.alert ? alertLook(tag.alert) : null });
+        return;
+      case 'codeBlock':
+        this.flushInline();
+        this.code = { lang: tag.info === null ? '' : (tag.info.split(/\p{White_Space}+/u).find((w) => w) ?? ''), body: '' };
+        return;
+      case 'htmlBlock':
+        this.flushInline();
+        this.htmlLines = false;
+        this.htmlComment = false;
+        return;
+      case 'list':
+        this.flushInline();
+        this.pushFrame({ k: 'list', ordered: tag.start });
+        return;
+      case 'item': {
+        this.flushInline();
+        const top = this.frames[this.frames.length - 1];
+        this.pushFrame({ k: 'item', ordered: top?.kind.k === 'list' ? top.kind.ordered : null, checked: null });
+        return;
+      }
+      case 'footnoteDef':
+        return this.flushInline();
+      case 'table':
+        this.flushInline();
+        this.table = [];
+        return;
+      case 'tableHead':
+      case 'tableRow':
+        this.table?.push([]);
+        return;
+      case 'tableCell':
+        this.inline = [];
+        return;
+      case 'emphasis':
+        this.marks.push({ type: 'italic' });
+        return;
+      case 'strong':
+        this.marks.push({ type: 'bold' });
+        return;
+      case 'strike':
+        this.marks.push({ type: 'strike' });
+        return;
+      case 'link': {
+        const dest = tag.dest;
+        const decoded = percentDecode(dest);
+        const local = !tag.wiki && !allowedHref(dest) && !dest.includes('://') && !dest.startsWith('#');
+        const internal = tag.wiki || local || allowedHref(dest) ? null : internalTarget(dest);
+        const internalTitle = internal ? this.cx.resolvePageId?.(internal.id) : undefined;
+        if (tag.wiki && !trimWs(decoded)) this.links.push({ k: 'emptyWiki', start: this.inline.length, target: dest, pothole: !!tag.pothole });
+        else if (tag.wiki || local) {
+          const target = decoded.split('#')[0];
+          this.links.push({ k: 'page', id: target ? this.cx.resolvePage?.(target) : undefined, target, start: this.inline.length });
+        } else if (allowedHref(dest)) {
+          this.marks.push({ type: 'link', attrs: { href: dest } });
+          this.links.push({ k: 'href' });
+        } else if (internal && internalTitle !== undefined) {
+          // A link to a page of this workspace (as the export writes pages outside it): kept as a link to the page, or
+          // a mention of it (Rust, fix round 5). One to a page that isn't there keeps its text only.
+          this.marks.push({ type: 'link', attrs: { href: dest } });
+          this.links.push({ k: 'internal', id: internal.id, title: internalTitle, block: internal.block, start: this.inline.length });
+        } else {
+          // Disallowed schemes (javascript:, data:, …) and in-page anchors become plain text.
+          this.links.push({ k: 'page', id: undefined, target: '', start: this.inline.length });
+        }
+        return;
+      }
+      case 'image':
+        this.links.push({ k: 'image', src: percentDecode(tag.dest) });
+        return;
+      case 'metadata':
+        this.front = '';
+        return;
+    }
+  }
+
+  end(tag: MdTag) {
+    switch (tag.k) {
+      case 'paragraph': {
+        if (this.displayMath.length && !trimWs(plain(this.inline))) {
+          this.inline = [];
+          this.refLead = false;
+          const maths = this.displayMath;
+          this.displayMath = [];
+          for (const m of maths) this.place({ type: 'mathBlock', attrs: { latex: trimWs(m) } });
+          return this.flushPending();
+        }
+        for (const m of this.displayMath) this.inline.push({ type: 'mathInline', attrs: { latex: m } });
+        this.displayMath = [];
+        return this.flushInline();
+      }
+      case 'heading': {
+        const level = this.heading ?? 1;
+        this.heading = null;
+        this.refLead = false;
+        this.endUnderline();
+        const nodes = joinTexts(this.inline);
+        this.inline = [];
+        const text = trimWs(plain(nodes));
+        if (level === 1 && this.title === null) {
+          this.title = text;
+          // A `title:` in the front matter names the page; a heading that says something else then stays in the text.
+          const titled = this.frontDone !== null && parseFrontMatter(this.frontDone).some(([k, v]) => k.toLowerCase() === 'title' && trimWs(v) && trimWs(v).toLowerCase() !== text.toLowerCase());
+          if (this.dropFirstH1 && !titled && this.firstBlock && this.frames.length === 1) {
+            this.firstBlock = false;
+            this.titleDropped = true;
+            return this.flushPending();
+          }
+        }
+        this.place({ type: 'heading', attrs: { level, toggle: false, collapsed: false }, content: nodes });
+        return this.flushPending();
+      }
+      case 'blockquote':
+      case 'list':
+      case 'item':
+        this.flushInline();
+        return this.popFrame();
+      case 'codeBlock': {
+        const code = this.code ?? { lang: '', body: '' };
+        this.code = null;
+        const body = code.body.endsWith('\n') ? code.body.slice(0, -1) : code.body;
+        if (code.lang === 'emp-block') {
+          let node: TipTapNode | null = null;
+          try {
+            node = JSON.parse(body) as TipTapNode;
+          } catch {
+            node = null;
+          }
+          if (node && typeof node === 'object' && (node.type === 'blockContainer' || BLOCK_CONTENT.has(node.type))) {
+            // The whole block (its container, nested blocks inside), or a bare block as earlier builds wrote it.
+            const block = node.type === 'blockContainer' ? (this.blockId ? regenerateBlockIds(node, this.blockId) : node) : this.wrap(node);
+            this.firstBlock = false;
+            this.pushContainer(block);
+            return;
+          }
+        }
+        const n: TipTapNode = { type: 'codeBlock', attrs: { language: code.lang || null, wrap: false, caption: '' } };
+        if (body) n.content = [{ type: 'text', text: body }];
+        return this.place(n);
+      }
+      case 'htmlBlock':
+        this.flushInline();
+        this.htmlLines = false;
+        this.htmlComment = false;
+        return;
+      case 'footnoteDef':
+        return this.flushInline();
+      case 'tableCell': {
+        this.refLead = false;
+        this.endUnderline();
+        const cell = joinTexts(this.inline);
+        this.inline = [];
+        const rows = this.table;
+        if (rows && rows.length) rows[rows.length - 1].push(cell);
+        return;
+      }
+      case 'tableHead':
+      case 'tableRow':
+        return;
+      case 'table': {
+        const rows = (this.table ?? []).filter((r) => r.length);
+        this.table = null;
+        const width = Math.max(1, ...rows.map((r) => r.length));
+        if (rows.length)
+          this.place({
+            type: 'table',
+            attrs: { headerRow: true, headerCol: false, colWidths: [], cellColors: {} },
+            content: rows.map((r) => ({
+              type: 'tableRow',
+              content: Array.from({ length: width }, (_, c) => ({ type: 'tableCell', content: r[c] ?? [] })),
+            })),
+          });
+        return;
+      }
+      case 'emphasis':
+        return this.popMark('italic');
+      case 'strong':
+        return this.popMark('bold');
+      case 'strike':
+        return this.popMark('strike');
+      case 'link': {
+        const l = this.links.pop();
+        if (l?.k === 'href') {
+          for (let i = this.marks.length - 1; i >= 0; i--)
+            if (this.marks[i].type === 'link') {
+              this.marks.splice(i, 1);
+              break;
+            }
+        } else if (l?.k === 'internal') {
+          for (let i = this.marks.length - 1; i >= 0; i--)
+            if (this.marks[i].type === 'link') {
+              this.marks.splice(i, 1);
+              break;
+            }
+          const start = Math.min(l.start, this.inline.length);
+          const label = trimWs(plain(this.inline.slice(start)));
+          // The export writes a mention as the page's name (`Untitled` for a page with none, `Linked page` when the name
+          // was not known): that text is the mention again.
+          const title = trimWs(l.title);
+          const named = label === title || (title === '' && label === 'Untitled') || label === 'Linked page';
+          if (!l.block && named) {
+            this.inline.length = start;
+            this.inline.push({ type: 'mention', attrs: { kind: 'page', pageId: l.id } });
+          }
+        } else if (l?.k === 'emptyWiki') {
+          const label = plain(this.inline.splice(Math.min(l.start, this.inline.length)));
+          this.text(l.pothole ? `[[${l.target}|${label}]]` : `[[${label}]]`);
+        } else if (l?.k === 'page') {
+          const label = plain(this.inline.splice(Math.min(l.start, this.inline.length)));
+          if (l.id) this.inline.push({ type: 'mention', attrs: { kind: 'page', pageId: l.id } });
+          else {
+            if (l.target) this.cx.unresolved?.push({ title: label || l.target, ref: l.target });
+            this.text(label || l.target);
+          }
+        }
+        return;
+      }
+      case 'image': {
+        const l = this.links.pop();
+        if (l?.k !== 'image') return;
+        const src = l.src;
+        const asset = isRemote(src) ? undefined : this.cx.resolveAsset?.(src);
+        if (isRemote(src)) this.pending.push({ type: 'image', attrs: { assetId: null, pendingUrl: src, width: null, align: 'center', caption: '' } });
+        else if (asset) this.pending.push({ type: 'image', attrs: { assetId: asset, width: null, align: 'center', caption: '' } });
+        else {
+          const page = this.cx.resolvePage?.(src);
+          if (page) this.pending.push({ type: 'pageLink', attrs: { pageId: page } });
+          else {
+            this.cx.unresolved?.push({ title: src, ref: src });
+            this.text(`[${src}]`);
+          }
+        }
+        return;
+      }
+      case 'metadata':
+        return;
+    }
+  }
+}
+
+/** Block types that may own child blocks (Rust's `CHILD_CAPABLE`; a heading only when it is a toggle). */
+const CHILD_CAPABLE = new Set(['paragraph', 'heading', 'bulletItem', 'numberedItem', 'todoItem', 'toggle', 'quote', 'callout']);
+
+/** As Rust's `normalize` after an import: children of a block that cannot have any (a chart in an `emp-block` fence) follow it instead. */
+function hoistLeafChildren(blocks: TipTapNode[]): TipTapNode[] {
+  const out: TipTapNode[] = [];
+  for (const b of blocks) {
+    const [content, ...rest] = b.content ?? [];
+    const kids = hoistLeafChildren(rest.filter((r) => r.type === 'blockGroup').flatMap((g) => g.content ?? []));
+    if (!content) continue;
+    const capable = content.type === 'heading' ? (content.attrs as { toggle?: unknown } | undefined)?.toggle === true : CHILD_CAPABLE.has(content.type);
+    if (!kids.length) out.push({ ...b, content: [content] });
+    else if (!capable) out.push({ ...b, content: [content] }, ...kids);
+    else out.push({ ...b, content: [content, { type: 'blockGroup', content: kids }] });
+  }
+  return out;
+}
+
+/** Markdown → blockContainers, as Rust's `convert` (front matter callout on; the first `# Heading` names the page when `takeTitle`). */
+export function parseMarkdown(md: string, cx: MdContext = {}, opts: { takeTitle?: boolean; blockId?: () => string } = {}): ParsedMarkdown {
+  const src = md.replace(/^﻿/, '').replace(/\r\n?/g, '\n');
+  const bld = new MdBuilder(cx, !!opts.takeTitle, opts.blockId);
+  for (const ev of mdEvents(src)) {
+    if (ev.t === 'text' && bld.readsText()) {
+      if (ev.at !== null) bld.collectTags(src, ev.at, ev.text);
+      if (!bld.inline.length) bld.refLead = ev.at === null && /^\p{White_Space}/u.test(ev.text);
+    }
+    bld.event(ev);
+  }
+  const frontSrc = bld.frontDone ?? bld.front;
+  bld.flushInline();
+  while (bld.frames.length > 1) bld.popFrame();
+  const pairs = frontSrc !== null ? parseFrontMatter(frontSrc) : [];
+  const blocks = bld.frames[0].children;
+  // The page's own metadata (an Ultranote / Obsidian export's title, id and dates) is not shown again.
+  const shown = pairs.filter(([k]) => !['title', 'id', 'emp_id', 'created', 'updated', 'aliases'].includes(k.toLowerCase()));
+  if (shown.length) {
+    const inl = shown.flatMap(([k, v], n): TipTapNode[] => [...(n ? [{ type: 'hardBreak' }] : []), { type: 'text', text: `${k}: ${v}` }]);
+    blocks.unshift(bld.wrap({ ...calloutNode(lucide('clipboard-list'), 'gray'), content: inl }));
+  }
+  if (cx.tags) {
+    for (const t of bld.tags) cx.tags.add(t);
+    if (bld.tags.length) blocks.push(bld.wrap({ type: 'paragraph', content: [{ type: 'text', text: `Tags: ${bld.tags.map((t) => `#${t}`).join(' ')}` }] }));
+  }
+  const out: ParsedMarkdown = { blocks: hoistLeafChildren(blocks) };
+  if (pairs.length) out.frontMatter = Object.fromEntries(pairs);
+  // The page is named by the file's `title:`, else by the heading it opens with (taken out of the text).
+  const named = pairs.find(([k, v]) => k.toLowerCase() === 'title' && trimWs(v))?.[1] ?? (bld.titleDropped ? (bld.title ?? undefined) : undefined);
+  if (named !== undefined) out.title = named;
   return out;
 }
 
@@ -447,7 +961,8 @@ function htmlInline(node: Node, cx: HtmlCx, marks: Mark[] = []): TipTapNode[] {
       if (target) return void out.push({ type: 'mention', attrs: { kind: 'page', pageId: target } });
       const safe = safeHref(href);
       if (safe) next = [...next, { type: 'link', attrs: { href: safe } }];
-      else if (/\.(md|html)(#.*)?$/i.test(href)) cx.unresolved?.push({ title: (el.textContent ?? '').trim() || href, ref: decodeURIComponent(href) });
+      // Rust lists the target as written, %-decoded and without its #fragment.
+      else if (/\.(md|html)(#.*)?$/i.test(href)) cx.unresolved?.push({ title: (el.textContent ?? '').trim() || href, ref: pctDecode(href).split('#')[0] });
     }
     if (tag === 'span' && cls) {
       const c = colorFromClass(cls);
@@ -563,7 +1078,7 @@ function htmlBlocks(el: Element, cx: HtmlCx): TipTapNode[] {
         const a = el.querySelector('a');
         const target = a ? cx.linkTarget(a.getAttribute('href') ?? '') : undefined;
         if (target) return [b.pageLink(target)];
-        if (a) cx.unresolved?.push({ title: (a.textContent ?? '').trim(), ref: decodeURIComponent(a.getAttribute('href') ?? '') });
+        if (a) cx.unresolved?.push({ title: (a.textContent ?? '').trim(), ref: pctDecode(a.getAttribute('href') ?? '').split('#')[0] });
         return a ? [b.p(trimInline(htmlInline(a, cx)))] : [];
       }
       const img = el.querySelector('img');
@@ -654,6 +1169,15 @@ const stripId = (seg: string) => {
   const base = seg.replace(/\.[a-z0-9]+$/i, '');
   const m = NOTION_ID.exec(base);
   return { title: (m ? base.slice(0, m.index) : base).trim(), id: m?.[1]?.toLowerCase() };
+};
+
+/** Rust `percent_decode`: a link target with its %-escapes decoded (kept as written when they are malformed). */
+const pctDecode = (s: string) => {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
 };
 
 function isNotion(files: Files): boolean {
@@ -768,9 +1292,16 @@ async function importMarkdownFiles(ctx: MockCallCtx, files: Files, workspaceId: 
       tags,
       unresolved,
       resolvePage: (target) => {
-        const clean = target.split('#')[0].replace(/\.(md|markdown)$/i, '');
+        const clean = target.split('#')[0].trim().replace(/\.(md|markdown)$/i, '');
+        // An empty target is no link; a relative path finds a folder's own page too (`.`, `../Notes`), as on desktop.
+        if (!clean) return undefined;
         const key = clean.split('/').pop()?.toLowerCase() ?? '';
-        return pageByTitle.get(key) ?? pageByPath.get(joinPath(dirOf(path), `${clean}.md`)) ?? existingByTitle(ctx, workspaceId, key);
+        return folderPage.get(joinPath(dirOf(path), clean)) ?? pageByTitle.get(key) ?? pageByPath.get(joinPath(dirOf(path), `${clean}.md`)) ?? existingByTitle(ctx, workspaceId, key);
+      },
+      // `emp://page/<id>`: a live page of this workspace (Rust `FolderResolver::page_by_id`, fix round 5).
+      resolvePageId: (pid) => {
+        const page = ctx.pages.get(pid);
+        return page && !page.deletedAt && page.workspaceId === workspaceId ? page.title : undefined;
       },
       resolveAsset: (p) => {
         const full = files.has(p) ? p : joinPath(dirOf(path), p);
@@ -808,45 +1339,81 @@ function parseHtml(text: string): Document | null {
   return new DOMParser().parseFromString(text, 'text/html');
 }
 
-const NOTION_DATE = /^([A-Z][a-z]+ \d{1,2}, \d{4})(?: (\d{1,2}:\d{2} ?[AP]M))?(?: → (.+))?$/;
-
-function notionValue(type: PropType, raw: string, optionIds: Map<string, Id>): CellValue | null {
-  const s = raw.trim();
-  if (!s) return null;
-  switch (type) {
-    case 'number': {
-      const n = parseNumber(s);
-      return n === null ? null : { t: 'number', v: n };
+/** Rust `relation_refs` (import/notion.rs): a Notion relation cell, `Title (Title%20id.md), Other (…)` or plain titles
+ *  separated by commas, as (title, lower-case Notion id) pairs. */
+function relationRefs(cell: string): [string, string | undefined][] {
+  const out: [string, string | undefined][] = [];
+  let rest = cell;
+  while (rustTrim(rest)) {
+    const open = rest.indexOf(' (');
+    const close = open >= 0 ? rest.indexOf(')', open) : -1;
+    if (close >= 0) {
+      const title = rustTrim(rustTrim(rest.slice(0, open)).replace(/^,+/, ''));
+      const target = pctDecode(rest.slice(open + 2, close));
+      out.push([title, stripId(target.split('/').pop() ?? '').id]);
+      rest = rest.slice(close + 1);
+      continue;
     }
-    case 'checkbox':
-      return { t: 'check', v: parseBool(s) };
-    case 'date': {
-      const m = NOTION_DATE.exec(s);
-      if (m) {
-        const start = new Date(`${m[1]}${m[2] ? ` ${m[2]}` : ''}`);
-        if (!Number.isNaN(start.getTime())) {
-          const iso = m[2] ? start.toISOString() : `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, '0')}-${String(start.getDate()).padStart(2, '0')}`;
-          return { t: 'date', v: { start: iso, time: !!m[2] } };
-        }
-      }
-      const d = parseDateInput(s);
-      return d ? { t: 'date', v: d } : null;
-    }
-    case 'url':
-    case 'email':
-    case 'phone':
-      return { t: type, v: s };
-    case 'select':
-      return optionIds.has(s.toLowerCase()) ? { t: 'select', v: optionIds.get(s.toLowerCase()) as Id } : null;
-    case 'multi_select':
-      return { t: 'multi', v: s.split(',').map((x) => optionIds.get(x.trim().toLowerCase())).filter((x): x is Id => !!x) };
-    default:
-      return { t: 'text', v: [{ text: raw }] };
+    for (const t of splitList(rest)) out.push([t, undefined]);
+    break;
   }
+  return out;
 }
 
-const TAG_COLORS: BlockColor[] = ['blue', 'green', 'orange', 'purple', 'pink', 'yellow', 'red', 'brown', 'gray'];
+/** Rust `looks_relation`: at least half of a column's non-empty values link to a page (`….md)` or `….html)`). */
+function looksRelation(values: string[]): boolean {
+  const non = values.filter((v) => rustTrim(v));
+  return non.length > 0 && non.filter((v) => v.includes('.md)') || v.includes('.html)')).length * 2 >= non.length;
+}
 
+/** Rust `strip_row_header`: a row page's leading `# Title` and Notion's `Key: value` lines for the database's columns. */
+function stripRowHeader(md: string, columns: string[]): string {
+  // `str::lines`: split at \n, a trailing \r dropped, no empty last line after a final newline.
+  const lines = md.split('\n').map((l) => (l.endsWith('\r') ? l.slice(0, -1) : l));
+  if (md.endsWith('\n')) lines.pop();
+  let i = 0;
+  const skipBlank = () => {
+    while (i < lines.length && !rustTrim(lines[i])) i++;
+  };
+  skipBlank();
+  if (i < lines.length && lines[i].startsWith('# ')) i++;
+  skipBlank();
+  while (i < lines.length) {
+    const colon = lines[i].indexOf(':');
+    if (colon < 0 || !columns.some((c) => eqIgnoreAsciiCase(c, rustTrim(lines[i].slice(0, colon))))) break;
+    i++;
+  }
+  return lines.slice(i).join('\n');
+}
+
+/** Rust `title_id`: a path component's cleaned title and lower-case Notion id. */
+const titleId = (component: string) => {
+  const { title, id } = stripId(component);
+  return { title: cleanTitle(title), id };
+};
+
+/** Rust's order of the export's entries: by path without the extension (and a CSV's `_all`), so parents come first. */
+const notionKey = (it: NotionItem) => {
+  const s = it.path.replace(/\.[a-z0-9]+$/i, '');
+  return it.format === 'csv' ? s.replace(/_all$/, '') : s;
+};
+const byKey = (a: NotionItem, z: NotionItem) => {
+  const x = notionKey(a);
+  const y = notionKey(z);
+  return x < y ? -1 : x > y ? 1 : 0;
+};
+
+const richPlain = (v: CellValue | undefined) => (v && v.t === 'text' ? v.v.map((r) => r.text).join('') : '');
+
+/**
+ * A Notion export, as Rust `import_notion` does it (r5-notion-links): pages first, then each database through the table
+ * import (`importRows`: typed columns, values that don't fit counted in one warning) without the columns that link to
+ * rows; then row pages are matched to rows by title (one warning per row page that matches none); then each linking
+ * column becomes a relation to the database holding most of the rows it names, with one "N links in Column couldn’t be
+ * matched." warning for the rest, or stays text when none match ("The links in Column couldn’t be matched and were
+ * kept as text."); last, the documents, whose links resolve by Notion id and then by title, unresolved ones listed with
+ * the page they are on. notion_links.json (written by crates/emp-store/tests/notion_links.rs) pins both sides.
+ */
 async function importNotionFiles(ctx: MockCallCtx, files: Files, workspaceId: Id, parentId: Id | null) {
   const created: Created = { rootIds: [], pageIds: [], assetIds: [] };
   const warnings: string[] = [];
@@ -896,19 +1463,11 @@ async function importNotionFiles(ctx: MockCallCtx, files: Files, workspaceId: Id
     }
   }
 
-  // Order: parents before children.
-  const depth = (it: NotionItem): number => {
-    let d = 0;
-    let p = it.parentNid;
-    while (p && items.has(p) && d < 64) {
-      d++;
-      p = items.get(p)?.parentNid ?? null;
-    }
-    return d;
-  };
+  // Rust's order (by path): a folder's page comes before what is inside it.
   const ordered = Array.from(items.values())
     .filter((it) => !(it.kind === 'page' && it.parentNid && dbIds.has(it.parentNid)))
-    .sort((a, b2) => depth(a) - depth(b2) || a.title.localeCompare(b2.title));
+    .sort(byKey);
+  const parentOf = (it: NotionItem): Id | null => (it.parentNid && items.get(it.parentNid)?.newId ? (items.get(it.parentNid)?.newId as Id) : parentId);
 
   const total = ordered.length + 1;
   let done = 0;
@@ -918,7 +1477,7 @@ async function importNotionFiles(ctx: MockCallCtx, files: Files, workspaceId: Id
   const docsHtml = new Map<string, Document>();
   for (const it of ordered) {
     if (it.kind !== 'page') continue;
-    const parent = it.parentNid && items.get(it.parentNid)?.newId ? (items.get(it.parentNid)?.newId as Id) : parentId;
+    const parent = parentOf(it);
     let icon: string | undefined;
     let title = it.title;
     if (it.format === 'html') {
@@ -935,32 +1494,145 @@ async function importNotionFiles(ctx: MockCallCtx, files: Files, workspaceId: Id
     if (parent === parentId) created.rootIds.push(rec.id);
   }
 
-  const idFromHref = (href: string): string | undefined => {
-    let h = href;
-    try {
-      h = decodeURIComponent(href);
-    } catch {
-      /* keep raw */
+  // pass 1 (databases): the table import without the columns that link to rows, which wait until every row exists.
+  interface PendingDb {
+    it: NotionItem;
+    dbId: Id;
+    header: string[];
+    rows: string[][];
+    rowIds: Id[];
+    rowTitles: string[];
+    relations: number[];
+  }
+  const pending: PendingDb[] = [];
+  let dbCount = 0;
+  let rowCount = 0;
+  for (const it of ordered) {
+    if (it.kind !== 'database') continue;
+    ctx.checkCancelled();
+    done++;
+    if (!db) {
+      warnings.push(`Database “${it.title}” was skipped`);
+      continue;
     }
-    const file = h.split('#')[0].split('/').pop() ?? '';
-    return stripId(file).id;
+    ctx.progress(done, total, `Rebuilding database “${it.title}”`);
+    const text = decoder.decode(files.get(it.path)).replace(/^﻿/, '');
+    const table = parseCsv(text, detectDelimiter(text), undefined, 16_384);
+    const header = table[0]?.length ? table[0] : ['Name'];
+    const body = table.slice(1);
+    const relations = header.map((_, c) => c).filter((c) => c > 0 && looksRelation(body.slice(0, 200).map((r) => r[c] ?? '')));
+    const keep = header.map((_, c) => c).filter((c) => !relations.includes(c));
+    const parent = parentOf(it);
+    const res = await db.importRows(ctx, keep.map((c) => header[c]), body.map((r) => keep.map((c) => r[c] ?? '')), {
+      workspaceId,
+      parentId: parent,
+      title: cleanTitle(it.title),
+      icon: lucide('folder-open'),
+      silent: true,
+    });
+    warnings.push(...res.warnings);
+    it.newId = res.databaseId;
+    created.pageIds.push(res.databaseId);
+    if (parent === parentId) created.rootIds.push(res.databaseId);
+    dbCount++;
+    rowCount += res.inserted;
+    const primary = db.schema(ctx, res.databaseId).database.primaryPropId;
+    const live = db.rows(ctx, res.databaseId);
+    pending.push({ it, dbId: res.databaseId, header, rows: body, rowIds: live.map((r) => r.id), rowTitles: live.map((r) => richPlain(r.values[primary])), relations });
+    if (done % 4 === 0) await ctx.sleep(0, ctx.signal);
+  }
+
+  // Links resolve by Notion id, then by title (first come: a database's row titles, then its own title, in path order).
+  const ids = new Map<string, Id>();
+  const titles = new Map<string, Id>();
+  const titled = (t: string, id: Id) => void (titles.has(t) || titles.set(t, id));
+  const pendingOf = new Map(pending.map((p) => [p.it.nid, p] as const));
+  for (const it of ordered) {
+    if (!it.newId) continue;
+    const p = pendingOf.get(it.nid);
+    p?.rowTitles.forEach((t, i) => titled(cleanTitle(t).toLowerCase(), p.rowIds[i]));
+    ids.set(it.nid, it.newId);
+    titled(cleanTitle(it.title).toLowerCase(), it.newId);
+  }
+
+  // Row pages: matched to rows by title, in order; a row page's Notion id then names its row.
+  const rowDocs: { it: NotionItem; rowId: Id; header: string[] }[] = [];
+  for (const p of pending) {
+    const used = p.rowIds.map(() => false);
+    for (const rp of (rowPages.get(p.it.nid) ?? []).sort(byKey)) {
+      const t = cleanTitle(rp.title);
+      const i = p.rowTitles.findIndex((rt, k) => !used[k] && cleanTitle(rt) === t);
+      if (i < 0) {
+        warnings.push(`Row page ${t} has no matching row and was skipped.`);
+        continue;
+      }
+      used[i] = true;
+      ids.set(rp.nid, p.rowIds[i]);
+      rowDocs.push({ it: rp, rowId: p.rowIds[i], header: p.header });
+    }
+  }
+
+  // pass 2a: the linking columns. A relation to the database owning most of the rows they name, the rest counted in one
+  // warning per column; text when no link matches.
+  const rowDb = new Map<Id, Id>();
+  for (const p of pending) for (const r of p.rowIds) rowDb.set(r, p.dbId);
+  for (const p of pending) {
+    if (!db || !p.relations.length) continue;
+    for (const c of p.relations) {
+      const name = p.header[c];
+      let misses = 0;
+      const resolved = p.rows.map((r) => {
+        const v: Id[] = [];
+        for (const [title, nid] of relationRefs(r[c] ?? '')) {
+          const hit = (nid !== undefined ? ids.get(nid) : undefined) ?? titles.get(title.toLowerCase());
+          if (hit) v.push(hit);
+          else misses++;
+        }
+        return v;
+      });
+      const votes = new Map<Id, number>();
+      for (const v of resolved) for (const id of v) {
+        const d = rowDb.get(id);
+        if (d) votes.set(d, (votes.get(d) ?? 0) + 1);
+      }
+      let target: Id | undefined;
+      let best = 0;
+      for (const [d, n] of votes) if (n > best) [target, best] = [d, n];
+      if (target) {
+        const prop = db.createProperty(ctx, p.dbId, { name, type: 'relation', config: { targetDatabaseId: target } }, undefined, { silent: true });
+        const updates = resolved.flatMap((v, i) => (v.length && p.rowIds[i] ? [{ id: p.rowIds[i], values: { [prop.id]: { t: 'relation', v } as CellValue } }] : []));
+        if (updates.length) db.updateRows(ctx, updates);
+        // "1 link", "3 links" (fv-ee#11), as on desktop.
+        if (misses) warnings.push(`${misses} ${misses === 1 ? 'link' : 'links'} in ${name} couldn’t be matched.`);
+      } else {
+        const prop = db.createProperty(ctx, p.dbId, { name, type: 'text' }, undefined, { silent: true });
+        const updates = p.rows.flatMap((r, i) => {
+          const text = relationRefs(r[c] ?? '').map((x) => x[0]);
+          return text.length && p.rowIds[i] ? [{ id: p.rowIds[i], values: { [prop.id]: { t: 'text', v: [{ text: text.join(', ') }] } as CellValue } }] : [];
+        });
+        if (updates.length) db.updateRows(ctx, updates);
+        warnings.push(`The links in ${name} couldn’t be matched and were kept as text.`);
+      }
+    }
+    db.emitChanged(ctx, p.dbId);
+  }
+
+  // pass 2b: documents (pages, then row bodies).
+  const resolveNotion = (target: string): Id | undefined => {
+    const { title, id } = titleId(target.split('/').pop() ?? '');
+    return (id !== undefined ? ids.get(id) : undefined) ?? titles.get(title.toLowerCase());
   };
   const linkTarget = (href: string): Id | undefined => {
     if (/^[a-z]+:/i.test(href)) {
       const m = /notion\.so\/.*?([0-9a-f]{32})/i.exec(href);
-      return m ? items.get(m[1].toLowerCase())?.newId : undefined;
+      return m ? ids.get(m[1].toLowerCase()) : undefined;
     }
-    const nid = idFromHref(href);
-    return nid ? items.get(nid)?.newId : undefined;
+    const target = pctDecode(href).split('#')[0];
+    return target ? resolveNotion(target) : undefined;
   };
   const assetCache = new Map<string, Id | undefined>();
   const assetFor = (base: string) => (src: string): Id | undefined => {
-    let s = src;
-    try {
-      s = decodeURIComponent(src);
-    } catch {
-      /* keep raw */
-    }
+    const s = pctDecode(src);
     if (/^[a-z]+:/i.test(s)) return undefined;
     const full = joinPath(base, s);
     if (assetCache.has(full)) return assetCache.get(full);
@@ -970,98 +1642,39 @@ async function importNotionFiles(ctx: MockCallCtx, files: Files, workspaceId: Id
     return id;
   };
 
-  const contentOf = (it: NotionItem, html?: Document): TipTapNode[] => {
+  /** A document's blocks; the links it can't resolve are listed under `title` (the page they are on), as on desktop. */
+  const contentOf = (it: NotionItem, title: string, row?: { header: string[] }, html?: Document): TipTapNode[] => {
     const base = dirOf(it.path);
+    const missed: { title: string; ref: string }[] = [];
+    let blocks: TipTapNode[] | undefined;
     if (it.format === 'html') {
       const doc = html ?? parseHtml(decoder.decode(files.get(it.path)));
       if (doc) {
         const body = doc.querySelector('.page-body') ?? doc.body;
-        const cx: HtmlCx = { baseDir: base, linkTarget, assetFor: assetFor(base), unsupported, unresolved };
-        return Array.from(body.children).flatMap((c) => htmlBlocks(c, cx));
+        const cx: HtmlCx = { baseDir: base, linkTarget, assetFor: assetFor(base), unsupported, unresolved: missed };
+        blocks = Array.from(body.children).flatMap((c) => htmlBlocks(c, cx));
       }
     }
-    const text = decoder.decode(files.get(it.path));
-    const parsed = parseMarkdown(text, {
-      unresolved,
-      resolvePage: (target) => {
-        const nid = idFromHref(target);
-        return nid ? items.get(nid)?.newId : undefined;
-      },
-      resolveAsset: assetFor(base),
-    }, { takeTitle: true, blockId: () => ctx.blockId() });
-    return parsed.blocks;
+    if (!blocks) {
+      const text = decoder.decode(files.get(it.path));
+      blocks = parseMarkdown(row ? stripRowHeader(text, row.header) : text, { unresolved: missed, resolvePage: resolveNotion, resolveAsset: assetFor(base) }, { takeTitle: !row, blockId: () => ctx.blockId() }).blocks;
+    }
+    for (const u of missed) unresolved.push({ title, ref: u.ref });
+    return blocks;
   };
 
-  // pass 2: databases + page content
-  let dbCount = 0;
-  let rowCount = 0;
   for (const it of ordered) {
+    if (it.kind !== 'page' || !it.newId) continue;
     ctx.checkCancelled();
     done++;
-    if (it.kind === 'page' && it.newId) {
-      ctx.docs.save(it.newId, 'page', makeDoc(contentOf(it, docsHtml.get(it.nid))));
-      ctx.progress(done, total, `Converting “${it.title}”`);
-    } else if (it.kind === 'database') {
-      if (!db) {
-        warnings.push(`Database “${it.title}” was skipped`);
-        continue;
-      }
-      ctx.progress(done, total, `Rebuilding database “${it.title}”`);
-      const rows = parseCsv(decoder.decode(files.get(it.path)).replace(/^﻿/, ''));
-      if (!rows.length) continue;
-      const header = rows[0].map((h, k) => h.trim() || `Column ${k + 1}`);
-      const body = rows.slice(1).filter((r) => r.some((c) => c.trim()));
-      const types: PropType[] = header.map((_, k) => {
-        if (k === 0) return 'title';
-        const values = body.map((r) => r[k] ?? '').filter((v) => v.trim());
-        if (values.length && values.every((v) => NOTION_DATE.test(v.trim()))) return 'date';
-        if (values.length && values.every((v) => /^(yes|no)$/i.test(v.trim()))) return 'checkbox';
-        if (values.some((v) => /\.(md|html)\)?$/i.test(v) || /%20[0-9a-f]{32}/i.test(v))) return 'text';
-        const commaVals = new Set(values.flatMap((v) => v.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean)));
-        if (values.some((v) => v.includes(',')) && commaVals.size <= 50 && values.length >= 2) return 'multi_select';
-        const t = inferType(values, false);
-        return t === 'title' ? 'text' : t;
-      });
-      const options = header.map((_, k) => {
-        const t = types[k];
-        if (t !== 'select' && t !== 'multi_select') return null;
-        const names = new Map<string, string>();
-        for (const r of body) for (const v of (t === 'multi_select' ? (r[k] ?? '').split(',') : [r[k] ?? ''])) if (v.trim()) names.set(v.trim().toLowerCase(), v.trim());
-        return Array.from(names.values()).slice(0, 200).map((name, n) => ({ id: `opt_${ctx.blockId()}`, name, color: TAG_COLORS[n % TAG_COLORS.length] }));
-      });
-      const parent = it.parentNid && items.get(it.parentNid)?.newId ? (items.get(it.parentNid)?.newId as Id) : parentId;
-      const { db: dbRec, page } = db.createDatabase(ctx, {
-        workspaceId,
-        parentId: parent,
-        title: it.title || 'Untitled database',
-        icon: lucide('folder-open'),
-        properties: header.map((name, k) => ({ name, type: types[k], ...(options[k] ? { config: { options: options[k] } } : {}) })),
-        silent: true,
-      });
-      it.newId = page.id;
-      created.pageIds.push(page.id);
-      if (parent === parentId) created.rootIds.push(page.id);
-      dbCount++;
-      const props = db.schema(ctx, dbRec.id).properties;
-      const propFor = header.map((name, k) => (k === 0 ? props.find((p) => p.type === 'title') : props.find((p) => p.name === name)));
-      const optionMaps = options.map((o) => new Map((o ?? []).map((x) => [x.name.toLowerCase(), x.id] as const)));
-      const bodies = new Map((rowPages.get(it.nid) ?? []).map((rp) => [rp.title.toLowerCase(), rp] as const));
-      for (const r of body) {
-        const values: Record<Id, CellValue> = {};
-        header.forEach((_, k) => {
-          const p = propFor[k];
-          if (!p) return;
-          const v = k === 0 ? { t: 'text' as const, v: [{ text: (r[0] ?? '').trim() }] } : notionValue(types[k], r[k] ?? '', optionMaps[k]);
-          if (v) values[p.id] = v;
-        });
-        const rp = bodies.get((r[0] ?? '').trim().toLowerCase());
-        const rowDoc: TipTapDoc | undefined = rp ? makeDoc(contentOf(rp)) : undefined;
-        db.createRow(ctx, dbRec.id, { values, silent: true, ...(rowDoc && rowDoc.content[0]?.content?.length ? { doc: rowDoc } : {}) });
-        rowCount++;
-      }
-      db.emitChanged(ctx, dbRec.id);
-    }
+    ctx.docs.save(it.newId, 'page', makeDoc(contentOf(it, cleanTitle(it.title), undefined, docsHtml.get(it.nid))));
+    ctx.progress(done, total, `Converting “${it.title}”`);
     if (done % 4 === 0) await ctx.sleep(0, ctx.signal);
+  }
+  for (const r of rowDocs) {
+    ctx.checkCancelled();
+    const rowDoc: TipTapDoc = makeDoc(contentOf(r.it, cleanTitle(r.it.title), { header: r.header }));
+    if (rowDoc.content[0]?.content?.length) ctx.docs.save(r.rowId, 'row', rowDoc);
   }
 
   for (const [, count] of unsupported) if (count) warnings.push(`${count} ${count === 1 ? 'embed was' : 'embeds were'} kept as links`);
@@ -1072,16 +1685,11 @@ async function importNotionFiles(ctx: MockCallCtx, files: Files, workspaceId: Id
       databases: dbCount,
       rows: rowCount,
       assets: created.assetIds.length,
-      unresolved: dedupe(unresolved).slice(0, 100),
+      unresolved,
       warnings,
     },
     created,
   };
-}
-
-function dedupe<T extends { ref: string }>(list: T[]): T[] {
-  const seen = new Set<string>();
-  return list.filter((x) => (seen.has(x.ref) ? false : (seen.add(x.ref), true)));
 }
 
 function finish(ctx: MockCallCtx, workspaceId: Id, created: Created): void {
@@ -1104,11 +1712,12 @@ async function detectZip(file: File): Promise<{ kind: ImportKind; details: Recor
   const attachments = names.filter((n) => MIME[ext(n)]).length;
   const name = file.name;
   if (isNotion(files)) return { kind: 'notion_zip', details: { name, size: file.size, pages: Math.max(md, html), databases: csv, attachments, files: names.length } };
+  // Rust's shape: `zip: true` with the entry and Markdown counts (`markdownFiles: 0` → the dialog says it has none).
   if (md) {
     const folders = new Set(names.filter((n) => /\.(md|markdown)$/i.test(n)).map(dirOf).filter(Boolean)).size;
-    return { kind: 'markdown_folder', details: { name, size: file.size, files: md, folders, attachments } };
+    return { kind: 'markdown_folder', details: { name, size: file.size, zip: true, files: names.length, markdownFiles: md, folders, attachments } };
   }
-  return { kind: 'unknown', details: { name, size: file.size, reason: 'This zip has no Markdown or Notion pages' } };
+  return { kind: 'unknown', details: { name, size: file.size, zip: true, files: names.length, markdownFiles: 0 } };
 }
 
 const BY_EXT: Record<string, ImportKind> = {
@@ -1149,7 +1758,7 @@ export const handlers: MockHandlers = {
       details.words = text.split(/\s+/).filter(Boolean).length;
       details.headings = (text.match(/^#{1,6}\s/gm) ?? []).length;
     }
-    if (kind === 'unknown') details.reason = 'Ultra Note can’t import this kind of file';
+    if (kind === 'unknown') details.reason = 'Ultranote can’t import this kind of file';
     return { kind, details };
   },
 
@@ -1169,7 +1778,7 @@ export const handlers: MockHandlers = {
     finish(ctx, req.workspaceId, created);
     record(ctx, 'markdown', req.workspaceId, created);
     ctx.progress(1, 1, 'Done');
-    return { pages, warnings };
+    return { pages, warnings, rootIds: [...created.rootIds] };
   },
 
   import_notion: async (req, ctx) => {

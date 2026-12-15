@@ -40,7 +40,8 @@ export interface KpiTileProps {
 /**
  * KPI figure (docs/DESIGN.md §6.3): a labelled figure, not a tile — label 12/16 secondary in sentence case, value
  * num-lg 20/26 w500 (xl = the one hero, 32/38 w600), the currency symbol at full size, a text delta, an optional ink
- * sparkline. The value is in the DOM from the first frame (no count-up); stale → secondary value + clock.
+ * sparkline. The value is in the DOM from the first frame (no count-up); stale → secondary value and a clock with the
+ * reason written under it ("Prices from 14 min ago").
  */
 export function KpiTile({ label, value, format, noCents, delta, spark, sparkColor = "ink", info, stale, loading, size = "md", sensitive, footer, onClick, className }: KpiTileProps) {
   const isMoney = value !== null && typeof value === "object";
@@ -88,19 +89,12 @@ export function KpiTile({ label, value, format, noCents, delta, spark, sparkColo
               </span>
             </Tooltip>
           ) : null}
-          {stale ? (
-            <Tooltip content={staleText}>
-              <span tabIndex={0} className="inline-flex ml-auto" aria-label={staleText}>
-                <Clock aria-hidden />
-              </span>
-            </Tooltip>
-          ) : null}
         </div>
         <div className="emp-kpi-value" data-size={size === "xl" ? "xl" : undefined} data-stale={stale ? "" : undefined} data-sensitive={sens && !loading ? "" : undefined}>
           {body}
         </div>
       </div>
-      {delta || footer ? (
+      {delta || footer || stale ? (
         <div className="emp-kpi-foot">
           {delta && !loading ? (
             <Delta
@@ -112,6 +106,13 @@ export function KpiTile({ label, value, format, noCents, delta, spark, sparkColo
           ) : null}
           {loading && delta ? <Skeleton width={110} height={14} radius={4} /> : null}
           {footer}
+          {/* Stale figures say so in words, not only in a tooltip (docs-x-kpitile). */}
+          {stale && !loading ? (
+            <span className="emp-kpi-stale">
+              <Clock aria-hidden />
+              {staleText}
+            </span>
+          ) : null}
         </div>
       ) : null}
       {spark ? <div className="emp-kpi-spark">{loading ? <Skeleton height={24} /> : <Sparkline data={spark} height={32} color={sparkColor === "ink" ? "var(--chart-line)" : sparkColor} />}</div> : null}

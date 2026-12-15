@@ -140,7 +140,7 @@ fn recommend_budget_method(a: &Map<String, Value>) -> Recommendation {
     if stab == "irregular" || stab == "variable" {
         return rec(
             json!("zero_based"),
-            "Your income varies, so each dollar is assigned as it arrives, with last month's income as a buffer.",
+            "Your income varies, so each dollar is assigned as it arrives, with last month’s income as a buffer.",
             "Irregular income",
         );
     }
@@ -222,9 +222,9 @@ fn recommend_tax_year(_a: &Map<String, Value>, today: NaiveDate) -> Recommendati
         today.year()
     };
     rec(
-        json!({ "country": "US", "year": year, "residency": "resident" }),
+        json!({ "year": year }),
         if before_deadline {
-            "Before April 16 most people are still preparing last year's return."
+            "Before April 16 most people are still preparing last year’s return."
         } else {
             "After the April deadline, organise the current tax year."
         },
@@ -309,13 +309,13 @@ fn recommend_lifeos_style(a: &Map<String, Value>) -> Recommendation {
     if areas >= 6 {
         rec(
             json!("gtd"),
-            "With many areas of responsibility, GTD's inbox, next actions and weekly review keep everything current.",
+            "With many areas to look after, one inbox, a next step for each list and a weekly look back keep everything current.",
             "Your answers",
         )
     } else {
         rec(
             json!("simple"),
-            "Inbox and next tasks only; projects and contexts can be added later.",
+            "One inbox and a few plain lists are enough to start; you can add lists and areas later.",
             "Your answers",
         )
     }

@@ -51,6 +51,14 @@ const OPS: Record<"text" | "number" | "account", { value: RuleCondition["op"]; l
 
 type Draft = Omit<Rule, "id" | "timesApplied"> & { id?: Id; timesApplied?: number };
 
+/**
+ * The `finance_rule_upsert` input of a rule: only the fields the command takes (`id` optional, never
+ * `timesApplied`, which Rust's `deny_unknown_fields` rejects).
+ */
+export function ruleInput(r: Draft | Rule): Parameters<typeof api.finance.ruleUpsert>[0]["rule"] {
+  return { ...(r.id ? { id: r.id } : {}), name: r.name, priority: r.priority, when: r.when, then: r.then, continue: r.continue };
+}
+
 export default function RulesEditor({ instanceId, open, onOpenChange }: { instanceId: Id; open: boolean; onOpenChange: (o: boolean) => void }) {
   const l = useLedgerCtx();
   const rules = useAsync(() => api.finance.rulesList({ instanceId }), [instanceId]);
@@ -71,19 +79,26 @@ export default function RulesEditor({ instanceId, open, onOpenChange }: { instan
     if (sel === "new") return;
     const r = list.find((x) => x.id === sel);
     setDraft(r ? structuredClone(r) : null);
-    setDry(null);
+    // No `setDry(null)` here: saving a rule changes `sel` and reloads `list`, and that must not clear the dry run that
+    // "Test on uncategorised" has just shown (MO-28). Picking another rule clears it (`select`).
   }, [sel, list]);
+  const select = (id: Id) => {
+    if (id !== sel) setDry(null);
+    setSel(id);
+  };
 
-  const save = async () => {
-    if (!draft) return;
+  const save = async (): Promise<boolean> => {
+    if (!draft) return false;
     setBusy("save");
     try {
-      const saved = await api.finance.ruleUpsert({ instanceId, rule: draft });
+      const saved = await api.finance.ruleUpsert({ instanceId, rule: ruleInput(draft) });
       notify.success("Rule saved");
       rules.reload();
       setSel(saved.id);
+      return true;
     } catch (e) {
-      notify.fromError(e, "Couldn't save the rule");
+      notify.fromError(e, "Couldn’t save the rule");
+      return false;
     } finally {
       setBusy(null);
     }
@@ -95,30 +110,37 @@ export default function RulesEditor({ instanceId, open, onOpenChange }: { instan
       await api.finance.ruleDelete({ instanceId, id: draft.id });
       rules.reload();
       setSel(null);
+      setDry(null);
       notify.undo("Rule deleted", async () => {
-        const { id: _i, timesApplied: _t, ...rest } = snapshot;
-        await api.finance.ruleUpsert({ instanceId, rule: rest });
+        await api.finance.ruleUpsert({ instanceId, rule: ruleInput({ ...snapshot, id: undefined }) });
         rules.reload();
       });
     } catch (e) {
-      notify.fromError(e, "Couldn't delete the rule");
+      notify.fromError(e, "Couldn’t delete the rule");
     }
   };
   const move = async (r: Rule, dir: -1 | 1) => {
     const i = list.indexOf(r);
     const other = list[i + dir];
     if (!other) return;
-    await api.finance.ruleUpsert({ instanceId, rule: { ...r, priority: other.priority } });
-    await api.finance.ruleUpsert({ instanceId, rule: { ...other, priority: r.priority === other.priority ? r.priority + dir : r.priority } });
+    try {
+      await api.finance.ruleUpsert({ instanceId, rule: ruleInput({ ...r, priority: other.priority }) });
+      await api.finance.ruleUpsert({ instanceId, rule: ruleInput({ ...other, priority: r.priority === other.priority ? r.priority + dir : r.priority }) });
+    } catch (e) {
+      notify.fromError(e, "Couldn’t reorder the rules");
+    }
     rules.reload();
   };
   const test = async () => {
     setBusy("test");
     try {
-      if (draft && sel === "new") await save();
+      // The dry run uses the saved rules: a new or edited rule is saved first, so the test covers what is on screen.
+      const saved = draft?.id ? list.find((r) => r.id === draft.id) : undefined;
+      if (draft && (sel === "new" || !saved || JSON.stringify(ruleInput(draft)) !== JSON.stringify(ruleInput(saved))) && !(await save())) return;
+      setBusy("test");
       setDry(await runJob(api.finance.rulesApply({ instanceId, scope: "uncategorized", dryRun: true })));
     } catch (e) {
-      notify.fromError(e, "Couldn't test the rules");
+      notify.fromError(e, "Couldn’t test the rules");
     } finally {
       setBusy(null);
     }
@@ -132,7 +154,7 @@ export default function RulesEditor({ instanceId, open, onOpenChange }: { instan
       l.reload();
       setDry(null);
     } catch (e) {
-      notify.fromError(e, "Couldn't apply the rules");
+      notify.fromError(e, "Couldn’t apply the rules");
     } finally {
       setBusy(null);
     }
@@ -177,7 +199,7 @@ export default function RulesEditor({ instanceId, open, onOpenChange }: { instan
             <m.ol className="m-0 p-0 list-none flex flex-col gap-1" layout>
               {list.map((r, i) => (
                 <m.li key={r.id} layout transition={spring.layout}>
-                  <div role="button" tabIndex={0} className={cn("fh-rule-item", sel === r.id && "is-sel")} onClick={() => setSel(r.id)} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), setSel(r.id))}>
+                  <div role="button" tabIndex={0} className={cn("fh-rule-item", sel === r.id && "is-sel")} onClick={() => select(r.id)} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), select(r.id))}>
                     <span className="fh-rule-n">{i + 1}</span>
                     <span className="flex-1 min-w-0 text-left">
                       <span className="block truncate text-body-sm font-medium">{r.name}</span>
@@ -228,13 +250,13 @@ export default function RulesEditor({ instanceId, open, onOpenChange }: { instan
                     label="Set category"
                     value={draft.then.categoryId ?? "__none"}
                     onValueChange={(v) => setDraft({ ...draft, then: { ...draft.then, categoryId: v === "__none" ? undefined : v } })}
-                    options={[{ value: "__none", label: "Don't change" }, ...l.categories.map((c) => ({ value: c.id, label: c.name, group: c.group, icon: <Glyph name={c.icon} color={c.color} size={18} /> }))]}
+                    options={[{ value: "__none", label: "Don’t change" }, ...l.categories.map((c) => ({ value: c.id, label: c.name, group: c.group, icon: <Glyph name={c.icon} color={c.color} size={18} /> }))]}
                     searchable
                   />
                   <Input label="Rename payee to" value={draft.then.renamePayee ?? ""} placeholder="Keep as is" onChange={(e) => setDraft({ ...draft, then: { ...draft.then, renamePayee: e.target.value || undefined } })} />
                 </div>
                 <div className="flex flex-col gap-3 mt-4">
-                  <Switch size="sm" checked={!!draft.then.markTransfer} onCheckedChange={(v) => setDraft({ ...draft, then: { ...draft.then, markTransfer: v || undefined } })} label="Treat as a transfer (excluded from income and spending)" />
+                  <Switch size="sm" checked={!!draft.then.markTransfer} onCheckedChange={(v) => setDraft({ ...draft, then: { ...draft.then, markTransfer: v || undefined } })} label="Treat as a transfer: link it with the matching amount in another of your accounts (then it is not income or spending)" />
                   <Switch size="sm" checked={draft.continue} onCheckedChange={(v) => setDraft({ ...draft, continue: v })} label="Keep checking later rules after this one matches" />
                 </div>
               </div>

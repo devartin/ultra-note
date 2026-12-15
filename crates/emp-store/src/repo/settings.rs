@@ -9,7 +9,7 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
 
-use crate::codec::RecordLoc;
+use crate::codec::{Codec, RecordLoc};
 use crate::model::{DeviceSettings, SettingsBundle, VaultSettings};
 use crate::{Result, Store, StoreError};
 
@@ -97,28 +97,7 @@ impl Store {
     /// Vault settings (requires unlock).
     pub fn vault_settings(&self) -> Result<VaultSettings> {
         let s = self.session()?;
-        let row: Option<(i64, Vec<u8>)> = self.read(|c| {
-            Ok(c.prepare_cached(
-                "SELECT enc, payload FROM settings WHERE scope = 'vault' AND key = ?1",
-            )?
-            .query_row([VAULT_KEY], |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()?)
-        })?;
-        match row {
-            Some((enc, payload)) => {
-                let mut v = s.codec.decode_value(
-                    &RecordLoc::setting("vault", VAULT_KEY)?,
-                    enc,
-                    &payload,
-                )?;
-                if let Some(o) = v.as_object_mut() {
-                    o.remove("v");
-                }
-                serde_json::from_value(v)
-                    .map_err(|e| StoreError::Integrity(format!("vault settings: {e}")))
-            }
-            None => Ok(VaultSettings::default()),
-        }
+        self.read(|c| read_vault(c, &s.codec))
     }
 
     /// `settings_get`: device settings always, vault settings while unlocked.
@@ -133,41 +112,68 @@ impl Store {
         })
     }
 
-    /// `settings_set_device`.
+    /// `settings_set_device`. The read, merge and write happen in one write transaction, so patches sent at the
+    /// same time (a theme and an accent picked in quick succession) all land instead of the last one winning.
     pub fn settings_set_device(&self, patch: &Value) -> Result<DeviceSettings> {
-        let next = apply_patch(&self.device_settings()?, patch)?;
-        next.validate()?;
-        let bytes = serde_json::to_vec(&next)?;
-        let now = self.now();
-        self.write(move |tx| put_device_raw(tx, DEVICE_KEY, &bytes, now))?;
-        Ok(next)
-    }
-
-    /// `settings_set_vault`.
-    pub fn settings_set_vault(&self, patch: &Value) -> Result<VaultSettings> {
-        let s = self.session()?;
-        let next = apply_patch(&self.vault_settings()?, patch)?;
-        next.validate()?;
-        let mut v = serde_json::to_value(&next)?;
-        if let Some(o) = v.as_object_mut() {
-            let mut with_v = Map::new();
-            with_v.insert("v".into(), Value::from(1));
-            with_v.extend(std::mem::take(o));
-            *o = with_v;
-        }
-        let e = s
-            .codec
-            .encode(&RecordLoc::setting("vault", VAULT_KEY)?, &v)?;
+        let patch = patch.clone();
         let now = self.now();
         self.write(move |tx| {
+            let current: DeviceSettings = get_device_raw(tx, DEVICE_KEY)?
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default();
+            let next = apply_patch(&current, &patch)?;
+            next.validate()?;
+            let bytes = serde_json::to_vec(&next)?;
+            put_device_raw(tx, DEVICE_KEY, &bytes, now)?;
+            Ok(next)
+        })
+    }
+
+    /// `settings_set_vault`. Like [`Store::settings_set_device`], read, merge and write are one transaction.
+    pub fn settings_set_vault(&self, patch: &Value) -> Result<VaultSettings> {
+        let s = self.session()?;
+        let patch = patch.clone();
+        let now = self.now();
+        self.write(move |tx| {
+            let next = apply_patch(&read_vault(tx, &s.codec)?, &patch)?;
+            next.validate()?;
+            let mut v = serde_json::to_value(&next)?;
+            if let Some(o) = v.as_object_mut() {
+                let mut with_v = Map::new();
+                with_v.insert("v".into(), Value::from(1));
+                with_v.extend(std::mem::take(o));
+                *o = with_v;
+            }
+            let e = s
+                .codec
+                .encode(&RecordLoc::setting("vault", VAULT_KEY)?, &v)?;
             tx.prepare_cached(
                 "INSERT INTO settings (scope, key, updated_at, enc, payload) VALUES ('vault', ?1, ?2, ?3, ?4)
                  ON CONFLICT(scope, key) DO UPDATE SET updated_at = excluded.updated_at, enc = excluded.enc, payload = excluded.payload",
             )?
             .execute(params![VAULT_KEY, now, e.enc, e.payload])?;
-            Ok(())
-        })?;
-        Ok(next)
+            Ok(next)
+        })
+    }
+}
+
+/// Reads and decodes the vault settings row (defaults when there is none).
+fn read_vault(conn: &Connection, codec: &Codec) -> Result<VaultSettings> {
+    let row: Option<(i64, Vec<u8>)> = conn
+        .prepare_cached("SELECT enc, payload FROM settings WHERE scope = 'vault' AND key = ?1")?
+        .query_row([VAULT_KEY], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    match row {
+        Some((enc, payload)) => {
+            let mut v =
+                codec.decode_value(&RecordLoc::setting("vault", VAULT_KEY)?, enc, &payload)?;
+            if let Some(o) = v.as_object_mut() {
+                o.remove("v");
+            }
+            serde_json::from_value(v)
+                .map_err(|e| StoreError::Integrity(format!("vault settings: {e}")))
+        }
+        None => Ok(VaultSettings::default()),
     }
 }
 

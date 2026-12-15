@@ -24,7 +24,7 @@ export default function Plan() {
   const { planSection, go, instanceId } = useMoney();
   return (
     <div className="flex flex-col gap-4">
-      <Segmented size="sm" value={planSection} onValueChange={(v) => go(v)} aria-label="Plan section" options={PLAN_SECTIONS.map((s) => ({ value: s, label: LABEL[s] }))} className="self-start" />
+      <Segmented size="sm" value={planSection} onValueChange={(v) => go(v)} aria-label="Plan section" options={PLAN_SECTIONS.map((s) => ({ value: s, label: LABEL[s] }))} className="self-start fh-seg-wrap" />
       <Suspense fallback={null}>
         {planSection === "recurring" ? <Recurring /> : null}
         {planSection === "debt" ? <DebtPlanner /> : null}

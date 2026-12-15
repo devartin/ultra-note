@@ -30,14 +30,14 @@ export function emojiIn(s: string): string[] {
   return out;
 }
 
-interface Lexed {
+export interface Lexed {
   end: number;
   /** The literal's contents, for string and char literals. */
   text?: string;
 }
 
 /** A comment, string, raw string, byte string or char literal starting at `i` (null for anything else). */
-function lexAt(src: string, i: number): Lexed | null {
+export function lexAt(src: string, i: number): Lexed | null {
   const n = src.length;
   const ch = src[i];
   const next = src[i + 1];
@@ -92,7 +92,7 @@ function lexAt(src: string, i: number): Lexed | null {
  * (a `use`, a field, an enum variant) or the `}` that closes its first top-level `{ … }` block (a fn, mod, impl,
  * struct). An unmatched closer (the attribute sat on the last field of a struct) ends the item too.
  */
-function skipItem(src: string, i: number): number {
+export function skipItem(src: string, i: number): number {
   const n = src.length;
   let depth = 0;
   let k = i;

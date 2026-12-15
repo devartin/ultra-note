@@ -21,26 +21,14 @@
     "show_math": 0,
     "needs_attention": 0,
     "dollar_job": 0,
-    "we_voice": 8,
+    "we_voice": 7,
     "device_verb": 0,
     "exclamation": 0,
-    "em_dash": 114,
+    "em_dash": 61,
     "coming_soon": 0,
     "title_case": 0
   },
   "files": {
-    "src/backend/mock/commands/finance.ts": {
-      "em_dash": 2
-    },
-    "src/backend/mock/commands/gdocs.ts": {
-      "em_dash": 2
-    },
-    "src/backend/mock/commands/google.ts": {
-      "em_dash": 2
-    },
-    "src/backend/mock/commands/gsheets.ts": {
-      "em_dash": 3
-    },
     "src/backend/mock/commands/sheet.ts": {
       "em_dash": 2
     },
@@ -53,20 +41,14 @@
     "src/backend/mock/index.ts": {
       "em_dash": 1
     },
-    "src/backend/mock/lib/templates.ts": {
-      "we_voice": 1
-    },
     "src/backend/mock/lib/words.ts": {
       "hedge": 1
-    },
-    "src/backend/mock/market.ts": {
-      "em_dash": 1
     },
     "src/backend/mock/seed/calendar.ts": {
       "em_dash": 1
     },
     "src/backend/mock/seed/core.ts": {
-      "em_dash": 17,
+      "em_dash": 16,
       "we_voice": 3
     },
     "src/backend/mock/seed/databases.ts": {
@@ -79,40 +61,13 @@
     "src/backend/mock/seed/shell.ts": {
       "em_dash": 2
     },
-    "src/features/databases/TemplatesDialog.tsx": {
-      "em_dash": 1
-    },
     "src/features/databases/engine/formula.ts": {
       "em_dash": 2
-    },
-    "src/features/databases/properties/CellEditor.tsx": {
-      "em_dash": 1
-    },
-    "src/features/databases/properties/PropertyConfig.tsx": {
-      "em_dash": 2
-    },
-    "src/features/databases/sort/SortMenu.tsx": {
-      "em_dash": 1
-    },
-    "src/features/databases/views/BoardView.tsx": {
-      "em_dash": 1
-    },
-    "src/features/editor/page/ConflictSheet.tsx": {
-      "em_dash": 1
     },
     "src/features/finance/shared/ui.tsx": {
       "hedge": 1
     },
-    "src/features/integrations/GoogleSetupSheet.tsx": {
-      "em_dash": 6
-    },
     "src/features/integrations/NetworkLog.tsx": {
-      "em_dash": 1
-    },
-    "src/features/integrations/ProvidersPanel.tsx": {
-      "em_dash": 1
-    },
-    "src/features/integrations/mock/googleStore.ts": {
       "em_dash": 1
     },
     "src/features/integrations/mock/sampleCalendar.ts": {
@@ -124,56 +79,17 @@
     "src/features/lifeapps/mock/lifeos.ts": {
       "em_dash": 3
     },
-    "src/features/lifeapps/mock/workbooks.ts": {
-      "em_dash": 5
-    },
-    "src/features/markets/MarketsPage.tsx": {
-      "em_dash": 1
-    },
-    "src/features/portfolio/HoldingPage.tsx": {
-      "em_dash": 1
-    },
-    "src/features/portfolio/IPS.tsx": {
-      "em_dash": 1
-    },
-    "src/features/portfolio/PortfolioDashboard.tsx": {
-      "em_dash": 1
-    },
-    "src/features/portfolio/RebalancePlanner.tsx": {
-      "em_dash": 1
-    },
-    "src/features/settings/data/ImportFlow.tsx": {
-      "em_dash": 1
-    },
-    "src/features/settings/sections/Advanced.tsx": {
-      "em_dash": 2
-    },
     "src/features/settings/sections/Appearance.tsx": {
       "em_dash": 1
-    },
-    "src/features/settings/sections/Backups.tsx": {
-      "em_dash": 5
-    },
-    "src/features/settings/sections/Data.tsx": {
-      "em_dash": 3
-    },
-    "src/features/settings/sections/Editor.tsx": {
-      "em_dash": 1
-    },
-    "src/features/settings/sections/Privacy.tsx": {
-      "em_dash": 1
-    },
-    "src/features/settings/security/SecurityCenter.tsx": {
-      "em_dash": 2
     },
     "src/features/settings/security/dialogs.tsx": {
       "em_dash": 1
     },
     "src/features/settings/security/panels.tsx": {
-      "em_dash": 3
+      "em_dash": 2
     },
     "src/features/sheets/engine/templates.ts": {
-      "em_dash": 9
+      "em_dash": 8
     },
     "src/features/taxes/TaxHub.tsx": {
       "hedge": 2

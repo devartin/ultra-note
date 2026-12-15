@@ -22,6 +22,16 @@ pub const MIN_SCORE: u8 = 3;
 pub const ANALYSIS_MAX_CHARS: usize = 256;
 /// Attacker speed assumed by the crack-time estimate (SPEC §9.10 table: 10^6 guesses/s).
 pub const GUESSES_PER_SECOND_LOG10: f64 = 6.0;
+/// The least time a new password may take to guess at [`GUESSES_PER_SECOND_LOG10`]: a month (the month of the
+/// crack-time words, 31 days). It is where the meter's "Fair" starts, so a password the policy accepts is never shown
+/// as "Weak" beside a time of minutes (fix round 1, walk-enc#9). zxcvbn ≥ 3 always holds past it.
+pub const MIN_CRACK_SECONDS: f64 = 31.0 * 86_400.0;
+
+/// [`MIN_CRACK_SECONDS`] as zxcvbn's log10 guesses (≈ 12.43).
+#[must_use]
+pub fn min_guesses_log10() -> f64 {
+    GUESSES_PER_SECOND_LOG10 + MIN_CRACK_SECONDS.log10()
+}
 
 /// The `password_strength` IPC result: `{ score, crackTime, warning?, suggestions, common }`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -38,6 +48,11 @@ pub struct PasswordStrength {
     pub suggestions: Vec<String>,
     /// The password is a known common/leaked password.
     pub common: bool,
+    /// zxcvbn's estimate of the guesses needed, as log10. `crack_time` is this at [`GUESSES_PER_SECOND_LOG10`]; the
+    /// UI names an accepted password "Strong" only past a threshold on this same number, so the word and the time
+    /// agree (fix round 1, walk-enc#9).
+    #[serde(default)]
+    pub guesses_log10: f64,
 }
 
 /// Why a new password is not acceptable.
@@ -135,7 +150,8 @@ pub fn password_strength(
         Zeroizing::new(normalized.chars().take(ANALYSIS_MAX_CHARS).collect());
     let entropy = zxcvbn::zxcvbn(&analysed, user_inputs);
     let score = u8::from(entropy.score());
-    let crack_time = humanize_log10_seconds(entropy.guesses_log10() - GUESSES_PER_SECOND_LOG10);
+    let guesses_log10 = entropy.guesses_log10();
+    let crack_time = humanize_log10_seconds(guesses_log10 - GUESSES_PER_SECOND_LOG10);
     let (warning, suggestions) = match entropy.feedback() {
         Some(f) => (
             f.warning().map(|w| w.to_string()),
@@ -161,11 +177,12 @@ pub fn password_strength(
         warning,
         suggestions,
         common: whole_dictionary_password || in_filter,
+        guesses_log10,
     })
 }
 
 /// Checks a new password against every §9.10 rule (score ≥ 3, ≥ 10 characters, ≤ 1024 bytes after NFKC,
-/// not common). Any Unicode is allowed.
+/// not common) and the 1.0 floor of about a month to guess ([`MIN_CRACK_SECONDS`]). Any Unicode is allowed.
 pub fn check_new_password(
     password: &SecretString,
     user_inputs: &[&str],
@@ -191,7 +208,7 @@ pub fn check_new_password(
             min: MIN_PASSWORD_CHARS,
         });
     }
-    if strength.score < MIN_SCORE {
+    if strength.score < MIN_SCORE || strength.guesses_log10 < min_guesses_log10() {
         violations.push(PolicyViolation::TooWeak {
             score: strength.score,
             min: MIN_SCORE,
@@ -471,8 +488,61 @@ mod tests {
             warning: None,
             suggestions: vec![],
             common: false,
+            guesses_log10: 12.0,
         };
-        assert!(serde_json::to_value(&s).unwrap().get("warning").is_none());
+        let v = serde_json::to_value(&s).unwrap();
+        assert!(v.get("warning").is_none());
+        assert_eq!(
+            v.get("guessesLog10").and_then(serde_json::Value::as_f64),
+            Some(12.0)
+        );
+    }
+
+    /// walk-enc#9: the time shown is the guesses estimate at 10^6 guesses a second, and the policy's floor is on that
+    /// same number, so a password that falls in minutes is refused (zxcvbn 3 alone would take it) and the words the
+    /// meter shows next to an accepted password (Fair, Good, Strong) never sit beside a time of minutes or hours.
+    #[test]
+    fn crack_time_is_the_guesses_estimate_at_a_million_a_second() {
+        let s = password_strength(&pw("BlueKettle42"), &[], None).unwrap();
+        assert_eq!(s.score, 3);
+        assert!(s.guesses_log10 < min_guesses_log10(), "{}", s.guesses_log10);
+        assert_eq!(
+            s.crack_time,
+            humanize_log10_seconds(s.guesses_log10 - GUESSES_PER_SECOND_LOG10)
+        );
+        assert!(
+            s.crack_time.ends_with("minutes") || s.crack_time.ends_with("hours"),
+            "{}",
+            s.crack_time
+        );
+        // The floor is a month at 10^6 guesses a second, past "8 lowercase letters" (26^8 guesses, ~2–3 days).
+        assert!((min_guesses_log10() - 12.4278).abs() < 1e-3);
+        assert!(min_guesses_log10() > 8.0 * 26f64.log10());
+        for weak in ["BlueKettle42", "Summer2026!!", "Tr0ub4dor&3x"] {
+            let r = check_new_password(&pw(weak), &[], None);
+            assert!(
+                r.violations
+                    .iter()
+                    .any(|v| matches!(v, PolicyViolation::TooWeak { .. })),
+                "{weak}: {r:?}"
+            );
+        }
+        for fair in [
+            "correct horse battery",
+            "correct-horse-battery-staple-orbit",
+        ] {
+            let r = check_new_password(&pw(fair), &[], None);
+            assert!(r.is_acceptable(), "{fair}: {r:?}");
+            let s = r.strength.unwrap();
+            assert!(s.guesses_log10 >= min_guesses_log10(), "{fair}");
+            assert!(
+                !(s.crack_time.ends_with("minutes")
+                    || s.crack_time.ends_with("hours")
+                    || s.crack_time.ends_with("days")),
+                "{fair}: {}",
+                s.crack_time
+            );
+        }
     }
 
     #[test]

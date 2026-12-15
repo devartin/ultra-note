@@ -28,7 +28,8 @@ export const handlers: MockHandlers = {
     return roots(ctx, req.workspaceId)
       .filter((p) => !q || fold(p.title).includes(q))
       .sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0))
-      .map((p): PageMeta => ctx.pages.toMeta(p));
+      // As Rust: a root's `hasChildren` says whether sub-pages went to Trash with it (they aren't listed themselves).
+      .map((p): PageMeta => ({ ...ctx.pages.toMeta(p), hasChildren: !!ctx.pages.table().find((c) => c.parentId === p.id && !!c.deletedAt && !c.trashRoot) }));
   },
   trash_empty: async (req, ctx) => {
     const list = roots(ctx, req.workspaceId);

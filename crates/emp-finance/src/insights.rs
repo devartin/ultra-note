@@ -381,7 +381,7 @@ pub fn portfolio(c: &PortfolioContext) -> Vec<Finding> {
                 class,
                 Severity::Warn,
                 format!("{class} is outside its band"),
-                format!("Drift is {drift:+.1} pp. The rebalance planner lists trades; Ultra Note never places them."),
+                format!("Drift is {drift:+.1} pp. The rebalance planner lists trades; Ultranote never places them."),
                 vec![m("Drift (pp)", format!("{drift:+.1}"))],
             ));
         }
@@ -517,7 +517,7 @@ pub fn tax(c: &TaxContext) -> Vec<Finding> {
             "doc-late",
             doc,
             Severity::Tip,
-            format!("{doc} hasn't arrived"),
+            format!("{doc} hasn’t arrived"),
             "More than 14 days past its usual issue date. Most issuers offer a download.".into(),
             vec![],
         ));

@@ -1,6 +1,7 @@
 //! Primitive, invertible edit operations, the undo stack (200 groups per workbook, §14.2), and the
 //! high-level edit API used by the IPC layer.
 
+use super::objects::{AutoFilter, SheetChart};
 use super::recalc::{RecalcReport, Seeds};
 use super::sheet::{Cell, CellInput, CondFormatRule, Sheet};
 use super::structural::StructOp;
@@ -120,7 +121,14 @@ pub enum Op {
         /// Sheet.
         sheet: SheetId,
         /// Charts.
-        charts: Vec<serde_json::Value>,
+        charts: Vec<SheetChart>,
+    },
+    /// Replace (or remove) the filter.
+    Filter {
+        /// Sheet.
+        sheet: SheetId,
+        /// Filter.
+        filter: Option<AutoFilter>,
     },
     /// Replace calculation settings.
     Calc(CalcSettings),
@@ -428,6 +436,17 @@ impl Workbook {
                 Ok(Op::Charts {
                     sheet,
                     charts: prev,
+                })
+            }
+            Op::Filter { sheet, filter } => {
+                let s = self
+                    .sheet_mut(sheet)
+                    .ok_or_else(|| SheetError::NotFound(format!("sheet {sheet}")))?;
+                let prev = std::mem::replace(&mut s.filter, filter);
+                fx.sheet(sheet);
+                Ok(Op::Filter {
+                    sheet,
+                    filter: prev,
                 })
             }
             Op::Calc(c) => {
@@ -1011,22 +1030,47 @@ impl Workbook {
     pub fn set_cond_formats(
         &mut self,
         sheet: SheetId,
-        rules: Vec<CondFormatRule>,
+        mut rules: Vec<CondFormatRule>,
     ) -> Result<EditOutcome, SheetError> {
+        for r in &mut rules {
+            // Highlight rules may describe their look inline (`colors: [fill, text]`).
+            if matches!(r.kind.as_str(), "cell" | "formula")
+                && r.style_id.is_none()
+                && let Some(cols) = &r.colors
+            {
+                let fill = cols.first().filter(|c| !c.is_empty()).cloned();
+                let text = cols.get(1).filter(|c| !c.is_empty()).cloned();
+                r.style_id = Some(self.styles.intern(crate::workbook::style::CellStyle {
+                    fill,
+                    font: Some(crate::workbook::style::FontStyle {
+                        b: Some(true),
+                        color: text,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }));
+            }
+            if r.kind == "color_scale" {
+                let default = ["#F8696B", "#FFEB84", "#63BE7B"].map(String::from).to_vec();
+                let cols = r.colors.clone().filter(|c| c.len() >= 2).unwrap_or(default);
+                let steps: Vec<u32> = (0..=24)
+                    .map(|i| {
+                        let t = f64::from(i) / 24.0;
+                        let fill = scale_color(&cols, t);
+                        self.styles.intern(crate::workbook::style::CellStyle {
+                            fill: Some(fill),
+                            ..Default::default()
+                        })
+                    })
+                    .collect();
+                r.values = Some(steps.iter().map(u32::to_string).collect());
+            }
+        }
         self.transact(
             "Conditional formatting",
             None,
             vec![Op::CondFormats { sheet, rules }],
         )
-    }
-
-    /// Replace the charts of a sheet (opaque JSON specs).
-    pub fn set_charts(
-        &mut self,
-        sheet: SheetId,
-        charts: Vec<serde_json::Value>,
-    ) -> Result<EditOutcome, SheetError> {
-        self.transact("Charts", None, vec![Op::Charts { sheet, charts }])
     }
 
     /// Change calculation settings.
@@ -1056,5 +1100,33 @@ impl Workbook {
     ) -> Result<EditOutcome, SheetError> {
         let op = StructOp::new(sheet, axis, at, count, false)?;
         self.transact("Delete", None, vec![Op::Structural(Box::new(op))])
+    }
+}
+
+/// The colour at `t` (0..1) of a two- or three-colour scale (`#RRGGBB`).
+fn scale_color(cols: &[String], t: f64) -> String {
+    fn rgb(c: &str) -> (f64, f64, f64) {
+        let h = c.trim_start_matches('#');
+        let p = |i: usize| {
+            f64::from(u8::from_str_radix(h.get(i..i + 2).unwrap_or("00"), 16).unwrap_or(0))
+        };
+        (p(0), p(2), p(4))
+    }
+    let mix = |a: &str, b: &str, t: f64| {
+        let (a, b) = (rgb(a), rgb(b));
+        let m = |x: f64, y: f64| (x + (y - x) * t).round().clamp(0.0, 255.0) as u8;
+        format!("#{:02X}{:02X}{:02X}", m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
+    };
+    match cols {
+        [a, b] => mix(a, b, t),
+        [a, b, c, ..] => {
+            if t <= 0.5 {
+                mix(a, b, t * 2.0)
+            } else {
+                mix(b, c, (t - 0.5) * 2.0)
+            }
+        }
+        [a] => mix(a, a, 0.0),
+        [] => "#FFFFFF".into(),
     }
 }

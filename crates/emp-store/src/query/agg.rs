@@ -131,7 +131,7 @@ impl AggOut {
                     d.format("%Y-%m-%d").to_string()
                 }
             }
-            Self::Days(n) => format!("{n} days"),
+            Self::Days(n) => format!("{n} {}", if n.abs() == 1 { "day" } else { "days" }),
             Self::List(l) => l.join(", "),
         }
     }
@@ -160,8 +160,12 @@ impl AggOut {
 }
 
 fn round_display(n: f64) -> f64 {
-    // 10 significant decimals hide float noise in averages without losing money-like precision.
-    (n * 1e10).round() / 1e10
+    // 12 significant digits hide float noise in sums and averages (2526109.9800000056 → 2526109.98) without losing
+    // money-like precision.
+    if !n.is_finite() || n == 0.0 {
+        return n;
+    }
+    format!("{n:.11e}").parse().unwrap_or(n)
 }
 
 fn median(mut v: Vec<f64>) -> Option<f64> {
@@ -225,10 +229,11 @@ pub fn aggregate(func: Func, values: &[Option<&CellValue>], p: &Property, ctx: &
         Func::CountNotEmpty => AggOut::Count(non_empty.len()),
         Func::PctEmpty => pct(total - non_empty.len(), total),
         Func::PctNotEmpty => pct(non_empty.len(), total),
-        Func::Sum | Func::Avg | Func::Median | Func::Min | Func::Max | Func::Range => {
+        Func::Range if !is_date_prop(p) => numeric(func, &non_empty, p),
+        Func::Sum | Func::Avg | Func::Median | Func::Min | Func::Max => {
             numeric(func, &non_empty, p)
         }
-        Func::Earliest | Func::Latest | Func::DateRange => {
+        Func::Earliest | Func::Latest | Func::DateRange | Func::Range => {
             let mut dates: Vec<(NaiveDateTime, bool)> = Vec::new();
             for c in &non_empty {
                 if let Some((s, e)) = cells::date_range(Some(c), ctx) {
@@ -245,7 +250,9 @@ pub fn aggregate(func: Func, values: &[Option<&CellValue>], p: &Property, ctx: &
             match (func, min, max) {
                 (Func::Earliest, Some((d, t)), _) => AggOut::Date(d, t),
                 (Func::Latest, _, Some((d, t))) => AggOut::Date(d, t),
-                (Func::DateRange, Some((a, _)), Some((b, _))) => AggOut::Days((b - a).num_days()),
+                (Func::DateRange | Func::Range, Some((a, _)), Some((b, _))) => {
+                    AggOut::Days((b - a).num_days())
+                }
                 _ => AggOut::None,
             }
         }
@@ -262,6 +269,14 @@ pub fn aggregate(func: Func, values: &[Option<&CellValue>], p: &Property, ctx: &
             }
         }
     }
+}
+
+/// Date-valued properties (a footer "Range" of dates is a number of days).
+fn is_date_prop(p: &Property) -> bool {
+    matches!(
+        p.kind,
+        PropType::Date | PropType::CreatedTime | PropType::UpdatedTime
+    )
 }
 
 fn numeric(func: Func, vals: &[&CellValue], p: &Property) -> AggOut {

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { calcSync, prettyExpr } from './calc';
-import { fuzzy } from './fuzzy';
+import { fuzzy, looseTitleMatch, pageMatch } from './fuzzy';
 
 describe('fuzzy', () => {
   test('prefix beats word start beats scattered', () => {
@@ -14,6 +14,51 @@ describe('fuzzy', () => {
   test('non-matches return null; multi-word matches any order', () => {
     expect(fuzzy('xyz', 'Lisbon')).toBeNull();
     expect(fuzzy('march lis', 'Lisbon in March')).not.toBeNull();
+  });
+});
+
+describe('looseTitleMatch (search rows by title)', () => {
+  test('a scattered subsequence across words is loose', () => {
+    expect(looseTitleMatch('lisbon', 'Last day for 2026 IRA and HSA contributions')).toBe(true);
+  });
+  test('real matches stay: whole words, prefixes, initials, several words, stemmed full-text hits', () => {
+    expect(looseTitleMatch('lisbon', 'Move to Lisbon')).toBe(false);
+    expect(looseTitleMatch('suit', 'Pack the suitcase')).toBe(false);
+    expect(looseTitleMatch('hsa', 'Health Savings Account')).toBe(false);
+    expect(looseTitleMatch('lisbon move', 'Move to Lisbon')).toBe(false);
+    expect(looseTitleMatch('moving costs', 'Moving cost')).toBe(false);
+  });
+  test('a typo of a title word stays, as for pages (fix1 r2): one wrong, missing, extra or swapped letter', () => {
+    const ira = 'Last day for 2026 IRA and HSA contributions';
+    expect(looseTitleMatch('contributons', ira)).toBe(false);
+    expect(looseTitleMatch('contributios', ira)).toBe(false);
+    expect(looseTitleMatch('ira contributons', ira)).toBe(false);
+    expect(looseTitleMatch('dentst', 'Dentist')).toBe(false);
+    expect(looseTitleMatch('mortage', 'Mortgage payment')).toBe(false);
+    expect(looseTitleMatch('estimted', 'Estimated payments')).toBe(false);
+    expect(looseTitleMatch('contribtu', ira)).toBe(false);
+    // still loose: scattered letters that are no title word, typo or not
+    expect(looseTitleMatch('lisbon', ira)).toBe(true);
+    expect(looseTitleMatch('lisbn', ira)).toBe(true);
+  });
+});
+
+describe('pageMatch (palette pages, apps lane fix1 r4)', () => {
+  test('a short typo of an app or page name finds it', () => {
+    expect(pageMatch('taxs', 'Taxes')).not.toBeNull();
+    expect(pageMatch('mony', 'Money')).not.toBeNull();
+    expect(pageMatch('txaes', 'Taxes')).not.toBeNull();
+    expect(pageMatch('invesments', 'Investments')).not.toBeNull();
+    expect(pageMatch('estimted payment', 'Estimated payments')).not.toBeNull();
+  });
+  test('clean matches keep their ranges and outrank a typo', () => {
+    expect(pageMatch('tax', 'Taxes')!.ranges).toEqual([[0, 3]]);
+    expect(pageMatch('taxes', 'Taxes')!.match).toBeGreaterThan(pageMatch('taxs', 'Taxes')!.match);
+  });
+  test('scattered short noise stays out', () => {
+    expect(pageMatch('lis', 'Life OS')).toBeNull();
+    expect(pageMatch('mony', 'Life OS')).toBeNull();
+    expect(pageMatch('taxs', 'Travel checklist')).toBeNull();
   });
 });
 

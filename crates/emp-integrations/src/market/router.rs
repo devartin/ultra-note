@@ -28,7 +28,7 @@ use super::{
     Bar, BarInterval, Bars, Capability, Dividend, FxRates, ProviderInfo, ProviderSymbols, Quote,
     SearchResult, Symbol, date_to_millis,
 };
-use crate::error::{IntegrationError, Result};
+use crate::error::{ErrorCode, IntegrationError, Result};
 use crate::netguard::NetGuard;
 use crate::secret::SecretString;
 
@@ -107,9 +107,85 @@ pub struct ProviderTest {
     pub ok: bool,
     /// Round trip.
     pub latency_ms: u64,
-    /// Error message.
+    /// What went wrong, in plain words for the person reading it ([`plain_test_error`]); never a raw transport
+    /// error (EE-29).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The kind of failure: `AUTH_REQUIRED` when the provider refused the key, `OFFLINE`, `NETWORK`,
+    /// `RATE_LIMITED`, `QUOTA`, `UNSUPPORTED` (no key yet) or `PROVIDER`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<ErrorCode>,
+}
+
+impl ProviderTest {
+    fn from_result(name: &str, latency_ms: u64, r: Result<()>) -> Self {
+        match r {
+            Ok(()) => ProviderTest {
+                ok: true,
+                latency_ms,
+                error: None,
+                code: None,
+            },
+            Err(e) => ProviderTest {
+                ok: false,
+                latency_ms,
+                code: Some(test_error_code(&e)),
+                error: Some(plain_test_error(name, &e)),
+            },
+        }
+    }
+}
+
+/// Whether a provider refused the key itself (HTTP 401 or 403), as opposed to not being reachable.
+#[must_use]
+pub fn is_key_rejection(e: &IntegrationError) -> bool {
+    matches!(
+        e,
+        IntegrationError::AuthRequired
+            | IntegrationError::Http {
+                status: 401 | 403,
+                ..
+            }
+    )
+}
+
+fn test_error_code(e: &IntegrationError) -> ErrorCode {
+    if is_key_rejection(e) {
+        ErrorCode::AuthRequired
+    } else {
+        e.code()
+    }
+}
+
+/// A failed provider check in plain words (EE-29): what happened and what to do, never the transport error.
+#[must_use]
+pub fn plain_test_error(name: &str, e: &IntegrationError) -> String {
+    use IntegrationError as E;
+    if is_key_rejection(e) {
+        return format!(
+            "{name} didn’t accept the key. Check that you copied all of it, then save it again."
+        );
+    }
+    match e {
+        E::Offline => "Offline mode is on, so nothing was sent. You can turn it off in Settings, Privacy & security."
+            .to_owned(),
+        E::Network(_)
+        | E::Timeout
+        | E::BlockedAddress { .. }
+        | E::TooManyRedirects
+        | E::InsecureUrl(_)
+        | E::HostNotAllowed { .. } => {
+            format!("Couldn’t reach {name}. Check your internet connection and try again.")
+        }
+        E::CircuitOpen { .. } => {
+            format!("{name} failed several times in a row, so Ultranote is waiting a few minutes before asking again.")
+        }
+        E::RateLimited { .. } | E::Quota(_) => {
+            format!("{name} is limiting requests right now. Try again in a few minutes.")
+        }
+        E::Unsupported(_) => format!("Add a {name} key first."),
+        _ => format!("{name} answered, but not with prices Ultranote could read. Try again later."),
+    }
 }
 
 /// A daily/weekly/monthly series with hygiene results.
@@ -302,7 +378,7 @@ impl MarketRouter {
         Ok(self.info(&p))
     }
 
-    /// `market_provider_test`.
+    /// `market_provider_test`: one real request with the provider's current key.
     pub async fn test(&self, id: &str) -> Result<ProviderTest> {
         let p = self
             .provider(id)
@@ -310,11 +386,23 @@ impl MarketRouter {
         let started = Instant::now();
         let r = p.ping().await;
         let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        Ok(ProviderTest {
-            ok: r.is_ok(),
-            latency_ms,
-            error: r.err().map(|e| e.to_string()),
-        })
+        Ok(ProviderTest::from_result(p.meta().name, latency_ms, r))
+    }
+
+    /// Checks `key` with one real request through a separate instance of the provider, so the key in use stays
+    /// as it is until the caller decides to keep the new one. `code` is `AUTH_REQUIRED` when the provider refused
+    /// the key; other failures (offline, unreachable, rate limited) mean the key could not be checked.
+    pub async fn check_key(&self, id: &str, key: SecretString) -> Result<ProviderTest> {
+        let p = self
+            .provider(id)
+            .ok_or_else(|| IntegrationError::NotFound(format!("provider `{id}`")))?;
+        let candidate = p.with_key(key).ok_or_else(|| {
+            IntegrationError::Unsupported(format!("{} doesn’t use a key", p.meta().name))
+        })?;
+        let started = Instant::now();
+        let r = candidate.ping().await;
+        let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        Ok(ProviderTest::from_result(p.meta().name, latency_ms, r))
     }
 
     fn eligible(&self, chain: &[String], cap: Capability) -> Vec<Arc<dyn MarketProvider>> {
@@ -1260,5 +1348,97 @@ mod tests {
             .unwrap();
         assert!(finnhub.needs_key && !finnhub.configured);
         assert_eq!(r.chains().search, vec!["finnhub", "tiingo"]);
+    }
+
+    #[tokio::test]
+    async fn key_checks_use_a_real_request_and_plain_words() {
+        use crate::netguard::testing::guard_for;
+        use crate::testutil::{Reply, TestServer};
+        // EE-29: a key Finnhub refuses is reported as refused (AUTH_REQUIRED), in plain words, and the provider in
+        // use keeps no key; a key it accepts passes; unreachable means "couldn't check", not "wrong key".
+        let server = TestServer::start(vec![
+            Reply::json(401, r#"{"error":"Invalid API key."}"#),
+            Reply::json(
+                200,
+                r#"{"c":189.84,"d":1.24,"dp":0.6575,"h":190.32,"l":188.19,"o":188.5,"pc":188.6,"t":1764100000}"#,
+            ),
+        ])
+        .await;
+        let g = guard_for(&["finnhub.io"], server.addr());
+        let r = MarketRouter::new(g.clone(), Arc::new(crate::market::SystemClock));
+        let bad = r
+            .check_key("finnhub", SecretString::new("garbage-key-123"))
+            .await
+            .unwrap();
+        assert!(!bad.ok);
+        assert_eq!(bad.code, Some(ErrorCode::AuthRequired));
+        let msg = bad.error.clone().unwrap();
+        assert!(msg.starts_with("Finnhub didn’t accept the key"), "{msg}");
+        let live = r
+            .providers_info()
+            .into_iter()
+            .find(|p| p.id == "finnhub")
+            .unwrap();
+        assert!(
+            !live.configured,
+            "the live provider must not pick up a key under test"
+        );
+        let good = r
+            .check_key("finnhub", SecretString::new("c1a2b3c4d5e6f7g8h9i0"))
+            .await
+            .unwrap();
+        assert!(good.ok, "{good:?}");
+        assert_eq!(good.code, None);
+        let reqs = server.requests();
+        assert_eq!(reqs.len(), 2);
+        assert!(
+            reqs[0].path.starts_with("/api/v1/quote"),
+            "{}",
+            reqs[0].path
+        );
+        // Keyless providers have nothing to check.
+        assert!(r.check_key("stooq", SecretString::new("x")).await.is_err());
+        // Offline: nothing is sent and the message says so (no "network error: …").
+        g.set_offline(true);
+        let off = r
+            .check_key("finnhub", SecretString::new("c1a2b3c4d5e6f7g8h9i0"))
+            .await
+            .unwrap();
+        assert_eq!(off.code, Some(ErrorCode::Offline));
+        assert!(off.error.unwrap().starts_with("Offline mode is on"));
+        assert_eq!(server.requests().len(), 2);
+        // A provider without its key says to add one.
+        let none = r.test("finnhub").await.unwrap();
+        assert_eq!(none.error.as_deref(), Some("Add a Finnhub key first."));
+    }
+
+    #[test]
+    fn transport_errors_read_as_plain_words() {
+        let net = IntegrationError::Network("connection failed: client error (Connect)".into());
+        let m = plain_test_error("Stooq", &net);
+        assert_eq!(
+            m,
+            "Couldn’t reach Stooq. Check your internet connection and try again."
+        );
+        assert!(!m.contains("client error"));
+        assert_eq!(test_error_code(&net), ErrorCode::Network);
+        let forbidden = IntegrationError::Http {
+            status: 403,
+            message: "Forbidden".into(),
+        };
+        assert_eq!(test_error_code(&forbidden), ErrorCode::AuthRequired);
+        assert!(
+            plain_test_error(
+                "Tiingo",
+                &IntegrationError::RateLimited { retry_after: None }
+            )
+            .contains("limiting requests")
+        );
+        let t: ProviderTest = serde_json::from_value(
+            serde_json::json!({ "ok": false, "latencyMs": 3, "error": "x", "code": "OFFLINE" }),
+        )
+        .unwrap();
+        assert_eq!(t.code, Some(ErrorCode::Offline));
+        assert_eq!(serde_json::to_value(&t).unwrap()["code"], "OFFLINE");
     }
 }

@@ -1,0 +1,355 @@
+/* Charts and filter keys floating over the sheet grid (SheetObjects.tsx). Tokens only; nothing moves at rest: the panes
+   are translated by the scroll offset on the grid's paint, selection and hover are instant. */
+
+.emp-sheet-objects {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  overflow: hidden;
+}
+.emp-obj-pane {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.emp-obj-inner {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  will-change: transform;
+}
+
+/* ── chart */
+.emp-chart-box {
+  position: absolute;
+  left: 0;
+  top: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-canvas);
+  box-shadow: var(--elev-1);
+  pointer-events: auto;
+  cursor: default;
+  outline: none;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+/* A chart a filter shrank with its rows (SheetObjects `chartFit`): tighter padding, and what it draws stays inside the
+   box (its title, legend and axes are left out as it gets smaller). The drawing is clipped, not the plot: the hover
+   tooltip may float past the box, as on any chart (r3-ds#1). With nothing drawn (loading, or a note saying why) the
+   plot itself is clipped. */
+.emp-chart-box[data-fit] {
+  padding: 6px 8px;
+}
+.emp-chart-box[data-fit='tiny'] {
+  padding: 4px 6px;
+}
+.emp-chart-box[data-fit] .emp-chart-plot svg {
+  overflow: hidden;
+}
+.emp-chart-box[data-fit] .emp-chart-main:not([data-drawn]) {
+  overflow: hidden;
+}
+.emp-chart-box[data-selected] {
+  border-color: var(--accent-solid);
+  outline: 1px solid var(--accent-solid);
+  box-shadow: var(--elev-2);
+  cursor: move;
+}
+.emp-chart-box:focus-visible {
+  outline: 2px solid var(--accent-solid);
+  outline-offset: 1px;
+}
+.emp-chart-anchor {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.emp-chart-title {
+  flex: none;
+  min-width: 0;
+  padding: 0 52px;
+  overflow: hidden;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+  font: 600 13px/18px var(--font-ui);
+}
+.emp-chart-main {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.emp-chart-main[data-legend='right'] {
+  flex-direction: row;
+}
+.emp-chart-plot {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+.emp-chart-plot .emp-chart {
+  height: 100%;
+}
+/* The kit's "View as table" toggle sits where the chart's own tools are (and took their clicks); a sheet chart's
+   numbers are the cells beside it. */
+.emp-chart-plot .emp-chart-chip {
+  display: none;
+}
+.emp-chart-note {
+  flex: none;
+  overflow: hidden;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-tertiary);
+  font: 400 12px/16px var(--font-ui);
+}
+.emp-chart-legend {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 2px 12px;
+  max-height: 40px;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  list-style: none;
+  color: var(--text-secondary);
+  font: 400 12px/18px var(--font-ui);
+}
+.emp-chart-legend[data-at='right'] {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  justify-content: center;
+  max-width: 34%;
+  max-height: none;
+}
+.emp-chart-legend li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.emp-chart-swatch {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--chart-line);
+}
+.emp-chart-swatch[data-c='1'] { background: var(--cat-1); }
+.emp-chart-swatch[data-c='2'] { background: var(--cat-2); }
+.emp-chart-swatch[data-c='3'] { background: var(--cat-3); }
+.emp-chart-swatch[data-c='4'] { background: var(--cat-4); }
+.emp-chart-swatch[data-c='5'] { background: var(--cat-5); }
+.emp-chart-swatch[data-c='6'] { background: var(--cat-6); }
+.emp-chart-swatch[data-c='7'] { background: var(--cat-7); }
+.emp-chart-swatch[data-c='8'] { background: var(--cat-8); }
+
+.emp-chart-handle {
+  position: absolute;
+  z-index: 1;
+  box-sizing: border-box;
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  border: 1.5px solid var(--accent-solid);
+  border-radius: 4px;
+  background: var(--bg-canvas);
+  pointer-events: auto;
+}
+.emp-chart-handle[data-h='nw'] { left: 0; top: 0; cursor: nwse-resize; }
+.emp-chart-handle[data-h='n'] { left: 50%; top: 0; cursor: ns-resize; }
+.emp-chart-handle[data-h='ne'] { left: 100%; top: 0; cursor: nesw-resize; }
+.emp-chart-handle[data-h='e'] { left: 100%; top: 50%; cursor: ew-resize; }
+.emp-chart-handle[data-h='se'] { left: 100%; top: 100%; cursor: nwse-resize; }
+.emp-chart-handle[data-h='s'] { left: 50%; top: 100%; cursor: ns-resize; }
+.emp-chart-handle[data-h='sw'] { left: 0; top: 100%; cursor: nesw-resize; }
+.emp-chart-handle[data-h='w'] { left: 0; top: 50%; cursor: ew-resize; }
+
+.emp-chart-tools {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 1;
+  display: flex;
+  gap: 4px;
+  cursor: default;
+}
+
+/* Where a dragged chart will land (shown only while dragging). */
+.emp-chart-ghost {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: none;
+  box-sizing: border-box;
+  border: 1.5px dashed var(--accent-solid);
+  border-radius: 6px;
+  background: var(--accent-soft);
+  pointer-events: none;
+}
+
+/* ── edit popover */
+.emp-chart-editor-pop {
+  width: 316px;
+}
+.emp-chart-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.emp-chart-editor-types {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 4px;
+}
+.emp-chart-type {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 2px 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: 500 11px/14px var(--font-ui);
+  cursor: pointer;
+}
+.emp-chart-type:hover {
+  background: var(--state-hover);
+  color: var(--text-primary);
+}
+.emp-chart-type[data-on] {
+  border-color: var(--accent-solid);
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+.emp-chart-type:focus-visible {
+  outline: 2px solid var(--accent-solid);
+  outline-offset: 1px;
+}
+.emp-chart-editor-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.emp-chart-editor-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.emp-chart-editor-foot {
+  display: flex;
+  justify-content: flex-start;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* ── filter keys on the header row and their menu */
+.emp-filter-key {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-canvas);
+  color: var(--text-secondary);
+  pointer-events: auto;
+  cursor: pointer;
+}
+.emp-filter-key:hover,
+.emp-filter-key[data-state='open'] {
+  background: var(--state-hover);
+  color: var(--text-primary);
+}
+.emp-filter-key[data-active] {
+  border-color: var(--accent-solid);
+  color: var(--accent-solid);
+}
+.emp-filter-key:focus-visible {
+  outline: 2px solid var(--accent-solid);
+  outline-offset: 1px;
+}
+.emp-filter-pop {
+  width: 272px;
+}
+.emp-filter-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.emp-filter-sort {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  margin: -4px -6px 0;
+}
+.emp-filter-sort > button {
+  justify-content: flex-start;
+}
+.emp-filter-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 232px;
+  padding: 2px 2px 2px 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.emp-filter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.emp-filter-row > :first-child {
+  min-width: 0;
+  overflow: hidden;
+}
+.emp-filter-count {
+  flex: none;
+  color: var(--text-tertiary);
+  font: 400 12px/16px var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+.emp-filter-note {
+  margin: 4px 0;
+  color: var(--text-tertiary);
+  font: 400 12px/16px var(--font-ui);
+}
+.emp-filter-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}

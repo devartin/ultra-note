@@ -2,14 +2,14 @@
  * Mock-only: Habits generator (§16.7) — Habits + Habit log databases, the dashboard, weekly review and reminders —
  * plus the streak maths (§15.8 grace modes) shared by metrics and the computed Habits columns.
  */
-import type { Id, RowDTO } from '@/backend/types';
+import type { CellValue, Id, RowDTO } from '@/backend/types';
 import type { MockCtx } from '@/backend/mock/ctx';
-import { createReminder } from '@/backend/mock/commands/reminder';
-import type { DbApi } from '@/backend/mock/commands/db';
+import type { DbApi, RowRecord } from '@/backend/mock/commands/db';
 import { HABIT_LIBRARY } from '../engine/manifests';
-import { streakStats, type HabitDef, type HabitLogEntry } from '../engine/habitMath';
+import { habitColumns, type HabitDef, type HabitLogEntry } from '../engine/habitMath';
 import { md } from './content';
-import { c, DAY, F, isoDay, lucide, P, prng, sel, cellNum, cellOpt, cellText, cellBool, cellDate, cellRel, type DbHandle, type Env, type InstanceRecord } from './env';
+import { ritualReminders, ritualsFor, templateReminders } from './rituals';
+import { c, DAY, F, isoDay, lucide, P, prng, sel, cellNum, cellOpt, cellText, cellBool, cellDate, cellRel, type DbHandle, type Env, type InstanceRecord, type SelRef } from './env';
 
 interface PickItem {
   name?: string;
@@ -21,12 +21,13 @@ interface PickItem {
   twoMinute?: string;
   cue?: string;
   timeOfDay?: string;
+  /** A daily reminder time ('HH:MM'); none, no reminder (habits.json `habit_reminders`). */
+  reminder?: string;
 }
 
 const TYPE_LABEL: Record<string, string> = { yes_no: 'Yes/no', count: 'Count', duration: 'Duration', quantity: 'Quantity', avoid: 'Avoid' };
 const SCHED_LABEL: Record<string, string> = { daily: 'Daily', x_per_week: 'X per week', weekdays: 'Weekdays', every_n_days: 'Every N days' };
 const TOD_LABEL: Record<string, string> = { morning: 'Morning', afternoon: 'Afternoon', evening: 'Evening', anytime: 'Anytime' };
-const TOD_TIME: Record<string, string> = { morning: '07:30', afternoon: '13:00', evening: '20:00', anytime: '12:00' };
 
 const LIB_DEFAULTS: Record<string, PickItem & { icon: string }> = {
   sleep: { name: 'Sleep 7–9 h', type: 'duration', schedule: 'daily', target: 7.5, unit: 'h', twoMinute: 'Lights out by 11', cue: 'After brushing teeth', timeOfDay: 'evening', icon: 'moon' },
@@ -62,7 +63,8 @@ export function habitItems(answers: Record<string, unknown>): (PickItem & { icon
   const out: (PickItem & { icon: string })[] = [];
   for (const x of raw) {
     if (typeof x === 'string') {
-      const lib = LIB_DEFAULTS[x];
+      // A library pick by its name (habits.json's option values, "Read 20 min") or its short id.
+      const lib = LIB_DEFAULTS[x] ?? Object.values(LIB_DEFAULTS).find((l) => l.name?.toLowerCase() === x.trim().toLowerCase());
       out.push(lib ? { ...lib } : { name: x, type: 'yes_no', schedule: 'daily', timeOfDay: 'anytime', icon: iconFor(x) });
     } else if (x && typeof x === 'object') {
       const it = x as PickItem;
@@ -75,16 +77,64 @@ export function habitItems(answers: Record<string, unknown>): (PickItem & { icon
   return out.slice(0, 30);
 }
 
+/** A habit's area, as setup files it. */
+function areaOf(name: string): string {
+  return /walk|run|sleep|water|strength|stretch|floss/i.test(name) ? 'Health' : /read|language/i.test(name) ? 'Learning' : /budget/i.test(name) ? 'Money' : /inbox/i.test(name) ? 'Work' : 'Mind';
+}
+
+/**
+ * The values habits.json writes for habit `it` on the Habits table (its `habits` rows): name, type, schedule, times
+ * per week, target, unit, two-minute version, cue, time of day, area, active and started today, with the habit's icon.
+ */
+export function habitRowValues(ctx: MockCtx, db: DbApi, habitsId: Id, it: PickItem & { icon: string }, today: string): { values: RowDTO['values']; icon: string } {
+  const props = db.schema(ctx, habitsId).properties;
+  const by = (name: string) => props.find((p) => p.name === name);
+  const opt = (name: string, label: string | undefined) => ((by(name)?.config.options as { id: Id; name: string }[] | undefined) ?? []).find((o) => o.name === label)?.id;
+  const name = it.name ?? 'Habit';
+  const values: RowDTO['values'] = {};
+  const set = (prop: string, v: RowDTO['values'][string] | null | undefined) => {
+    const p = by(prop);
+    if (p && v) values[p.id] = v;
+  };
+  const choose = (prop: string, label: string | undefined) => {
+    const id = opt(prop, label);
+    if (id) set(prop, { t: 'select', v: id });
+  };
+  set('Name', c.text(name));
+  choose('Type', TYPE_LABEL[it.type ?? 'yes_no'] ?? 'Yes/no');
+  choose('Schedule', SCHED_LABEL[it.schedule ?? 'daily'] ?? 'Daily');
+  set('Per week', c.num(it.schedule === 'x_per_week' ? (it.perWeek ?? 3) : null));
+  set('Target', c.num(it.target ?? null));
+  set('Unit', c.text(it.unit));
+  set('Two-minute version', c.text(it.twoMinute));
+  set('Cue', c.text(it.cue));
+  choose('Time of day', TOD_LABEL[it.timeOfDay ?? 'anytime'] ?? 'Anytime');
+  choose('Area', areaOf(name));
+  set('Active', c.check(true));
+  set('Started', c.date(today));
+  return { values, icon: it.icon };
+}
+
+/** Writes Habits rows for `items` (a tune-up's new habits) with the values setup gives them ({@link habitRowValues}). */
+export function addHabitRows(ctx: MockCtx, db: DbApi, habitsId: Id, items: (PickItem & { icon: string })[], today: string): Id[] {
+  return items.map((it) => {
+    const v = habitRowValues(ctx, db, habitsId, it, today);
+    return db.createRow(ctx, habitsId, { values: v.values, icon: lucide(v.icon), silent: true }).id;
+  });
+}
+
 export async function installHabits(env: Env): Promise<void> {
   const { ctx, answers } = env;
   const items = habitItems(answers);
 
   await env.step('Building your habit dashboard');
-  const dashId = env.inst.rootPageId;
-  env.keep('dash', dashId);
+  await env.step('Writing “How habits stick”');
+  // Its text (the line for your streak rule) is written from habits.json `guide` after setup, as desktop renders it
+  // (mock/rustPages), so a tune-up rewrites exactly what desktop rewrites.
+  env.page('guide', { title: 'How habits stick', icon: lucide('puzzle'), blocks: [] });
 
   await env.step('Creating the Habits database');
-  const habits = env.database('habits_db', {
+  const habits = env.database('habits', {
     title: 'Habits',
     icon: lucide('sprout'),
     props: [
@@ -128,7 +178,10 @@ export async function installHabits(env: Env): Promise<void> {
   env.view(log, 'Calendar', 'calendar', { calendar: { dateProp: log.props.Date.id, showWeekends: true } });
 
   const habitIds: { id: Id; item: PickItem & { icon: string } }[] = [];
-  const started = isoDay(env.sample ? env.now - 150 * DAY : env.now);
+  // The demo seed's habits have months of history (a lived-in preview, see {@link demoHistory}); a setup's habits start
+  // today, with or without sample data, as on desktop (sample habits sit next to them, see {@link sampleHabits}).
+  const demo = isDemo(env);
+  const started = env.today;
   items.forEach((it, i) => {
     const id = env.row(
       habits,
@@ -142,9 +195,9 @@ export async function installHabits(env: Env): Promise<void> {
         'Two-minute version': c.text(it.twoMinute),
         Cue: c.text(it.cue),
         'Time of day': sel(TOD_LABEL[it.timeOfDay ?? 'anytime'] ?? 'Anytime'),
-        Area: sel(/walk|run|sleep|water|strength|stretch|floss/i.test(it.name ?? '') ? 'Health' : /read|language/i.test(it.name ?? '') ? 'Learning' : /budget/i.test(it.name ?? '') ? 'Money' : /inbox/i.test(it.name ?? '') ? 'Work' : 'Mind'),
+        Area: sel(areaOf(it.name ?? '')),
         Active: c.check(true),
-        Started: c.date(env.sample ? isoDay(env.now - (150 - i * 18) * DAY) : started),
+        Started: c.date(demo ? isoDay(env.now - (150 - i * 18) * DAY) : started),
       },
       { icon: lucide(it.icon), sample: false },
     );
@@ -157,7 +210,6 @@ export async function installHabits(env: Env): Promise<void> {
       title: 'Weekly habit review',
       icon: lucide('scan-face'),
       blocks: md(`> [!tip] Five minutes every Sunday. Be curious, not critical.
-${typeof answers.identity === 'string' && answers.identity.trim() ? `> I’m becoming someone who ${answers.identity.trim().replace(/^who\s+/i, '')}\n` : ''}
 ## What went well?
 -
 ## What got in the way?
@@ -170,19 +222,18 @@ How would you rate the week out of 5?`),
     });
   }
 
-  if (env.on('habit_rem')) {
-    await env.step('Setting gentle reminders');
-    for (const { id, item } of habitIds) {
-      const [h, m] = (TOD_TIME[item.timeOfDay ?? 'anytime'] ?? '12:00').split(':').map(Number);
-      let fire = Math.floor(env.now / DAY) * DAY + (h * 60 + m) * 60_000;
-      while (fire <= env.now) fire += DAY;
-      createReminder(ctx, { fireAt: fire, targetKind: 'row', targetId: id, text: `${item.name}${item.twoMinute ? `, or just ${item.twoMinute.toLowerCase()}` : ''}`, instanceId: env.inst.id, everyMs: DAY });
-    }
-  }
+  // As habits.json: a daily reminder for each habit given a reminder time, opening the Habits dashboard, and the
+  // weekly reflection on Sunday at 6 PM (local time).
+  // habits.json `habit_reminders`: one daily reminder per habit given a time, on the dashboard.
+  if (templateReminders(env, 'habit_reminders', env.inst.rootPageId)) await env.step('Setting gentle reminders');
+  ritualReminders(env, ritualsFor('habits', env.inst.keyMap, env.inst.rootPageId, env.now));
 
-  if (env.sample) {
+  if (demo) {
     await env.step('Adding 5 months of check-ins');
-    sampleLog(env, log, habitIds);
+    demoHistory(env, log, habitIds);
+  } else if (env.sample) {
+    await env.step('Adding sample habits and check-ins');
+    sampleHabits(env, habits, log, habitIds);
   }
   refreshHabitStats(ctx, env.db, env.inst, { habits, log });
   if (!ctx.seeding) {
@@ -201,8 +252,86 @@ function setSort(ctx: MockCtx, h: DbHandle, view: string, sorts: unknown[]) {
   if (id) ctx.db.table<{ id: Id; sorts: unknown[] }>('db_views').update(id, (v) => void (v.sorts = sorts));
 }
 
-/** Consistency profiles make the demo heatmaps look lived-in: strong, building, wobbly, recent. */
-export function sampleLog(env: Env, log: DbHandle, habits: { id: Id; item: PickItem & { icon: string } }[]) {
+/**
+ * The demo seed's install (src/backend/mock/seed/lifeapps.ts, browser preview only): its habits get months of history
+ * so the demo looks lived-in. A setup in the wizard, with sample data or not, never does (r4 review: desktop writes your
+ * habits as your answers say and puts its sample habits next to them).
+ */
+function isDemo(env: Env): boolean {
+  return env.sample && env.ctx.seeding && env.ctx.seedKind === 'demo';
+}
+
+/**
+ * Rust's sample generator (crates/emp-store/src/lifeapps/sample.rs `habits`, the same seed and random numbers), so a
+ * setup with sample data makes on both what desktop makes: the sample habits "Walk 8k steps", "Read 20 min" and
+ * "Floss" (started 40 days ago, as sample rows) next to your habits, except one your answers already pick by name, and
+ * 40 days of sample check-ins: Walk most days but not today or yesterday, Read one day in five, Floss every day. A
+ * picked habit's check-ins go to your habit of that name; your habits keep the values your answers give them (started
+ * today), so "Remove sample data" leaves exactly them, as on desktop.
+ */
+export function sampleHabits(env: Env, habits: DbHandle, log: DbHandle, mine: { id: Id; item: PickItem & { icon: string } }[]): void {
+  const picked = pickedNames(env.answers);
+  const start = addDays(env.today, -40);
+  const yours = (name: string) => mine.find((h) => (h.item.name ?? '').trim().toLowerCase() === name.toLowerCase())?.id;
+  const habit = (name: string, values: Record<string, CellValue | SelRef | null>): Id | undefined => {
+    if (picked.includes(name.toLowerCase())) return yours(name);
+    return env.row(habits, { Name: c.text(name), ...values, Active: c.check(true), Started: c.date(start) }, { sample: true });
+  };
+  const walk = habit('Walk 8k steps', { Type: sel(TYPE_LABEL.count), Schedule: sel(SCHED_LABEL.daily), Target: c.num(8000), Unit: c.text('steps'), 'Two-minute version': c.text('Walk to the corner') });
+  const read = habit('Read 20 min', { Type: sel(TYPE_LABEL.duration), Schedule: sel(SCHED_LABEL.daily), Target: c.num(20), Unit: c.text('min'), 'Two-minute version': c.text('Read one page') });
+  const floss = habit('Floss', { Type: sel(TYPE_LABEL.yes_no), Schedule: sel(SCHED_LABEL.daily) });
+  const rng = new SampleRng(HABITS_SAMPLE_SEED);
+  const entry = (name: string, day: string, id: Id | undefined, value: number | null) =>
+    env.row(log, { Entry: c.text(name), Date: c.date(day), Habit: c.rel([id]), Status: sel('Done'), Value: c.num(value) }, { sample: true });
+  for (let back = 0; back < 40; back++) {
+    const day = addDays(env.today, -back);
+    // Rust draws for Walk only from two days back (`back != 1 && back != 0 && rng.below(10) < 8`).
+    if (back !== 1 && back !== 0 && rng.below(10) < 8) entry('Walk', day, walk, 8000 + rng.below(3000));
+    if (back % 5 === 2) entry('Read', day, read, 20);
+    entry('Floss', day, floss, null);
+  }
+}
+
+/** habits.json `sample.seed`: the seed Rust's sample generator starts from. */
+const HABITS_SAMPLE_SEED = 20261201n;
+const MASK64 = (1n << 64n) - 1n;
+
+/** Rust's sample `Rng` (SplitMix64), number for number, so the preview's sample check-ins are desktop's. */
+class SampleRng {
+  private s: bigint;
+  constructor(seed: bigint) {
+    this.s = (seed ^ 0x9e3779b97f4a7c15n) & MASK64;
+  }
+  private next(): bigint {
+    this.s = (this.s + 0x9e3779b97f4a7c15n) & MASK64;
+    let z = this.s;
+    z = ((z ^ (z >> 30n)) * 0xbf58476d1ce4e5b9n) & MASK64;
+    z = ((z ^ (z >> 27n)) * 0x94d049bb133111ebn) & MASK64;
+    return z ^ (z >> 31n);
+  }
+  /** Uniform integer in [0, n). */
+  below(n: number): number {
+    return n <= 0 ? 0 : Number(this.next() % BigInt(n));
+  }
+}
+
+/** The names the answers pick, lower-cased, as Rust's `picked_habits` reads them (a name, or an item's name). */
+function pickedNames(answers: Record<string, unknown>): string[] {
+  const raw = Array.isArray(answers.pick) ? (answers.pick as unknown[]) : [];
+  return raw
+    .map((h) => (typeof h === 'string' ? h : h && typeof h === 'object' && typeof (h as { name?: unknown }).name === 'string' ? (h as { name: string }).name : ''))
+    .map((n) => n.trim().toLowerCase())
+    .filter((n) => !!n);
+}
+
+/** 'YYYY-MM-DD' `n` calendar days after `day`. */
+function addDays(day: string, n: number): string {
+  const [y, m, d] = day.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+}
+
+/** The demo's history: consistency profiles make its heatmaps look lived-in (strong, building, wobbly, recent). */
+function demoHistory(env: Env, log: DbHandle, habits: { id: Id; item: PickItem & { icon: string } }[]) {
   const rnd = prng(42);
   const profiles = [0.9, 0.78, 0.62, 0.84, 0.55, 0.7];
   habits.forEach(({ id, item }, hi) => {
@@ -245,7 +374,7 @@ export interface HabitsDbs {
 }
 
 export function readHabits(ctx: MockCtx, db: DbApi, inst: InstanceRecord): { defs: HabitDef[]; entries: HabitLogEntry[]; rows: RowDTO[] } | null {
-  const hid = inst.keyMap.habits_db;
+  const hid = inst.keyMap.habits;
   const lid = inst.keyMap.log;
   if (!hid || !lid) return null;
   let hs, ls;
@@ -285,17 +414,29 @@ export function refreshHabitStats(ctx: MockCtx, db: DbApi, inst: InstanceRecord,
   if (!data) return;
   const grace = (String(inst.answers.grace ?? 'never_miss_twice') as 'strict' | 'never_miss_twice' | 'skip_days');
   const today = isoDay(ctx.clock.now());
-  const hs = db.schema(ctx, inst.keyMap.habits_db);
+  const hs = db.schema(ctx, inst.keyMap.habits);
   const byRole = Object.fromEntries(hs.properties.map((p) => [p.role ?? p.name, p]));
   const updates: { id: Id; values: Record<Id, { t: 'number'; v: number }> }[] = [];
   for (const def of data.defs) {
-    const s = streakStats(def, data.entries.filter((e) => e.habitId === def.id), today, grace);
     const row = data.rows.find((r) => r.id === def.id);
     if (!row) continue;
+    // The cells as Rust's streak columns read them (metrics::habit_column_at): the same numbers as the desktop app.
+    const s = habitColumns(
+      { schedule: def.schedule, perWeek: cellNum(row, byRole['habit.per_week']), everyN: cellNum(row, byRole['habit.every_n']), started: cellDate(row, byRole['habit.started'])?.start?.slice(0, 10) ?? null },
+      data.entries.filter((e) => e.habitId === def.id),
+      today,
+      grace,
+    );
     const want = { streak: s.current, best: s.best, rate: Math.round(s.rate30 * 1000) / 1000 };
     const have = { streak: cellNum(row, byRole['habit.streak']), best: cellNum(row, byRole['habit.best']), rate: cellNum(row, byRole['habit.rate30']) };
     if (have.streak === want.streak && have.best === want.best && have.rate === want.rate) continue;
     updates.push({ id: def.id, values: { [byRole['habit.streak'].id]: { t: 'number', v: want.streak }, [byRole['habit.best'].id]: { t: 'number', v: want.best }, [byRole['habit.rate30'].id]: { t: 'number', v: want.rate } } });
   }
-  if (updates.length) db.updateRows(ctx, updates);
+  if (!updates.length) return;
+  // Upkeep is not your edit: a sample habit stays sample data, as Rust writes the streak columns without touching a
+  // row's sample flag (an edit of yours through the table makes it yours; this write is the app's).
+  const table = ctx.db.table<RowRecord>('db_rows');
+  const sample = updates.map((u) => u.id).filter((id) => !!table.get(id)?.sample);
+  db.updateRows(ctx, updates);
+  for (const id of sample) table.update(id, (x) => void (x.sample = true));
 }

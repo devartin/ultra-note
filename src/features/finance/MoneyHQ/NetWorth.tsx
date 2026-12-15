@@ -13,6 +13,7 @@ import { monthLabel, fmtWhole, toMoney } from "../shared/format";
 import { useAsync, useDbChanged } from "../shared/hooks";
 import { Section } from "../shared/ui";
 import { useLedgerCtx } from "./ledger";
+import { baseCurrency } from "../shared/currency";
 import { useMoney } from "./MoneyHQ";
 
 type Range = "1y" | "3y" | "5y" | "all";
@@ -22,7 +23,7 @@ export default function NetWorth() {
   const l = useLedgerCtx();
   const [range, setRange] = useState<Range>("3y");
   const s = useAsync(() => api.finance.networthSeries({ instanceId, range }), [instanceId, range]);
-  useDbChanged([l.schemas.txns?.database.id], s.reload, 500);
+  useDbChanged(l.dbIds, s.reload, 500);
   const data = useMemo(() => (s.data ? s.data.t.map((t, i) => ({ t, net: s.data!.net[i], assets: s.data!.assets[i], liabilities: s.data!.liabilities[i] })) : []), [s.data]);
   // Month-end points for the waterfall + table.
   const monthly = useMemo(() => {
@@ -39,12 +40,13 @@ export default function NetWorth() {
     <div className="flex flex-col gap-4">
       <Section
         title="Net worth history"
-        subtitle={first && lastPt ? <Delta money={toMoney(Math.round(lastPt.net - first.net))} percent={first.net ? (lastPt.net - first.net) / Math.abs(first.net) : undefined} label="over this period" /> : null}
+        subtitle={first && lastPt ? <Delta money={toMoney(Math.round((lastPt.net - first.net) * 100) / 100)} percent={first.net ? (lastPt.net - first.net) / Math.abs(first.net) : undefined} label="over this period" /> : null}
         actions={<Segmented size="sm" value={range} onValueChange={setRange} aria-label="Range" options={[{ value: "1y", label: "1Y" }, { value: "3y", label: "3Y" }, { value: "5y", label: "5Y" }, { value: "all", label: "All" }]} />}
       >
         <LineChart
           data={data}
           x="t"
+          xLabel="Month"
           series={[
             { key: "net", label: "Net worth", color: "var(--accent-solid)", area: true },
             { key: "assets", label: "Assets", color: "var(--gain)" },
@@ -54,15 +56,17 @@ export default function NetWorth() {
           startReference={false}
           height={300}
           xFormat={(v) => (long ? `${monthLabel(String(v).slice(0, 7), true)} '${String(v).slice(2, 4)}` : monthLabel(String(v).slice(0, 7), true))}
-          xTooltipFormat={(v) => String(v)}
+          // The month in words ("December 2026"), not the data's month key (MO-30).
+          xTooltipFormat={(v) => monthLabel(String(v).slice(0, 7))}
           summaryLabel="Net worth"
+          currency={l.currency || baseCurrency()}
           loading={s.loading && !s.data}
           includeZero
         />
       </Section>
       <div className="fh-grid">
         <Section className="fh-span-7" title="Month by month" subtitle="How net worth moved over the last 12 months">
-          <BarChart data={changes} x="m" series={[{ key: "change", label: "Change" }]} colorBySign height={260} yAxis="right" summaryLabel="Net worth change by month" loading={s.loading && !s.data} />
+          <BarChart data={changes} x="m" series={[{ key: "change", label: "Change" }]} colorBySign height={260} yAxis="right" currency={l.currency || baseCurrency()} summaryLabel="Net worth change by month" loading={s.loading && !s.data} />
         </Section>
         <Section className="fh-span-5" title="Snapshots" subtitle="Month-end values" pad={false}>
           <div className="max-h-[320px] overflow-auto">

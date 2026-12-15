@@ -13,7 +13,8 @@ import { AreaChart } from '@/charts/Area';
 import { LineChart } from '@/charts/Line';
 import { Waterfall } from '@/charts/Waterfall';
 import { cn } from '@/lib/cn';
-import { formatCompact } from '@/lib/format';
+// Money totals under a million show exactly (the summary below the chart does too; DB-26).
+import { formatCompact, formatCurrency } from '@/lib/format';
 import { Popover, PopoverContent, PopoverTrigger } from '@/ui/Popover';
 import { Segmented } from '@/ui/Segmented';
 import { Select } from '@/ui/Select';
@@ -116,7 +117,7 @@ export function ChartView() {
         <div className="edb-chart-kpi">
           <span className="edb-chart-kpi-label">{yLabel}{xProp || spec.x.prop === '$created' ? ` by ${xProp?.name ?? 'Created'}` : ''}</span>
           <span className="edb-chart-kpi-value tabular-nums" data-sensitive="">
-            {spec.y[0]?.agg === 'avg' || spec.y[0]?.agg === 'median' || spec.y[0]?.agg === 'min' || spec.y[0]?.agg === 'max' ? `${data?.x.length ?? 0} groups` : formatCompact(total, { currency: data?.currency })}
+            {spec.y[0]?.agg === 'avg' || spec.y[0]?.agg === 'median' || spec.y[0]?.agg === 'min' || spec.y[0]?.agg === 'max' ? `${data?.x.length ?? 0} groups` : data?.currency && Math.abs(total) < 1e6 ? formatCurrency(total, data.currency) : formatCompact(total, { currency: data?.currency })}
           </span>
         </div>
         <span className="flex-1" />

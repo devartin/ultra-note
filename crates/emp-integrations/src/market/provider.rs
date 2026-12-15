@@ -54,6 +54,12 @@ pub trait MarketProvider: Send + Sync {
     /// Install or clear the user's API key (kept in memory; storage is the caller's job).
     fn set_api_key(&self, _key: Option<SecretString>) {}
 
+    /// A separate instance of this provider that uses `key`, to check a key before it replaces the current one
+    /// ([`super::router::MarketRouter::check_key`]). `None` for providers that take no key.
+    fn with_key(&self, _key: SecretString) -> Option<std::sync::Arc<dyn MarketProvider>> {
+        None
+    }
+
     /// Provider-specific symbol for `symbol`, or `None` if the provider cannot serve it.
     /// `override_symbol` comes from the securities payload's `providerSymbols`.
     fn map_symbol(&self, symbol: &Symbol, override_symbol: Option<&str>) -> Option<String>;

@@ -9,6 +9,14 @@ export const MARGIN = { top: 8, right: 0, bottom: 0, left: 0 } as const;
 export const X_AXIS_HEIGHT = 24;
 export const MASK = "•••";
 
+/**
+ * Formatter for "View as table" cells: money keeps its cents on every row, so a column reads at one precision
+ * ($678.30 above $1,454.00, never above $1,454); other kinds as `valueFormatter`.
+ */
+export function tableFormatter(kind: ValueFormat, currency?: string): (n: number) => string {
+  return valueFormatter(kind, currency, true);
+}
+
 /** Compact tick formatter ($12.4k, 4.2%), masked under Hide numbers. */
 export function tickFormatter(kind: ValueFormat, currency = "USD", privacy = false): (n: number) => string {
   if (privacy) return () => MASK;
@@ -18,13 +26,14 @@ export function tickFormatter(kind: ValueFormat, currency = "USD", privacy = fal
   return (n) => formatCompact(n);
 }
 
-/** Full-precision formatter for tooltips / readouts. */
-export function valueFormatter(kind: ValueFormat, currency = "USD"): (n: number) => string {
+/** Full-precision formatter for tooltips / readouts; `cents` keeps the cents on amounts of 1,000 and more too (tables). */
+export function valueFormatter(kind: ValueFormat, currency = "USD", cents = false): (n: number) => string {
   if (typeof kind === "function") return kind;
   if (kind === "money") {
     return (n) => {
       const abs = Math.abs(n);
-      const s = formatNumber(abs, { style: "currency", currency, currencyDisplay: "narrowSymbol", maximumFractionDigits: abs >= 1000 ? 0 : 2, minimumFractionDigits: abs >= 1000 ? 0 : 2 });
+      const digits = cents || abs < 1000 ? 2 : 0;
+      const s = formatNumber(abs, { style: "currency", currency, currencyDisplay: "narrowSymbol", maximumFractionDigits: digits, minimumFractionDigits: digits });
       return (n < 0 ? "−" : "") + s;
     };
   }
@@ -69,6 +78,19 @@ export function withAlpha(color: string, a: number): string {
     return `rgba(${r}, ${g}, ${b}, ${a})`;
   }
   return c;
+}
+
+/**
+ * A tick drawn as a plain SVG `<text>` (3c perf): Recharts' own tick text measures every label word with
+ * `getStringSize` when the axis passes its width, which forces a page layout per new label (30-50 ms each in the desktop
+ * webview, on a chart's first render). Value axes (Y) need no wrapping, so their labels are drawn as they are.
+ */
+export function plainTick(t: ChartTheme, format: (v: unknown) => string) {
+  const style = tickStyle(t);
+  return function PlainTick(p: { x?: number | string; y?: number | string; payload?: { value?: unknown }; textAnchor?: string }) {
+    const anchor = p.textAnchor === "start" || p.textAnchor === "middle" || p.textAnchor === "end" ? p.textAnchor : "end";
+    return createElement("text", { x: Number(p.x ?? 0), y: Number(p.y ?? 0), dy: "0.355em", textAnchor: anchor, ...style }, format(p.payload?.value));
+  };
 }
 
 /**

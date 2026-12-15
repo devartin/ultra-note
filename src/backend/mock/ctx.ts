@@ -93,6 +93,8 @@ export interface WorkspaceRecord {
   icon?: Icon;
   favorites: Id[];
   recents: Id[];
+  /** When each recent page was last opened (as Rust's `recent_at`). */
+  recentAt?: Record<Id, number>;
   defaults: { font: 'sans' | 'serif' | 'mono'; fullWidth: boolean; smallText: boolean };
   createdAt: number;
   updatedAt: number;
@@ -143,7 +145,7 @@ export interface PagesService {
   create(input: CreatePageInput): PageRecord;
   /** Patch meta fields, bump rev/updatedAt, emit tree:changed + page:changed. */
   update(id: Id, patch: Partial<Pick<PageRecord, 'title' | 'icon' | 'cover' | 'flags' | 'appInstanceId'>>): PageRecord;
-  /** Bump updatedAt (doc saved). */
+  /** Bump updatedAt (a document save, a spreadsheet edit) and emit tree:changed with the page, as Rust does. */
   touch(id: Id): void;
   children(parentId: Id | null, workspaceId?: Id): PageRecord[];
   ancestors(id: Id): PageRecord[];

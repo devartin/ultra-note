@@ -58,7 +58,7 @@ export const useSchemas = create<SchemaState>()((set, get) => ({
       if (cur) get().set({ ...cur, views: cur.views.map((v) => (v.id === viewId ? view : v)) });
     } catch (e) {
       get().set(before);
-      notify.fromError(e, "Couldn't update the view");
+      notify.fromError(e, "Couldn’t update the view");
     }
   },
   patchProp(dbId, propId, patch) {
@@ -148,15 +148,26 @@ class RelationTitles {
     }
   }
 
+  /** The target database changed: refetch its titles in place (chips keep the old titles until the new ones arrive,
+   *  rather than showing "…" until the view remounts). */
   invalidateDb(dbId: Id) {
-    let hit = false;
-    for (const [k, v] of this.byProp) {
-      if (v.targetDb === dbId) {
-        this.byProp.delete(k);
-        hit = true;
-      }
+    for (const [propId, v] of this.byProp) {
+      if (v.targetDb !== dbId) continue;
+      v.loading = api.db
+        .relationOptions({ propertyId: propId, search: '', limit: 1000 })
+        .then((list) => {
+          if (this.byProp.get(propId) !== v) return;
+          const map = new Map<Id, { title: string; icon?: Icon }>();
+          for (const o of list) map.set(o.id, { title: o.title, icon: o.icon });
+          v.map = map;
+          this.emit();
+        })
+        .catch(() => {
+          // The property may be gone (deleted or retargeted): forget it so the next render asks again.
+          if (this.byProp.get(propId) === v) this.byProp.delete(propId);
+          this.emit();
+        });
     }
-    if (hit) this.emit();
   }
 }
 

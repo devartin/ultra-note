@@ -3,8 +3,9 @@
 //! * Recurring items are expanded over the horizon (default 90 days). Schedules here cover the Money HQ
 //!   cadences; the app may instead pass pre-expanded dates (from `rrule` in `emp-store::life`) via
 //!   [`Schedule::Dates`].
-//! * Discretionary daily spend is the median of daily non-recurring spend in variable categories over the
-//!   trailing 90 days.
+//! * Discretionary daily spend is the average of daily non-recurring spend in variable categories over the
+//!   trailing 90 days (SPEC §15.5 says the median; with lumpy spending most days are $0, so the median is $0
+//!   and the projection would sit above its own p10–p90 band, whose resamples average the same days).
 //! * The optional p10/p90 band comes from bootstrap resamples (default 1,000) of those 90 daily spends,
 //!   seeded by the caller (`rng::seed_from(&[vault_id, month])`).
 //! * A breach is reported when an account's projected balance falls below its low-balance threshold, with
@@ -18,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{FinanceError, Result};
 use crate::ledger::{Category, Txn};
-use crate::money::{median, to_f64};
+use crate::money::to_f64;
 use crate::period::add_months_anchored;
 use crate::rng::SplitMix64;
 
@@ -333,7 +334,11 @@ pub fn cashflow(input: &ForecastInput<'_>) -> Result<Forecast> {
         input.recurring_txn_ids,
         input.today,
     );
-    let daily = median(&hist).unwrap_or_default();
+    let daily = if hist.is_empty() {
+        Decimal::ZERO
+    } else {
+        (hist.iter().copied().sum::<Decimal>() / Decimal::from(hist.len() as u64)).round_dp(2)
+    };
     let si = idx.get(spend_acct).copied().unwrap_or(0);
 
     // Deterministic per-account paths.
@@ -585,6 +590,54 @@ mod tests {
         assert_eq!(f.threshold, Some(500.0));
         // Deterministic for the same seed.
         assert_eq!(cashflow(&input).unwrap(), f);
+    }
+
+    #[test]
+    fn lumpy_spending_projects_inside_its_band() {
+        let today = d("2026-03-31");
+        let accounts = vec![ForecastAccount {
+            id: "a".into(),
+            balance: dec("20000"),
+            low_threshold: None,
+        }];
+        // $90 every third day: two days in three are $0, so the median day is $0 but the average is $30.
+        let hist: Vec<Txn> = (0..90)
+            .filter(|i| i % 3 == 0)
+            .map(|i| {
+                txn(
+                    &format!("h{i}"),
+                    "a",
+                    &(today - Duration::days(i)).to_string(),
+                    "-90",
+                )
+            })
+            .collect();
+        let input = ForecastInput {
+            today,
+            horizon_days: 90,
+            accounts: &accounts,
+            spending_account: Some("a"),
+            recurring: &[],
+            history: &hist,
+            categories: &[],
+            recurring_txn_ids: &HashSet::new(),
+            band: true,
+            seed: 3,
+            simulations: 500,
+        };
+        let f = cashflow(&input).unwrap();
+        assert_eq!(f.daily_discretionary, dec("30"));
+        assert!((f.balance[89] - (20000.0 - 30.0 * 90.0)).abs() < 1e-6);
+        let (lo, hi) = (f.p10.as_ref().unwrap(), f.p90.as_ref().unwrap());
+        for d in [10, 45, 89] {
+            assert!(
+                lo[d] <= f.balance[d] && f.balance[d] <= hi[d],
+                "day {d}: {} not in {}..{}",
+                f.balance[d],
+                lo[d],
+                hi[d]
+            );
+        }
     }
 
     #[test]

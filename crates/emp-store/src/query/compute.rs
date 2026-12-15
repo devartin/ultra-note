@@ -8,6 +8,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use emp_sheets::dialect::RowValue;
 use emp_sheets::dialect::row::{RowContext, RowFormula, compile, eval};
@@ -54,13 +55,14 @@ pub struct DbData {
     pub info: DatabasePayload,
     /// Live properties in column order.
     pub props: Vec<Property>,
-    /// Live rows in manual order.
-    pub rows: Vec<RowRec>,
+    /// Live rows in manual order (shared, so a cached database is patched without copying every row).
+    pub rows: Vec<Arc<RowRec>>,
     /// Data revision.
     pub data_rev: i64,
     /// Schema revision.
     pub schema_rev: i64,
-    index: HashMap<Id, usize>,
+    /// Row id → position (shared by patched copies whose rows did not move).
+    index: Arc<HashMap<Id, usize>>,
 }
 
 impl DbData {
@@ -75,11 +77,34 @@ impl DbData {
         data_rev: i64,
         schema_rev: i64,
     ) -> Self {
-        let index = rows
-            .iter()
-            .enumerate()
-            .map(|(i, r)| (r.id.clone(), i))
-            .collect();
+        Self::with_shared_rows(
+            id,
+            title,
+            info,
+            props,
+            rows.into_iter().map(Arc::new).collect(),
+            data_rev,
+            schema_rev,
+        )
+    }
+
+    /// [`Self::new`] over rows that are already shared.
+    #[must_use]
+    pub fn with_shared_rows(
+        id: Id,
+        title: String,
+        info: DatabasePayload,
+        props: Vec<Property>,
+        rows: Vec<Arc<RowRec>>,
+        data_rev: i64,
+        schema_rev: i64,
+    ) -> Self {
+        let index = Arc::new(
+            rows.iter()
+                .enumerate()
+                .map(|(i, r)| (r.id.clone(), i))
+                .collect(),
+        );
         Self {
             id,
             title,
@@ -89,6 +114,40 @@ impl DbData {
             data_rev,
             schema_rev,
             index,
+        }
+    }
+
+    /// A copy of `self` with some rows replaced in place, sharing the row index instead of rebuilding it. The
+    /// caller guarantees the same row ids at the same positions; with another row count the index is rebuilt.
+    #[must_use]
+    pub fn with_rows_in_place(
+        &self,
+        title: String,
+        info: DatabasePayload,
+        rows: Vec<Arc<RowRec>>,
+        data_rev: i64,
+        schema_rev: i64,
+    ) -> Self {
+        if rows.len() != self.rows.len() {
+            return Self::with_shared_rows(
+                self.id.clone(),
+                title,
+                info,
+                self.props.clone(),
+                rows,
+                data_rev,
+                schema_rev,
+            );
+        }
+        Self {
+            id: self.id.clone(),
+            title,
+            info,
+            props: self.props.clone(),
+            rows,
+            data_rev,
+            schema_rev,
+            index: Arc::clone(&self.index),
         }
     }
 
@@ -141,34 +200,33 @@ impl DbData {
 /// The databases visible to one evaluation.
 #[derive(Clone, Debug, Default)]
 pub struct World {
-    dbs: Vec<DbData>,
+    dbs: Vec<Arc<DbData>>,
     by_id: HashMap<Id, usize>,
-    row_owner: HashMap<Id, (usize, usize)>,
 }
 
 impl World {
     /// Indexes the databases.
     #[must_use]
     pub fn new(dbs: Vec<DbData>) -> Self {
-        let mut by_id = HashMap::new();
-        let mut row_owner = HashMap::new();
-        for (i, d) in dbs.iter().enumerate() {
-            by_id.insert(d.id.clone(), i);
-            for (j, r) in d.rows.iter().enumerate() {
-                row_owner.insert(r.id.clone(), (i, j));
-            }
-        }
-        Self {
-            dbs,
-            by_id,
-            row_owner,
-        }
+        Self::from_shared(dbs.into_iter().map(Arc::new).collect())
+    }
+
+    /// Indexes shared (cached) databases.
+    #[must_use]
+    pub fn from_shared(dbs: Vec<Arc<DbData>>) -> Self {
+        // Rows are located through each database's own index: assembling a world never walks the rows.
+        let by_id = dbs
+            .iter()
+            .enumerate()
+            .map(|(i, d)| (d.id.clone(), i))
+            .collect();
+        Self { dbs, by_id }
     }
 
     /// Database by id.
     #[must_use]
     pub fn db(&self, id: &str) -> Option<&DbData> {
-        self.by_id.get(id).map(|&i| &self.dbs[i])
+        self.by_id.get(id).map(|&i| &*self.dbs[i])
     }
 
     /// Ordinal of a database.
@@ -186,13 +244,22 @@ impl World {
     /// `(db ordinal, row index)` of a row id.
     #[must_use]
     pub fn locate(&self, row_id: &str) -> Option<(usize, usize)> {
-        self.row_owner.get(row_id).copied()
+        self.dbs
+            .iter()
+            .enumerate()
+            .find_map(|(i, d)| d.row_index(row_id).map(|j| (i, j)))
     }
 
     /// All databases.
     #[must_use]
-    pub fn dbs(&self) -> &[DbData] {
+    pub fn dbs(&self) -> &[Arc<DbData>] {
         &self.dbs
+    }
+
+    /// Total live rows across the databases.
+    #[must_use]
+    pub fn row_count(&self) -> usize {
+        self.dbs.iter().map(|d| d.rows.len()).sum()
     }
 }
 

@@ -42,7 +42,7 @@ export function StackedAreaChart<T extends Record<string, unknown>>({
   curve?: "monotoneX" | "stepAfter" | "linear";
 }) {
   const t = useChartTheme();
-  const fmt = valueFormatter(format);
+  const fmt = valueFormatter(format, baseCurrency());
   const colorOf = (s: StackSeries, i: number) => s.color ?? seriesColor(t, i);
   const totals = useMemo(() => data.map((d) => series.reduce((a, s) => a + (Number(d[s.key]) || 0), 0)), [data, series]);
   return (

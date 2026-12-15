@@ -6,6 +6,10 @@
 //! (`3pm`, `3:30 pm`, `15:00`, `at 9`, `noon`), `eom` / `eow`, recurrence (`every day|weekday|week|month|year`,
 //! `every 2 weeks`, `every monday`, `daily`, `weekly`, …), durations (`for 45m`, `for 1h30m`, `for 2 hours`),
 //! `#tags` and priorities `!high|!med|!low`. Everything not recognised stays in [`Parsed::text`].
+//!
+//! 1.0 (EE-23, mirrors `src/lib/nlp.ts`): [`ParseOptions::day_first`] reads `1/12` as 1 December; dotted dates
+//! (`25.12.`, `25.12.2026`) are always day first; a bare length (`30 min`, `45m`, `2 hours`) is a duration; and
+//! `every monday` starts on the next Monday (today when it is one).
 
 use chrono::{Datelike, Duration, Months, NaiveDate, NaiveDateTime, NaiveTime, Weekday};
 use serde::Serialize;
@@ -72,6 +76,44 @@ fn rr_day(w: Weekday) -> &'static str {
         Weekday::Sun => "SU",
     }
 }
+
+/// Words a dotted number after is a numbered part, not a date ("section 3.2.", "page 4.1.").
+const NUMBERED: [&str; 34] = [
+    "section",
+    "sections",
+    "chapter",
+    "chapters",
+    "ch",
+    "step",
+    "steps",
+    "page",
+    "pages",
+    "p",
+    "pp",
+    "part",
+    "parts",
+    "item",
+    "items",
+    "version",
+    "versions",
+    "ver",
+    "v",
+    "no",
+    "nr",
+    "number",
+    "figure",
+    "fig",
+    "table",
+    "clause",
+    "rule",
+    "rules",
+    "point",
+    "paragraph",
+    "para",
+    "art",
+    "sec",
+    "§",
+];
 
 fn month(s: &str) -> Option<u32> {
     let s = s.trim_end_matches(['.', ',']);
@@ -185,9 +227,46 @@ fn next_weekday(from: NaiveDate, w: Weekday, strictly_next_week: bool) -> NaiveD
     d
 }
 
-/// Parses `input` relative to local `now`.
+/// Region-dependent reading.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ParseOptions {
+    /// Numeric dates are day/month (`1/12` = 1 December), as most regions write them.
+    pub day_first: bool,
+}
+
+/// Parses `input` relative to local `now` (month/day order for numeric dates).
 #[must_use]
 pub fn parse(input: &str, now: NaiveDateTime) -> Parsed {
+    parse_with(input, now, ParseOptions::default())
+}
+
+/// The first day on or after `from` that falls on one of the `BYDAY` days of `rrule`.
+fn first_by_day(rrule: &str, from: NaiveDate) -> Option<NaiveDate> {
+    let days: Vec<Weekday> = rrule
+        .split(';')
+        .find_map(|p| p.strip_prefix("BYDAY="))?
+        .split(',')
+        .filter_map(|d| {
+            Some(match d {
+                "MO" => Weekday::Mon,
+                "TU" => Weekday::Tue,
+                "WE" => Weekday::Wed,
+                "TH" => Weekday::Thu,
+                "FR" => Weekday::Fri,
+                "SA" => Weekday::Sat,
+                "SU" => Weekday::Sun,
+                _ => return None,
+            })
+        })
+        .collect();
+    (0..7)
+        .map(|n| from + Duration::days(n))
+        .find(|d| days.contains(&d.weekday()))
+}
+
+/// Parses `input` relative to local `now` with region options.
+#[must_use]
+pub fn parse_with(input: &str, now: NaiveDateTime, opts: ParseOptions) -> Parsed {
     let today = now.date();
     let raw: Vec<&str> = input.split_whitespace().collect();
     let low: Vec<String> = raw.iter().map(|t| t.to_lowercase()).collect();
@@ -246,6 +325,26 @@ pub fn parse(input: &str, now: NaiveDateTime) -> Parsed {
             {
                 out.duration_minutes = Some(m);
                 i += take(3, &mut used);
+                continue;
+            }
+        }
+        // A bare length: "30 min", "45m", "2 hours" (not "in 30 min", a time, or "every 2 hours").
+        let prev = i.checked_sub(1).map(|p| low[p].as_str());
+        if !matches!(prev, Some("in" | "every" | "each" | "for")) {
+            if t.starts_with(|c: char| c.is_ascii_digit())
+                && let Some(m) = duration_minutes(t)
+            {
+                out.duration_minutes.get_or_insert(m);
+                i += take(1, &mut used);
+                continue;
+            }
+            // Written apart, the unit is a word ("30 min", "2 hours"): "3 m cable" is three metres, not 3 minutes.
+            if let (Ok(k), Some(u)) = (t.parse::<u32>(), next)
+                && !matches!(u.trim_end_matches([',', '.']), "m" | "h")
+                && let Some(m) = duration_minutes(&format!("{k}{}", u.trim_end_matches([',', '.'])))
+            {
+                out.duration_minutes.get_or_insert(m);
+                i += take(2, &mut used);
                 continue;
             }
         }
@@ -424,6 +523,29 @@ pub fn parse(input: &str, now: NaiveDateTime) -> Parsed {
             i += take(1, &mut used);
             continue;
         }
+        // Dotted dates are day first everywhere: "25.12.", "25.12.2026" (not a numbered part: "section 3.2.").
+        if let Some(body) = t.strip_suffix('.').or(Some(t))
+            && body.contains('.')
+            && !prev.is_some_and(|p| NUMBERED.contains(&p.trim_end_matches('.')))
+            && (t.ends_with('.') || body.matches('.').count() == 2)
+        {
+            let parts: Vec<&str> = body.split('.').collect();
+            let nums: Vec<u32> = parts.iter().filter_map(|p| p.parse().ok()).collect();
+            if nums.len() == parts.len() && (2..=3).contains(&nums.len()) {
+                let y = nums.get(2).map(|y| {
+                    if *y < 100 {
+                        2000 + *y as i32
+                    } else {
+                        *y as i32
+                    }
+                });
+                if let Some(d) = resolve_md(today, y, nums[1], nums[0]) {
+                    set_date(&mut out, d);
+                    i += take(1, &mut used);
+                    continue;
+                }
+            }
+        }
         if let Some((a, b)) = t.split_once('/') {
             let parts: Vec<&str> = std::iter::once(a).chain(b.split('/')).collect();
             let nums: Vec<u32> = parts.iter().filter_map(|p| p.parse().ok()).collect();
@@ -435,7 +557,12 @@ pub fn parse(input: &str, now: NaiveDateTime) -> Parsed {
                         *y as i32
                     }
                 });
-                if let Some(d) = resolve_md(today, y, nums[0], nums[1]) {
+                let (m, d) = if opts.day_first {
+                    (nums[1], nums[0])
+                } else {
+                    (nums[0], nums[1])
+                };
+                if let Some(d) = resolve_md(today, y, m, d) {
                     set_date(&mut out, d);
                     i += take(1, &mut used);
                     continue;
@@ -475,8 +602,10 @@ pub fn parse(input: &str, now: NaiveDateTime) -> Parsed {
             today + Duration::days(1)
         });
     }
-    if out.rrule.is_some() && out.date.is_none() {
-        out.date = Some(today);
+    if out.date.is_none()
+        && let Some(r) = &out.rrule
+    {
+        out.date = Some(first_by_day(r, today).unwrap_or(today));
     }
     out.text = raw
         .iter()
@@ -488,18 +617,20 @@ pub fn parse(input: &str, now: NaiveDateTime) -> Parsed {
     out
 }
 
-/// Month/day (with optional year): without a year, the next such date on or after today.
+/// A day and month written without a year that passed at most this many days ago means this year's (the frontend's
+/// `RECENT_PAST_DAYS` in `src/lib/nlp.ts`).
+pub const RECENT_PAST_DAYS: i64 = 31;
+
+/// Month/day (with optional year). Without a year: this year's date when it is today or later, or when it passed at
+/// most [`RECENT_PAST_DAYS`] ago ("1/12" on 2 December is yesterday, overdue, not a year away); otherwise next
+/// year's (fv-ee#5).
 fn resolve_md(today: NaiveDate, year: Option<i32>, m: u32, d: u32) -> Option<NaiveDate> {
     match year {
         Some(y) => NaiveDate::from_ymd_opt(y, m, d),
-        None => {
-            let this = NaiveDate::from_ymd_opt(today.year(), m, d)?;
-            if this >= today {
-                Some(this)
-            } else {
-                NaiveDate::from_ymd_opt(today.year() + 1, m, d)
-            }
-        }
+        None => match NaiveDate::from_ymd_opt(today.year(), m, d) {
+            Some(this) if (today - this).num_days() <= RECENT_PAST_DAYS => Some(this),
+            this => NaiveDate::from_ymd_opt(today.year() + 1, m, d).or(this),
+        },
     }
 }
 
@@ -569,6 +700,56 @@ mod tests {
                 text: "plain text".into(),
                 ..Default::default()
             }
+        );
+    }
+
+    #[test]
+    fn region_order_dotted_dates_bare_lengths_and_first_repeat() {
+        // EE-23, as the capture field parses it.
+        let dm = ParseOptions { day_first: true };
+        assert_eq!(
+            parse_with("pay invoice 1/12", now(), dm).date,
+            d("2026-12-01")
+        );
+        assert_eq!(parse("pay invoice 1/12", now()).date, d("2027-01-12"));
+        let p = parse("buy gifts 25.12.", now());
+        assert_eq!((p.date, p.text.as_str()), (d("2026-12-25"), "buy gifts"));
+        assert_eq!(parse("25.12.2027", now()).date, d("2027-12-25"));
+        assert_eq!(parse("version 1.2", now()).date, None);
+        // Ordinary words stay words (review r2).
+        let p = parse("review section 3.2.", now());
+        assert_eq!((p.date, p.text.as_str()), (None, "review section 3.2."));
+        let p = parse("buy 3 m cable", now());
+        assert_eq!(
+            (p.duration_minutes, p.text.as_str()),
+            (None, "buy 3 m cable")
+        );
+        assert_eq!(parse("pay 31.02.", now()).date, None);
+        assert_eq!(parse("visit 3.2.", now()).date, d("2027-02-03"));
+        // fv-ee#5: a day and month that passed in the last month stay in this year (overdue); older ones are next
+        // year's.
+        assert_eq!(parse("pay 25.11.", now()).date, d("2026-11-25"));
+        assert_eq!(parse("pay Nov 1", now()).date, d("2026-11-01"));
+        assert_eq!(parse_with("pay 26/10", now(), dm).date, d("2026-10-26"));
+        assert_eq!(parse("pay 20.10.", now()).date, d("2027-10-20"));
+        let p = parse("stretch tomorrow 30 min", now());
+        assert_eq!(
+            (p.date, p.duration_minutes, p.text.as_str()),
+            (d("2026-11-27"), Some(30), "stretch")
+        );
+        assert_eq!(parse("read 45m", now()).duration_minutes, Some(45));
+        assert_eq!(parse("call in 30 min", now()).duration_minutes, None);
+        let p = parse("water plants every friday", now());
+        assert_eq!(
+            (p.rrule.as_deref(), p.date),
+            (Some("FREQ=WEEKLY;BYDAY=FR"), d("2026-11-27"))
+        );
+        // Today counts when it is one of the days (2026-11-26 is a Thursday).
+        assert_eq!(parse("review every thursday", now()).date, d("2026-11-26"));
+        let p = parse("call home tonight", now());
+        assert_eq!(
+            (p.date, p.time),
+            (d("2026-11-26"), NaiveTime::from_hms_opt(20, 0, 0))
         );
     }
 }

@@ -63,7 +63,7 @@ export function CoverPicker({ workspaceId, onPick, onRemove, children }: { works
                 onPick({ t: 'asset', assetId: a.id, posY: 0.5 });
                 setOpen(false);
               } catch (e) {
-                notify.fromError(e, "Couldn't upload that image");
+                notify.fromError(e, "Couldn’t upload that image");
               } finally {
                 setBusy(false);
               }

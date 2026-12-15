@@ -10,14 +10,17 @@ import { api } from '@/backend';
 import type { DateValue, Icon } from '@/backend/types';
 import { navigate } from '@/app/router';
 import { formatBytes } from '@/lib/format';
-import { formatDateValue } from '@/lib/dates';
 import { glyphSvg } from '@/ui/icons/domGlyph';
 import { glyphName } from '@/ui/icons/Icon';
+import { motionMs } from '@/ui/motion/register';
+import { css as motionCss } from '@/ui/motion/tokens';
+import { isReducedMotion } from '@/ui/motion/useReducedEffects';
 import { isToggleLike } from '../lib/blockTypes';
 import { allBlocks, infoAt, makeContainer } from '../lib/blocks';
 import { cachedAsset, loadAsset, pickFiles, uploadBlob } from '../lib/assets';
-import { editorContext, prefersReducedMotion } from '../lib/context';
+import { editorContext } from '../lib/context';
 import { domIcon, el } from '../lib/domIcons';
+import { mentionDateText } from '../lib/dateText';
 import { pageInfo, subscribePageInfo } from '../lib/pageInfo';
 import { openOverlay, rectOf } from '../menus/overlay';
 import { renderKatex } from '../lib/katex';
@@ -37,7 +40,41 @@ function editable(editor: Editor): boolean {
 
 // ───────────────────────────────────────────────────────────────────────────── blockContainer
 
-function syncContainer(dom: HTMLElement, node: PMNode) {
+/**
+ * A toggle opening or closing (1.0 brief §4: 160ms height + opacity, register sectionExpand). The children stay laid out
+ * and clipped while `data-toggling` is set (editor.css), and the group's height and opacity animate with WAAPI, which
+ * changes no DOM attribute ProseMirror would read back. Interrupting starts from where the last animation was.
+ */
+const toggling = new WeakMap<HTMLElement, Animation>();
+function animateToggle(dom: HTMLElement, collapsing: boolean) {
+  if (isReducedMotion() || !dom.isConnected) return;
+  const group = dom.querySelector<HTMLElement>(':scope > .emp-group');
+  if (!group) return;
+  const prev = toggling.get(dom);
+  const from = prev ? group.getBoundingClientRect().height : null;
+  prev?.cancel();
+  dom.setAttribute('data-toggling', '');
+  const full = group.scrollHeight;
+  const start = from ?? (collapsing ? full : 0);
+  const end = collapsing ? 0 : full;
+  const a = group.animate(
+    [
+      { height: `${start}px`, opacity: collapsing ? 1 : 0 },
+      { height: `${end}px`, opacity: collapsing ? 0 : 1 },
+    ],
+    { duration: motionMs('sectionExpand'), easing: motionCss.easeOut },
+  );
+  toggling.set(dom, a);
+  const done = () => {
+    if (toggling.get(dom) !== a) return;
+    toggling.delete(dom);
+    dom.removeAttribute('data-toggling');
+  };
+  a.onfinish = done;
+  a.oncancel = done;
+}
+
+function syncContainer(dom: HTMLElement, node: PMNode, animate = false) {
   const c = node.firstChild;
   const set = (k: string, v: string | null | undefined) => {
     if (v == null) dom.removeAttribute(k);
@@ -51,11 +88,20 @@ function syncContainer(dom: HTMLElement, node: PMNode) {
   set('dir', node.attrs.dir && node.attrs.dir !== 'auto' ? node.attrs.dir : 'auto');
   const toggle = isToggleLike(c ?? null);
   set('data-toggle', toggle ? '' : null);
+  const wasCollapsed = dom.hasAttribute('data-collapsed');
   set('data-collapsed', toggle && c?.attrs.collapsed ? '' : null);
+  const isCollapsed = dom.hasAttribute('data-collapsed');
+  if (animate && toggle && wasCollapsed !== isCollapsed) animateToggle(dom, isCollapsed);
   set('data-children', node.childCount > 1 ? '' : null);
   set('data-empty-toggle', toggle && !c?.attrs.collapsed && node.childCount < 2 ? '' : null);
   set('data-checked', c?.type.name === 'todoItem' && c.attrs.checked ? '' : null);
   set('data-tone', c?.type.name === 'callout' ? String(c.attrs.color ?? 'gray') : null);
+  // A numbered run starts at its first item's `start` (editor.css reads --emp-start on the run's first item).
+  const start = c?.type.name === 'numberedItem' ? c.attrs.start : null;
+  const startOk = typeof start === 'number' && Number.isInteger(start) && start >= 0 && start !== 1 && start <= 999_999_999;
+  set('data-start', startOk ? String(start) : null);
+  if (startOk) dom.style.setProperty('--emp-start', String(start));
+  else dom.style.removeProperty('--emp-start');
 }
 
 export const containerView: NodeViewRenderer = ({ node }) => {
@@ -69,7 +115,7 @@ export const containerView: NodeViewRenderer = ({ node }) => {
     update(next) {
       if (next.type !== current.type) return false;
       current = next;
-      syncContainer(dom, next);
+      syncContainer(dom, next, true);
       return true;
     },
     ignoreMutation(m) {
@@ -355,13 +401,11 @@ export const codeBlockView: NodeViewRenderer = ({ node, getPos, editor }) => {
   const copy = el('button', 'emp-code-btn', { type: 'button', tabindex: '-1', 'aria-label': 'Copy code' });
   const copyLabel = el('span', 'emp-code-copy-label');
   copyLabel.textContent = 'Copy';
-  // copy → check success morph: both glyphs live in one slot and swap by rotate/scale/opacity (data-done)
+  // One glyph at a time: copy, then a check while "Copied" shows (data-done).
   const copySlot = el('span', 'emp-code-copy-icon');
   const copyA = domIcon('copy', 14);
-  copyA.classList.add('is-copy');
   const copyB = domIcon('check', 14, 2.25);
-  copyB.classList.add('is-check');
-  copySlot.append(copyA, copyB);
+  copySlot.append(copyA);
   copy.append(copySlot, copyLabel);
   bar.append(lang, spacer, wrapBtn, copy);
   const pre = el('pre', 'emp-code-pre');
@@ -396,10 +440,12 @@ export const codeBlockView: NodeViewRenderer = ({ node, getPos, editor }) => {
     void navigator.clipboard?.writeText(current.textContent).then(() => {
       copy.setAttribute('data-done', '');
       copyLabel.textContent = 'Copied';
+      copySlot.replaceChildren(copyB);
       if (copyTimer) clearTimeout(copyTimer);
       copyTimer = setTimeout(() => {
         copy.removeAttribute('data-done');
         copyLabel.textContent = 'Copy';
+        copySlot.replaceChildren(copyA);
       }, 1400);
     });
   });
@@ -528,7 +574,7 @@ export const fileView: NodeViewRenderer = ({ node, editor, getPos }) => {
         } catch (err) {
           empty.removeAttribute('data-busy');
           const { notify } = await import('@/stores/toasts');
-          notify.fromError(err, "Couldn't upload that file");
+          notify.fromError(err, "Couldn’t upload that file");
         }
       });
       dom.appendChild(empty);
@@ -553,7 +599,7 @@ export const fileView: NodeViewRenderer = ({ node, editor, getPos }) => {
     e.preventDefault();
     void api.asset.openExternal({ id }).catch(async (err) => {
       const { notify } = await import('@/stores/toasts');
-      notify.fromError(err, "Couldn't open that file");
+      notify.fromError(err, "Couldn’t open that file");
     });
   });
   return {
@@ -587,7 +633,9 @@ export function flashBlockEl(target: HTMLElement | null): void {
 export function scrollToBlock(view: EditorView, blockId: string, opts: { flash?: boolean } = {}): boolean {
   const target = view.dom.querySelector<HTMLElement>(`.emp-block[data-id="${CSS.escape(blockId)}"]`);
   if (!target) return false;
-  target.scrollIntoView({ block: 'center', behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+  // A programmatic jump (TOC, backlinks, search) scrolls at once (brief §4: scrolling is instant); the block then holds
+  // its highlight and fades it out (editor.css .emp-flash).
+  target.scrollIntoView({ block: 'center', behavior: 'auto' });
   if (opts.flash !== false) flashBlockEl(target);
   return true;
 }
@@ -859,7 +907,7 @@ export const columnListView: NodeViewRenderer = ({ node, editor, getPos }) => {
 function mentionLabel(node: PMNode): { text: string; kind: 'page' | 'date' | 'missing' | 'loading'; icon?: Icon } {
   if (node.attrs.kind === 'date') {
     const d = node.attrs.date as DateValue | null;
-    return { text: d?.start ? formatDateValue(d) : 'Date', kind: 'date' };
+    return { text: d?.start ? mentionDateText(d) : 'Date', kind: 'date' };
   }
   const meta = pageInfo(node.attrs.pageId as string | null);
   if (meta === undefined) return { text: '…', kind: 'loading' };

@@ -367,6 +367,21 @@ pub fn guess_mapping(table: &CsvTable) -> (ImportMapping, Vec<DateFormat>) {
             ],
             &used,
         );
+        used.extend(m.memo);
+        // The bank's own category (card exports carry one): matched to the budget's categories on preview.
+        m.category = find_header(
+            h,
+            &[
+                "category",
+                "categories",
+                "transaction category",
+                "kategorie",
+                "categoría",
+                "categoria",
+                "catégorie",
+            ],
+            &used,
+        );
     }
     // Content-based fallback for missing columns.
     if m.date.is_none() {
@@ -516,6 +531,10 @@ pub fn apply_mapping(
             },
         );
         t.memo = memo;
+        t.category = m
+            .category
+            .map(|c| table.cell(row, c).trim().to_string())
+            .filter(|s| !s.is_empty());
         // The balance column follows `invert` too, so it carries the ledger's sign (an owed card balance is negative).
         t.balance = m.balance.and_then(|c| {
             opt_amount(table.cell(row, c), m.decimal_comma)
@@ -557,6 +576,10 @@ mod tests {
         assert_eq!(rows.txns[1].amount, "-1204.99".parse().unwrap());
         assert_eq!(rows.txns[1].payee, "AMAZON, INC");
         assert_eq!(rows.txns[1].memo.as_deref(), Some("gift"));
+        // The bank's own category column is read too (MO-N06); an empty cell is no category.
+        assert_eq!(m.category, Some(3));
+        assert_eq!(rows.txns[0].category.as_deref(), Some("Food & Drink"));
+        assert_eq!(rows.txns[2].category, None);
     }
 
     #[test]

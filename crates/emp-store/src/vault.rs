@@ -11,7 +11,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use emp_crypto::password::{lockout_until, retry_after_ms};
 use emp_crypto::recovery::RecoveryWords;
@@ -33,6 +33,10 @@ use crate::model::{
 };
 use crate::search::SearchIndex;
 use crate::{Progress, Result, StoreError};
+
+/// [`Store::last_unlock_timings`].
+static LAST_UNLOCK_KDF_MS: AtomicU64 = AtomicU64::new(0);
+static LAST_UNLOCK_OPEN_MS: AtomicU64 = AtomicU64::new(0);
 
 /// Re-auth ("sudo mode") validity: 5 minutes.
 pub const REAUTH_MS: i64 = 5 * 60 * 1000;
@@ -285,6 +289,20 @@ pub enum StoreEvent {
         /// New doc rev.
         doc_rev: Option<i64>,
     },
+    /// `page:changed` of a page document the app changed on the person's behalf: it ticked the to-do `ticked` of the
+    /// document at `base_rev`, which made `doc_rev` (Getting Started). An editor at `base_rev` ticks the same to-do in
+    /// its own copy and carries on from `doc_rev`, unsaved typing included; a save based on `base_rev` is saved on top
+    /// of the tick, so nobody sees a conflict for it.
+    PageTicked {
+        /// Page id.
+        id: String,
+        /// The document rev the tick was made on.
+        base_rev: i64,
+        /// The document rev the tick made.
+        doc_rev: i64,
+        /// Block id of the to-do the app ticked.
+        ticked: String,
+    },
     /// `vault:status` should be re-sent (after toggles and migrations).
     StatusChanged,
     /// `db:changed`: a database's rows (`data_rev`) or schema / views (`schema_rev`) changed. Emitted after every
@@ -298,6 +316,10 @@ pub enum StoreEvent {
         schema_rev: i64,
         /// The rows whose values changed, when the change was limited to them (`None`: re-query everything).
         row_ids: Option<Vec<String>>,
+        /// Emitted only because a database this one reads through a relation changed (relation titles, rollups,
+        /// formulas): its own rows and revisions did not change. Listeners that show only the database's own
+        /// values (counts, totals, app views) skip these; table views re-query.
+        dependent: bool,
     },
 }
 
@@ -336,6 +358,11 @@ pub struct StoreOptions {
     /// [`Store::create`] also writes the starter tour (SPEC §6.2 "Getting Started" and its guide pages, pinned to
     /// favorites) into the first workspace (default `false`; the app turns it on for `vault_create`).
     pub starter_tour: bool,
+    /// With background indexing, the jobs after an unlock (index build or snapshot resume, integrity check,
+    /// maintenance) wait until [`Store::background_go`] is called, but at most this long (default `None`: they start
+    /// at once). The app calls it once the first screen after an unlock has its data and has painted, so they do not
+    /// compete with it (3c perf P1-5 / P2-9).
+    pub defer_background: Option<std::time::Duration>,
 }
 
 impl StoreOptions {
@@ -351,6 +378,7 @@ impl StoreOptions {
             app_version: env!("CARGO_PKG_VERSION").into(),
             background_indexing: true,
             starter_tour: false,
+            defer_background: None,
         }
     }
 }
@@ -469,6 +497,10 @@ pub(crate) struct IndexState {
     pub progress: f64,
     /// Pages saved while the index was building (re-indexed when the build finishes).
     pub dirty: HashSet<String>,
+    /// [`SearchIndex::generation`] when the index was last saved or loaded as a snapshot (`None`: never).
+    pub saved_generation: Option<u64>,
+    /// This session's index was resumed from the previous session's snapshot.
+    pub resumed: bool,
 }
 
 /// Per-page edit accounting for automatic versions (§7.8).
@@ -489,9 +521,32 @@ pub(crate) struct Session {
     pub reauth_until: Mutex<Option<i64>>,
     pub cancel: Arc<AtomicBool>,
     pub edits: Mutex<std::collections::HashMap<String, EditStats>>,
+    /// To-dos the app ticked in a page document on the person's behalf (Getting Started), per page: `(doc rev the
+    /// tick saved, to-do block id)`, oldest first. A save based on an earlier rev is saved on top of them, with the
+    /// same to-dos ticked in it ([`crate::repo::tour`]), instead of failing with a conflict.
+    pub app_ticks: Mutex<std::collections::HashMap<String, Vec<(i64, String)>>>,
     /// Cached reverse relation graph (target database → databases relating to it), keyed by
     /// `(sum(schema_rev), count(databases))`; see `Store::db_changes`.
     pub db_dependents: Mutex<Option<DbDependents>>,
+    /// Opened by [`Store::background_go`]: the deferred post-unlock jobs may start.
+    pub background_go: (Mutex<bool>, parking_lot::Condvar),
+}
+
+/// Waits until the session's post-unlock gate opens ([`Store::background_go`]), at most `max` or until a lock. A gate
+/// still shut at the deadline is opened, so later waits of the session return at once.
+fn wait_go(session: &Session, max: std::time::Duration) {
+    let deadline = std::time::Instant::now() + max;
+    let (go, cv) = &session.background_go;
+    let mut go = go.lock();
+    while !*go && !session.cancel.load(Ordering::SeqCst) {
+        // Short waits, so a lock (cancel) does not keep a thread waiting until the deadline.
+        let until = deadline.min(std::time::Instant::now() + std::time::Duration::from_millis(250));
+        if cv.wait_until(&mut go, until).timed_out() && std::time::Instant::now() >= deadline {
+            *go = true;
+            cv.notify_all();
+            break;
+        }
+    }
 }
 
 /// Cache key and reverse relation graph of [`Session::db_dependents`].
@@ -512,7 +567,9 @@ impl Session {
             reauth_until: Mutex::new(None),
             cancel: Arc::new(AtomicBool::new(false)),
             edits: Mutex::new(std::collections::HashMap::new()),
+            app_ticks: Mutex::new(std::collections::HashMap::new()),
             db_dependents: Mutex::new(None),
+            background_go: (Mutex::new(false), parking_lot::Condvar::new()),
         }
     }
 
@@ -531,6 +588,9 @@ pub(crate) struct Inner {
     /// Serialises unlock / lock / key-management operations.
     pub keyops: Mutex<()>,
     pub background: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    /// `PRAGMA optimize` ran on the writer since this vault was opened (the first run also looks at tables never
+    /// analysed; see [`crate::db::pragmas::optimize`]).
+    pub optimized: AtomicBool,
 }
 
 /// One open vault. Cheap to clone; all methods are thread-safe.
@@ -667,6 +727,7 @@ impl Store {
             keychain_available: false,
             integrity: IntegrityState::Unchecked,
             reauth_valid_until: None,
+            lock_triggers: None,
         }
     }
 
@@ -818,6 +879,7 @@ impl Store {
                 vault_id,
                 keyops: Mutex::new(()),
                 background: Mutex::new(Vec::new()),
+                optimized: AtomicBool::new(false),
             }),
         })
     }
@@ -847,6 +909,15 @@ impl Store {
     /// The unlocked session or `LOCKED`.
     pub(crate) fn session(&self) -> Result<Arc<Session>> {
         self.inner.session.read().clone().ok_or(StoreError::Locked)
+    }
+
+    /// A stamp that moves on after every write of any store in this process and whenever a session starts or ends
+    /// (process-wide, so it never repeats across stores). While it is unchanged, nothing any store holds has
+    /// changed: state derived from the vault can be kept without reading anything. Read it **before** reading what
+    /// is derived from it.
+    #[must_use]
+    pub fn write_stamp(&self) -> u64 {
+        crate::db::writer::write_stamp()
     }
 
     /// `true` while unlocked.
@@ -935,6 +1006,7 @@ impl Store {
                 .as_ref()
                 .and_then(|s| *s.reauth_until.lock())
                 .filter(|t| *t > now),
+            lock_triggers: None,
         })
     }
 
@@ -1015,15 +1087,31 @@ impl Store {
         let slots = self.slots()?;
         let slot = find_slot(&slots, KeyslotKind::Password)
             .ok_or(StoreError::Unsupported("this vault has no password"))?;
+        let kdf_at = std::time::Instant::now();
         let dek = match slot.unwrap_password(&self.inner.vault_id, password) {
             Ok(d) => d,
             Err(emp_crypto::CryptoError::BadPassword) => return Err(self.record_failure()?),
             Err(e) => return Err(e.into()),
         };
+        let kdf_ms = kdf_at.elapsed().as_millis() as u64;
         // A password slot only exists in encrypted vaults (it is added and the device slot removed in the same
         // transaction), so the slot that just authenticated decides the mode — never the unauthenticated
         // `vault_meta.encryption` flag.
-        self.complete_unlock(dek, SecurityEvent::UnlockOk, true)
+        let open_at = std::time::Instant::now();
+        let status = self.complete_unlock(dek, SecurityEvent::UnlockOk, true)?;
+        LAST_UNLOCK_KDF_MS.store(kdf_ms, Ordering::Relaxed);
+        LAST_UNLOCK_OPEN_MS.store(open_at.elapsed().as_millis() as u64, Ordering::Relaxed);
+        Ok(status)
+    }
+
+    /// How long the last successful password unlock in this process spent deriving the key (Argon2id with the vault's
+    /// own parameters) and then opening the store (keys, the unlock record, header MAC, session), in ms. Timings
+    /// only, for the app log's unlock breakdown (r5-perf-unlock); `(0, 0)` before any password unlock.
+    pub fn last_unlock_timings() -> (u64, u64) {
+        (
+            LAST_UNLOCK_KDF_MS.load(Ordering::Relaxed),
+            LAST_UNLOCK_OPEN_MS.load(Ordering::Relaxed),
+        )
     }
 
     /// Unlocks an unencrypted vault with the device key.
@@ -1115,6 +1203,7 @@ impl Store {
     ) -> Result<Arc<Session>> {
         let session = Arc::new(Session::new(dek, keys, encrypted));
         *self.inner.session.write() = Some(Arc::clone(&session));
+        crate::db::writer::bump_write_stamp();
         Ok(session)
     }
 
@@ -1155,7 +1244,11 @@ impl Store {
             let s = Arc::clone(session);
             let h = std::thread::Builder::new()
                 .name("emp-store-unlock".into())
-                .spawn(move || me.post_unlock_jobs(&s))?;
+                .spawn(move || {
+                    if me.wait_background_go_for(&s) {
+                        me.post_unlock_jobs(&s);
+                    }
+                })?;
             let mut bg = self.inner.background.lock();
             bg.retain(|h| !h.is_finished());
             bg.push(h);
@@ -1191,6 +1284,15 @@ impl Store {
         Ok(())
     }
 
+    /// Waits for [`Store::background_go`] (at most [`StoreOptions::defer_background`]) or a lock; `false` when the
+    /// session was locked meanwhile.
+    fn wait_background_go_for(&self, session: &Arc<Session>) -> bool {
+        if let Some(max) = self.inner.opts.defer_background {
+            wait_go(session, max);
+        }
+        !session.cancel.load(Ordering::SeqCst)
+    }
+
     fn post_unlock_jobs(&self, session: &Arc<Session>) {
         let me = self.clone();
         let s = Arc::clone(session);
@@ -1198,6 +1300,11 @@ impl Store {
             .name("emp-store-integrity".into())
             .spawn(move || me.background_integrity(&s));
         let _ = self.build_indexes(session);
+        // A session that ends in a crash or a kill never saves the index at lock or close: after a full build, save
+        // it once now, so the next start resumes from it instead of building from scratch again (3c perf P1-5).
+        if !session.cancel.load(Ordering::SeqCst) && !session.index_state.lock().resumed {
+            self.search_save_snapshot(session);
+        }
         if let Ok(h) = integrity {
             let _ = h.join();
         }
@@ -1249,6 +1356,28 @@ impl Store {
         }
     }
 
+    /// Waits until [`Store::background_go`] was called for the current session, at most `max` (returns at once while
+    /// locked, after a lock, or without [`StoreOptions::defer_background`]). For other post-unlock work that should
+    /// not compete with the first screen either.
+    pub fn wait_background_go(&self, max: std::time::Duration) {
+        if self.inner.opts.defer_background.is_none() {
+            return;
+        }
+        if let Ok(s) = self.session() {
+            wait_go(&s, max);
+        }
+    }
+
+    /// Lets the deferred post-unlock jobs of the current session start (see [`StoreOptions::defer_background`]).
+    /// Does nothing while locked or when they already started.
+    pub fn background_go(&self) {
+        if let Ok(s) = self.session() {
+            let (go, cv) = &s.background_go;
+            *go.lock() = true;
+            cv.notify_all();
+        }
+    }
+
     /// Waits for the background unlock jobs (integrity check, index build, maintenance) to finish.
     pub fn wait_background(&self) {
         let handles: Vec<_> = std::mem::take(&mut *self.inner.background.lock());
@@ -1268,7 +1397,16 @@ impl Store {
             c.execute_batch("PRAGMA incremental_vacuum(2000)")?;
             Ok(())
         })?;
-        Ok(())
+        self.optimize_db()
+    }
+
+    /// `PRAGMA optimize` on the write connection (planner statistics; a few milliseconds even on large vaults). Run
+    /// by [`Self::run_maintenance`] after unlock, periodically by the app, and before the vault closes.
+    pub fn optimize_db(&self) -> Result<()> {
+        let first = !self.inner.optimized.swap(true, Ordering::SeqCst);
+        self.inner
+            .writer
+            .run(move |c| crate::db::pragmas::optimize(c, first))
     }
 
     /// `vault_lock`: drops the session (zeroizing keys), wipes `tmp/` and logs the event.
@@ -1276,9 +1414,14 @@ impl Store {
         if self.is_unlocked() {
             // Getting Started "Lock with ⌘⇧L": the last write before the keys go.
             self.tour_tick_quiet("lock");
+            // The search index for the next unlock (sealed like every other record; see search/service.rs).
+            if let Some(s) = self.inner.session.read().clone() {
+                self.search_save_snapshot(&s);
+            }
         }
         let _g = self.inner.keyops.lock();
         let session = self.inner.session.write().take();
+        crate::db::writer::bump_write_stamp();
         let Some(session) = session else {
             return Ok(());
         };
@@ -1295,6 +1438,8 @@ impl Store {
     pub fn close(&self) -> Result<()> {
         self.lock()?;
         self.wait_background();
+        // Statistics for the next start; a failure only means the planner keeps the ones it has.
+        let _ = self.optimize_db();
         self.inner.writer.shutdown();
         Ok(())
     }

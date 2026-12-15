@@ -13,6 +13,7 @@ import { notify } from '@/stores/toasts';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '@/ui/ContextMenu';
 import { IconButton } from '@/ui/IconButton';
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuTrigger } from '@/ui/Menu';
+import { TabSlider } from '@/ui/TabSlider';
 import type { IconComponent } from '@/ui/Button';
 import { useSchemas } from './store';
 
@@ -56,10 +57,19 @@ export function ViewTabs({ schema, activeId, onSelect, readOnly, compact }: View
   useEffect(() => {
     const el = rootRef.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setAvail(el.clientWidth));
+    // Measured in the next frame: a state change inside the observer callback re-lays out the row it observes, which
+    // WebKit reports as "ResizeObserver loop completed with undelivered notifications" (DB-30).
+    let raf = 0;
+    const ro = new ResizeObserver(() => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => setAvail(el.clientWidth));
+    });
     ro.observe(el);
     setAvail(el.clientWidth);
-    return () => ro.disconnect();
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
   }, []);
   const est = (v: View) => Math.min(220, 34 + v.name.length * 6.2);
   let fit = 0;
@@ -71,8 +81,15 @@ export function ViewTabs({ schema, activeId, onSelect, readOnly, compact }: View
     fit++;
   }
   fit = Math.max(1, Math.min(fit, MAX_TABS + 4));
-  const shown = order.length > fit ? order.slice(0, Math.max(1, fit - 1)) : order;
-  const hidden = order.length > fit ? order.slice(Math.max(1, fit - 1)) : [];
+  let shown = order.length > fit ? order.slice(0, Math.max(1, fit - 1)) : order;
+  let hidden = order.length > fit ? order.slice(Math.max(1, fit - 1)) : [];
+  // The open view is always a visible tab (DB-N13): it takes the last visible place and that view joins "N more".
+  const activeIdx = hidden.findIndex((v) => v.id === activeId);
+  if (activeIdx >= 0 && shown.length) {
+    const bumped = shown[shown.length - 1];
+    shown = [...shown.slice(0, -1), hidden[activeIdx]];
+    hidden = [bumped, ...hidden.filter((_, i) => i !== activeIdx)];
+  }
   const activeHidden = hidden.some((v) => v.id === activeId);
 
   const create = async (layout: Layout) => {
@@ -82,7 +99,7 @@ export function ViewTabs({ schema, activeId, onSelect, readOnly, compact }: View
       if (cur) useSchemas.getState().set({ ...cur, views: [...cur.views, v] });
       onSelect(v.id);
     } catch (e) {
-      notify.fromError(e, "Couldn't add the view");
+      notify.fromError(e, "Couldn’t add the view");
     }
   };
   const duplicate = async (v: View) => {
@@ -92,7 +109,7 @@ export function ViewTabs({ schema, activeId, onSelect, readOnly, compact }: View
       if (cur) useSchemas.getState().set({ ...cur, views: [...cur.views, nv] });
       onSelect(nv.id);
     } catch (e) {
-      notify.fromError(e, "Couldn't duplicate the view");
+      notify.fromError(e, "Couldn’t duplicate the view");
     }
   };
   const remove = async (v: View) => {
@@ -106,7 +123,7 @@ export function ViewTabs({ schema, activeId, onSelect, readOnly, compact }: View
       notify.success(`Deleted “${v.name}”`);
     } catch (e) {
       if (cur) useSchemas.getState().set(cur);
-      notify.fromError(e, "Couldn't delete the view");
+      notify.fromError(e, "Couldn’t delete the view");
     }
   };
   const rename = async (v: View, name: string) => {
@@ -132,7 +149,7 @@ export function ViewTabs({ schema, activeId, onSelect, readOnly, compact }: View
       await api.db.viewReorder(side === 'before' ? { id, beforeId: targetId } : { id, afterId: targetId });
     } catch (e) {
       if (cur) useSchemas.getState().set(cur);
-      notify.fromError(e, "Couldn't reorder");
+      notify.fromError(e, "Couldn’t reorder");
     }
   };
 
@@ -170,6 +187,7 @@ export function ViewTabs({ schema, activeId, onSelect, readOnly, compact }: View
             >
               <TabButton
                 v={v}
+                bare={order.length === 1 && v.name === LAYOUT_LABEL[v.layout]}
                 active={v.id === activeId}
                 renaming={renaming === v.id}
                 readOnly={readOnly}
@@ -190,7 +208,6 @@ export function ViewTabs({ schema, activeId, onSelect, readOnly, compact }: View
                 <span className="emp-tab-hover" />
                 {activeHidden ? hidden.find((v) => v.id === activeId)?.name : `${hidden.length} more`}
                 <ChevronDown size={12} aria-hidden />
-                {activeHidden ? <span className="emp-tab-indicator" /> : null}
               </button>
             </MenuTrigger>
             <MenuContent width={220}>
@@ -203,6 +220,8 @@ export function ViewTabs({ schema, activeId, onSelect, readOnly, compact }: View
           </Menu>
         ) : null}
       </>
+      {/* One underline that slides to the active view (brief §4: 140ms). */}
+      <TabSlider active={activeId} />
       {!readOnly ? (
         <Menu>
           <MenuTrigger asChild>
@@ -225,14 +244,34 @@ export function ViewTabs({ schema, activeId, onSelect, readOnly, compact }: View
   );
 }
 
-function TabButton({ v, active, renaming, readOnly, compact, onSelect, onRename, onStartRename, onDuplicate, onDelete }: { v: View; active: boolean; renaming: boolean; readOnly?: boolean; compact?: boolean; onSelect: () => void; onRename: (n: string) => void; onStartRename: () => void; onDuplicate: () => void; onDelete?: () => void }) {
+/**
+ * `bare`: the database's only view still has its layout's name ("Table"). Its tab shows the layout icon alone: the name
+ * adds nothing next to the database title, and a `/table` database read "Table  Table" (walk-plain#17). A renamed view,
+ * or any view once there are two, shows its name.
+ */
+function TabButton({ v, bare, active, renaming, readOnly, onSelect, onRename, onStartRename, onDuplicate, onDelete }: { v: View; bare?: boolean; active: boolean; renaming: boolean; readOnly?: boolean; compact?: boolean; onSelect: () => void; onRename: (n: string) => void; onStartRename: () => void; onDuplicate: () => void; onDelete?: () => void }) {
   const I = LAYOUT_ICON[v.layout];
   const input = useRef<HTMLInputElement>(null);
+  const tab = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (renaming) requestAnimationFrame(() => input.current?.select());
   }, [renaming]);
   const btn = (
-    <button type="button" role="tab" aria-selected={active} data-state={active ? 'active' : undefined} className={cn('emp-tab edb-tab', active && 'is-active')} onClick={onSelect} onDoubleClick={onStartRename}>
+    <button
+      ref={tab}
+      type="button"
+      role="tab"
+      aria-selected={active}
+      data-state={active ? 'active' : undefined}
+      className={cn('emp-tab edb-tab', active && 'is-active', bare && !renaming && 'is-bare')}
+      aria-label={bare && !renaming ? `${v.name} view` : undefined}
+      title={bare && !renaming ? `${v.name} view` : undefined}
+      onClick={onSelect}
+      onDoubleClick={onStartRename}
+      onFocus={(e) => {
+        if (renaming && e.target === tab.current) input.current?.focus();
+      }}
+    >
       <span className="emp-tab-hover" />
       <I aria-hidden />
       {renaming ? (
@@ -247,13 +286,17 @@ function TabButton({ v, active, renaming, readOnly, compact, onSelect, onRename,
             if (e.key === 'Enter') onRename((e.target as HTMLInputElement).value);
             if (e.key === 'Escape') onRename(v.name);
           }}
-          onBlur={(e) => onRename(e.target.value)}
+          onBlur={(e) => {
+            // The context menu hands focus back to the tab as it closes (DB-24); that is not the user leaving the field
+            // (the tab sends it straight back, see its onFocus).
+            if (e.relatedTarget && e.relatedTarget === tab.current) return;
+            onRename(e.target.value);
+          }}
           aria-label="View name"
         />
-      ) : (
+      ) : bare ? null : (
         <span className="truncate">{v.name}</span>
       )}
-      {active ? compact ? <span className="emp-tab-indicator" /> : <span className="emp-tab-indicator" /> : null}
     </button>
   );
   if (readOnly) return btn;
@@ -261,7 +304,8 @@ function TabButton({ v, active, renaming, readOnly, compact, onSelect, onRename,
     <ContextMenu>
       <ContextMenuTrigger asChild>{btn}</ContextMenuTrigger>
       <ContextMenuContent width={200}>
-        <ContextMenuItem icon={Pencil} onSelect={onStartRename}>
+        {/* The menu hands focus back to the tab as it closes; the field keeps focus through that (see its onBlur). */}
+        <ContextMenuItem icon={Pencil} onSelect={() => setTimeout(onStartRename, 30)}>
           Rename
         </ContextMenuItem>
         <ContextMenuItem icon={Copy} onSelect={onDuplicate}>

@@ -1,11 +1,14 @@
 /**
  * Data hooks for life-app screens. Server state lives in component state fed by commands and kept fresh by events
- * (§13.1 — no query library): `db:changed` refetches rows and (debounced 250 ms, like the Rust metric cache) metrics.
+ * (§13.1 — no query library). Listeners refresh only for `db:changed` of the databases they read (an app's own
+ * databases), and skip events whose revisions they already saw. Tasks and Habits read compact views computed in Rust
+ * (`lifeos_today`, `lifeos_lists`, `habits_view`) and page task rows through the windowed `db_query`.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { api, listen } from "@/backend";
-import type { DbSchema, Id, Insight, LifeAppInstance, LifeAppManifest, LifeAppMetric, Property, RowDTO } from "@/backend/types";
+import type { DbSchema, Id, Insight, LifeAppInstance, LifeAppManifest, LifeAppMetric, Property } from "@/backend/types";
+import { zonedDay } from "@/lib/dates";
 import { useTree } from "@/stores/tree";
 import { useWorkspace } from "@/stores/workspace";
 
@@ -56,6 +59,62 @@ export function useDbChanged(fn: (databaseId: Id) => void, delay = 250): void {
   }, [delay]);
 }
 
+/**
+ * The databases of one app instance (live, from the page tree), or of every installed app when `instanceId` is
+ * omitted (Home's insights). Stable while the set does not change.
+ */
+export function useInstanceDbIds(instanceId?: Id | null): ReadonlySet<Id> {
+  const key = useTree((s) => {
+    const out: Id[] = [];
+    for (const p of s.byId.values()) {
+      if (p.kind !== "database" || p.deletedAt || !p.appInstanceId) continue;
+      if (instanceId === undefined || p.appInstanceId === instanceId) out.push(p.id);
+    }
+    return out.sort().join(",");
+  });
+  return useMemo(() => new Set(key ? key.split(",") : []), [key]);
+}
+
+/**
+ * Calls `fn` (debounced) after `db:changed` of one of `ids`, once per new revision: an event whose data and schema
+ * revisions were already seen for that database (a repeated or fanned-out notification) is skipped. `hold()` may
+ * return a time (performance.now()) before which the call waits, e.g. while a completed row plays its exit.
+ */
+export function useDbEvents(ids: ReadonlySet<Id> | Id | null | undefined, fn: () => void, delay = 80, hold?: () => number): void {
+  const ref = useRef(fn);
+  ref.current = fn;
+  const holdRef = useRef(hold);
+  holdRef.current = hold;
+  const key = ids == null ? "" : typeof ids === "string" ? ids : [...ids].sort().join(",");
+  useEffect(() => {
+    if (!key) return;
+    const want = new Set(key.split(","));
+    const seen = new Map<Id, string>();
+    let t: ReturnType<typeof setTimeout> | null = null;
+    const fire = () => {
+      t = null;
+      const wait = (holdRef.current?.() ?? 0) - performance.now();
+      if (wait > 0) {
+        t = setTimeout(fire, wait);
+        return;
+      }
+      ref.current();
+    };
+    const off = listen("db:changed", (e) => {
+      if (!want.has(e.databaseId)) return;
+      const rev = `${e.dataRev}:${e.schemaRev}`;
+      if (seen.get(e.databaseId) === rev) return;
+      seen.set(e.databaseId, rev);
+      if (t) clearTimeout(t);
+      t = setTimeout(fire, delay);
+    });
+    return () => {
+      off();
+      if (t) clearTimeout(t);
+    };
+  }, [key, delay]);
+}
+
 export function useMetrics(instanceId: Id | null | undefined, names: string[] = []): { metrics: Record<string, LifeAppMetric> | null; refresh: () => void } {
   const [metrics, setMetrics] = useState<Record<string, LifeAppMetric> | null>(null);
   const key = names.join(",");
@@ -73,7 +132,8 @@ export function useMetrics(instanceId: Id | null | undefined, names: string[] = 
     setMetrics(null);
     refresh();
   }, [refresh]);
-  useDbChanged(() => refresh());
+  // Only this app's databases move its metrics (the Rust cache answers repeats in a few ms anyway).
+  useDbEvents(useInstanceDbIds(instanceId ?? null), refresh, 250);
   return { metrics, refresh };
 }
 
@@ -88,7 +148,7 @@ export function useInsights(instanceId?: Id): { insights: Insight[] | null; refr
   useEffect(() => {
     refresh();
   }, [refresh]);
-  useDbChanged(() => refresh(), 600);
+  useDbEvents(useInstanceDbIds(instanceId), refresh, 600);
   const dismiss = useCallback(async (i: Insight, until: number | null) => {
     setInsights((list) => (list ? list.filter((x) => x.id !== i.id) : list));
     try {
@@ -140,50 +200,26 @@ export function useAppDatabases(instanceId: Id | null | undefined): { dbs: AppDb
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
   useEffect(() => load(), [load]);
-  const byRole = useCallback((role: string) => dbs?.find((d) => d.schema.properties.some((p) => p.role === role) || role in (d.schema.database.roles ?? {})), [dbs]);
-  return { dbs, byRole, refresh: load };
-}
-
-/** All rows of a database (up to 500), refetched on `db:changed` for it. */
-export function useRows(databaseId: Id | null | undefined): { rows: RowDTO[] | null; refresh: () => void; setRows: (fn: (rows: RowDTO[]) => RowDTO[]) => void } {
-  const [rows, setRowsState] = useState<RowDTO[] | null>(null);
-  const seq = useRef(0);
-  const refresh = useCallback(() => {
-    if (!databaseId) return;
-    const n = ++seq.current;
-    // Page through the whole database: hubs compute streaks and totals from every row (a habit log easily passes 500).
-    const PAGE = 500;
-    const load = async () => {
-      const all: RowDTO[] = [];
-      for (let page = 0; page < 100; page++) {
-        const res = await api.db.query({ databaseId, window: { offset: all.length, limit: PAGE }, reqId: n });
-        if (n !== seq.current || "notModified" in res) return;
-        all.push(...res.rows);
-        if (!res.rows.length || all.length >= res.total) break;
-      }
-      if (n === seq.current) setRowsState(all);
-    };
-    load().catch(() => n === seq.current && setRowsState((p) => p ?? []));
-  }, [databaseId]);
+  // A schema change (a property added or a role set, e.g. by the vault-open upgrade of an older install) reloads.
+  const dbsRef = useRef(dbs);
+  dbsRef.current = dbs;
   useEffect(() => {
-    setRowsState(null);
-    refresh();
-  }, [refresh]);
-  useEffect(() => {
-    if (!databaseId) return;
+    if (!ids.length) return;
     let t: ReturnType<typeof setTimeout> | null = null;
     const off = listen("db:changed", (e) => {
-      if (e.databaseId !== databaseId) return;
+      const known = dbsRef.current?.find((d) => d.id === e.databaseId);
+      if (!known || known.schema.database.schemaRev === e.schemaRev) return;
       if (t) clearTimeout(t);
-      t = setTimeout(refresh, 60);
+      t = setTimeout(load, 80);
     });
     return () => {
       off();
       if (t) clearTimeout(t);
     };
-  }, [databaseId, refresh]);
-  const setRows = useCallback((fn: (rows: RowDTO[]) => RowDTO[]) => setRowsState((r) => (r ? fn(r) : r)), []);
-  return { rows, refresh, setRows };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, load]);
+  const byRole = useCallback((role: string) => dbs?.find((d) => d.schema.properties.some((p) => p.role === role) || role in (d.schema.database.roles ?? {})), [dbs]);
+  return { dbs, byRole, refresh: load };
 }
 
 /** Root + child pages of an instance (for "Pages" lists and dashboard routing). */
@@ -194,11 +230,50 @@ export function useAppPages(rootPageId: Id | null | undefined) {
   }));
 }
 
+/** The first instant after `now` whose day (in the Settings time zone) differs from `today` ('YYYY-MM-DD'). */
+export function nextDayStart(today: string, now = Date.now()): number {
+  let lo = now;
+  let hi = now + 26 * 3_600_000;
+  if (zonedDay(hi) === today) return hi;
+  while (hi - lo > 1_000) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (zonedDay(mid) === today) lo = mid;
+    else hi = mid;
+  }
+  return hi;
+}
+
+/**
+ * "Now" for a screen that shows the day and, loosely, the time of day (Home's agenda line). It never runs on an
+ * interval: one timeout moves it at the next midnight (the Settings time zone), and it catches up, when it is more
+ * than `intervalMs` old, as the window gets focus or becomes visible and on the next click or key press. A screen
+ * left alone does no work at all. Screens that need only the day use `useToday()` (views.ts).
+ */
 export function useStableNow(intervalMs = 60_000): Date {
   const [now, setNow] = useState(() => new Date());
+  const today = zonedDay(now);
   useEffect(() => {
-    const h = setInterval(() => setNow(new Date()), intervalMs);
-    return () => clearInterval(h);
-  }, [intervalMs]);
-  return useMemo(() => now, [now]);
+    const at = now.getTime();
+    const bump = () => setNow(new Date());
+    const stale = () => {
+      if (Date.now() - at >= intervalMs || zonedDay() !== today) bump();
+    };
+    const shown = () => {
+      if (document.visibilityState === "visible") stale();
+    };
+    const t = window.setTimeout(bump, Math.max(1_000, nextDayStart(today, at) - Date.now() + 50));
+    const opts = { capture: true, passive: true } as const;
+    window.addEventListener("focus", stale);
+    document.addEventListener("visibilitychange", shown);
+    window.addEventListener("pointerdown", stale, opts);
+    window.addEventListener("keydown", stale, opts);
+    return () => {
+      window.clearTimeout(t);
+      window.removeEventListener("focus", stale);
+      document.removeEventListener("visibilitychange", shown);
+      window.removeEventListener("pointerdown", stale, opts);
+      window.removeEventListener("keydown", stale, opts);
+    };
+  }, [now, today, intervalMs]);
+  return now;
 }

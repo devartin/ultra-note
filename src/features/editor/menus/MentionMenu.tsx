@@ -5,14 +5,15 @@
 import type { Editor } from '@tiptap/core';
 import { PageGlyphWith } from '@/ui/icons/glyphCore';
 import { GLYPHS } from '@/ui/icons/glyphs';
-import { Calendar, CornerDownLeft, FileText, Plus } from 'lucide-react';
+import { Calendar, CornerDownLeft, Database, FileText, FolderKanban, Plus, Sheet as SheetIcon } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api } from '@/backend';
 import type { DateValue, Icon, SearchHit } from '@/backend/types';
 import { cn } from '@/lib/cn';
 import { formatDateValue, isoDay } from '@/lib/dates';
 import { parseNatural } from '@/lib/nlp';
-import { useTree } from '@/stores/tree';
+import { regionDayFirst } from '@/features/search/dayOrder';
+import { isProject, useTree } from '@/stores/tree';
 import { useWorkspace } from '@/stores/workspace';
 import { currentBlock, isEmptyParagraph } from '../lib/blocks';
 import { editorContext } from '../lib/context';
@@ -30,8 +31,12 @@ interface Row {
   run: () => void;
 }
 
-function glyph(icon: Icon | undefined): ReactNode {
-  return <PageGlyphWith icon={icon} size={16} fallback="file" kindFallback={FileText} lookup={(n) => GLYPHS[n]} />;
+/** A page without its own icon shows its kind: a database, a spreadsheet, a project or a document (r1-shell-x-mention). */
+function glyph(icon: Icon | undefined, hit?: Pick<SearchHit, 'id' | 'kind'>): ReactNode {
+  const meta = hit ? useTree.getState().byId.get(hit.id) : undefined;
+  const kind = meta?.kind ?? (hit?.kind === 'database' || hit?.kind === 'sheet' ? hit.kind : 'doc');
+  const Fallback = meta && isProject(meta) ? FolderKanban : kind === 'database' ? Database : kind === 'sheet' ? SheetIcon : FileText;
+  return <PageGlyphWith icon={icon} size={16} fallback="file" kindFallback={Fallback} lookup={(n) => GLYPHS[n]} />;
 }
 
 function toDateValue(d: Date, time: boolean): DateValue {
@@ -53,13 +58,16 @@ export function MentionMenu({ editor, state }: { editor: Editor; state: SuggestS
     const t = setTimeout(
       () => {
         if (!query.trim()) {
-          const recents = useWorkspace.getState().recents.slice(0, 6);
+          // Six recents other than this page (it is left out before counting, so six rows show).
+          const recents = useWorkspace.getState().recents;
           const byId = useTree.getState().byId;
+          const self = editorContext(editor).ownerId;
           setHits(
             recents
               .map((rid) => byId.get(rid))
-              .filter((p): p is NonNullable<typeof p> => !!p && p.id !== useWorkspace.getState().workspace?.id)
-              .map((p) => ({ id: p.id, kind: 'page', title: p.title, icon: p.icon, path: [], score: 1, updatedAt: p.updatedAt })),
+              .filter((p): p is NonNullable<typeof p> => !!p && p.id !== useWorkspace.getState().workspace?.id && p.id !== self)
+              .slice(0, 6)
+              .map((p) => ({ id: p.id, kind: p.kind === 'database' || p.kind === 'sheet' ? p.kind : 'page', title: p.title, icon: p.icon, path: [], score: 1, updatedAt: p.updatedAt })),
           );
           return;
         }
@@ -73,7 +81,7 @@ export function MentionMenu({ editor, state }: { editor: Editor; state: SuggestS
       query ? 70 : 0,
     );
     return () => clearTimeout(t);
-  }, [query]);
+  }, [query, editor]);
 
   const finish = useCallback(
     (fn: () => void) => {
@@ -92,31 +100,48 @@ export function MentionMenu({ editor, state }: { editor: Editor; state: SuggestS
       else insertPageMention(editor, id);
     };
     const self = editorContext(editor).ownerId;
-    for (const h of (hits ?? []).filter((x) => x.id !== self)) {
+    const pageHits = (hits ?? []).filter((x) => x.id !== self);
+    for (const h of pageHits) {
       out.push({
         key: `p:${h.id}`,
         group: q ? 'Pages' : 'Recent pages',
         title: h.title || 'Untitled',
         subtitle: h.path.length ? h.path.join(' / ') : undefined,
-        icon: glyph(h.icon),
+        icon: glyph(h.icon, h),
         run: () => finish(() => insertPage(h.id)),
       });
     }
     if (!pagelink) {
       const dates: { label: string; value: DateValue }[] = [];
+      const now = new Date();
+      const inDays = (n: number) => {
+        const d = new Date(now);
+        d.setDate(now.getDate() + n);
+        return d;
+      };
+      const quick = [
+        { label: 'Today', value: toDateValue(now, false), typedOnly: false },
+        { label: 'Tomorrow', value: toDateValue(inDays(1), false), typedOnly: false },
+        { label: 'Next Monday', value: toDateValue(inDays((8 - now.getDay()) % 7 || 7), false), typedOnly: false },
+        { label: 'Yesterday', value: toDateValue(inDays(-1), false), typedOnly: true },
+      ];
       if (q) {
-        const parsed = parseNatural(q);
+        // Day/month order as the date format setting (else the region) says: "@3/12" is 3 December day-first.
+        const parsed = parseNatural(q, new Date(), { dayFirst: regionDayFirst() });
         if (parsed.start) dates.push({ label: q, value: toDateValue(parsed.start, parsed.hasTime) });
+        // A word still being typed ("@tom") already offers the date it is on its way to.
+        const lq = q.toLowerCase();
+        for (const d of quick) {
+          if (d.label.toLowerCase().startsWith(lq) && !dates.some((x) => x.value.start === d.value.start)) dates.push({ label: d.label, value: d.value });
+        }
       } else {
-        const now = new Date();
-        const tomorrow = new Date(now.getTime() + 86_400_000);
-        dates.push({ label: 'Today', value: toDateValue(now, false) }, { label: 'Tomorrow', value: toDateValue(tomorrow, false) });
-        const nextMon = new Date(now);
-        nextMon.setDate(now.getDate() + ((8 - now.getDay()) % 7 || 7));
-        dates.push({ label: 'Next Monday', value: toDateValue(nextMon, false) });
+        for (const d of quick) if (!d.typedOnly) dates.push({ label: d.label, value: d.value });
       }
-      for (const d of dates) {
-        out.push({
+      // "@tomorrow" means the date unless a page is called that: dates go first when they are what was typed.
+      const dateFirst = !!q && dates.length > 0 && !pageHits.some((h) => (h.title || '').toLowerCase().startsWith(q.toLowerCase()));
+      const at = dateFirst ? 0 : out.length;
+      dates.forEach((d, i) => {
+        out.splice(at + i, 0, {
           key: `d:${d.value.start}`,
           group: 'Dates',
           title: formatDateValue(d.value),
@@ -124,7 +149,7 @@ export function MentionMenu({ editor, state }: { editor: Editor; state: SuggestS
           icon: <Calendar size={16} strokeWidth={1.75} />,
           run: () => finish(() => insertDateMention(editor, d.value)),
         });
-      }
+      });
     }
     if (pagelink && q) {
       out.push({

@@ -1,128 +1,79 @@
 /**
- * Theme switch with a View Transitions circular reveal from the toggle centre (420ms ease.inOut, §4.2), and the
- * accent / theme colour crossfade (§3.2).
+ * Theme and accent switches (1.0 brief §4; register.ts `themeSwitch`, C0): colours change at once, on every platform
+ * and in every motion setting. The v2 circular clip-path reveal (480ms) and the 240ms View Transition colour crossfade
+ * are retired: neither was opacity/transform, neither was registered, and both ran only on macOS / Windows (WebKitGTK
+ * never runs View Transitions), so Linux and the other desktops looked different.
  *
- * The crossfade is ONE root View Transition (old/new snapshots crossfade on the compositor). It replaces the old
- * `* { transition-property: … !important }` class, which restyled every element (250ms+ style tasks at 4× CPU) and
- * replaced in-flight transform transitions so slabs, glides and route entrances snapped to their end values.
- * Without View Transitions, or under reduced motion, colours switch instantly.
+ * "At once" also means no hover transitions catching the change: about sixty elements carry a base
+ * `transition: color / background-color / border-color / box-shadow var(--dur-hover-out)` (buttons, sidebar rows,
+ * calendar cells, keycaps), so a plain attribute change made them cross-fade over 100–120 ms while the canvas flipped
+ * at once. `withoutTransitions` sets `:root[data-color-switch]` (theme.css: `transition: none !important` on every
+ * element), applies the change, makes the browser compute the new colours, and drops the attribute on the next frame.
+ *
+ * The two older helpers keep their signatures so callers (palette, commands, Settings) stay unchanged.
  */
-import { isViewTransitionActive } from "./viewTransition";
-import { isReducedMotion } from "./useReducedEffects";
 
-type VTDoc = Document & { startViewTransition?: (cb: () => void | Promise<void>) => { ready: Promise<void>; finished: Promise<void> } };
+const ATTR = "data-color-switch";
+let depth = 0;
 
-const ATTRS = ["data-theme", "data-accent", "data-contrast", "data-numbers"] as const;
-type Snap = { attrs: (string | null)[]; scheme: string };
-
-let busy = false;
-let armed = false;
-
-function snap(root: HTMLElement): Snap {
-  return { attrs: ATTRS.map((a) => root.getAttribute(a)), scheme: root.style.colorScheme };
-}
-function restore(root: HTMLElement, s: Snap) {
-  ATTRS.forEach((a, i) => {
-    const v = s.attrs[i];
-    if (root.getAttribute(a) === v) return;
-    if (v === null) root.removeAttribute(a);
-    else root.setAttribute(a, v);
-  });
-  root.style.colorScheme = s.scheme;
-}
-function same(a: Snap, b: Snap) {
-  return a.scheme === b.scheme && a.attrs.every((v, i) => v === b.attrs[i]);
-}
-
-function canTransition(): boolean {
-  const doc = document as VTDoc;
-  return !!doc.startViewTransition && !busy && !isViewTransitionActive() && !isReducedMotion();
-}
-
-function runCrossfade(ms: number, apply: () => void) {
-  const doc = document as VTDoc;
-  const root = document.documentElement;
-  if (!doc.startViewTransition) return apply();
-  busy = true;
-  root.style.setProperty("--emp-switch-ms", `${ms}ms`);
-  root.classList.add("emp-vt-crossfade");
-  let t: { finished: Promise<void> };
-  try {
-    t = doc.startViewTransition(() => apply());
-  } catch {
-    busy = false;
-    root.classList.remove("emp-vt-crossfade");
+/** Run `apply` (a colour change: theme, accent, contrast, number colours) so that nothing transitions to it. */
+export function withoutTransitions(apply: () => void): void {
+  if (typeof document === "undefined") {
     apply();
     return;
   }
-  t.finished
-    .catch(() => undefined)
-    .finally(() => {
-      busy = false;
-      root.classList.remove("emp-vt-crossfade");
-    });
+  const end = hold();
+  try {
+    apply();
+  } finally {
+    end();
+  }
 }
 
 /**
- * Crossfade the next colour change over `ms`.
- *
- * - `crossfadeColors(ms, apply)`: runs `apply` inside the crossfade.
- * - `crossfadeColors(ms)` then change `data-theme` / `data-accent` synchronously (legacy "arm" form): the change is
- *   picked up in a microtask — before anything paints — rolled back for the old snapshot and re-applied inside the
- *   transition, so callers keep their simple synchronous code.
+ * Suppress transitions from now until the next frame, for a colour change the caller makes right after (synchronously).
+ * Returns nothing; the attribute drops itself after the browser has computed the new colours.
  */
-export function crossfadeColors(ms = 200, apply?: () => void): void {
-  if (!canTransition()) {
-    apply?.();
-    return;
-  }
-  if (apply) {
-    runCrossfade(ms, apply);
-    return;
-  }
-  if (armed) return;
-  armed = true;
-  const root = document.documentElement;
-  const before = snap(root);
-  queueMicrotask(() => {
-    armed = false;
-    const after = snap(root);
-    if (same(before, after) || !canTransition()) return;
-    restore(root, before);
-    runCrossfade(ms, () => restore(root, after));
-  });
+function suppressUntilNextFrame(): void {
+  if (typeof document === "undefined") return;
+  hold()();
 }
 
-export function switchThemeWithReveal(apply: () => void, origin?: { x: number; y: number } | HTMLElement | null): void {
-  const doc = document as VTDoc;
-  if (!doc.startViewTransition || isReducedMotion() || busy || isViewTransitionActive()) {
-    apply();
-    return;
-  }
-  let x = window.innerWidth / 2;
-  let y = window.innerHeight / 2;
-  if (origin instanceof HTMLElement) {
-    const r = origin.getBoundingClientRect();
-    x = r.left + r.width / 2;
-    y = r.top + r.height / 2;
-  } else if (origin) {
-    x = origin.x;
-    y = origin.y;
-  }
-  const radius = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
-  busy = true;
-  const vt = doc.startViewTransition(() => apply());
-  vt.finished.catch(() => undefined).finally(() => {
-    busy = false;
-  });
-  vt.ready
-    .then(() => {
-      document.documentElement.animate(
-        { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`] },
-        { duration: 480, easing: "cubic-bezier(.16,1,.3,1)", pseudoElement: "::view-transition-new(root)" },
-      );
-    })
-    .catch(() => {
-      /* transition skipped */
-    });
+/** Set the attribute now; the returned function schedules its removal (once) after the new colours are computed. */
+function hold(): () => void {
+  const root = document.documentElement;
+  depth++;
+  root.setAttribute(ATTR, "");
+  let scheduled = false;
+  return () => {
+    if (scheduled) return;
+    scheduled = true;
+    let done = false;
+    const release = () => {
+      if (done) return;
+      done = true;
+      // Compute styles with the new colours while transitions are still off, so dropping the attribute starts none.
+      void root.offsetWidth;
+      if (--depth <= 0) {
+        depth = 0;
+        root.removeAttribute(ATTR);
+      }
+    };
+    // The next frame, or a short timer when the window runs no frames (hidden, minimised).
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(release);
+    window.setTimeout(release, 100);
+  };
+}
+
+/** Apply a colour change at once. `ms` is ignored; without `apply` the caller changes the attributes itself, now. */
+export function crossfadeColors(_ms = 0, apply?: () => void): void {
+  void _ms;
+  if (apply) withoutTransitions(apply);
+  else suppressUntilNextFrame();
+}
+
+/** Apply a theme change at once. `origin` is accepted for API compatibility. */
+export function switchThemeWithReveal(apply: () => void, _origin?: { x: number; y: number } | HTMLElement | null): void {
+  void _origin;
+  withoutTransitions(apply);
 }
