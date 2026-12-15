@@ -41,7 +41,8 @@ for (const f of files) {
   const secs = ((Date.now() - t0) / 1000).toFixed(1);
   if (problems.length) {
     failed++;
-    const again = env.length ? ` — ENVIRONMENT PROBLEM again: ${describeEnv(env)}` : '';
+    // With the retry off (E2E_NO_RETRY=1) there was one attempt only: its dev-server evidence is not "again".
+    const again = env.length ? ` — ENVIRONMENT PROBLEM${retried ? ' again' : ' (not retried: E2E_NO_RETRY=1)'}: ${describeEnv(env)}` : '';
     console.log(`FAIL ${mod.name} (${secs}s${retried ? ', on the retry' : ''})${again}`);
     for (const p of problems) console.log(`  - ${p}`);
   } else {

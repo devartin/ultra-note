@@ -9,8 +9,13 @@
 //     and that scroll rendered: the table scrolled to rows 2,500 / 5,000 / 7,500 →
 //     those rows painted (median of the three)                                         ≤ 100 ms
 //     after each jump, every row on screen shows the row Rust has at its position (row elements are reused,
-//     r5-perf-scroll), and an ordinary fast scroll from there (90 frames of 100 px) shows
-//     no loading rows on screen (release)                                              0 frames
+//     r5-perf-scroll) and carries its "Select" checkbox and "Open" button, and an ordinary fast scroll from
+//     there (90 frames of 100 px) shows no loading rows on screen (release)            0 frames
+//     a fast scrollbar thumb drag (150 and 300 rows a frame) leaves the body without
+//     rows (data or placeholders) on no frame after its first (release)                0 frames
+//     the keyboard: ArrowDown ×40 then ArrowUp ×40 from the first row keep the active cell between the
+//     sticky header and footer, and (no cell active) Tab from the header reaches the first row's checkbox
+//     and then its Open button, each visible while focused
 //   - Money Overview with 20,000 transactions (route change → `emp:route-ready`, which marks the Overview's
 //     primary content on screen with its real numbers: the net worth figure, the side metrics, the budget, recent
 //     transactions and upcoming bills; the charts, spending by category and insights follow it, 3d M1):
@@ -49,7 +54,7 @@
 import { mkdirSync, mkdtempSync, rmSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { desktopSession, sleep } from '../lib/wd.mjs';
+import { desktopSession, KEY, sleep } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
 import { endSession, onboardEncrypted, onboardPlain, waitBoot, waitHome } from '../lib/flows.mjs';
 import { idleWindow } from '../../gates/idle-probe.mjs';
@@ -468,8 +473,9 @@ async function promptVisit(s, hash, after, since) {
 /**
  * The 10,000-row table open, scrolled to its middle, a quarter and three quarters down → the frame on which the rows
  * there are painted with their data (no loading rows left): the window query and the render together, as the person
- * sees it. The median of the three (`ms`). After each jump, and after an ordinary scroll from the last one
- * (`wheelScroll`), the rows on screen are compared with Rust's (`paintedRows`): `wrong` lists what did not match.
+ * sees it. The median of the three (`ms`). After each jump, after an ordinary scroll from the last one
+ * (`wheelScroll`) and after two fast thumb drags (`thumbDrag`, in `drags`), the rows on screen are compared with Rust's
+ * (`paintedRows`): `wrong` lists what did not match.
  */
 async function scrollPaint(s, tableId) {
   const t = [];
@@ -482,7 +488,97 @@ async function scrollPaint(s, tableId) {
   const wheel = await wheelScroll(s);
   await sleep(400);
   wrong.push(...(await paintedRows(s, tableId)));
-  return { ms: med(t), wrong, wheelLoading: wheel.loading };
+  const drags = [];
+  for (const k of [150, 300]) drags.push(await thumbDrag(s, k));
+  await sleep(600);
+  wrong.push(...(await paintedRows(s, tableId)));
+  const keys = await keyReveal(s);
+  return { ms: med(t), wrong, wheelLoading: wheel.loading, drags, keys: keys.bad, keyAt: keys.at };
+}
+
+/**
+ * The keyboard in the table: from the first row's title, ArrowDown 40 times, then ArrowUp 40 times; each time the
+ * active cell must sit inside the scroller between its sticky header and its sticky footer (before the fix the row
+ * ArrowDown reached stayed one row under the footer). Then Tab from the header must reach the first row's checkbox and
+ * its Open button, each visible while focused. Returns what went wrong (`bad`) and where the active
+ * cell ended each time (`at`: its gap to the footer after ArrowDown, to the header after ArrowUp, in px).
+ */
+async function keyReveal(s) {
+  await scrollPaintAt(s, 0);
+  await sleep(600);
+  const where = () =>
+    s.exec(
+      `const sc=document.querySelector('.edb-table-scroll');const a=sc&&sc.querySelector('[data-active]');if(!a)return null;
+       const b=a.getBoundingClientRect();const head=sc.querySelector('.edb-thead').getBoundingClientRect().bottom;
+       const foot=sc.querySelector('.edb-tfoot');const end=foot?foot.getBoundingClientRect().top:sc.getBoundingClientRect().bottom;
+       return {row:Number(a.closest('[data-index]')?.dataset.index),under:Math.round(head-b.top),past:Math.round(b.bottom-end)}`,
+    );
+  const bad = [];
+  const at = [];
+  try {
+    await s.click(await s.find('.edb-table-scroll .edb-tr[data-index="0"] [data-col="0"]'));
+    await sleep(200);
+    for (const [key, want] of [[KEY.down, 40], [KEY.up, 0]]) {
+      await s.keys(key.repeat(40));
+      await sleep(400);
+      const w = await where();
+      if (w) at.push(want ? -w.past : -w.under);
+      if (!w) bad.push('no active cell after the arrow keys');
+      else if (w.row !== want || w.under > 1 || w.past > 1)
+        bad.push(`after ${want ? 'ArrowDown' : 'ArrowUp'} ×40 the active cell is on row ${w.row} (want ${want}), ${w.under > 1 ? `${w.under} px under the header` : w.past > 1 ? `${w.past} px past the footer` : 'in sight'}`);
+    }
+    // Tab reaches the first row's checkbox and then its Open button (after the header's last control), and each shows
+    // while it holds the keyboard focus (review of r5-perf-scroll: they were mounted on hover only). With a cell
+    // active, Tab moves between cells as in a spreadsheet; Escape lets go of the cell and Tab moves focus again.
+    await s.keys(KEY.escape);
+    await sleep(200);
+    const ok = await s.exec(
+      `if(document.querySelector('.edb-table-scroll [data-active]'))return 'a cell is still active after Escape';
+       const b=document.querySelector('.edb-table-scroll .edb-th-add');if(!b)return 'no Add a property button in the header';
+       b.focus();return document.activeElement===b?'':'could not focus the header’s Add a property button'`,
+    );
+    if (ok) bad.push(`before Tab: ${ok}`);
+    else
+      for (const [sel, name] of [['.edb-rowcheck', 'checkbox'], ['.edb-open', 'Open button']]) {
+        await s.keys(KEY.tab);
+        await sleep(300);
+        const f = await s.exec(
+          `const a=document.activeElement;const r=a&&a.closest('.edb-tr');const c=a&&a.closest(arguments[0]);
+           return {row:r?Number(r.dataset.index):null,in:!!c,label:a?(a.getAttribute('aria-label')||a.textContent||'').trim():'',opacity:c?Number(getComputedStyle(c).opacity):null}`,
+          [sel],
+        );
+        if (f.row !== 0 || !f.in) bad.push(`Tab went to "${f.label}" on row ${f.row}, not the first row’s ${name}`);
+        else if (f.opacity < 1) bad.push(`the first row’s ${name} holds the keyboard focus but shows at opacity ${f.opacity}`);
+      }
+  } catch (e) {
+    bad.push(`could not drive the arrow keys: ${e.message}`);
+  }
+  return { bad, at };
+}
+
+/**
+ * A scrollbar thumb dragged fast (review of r5-perf-scroll): from the top of the table, `k` rows further on every
+ * frame (a jump each frame, as a fast drag lands), for 9,000 rows. Each frame the scroller must show rows under its
+ * header, with their data or as placeholders; a frame with none is a blank body (rows held out of view). Only the
+ * first frame, a jump from rest, may hold. `frames`: D data, M some loading, L all loading, _ blank.
+ */
+async function thumbDrag(s, k) {
+  await scrollPaintAt(s, 0);
+  await sleep(600);
+  const frames = await s.execAsync(
+    `const [k,done]=arguments;const sc=document.querySelector('.edb-table-scroll');if(!sc){done('');return}
+     const box=sc.getBoundingClientRect();const head=sc.querySelector('.edb-thead');const top=head?head.getBoundingClientRect().bottom:box.top;
+     const rowH=(sc.querySelector('.edb-tr')||{getBoundingClientRect:()=>({height:36})}).getBoundingClientRect().height||36;
+     const F=Math.floor(9000/k);let f=0;const seen=[];
+     const step=()=>{
+       if(f>0){const on=[...sc.querySelectorAll('.edb-tr')].filter(r=>{const b=r.getBoundingClientRect();return b.bottom>top+1&&b.top<box.bottom-1});
+         const data=on.filter(r=>!r.classList.contains('is-loading')).length;seen.push(!on.length?'_':data===on.length?'D':data?'M':'L')}
+       if(f===F){done(seen.join(''));return}
+       f++;sc.scrollTop=Math.min(sc.scrollHeight-sc.clientHeight,Math.round(rowH*k*f));requestAnimationFrame(step)};
+     requestAnimationFrame(step);`,
+    [k],
+  );
+  return { k, frames, blank: (frames.slice(1).match(/_/g) || []).length };
 }
 
 /**
@@ -508,6 +604,8 @@ async function paintedRows(s, tableId) {
        const want=w?((w.values[tp]&&w.values[tp].v)||[]).map(x=>x.text||'').join('')||'Untitled':null;
        const got=(r.querySelector('.edb-title-text')||{}).textContent||'';
        if(!w||r.dataset.row!==w.id||got!==want)bad.push('row '+i+' shows '+(r.dataset.row||'?')+' "'+got+'", Rust has '+(w?w.id+' "'+want+'"':'none'));
+       const box=r.querySelector('.edb-rowcheck [role=checkbox]');
+       if(!box||!/^Select /.test(box.getAttribute('aria-label')||'')||!r.querySelector('.edb-open-btn'))bad.push('row '+i+' has no "Select" checkbox or "Open" button (screen readers and Tab must find them on every row)');
      }
      return {bad:bad.slice(0,5)};`,
     tableId,
@@ -722,6 +820,9 @@ async function measureLaunches(dataHome, shots, log, { encrypted = false, seeded
           row.scrollPaint = sp.ms;
           row.scrollRows = sp.wrong;
           row.wheelLoading = sp.wheelLoading;
+          row.drags = sp.drags;
+          row.keyReveal = sp.keys;
+          row.keyAt = sp.keyAt;
           await u.shot('table-scrolled');
           row.idle.table = await idleOn(s, dataHome, null);
         }
@@ -777,7 +878,7 @@ export default async function run({ shots }) {
     log(
       `${label} (${RELEASE ? 'release' : 'debug'} limits, median of ${rows.length}): window ${p('window')} ms, ` +
         (enc ? `unlock→Home ${p('unlockToHome')} ms (${rows.map((r) => r.unlockToHome).join('/')}; parts, median: ${unlockSummary(rows)})` : `Home ${p('home')} ms`) +
-        `, warm query ${first.queryWarm} ms, scroll window ${first.scrollWindow} ms (painted ${first.scrollPaint} ms; ordinary scroll: loading rows on ${first.wheelLoading} of 90 frames), ` +
+        `, warm query ${first.queryWarm} ms, scroll window ${first.scrollWindow} ms (painted ${first.scrollPaint} ms; ordinary scroll: loading rows on ${first.wheelLoading} of 90 frames; thumb drag ${(first.drags ?? []).map((d) => `${d.k} rows/frame ${d.frames}`).join(', ') || '—'}; arrow keys: the active row ${first.keyAt?.length === 2 ? `${first.keyAt[0]} px above the footer after ↓40, ${first.keyAt[1]} px below the header after ↑40` : '—'}), ` +
         `Money Overview right after Home ${p('moneyPrompt')} ms (${list('moneyPrompt')}; opened ${list('promptAfter')} ms after Home settled; its first-frame reads took ${list('promptReads')} ms in Rust, the last answered at ${list('promptReadsAt')} ms from the route change, asked again by the visit ${later.map((r) => r.promptAskedAgain?.length ?? '—').join('/') || '—'} of ${later.map((r) => r.promptIpc ?? '—').join('/') || '—'} calls; cold ledger build ${p('coldBuild')} ms: ${list('coldBuild')}; parts ${later.map((r) => JSON.stringify(r.coldParts ?? {})).join(' ')}), ` +
         `after Home's warm-up ${first.moneyOverview} ms, repeat ${first.moneyOverviewAgain} ms, after an edit elsewhere ${first.moneyAfterOtherEdit} ms ` +
         `(finance_overview ${first.overviewIpc} ms, finance_ledger ${first.ledgerIpc} ms), Tasks ${first.tasksRoute} ms, Habits ${first.habitsRoute} ms, ` +
@@ -798,9 +899,11 @@ export default async function run({ shots }) {
     if (first.queryWarm !== undefined) check(first.queryWarm <= LIMIT.query, `${label}: warm database query ${first.queryWarm} ms (limit ${LIMIT.query})`);
     if (first.scrollWindow !== undefined) check(first.scrollWindow <= LIMIT.scroll, `${label}: scroll window ${first.scrollWindow} ms (limit ${LIMIT.scroll})`);
     if (first.scrollPaint !== undefined) check(first.scrollPaint <= LIMIT.scrollPaint, `${label}: scrolling the ${N.table}-row table to its middle painted after ${first.scrollPaint} ms (limit ${LIMIT.scrollPaint})`);
+    if (first.keyReveal) check(!first.keyReveal.length, `${label}: the arrow keys left the active row out of sight in the ${N.table}-row table: ${first.keyReveal.join('; ')}`);
     if (first.scrollRows) check(!first.scrollRows.length, `${label}: after scrolling the ${N.table}-row table, rows on screen do not show the row at their position: ${first.scrollRows.join('; ')}`);
     // Debug builds answer and render several times slower than the brief's release numbers assume: reported there only.
     if (RELEASE && first.wheelLoading !== undefined) check(first.wheelLoading === 0, `${label}: an ordinary fast scroll through the ${N.table}-row table showed loading rows on ${first.wheelLoading} of 90 frames`);
+    for (const d of RELEASE ? (first.drags ?? []) : []) check(d.frames.length > 1 && d.blank === 0, `${label}: dragging the scrollbar thumb ${d.k} rows a frame left the table body empty on ${d.blank} of ${d.frames.length} frames after the first (${d.frames})`);
     if (first.moneyOverview !== undefined) {
       check(first.moneyOverview <= LIMIT.money, `${label}: Money Overview ${first.moneyOverview} ms with ${N.txns} transactions after Home's warm-up (limit ${LIMIT.money})`);
       check(first.moneyOverviewAgain <= LIMIT.money, `${label}: Money Overview repeat visit ${first.moneyOverviewAgain} ms (limit ${LIMIT.money})`);

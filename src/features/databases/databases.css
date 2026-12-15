@@ -297,8 +297,8 @@ textarea.edb-input { height: auto; padding: 6px 8px; resize: none; line-height: 
 .edb-has-body { width: 4px; height: 4px; border-radius: 9999px; background: var(--text-disabled); flex: none; }
 .edb-open { margin-left: auto; padding-left: 4px; flex: none; opacity: 0; transition: opacity var(--dur-fast) var(--ease-out); }
 .edb-tr:hover .edb-open { opacity: 1; }
-/* A row's controls mount on its first hover (TableView, r5-perf-scroll) and arrive with the hover fade. */
-.edb-tr :is(.edb-drag, .edb-rowcheck, .edb-open) { animation: emp-fade-in var(--dur-fast) var(--ease-out); }
+/* A row's checkbox and Open button show while they hold the keyboard focus (Tab reaches them on every row). */
+.edb-tr :is(.edb-rowcheck, .edb-open):has(:focus-visible) { opacity: 1; }
 /* A pooled row element that just started showing another row (TableView Row `data-swap`): its cells change state in
    place, which must not play as a change (no tick drawing in while rows scroll by). */
 .edb-tr[data-swap] * { transition: none; }

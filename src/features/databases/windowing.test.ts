@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { HOLD_MS, NEED_WINDOW, PAGE, SLOT_SPARE, WINDOW, holdRows, pageWindows, planPages, rowSlots, visibleRows } from './windowing';
+import { HOLD_MS, NEED_WINDOW, NO_HOLD, PAGE, REST_MS, SLOT_SPARE, WINDOW, holdRows, pageWindows, planPages, rowSlots, visibleRows, type HoldState } from './windowing';
 
 const none = () => false;
 
@@ -92,32 +92,81 @@ describe('pageWindows (batching pages into db_query windows)', () => {
 describe('holdRows (a jump keeps the last rows until the new ones load)', () => {
   const yes = () => true;
   const no = () => false;
+  /** At rest: the rows on screen last changed long ago. */
+  const rest: HoldState = { since: null, target: null, movedAt: 0 };
+  const holding = (since: number, target: [number, number]): HoldState => ({ since, target, movedAt: 0 });
 
-  test('a jump onto rows that are loading holds, from the first render of the jump', () => {
-    expect(holdRows([0, 40], [5_000, 5_040], yes, null, 1_000)).toEqual({ hold: true, since: 1_000 });
-    expect(holdRows([0, 40], [5_000, 5_040], yes, 1_000, 1_030)).toEqual({ hold: true, since: 1_000 });
+  test('a jump from rest onto rows that are loading holds, from the first render of the jump', () => {
+    expect(holdRows([0, 40], [5_000, 5_040], yes, rest, 1_000)).toEqual({ hold: true, state: holding(1_000, [5_000, 5_040]) });
+    expect(holdRows([0, 40], [5_000, 5_040], yes, holding(1_000, [5_000, 5_040]), 1_030)).toEqual({ hold: true, state: holding(1_000, [5_000, 5_040]) });
+    expect(holdRows([0, 40], [5_000, 5_040], yes, NO_HOLD, 1_000).hold).toBe(true);
   });
 
-  test('the hold ends when the rows are in', () => {
-    expect(holdRows([0, 40], [5_000, 5_040], no, 1_000, 1_020)).toEqual({ hold: false, since: null });
+  test('the hold ends when the rows are in, and the new range counts as moved then', () => {
+    expect(holdRows([0, 40], [5_000, 5_040], no, holding(1_000, [5_000, 5_040]), 1_020)).toEqual({ hold: false, state: { since: null, target: null, movedAt: 1_020 } });
   });
 
   test('a slow load shows placeholders after HOLD_MS', () => {
-    expect(holdRows([0, 40], [5_000, 5_040], yes, 1_000, 1_000 + HOLD_MS - 1).hold).toBe(true);
-    expect(holdRows([0, 40], [5_000, 5_040], yes, 1_000, 1_000 + HOLD_MS)).toEqual({ hold: false, since: null });
+    expect(holdRows([0, 40], [5_000, 5_040], yes, holding(1_000, [5_000, 5_040]), 1_000 + HOLD_MS - 1).hold).toBe(true);
+    expect(holdRows([0, 40], [5_000, 5_040], yes, holding(1_000, [5_000, 5_040]), 1_000 + HOLD_MS)).toEqual({ hold: false, state: { since: null, target: null, movedAt: 1_000 + HOLD_MS } });
+  });
+
+  test('a range that moves on during the hold (the thumb is still being dragged) ends it at once', () => {
+    expect(holdRows([0, 40], [5_300, 5_340], yes, holding(1_000, [5_000, 5_040]), 1_016)).toEqual({ hold: false, state: { since: null, target: null, movedAt: 1_016 } });
+  });
+
+  test('a jump straight after the rows on screen changed does not hold; one after REST_MS of rest does', () => {
+    const moved: HoldState = { since: null, target: null, movedAt: 1_000 };
+    expect(holdRows([5_300, 5_340], [5_600, 5_640], yes, moved, 1_000 + REST_MS - 1)).toEqual({ hold: false, state: { since: null, target: null, movedAt: 1_000 + REST_MS - 1 } });
+    expect(holdRows([5_300, 5_340], [5_600, 5_640], yes, moved, 1_000 + REST_MS).hold).toBe(true);
+  });
+
+  test('a fast scrollbar drag (a jump every frame) holds at most its first frame, and never leaves the body empty after it', () => {
+    let state: HoldState = rest;
+    let shown: [number, number] = [0, 40];
+    const held: number[] = [];
+    for (let f = 0; f < 60; f++) {
+      const now = 10_000 + f * 16;
+      const next: [number, number] = [(f + 1) * 150, (f + 1) * 150 + 40];
+      const h = holdRows(shown, next, yes, state, now);
+      state = h.state;
+      if (h.hold) held.push(f);
+      else shown = next;
+    }
+    expect(held).toEqual([0]);
+  });
+
+  test('jumps made from rest one after another each hold (a click on the track, then another)', () => {
+    let state: HoldState = rest;
+    let shown: [number, number] = [0, 40];
+    for (const [i, next] of ([[5_000, 5_040], [2_500, 2_540], [7_500, 7_540]] as [number, number][]).entries()) {
+      const t = 10_000 + i * 600;
+      const a = holdRows(shown, next, yes, state, t);
+      expect(a.hold).toBe(true);
+      // The rows land 30 ms later.
+      const b = holdRows(shown, next, no, a.state, t + 30);
+      expect(b.hold).toBe(false);
+      state = b.state;
+      shown = next;
+    }
   });
 
   test('a scroll that overlaps the rows on screen never holds, loaded or not', () => {
     const asked: string[] = [];
     const missing = () => (asked.push('asked'), true);
-    expect(holdRows([0, 40], [3, 43], missing, null, 0)).toEqual({ hold: false, since: null });
-    expect(holdRows([100, 140], [60, 100], missing, null, 0).hold).toBe(false);
+    expect(holdRows([0, 40], [3, 43], missing, rest, 1_000)).toEqual({ hold: false, state: { since: null, target: null, movedAt: 1_000 } });
+    expect(holdRows([100, 140], [60, 100], missing, rest, 1_000).hold).toBe(false);
     expect(asked).toEqual([]);
   });
 
+  test('a render of the same range keeps the state as it was', () => {
+    const s: HoldState = { since: null, target: null, movedAt: 500 };
+    expect(holdRows([0, 40], [0, 40], yes, s, 1_000).state).toBe(s);
+  });
+
   test('upward jumps hold too; the first render (nothing shown yet) never does', () => {
-    expect(holdRows([5_000, 5_040], [10, 50], yes, null, 5).hold).toBe(true);
-    expect(holdRows(null, [0, 40], yes, null, 0).hold).toBe(false);
+    expect(holdRows([5_000, 5_040], [10, 50], yes, rest, 5_000).hold).toBe(true);
+    expect(holdRows(null, [0, 40], yes, NO_HOLD, 0).hold).toBe(false);
   });
 });
 

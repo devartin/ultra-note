@@ -78,26 +78,62 @@ export function pageWindows(pages: number[], maxRows: number): [number, number][
  * once. Past this, placeholders show as before (a slow query, a busy disk).
  */
 export const HOLD_MS = 100;
+/**
+ * How long the rows on screen must have stayed put before a jump may hold. A scrollbar thumb dragged fast jumps on
+ * every frame: holding each of those kept rows that were already out of view for up to HOLD_MS at a time, so the body
+ * showed nothing, flickering between empty and full, until the drag slowed (review of r5-perf-scroll). A jump made
+ * from rest (a click on the track, Ctrl+End, a link to a row) still holds.
+ */
+export const REST_MS = 250;
+
+/** A flat table's hold between renders (see `holdRows`). */
+export interface HoldState {
+  /** When the current hold began; `null` when not holding. */
+  since: number | null;
+  /** The range the current hold waits for. */
+  target: [number, number] | null;
+  /** When the range on screen last changed. */
+  movedAt: number;
+}
+
+/** Not holding, and at rest since forever. */
+export const NO_HOLD: HoldState = { since: null, target: null, movedAt: -Infinity };
 
 export interface Hold {
   /** Render the previous rows again rather than the new range. */
   hold: boolean;
-  /** When the current hold began (`null` when not holding), to pass back on the next render. */
-  since: number | null;
+  /** The state to pass back on the next render. */
+  state: HoldState;
 }
+
+const sameRange = (a: [number, number] | null, b: [number, number] | null) => !!a && !!b && a[0] === b[0] && a[1] === b[1];
 
 /**
  * Whether a flat table keeps showing `prev` (the index range it rendered last) while its virtualiser asks for `next`
- * (r5-perf-scroll). Only a jump holds — `next` shares no row with `prev`, as a scrollbar drag or Ctrl+End lands —
- * and only while some of `next` is not loaded (`missing`, asked lazily) and for at most `holdMs` from `since`. An
- * ordinary scroll overlaps what is on screen and never holds: its rows come from the prefetch, and a row that is
- * still loading shows its placeholder at once.
+ * (r5-perf-scroll). Only a jump from rest holds: `next` shares no row with `prev` (a click on the scrollbar track,
+ * Ctrl+End) and the rows on screen had not changed for `restMs`. The hold lasts while some of `next` is not loaded
+ * (`missing`, asked lazily), for at most `holdMs`, and only while the scroll stays where it landed: a range that moves
+ * on during the hold (a thumb drag) ends it at once and shows the new range, its loading rows as placeholders, and
+ * the jumps that follow straight after do not hold. An ordinary scroll overlaps what is on screen and never holds: its
+ * rows come from the prefetch, and a row that is still loading shows its placeholder at once.
  */
-export function holdRows(prev: [number, number] | null, next: [number, number], missing: () => boolean, since: number | null, now: number, holdMs = HOLD_MS): Hold {
+export function holdRows(
+  prev: [number, number] | null,
+  next: [number, number],
+  missing: () => boolean,
+  state: HoldState,
+  now: number,
+  holdMs = HOLD_MS,
+  restMs = REST_MS,
+): Hold {
+  if (state.since !== null) {
+    if (sameRange(state.target, next) && now - state.since < holdMs && missing()) return { hold: true, state };
+    // The rows landed, the wait ran out, or the scroll moved on: the new range shows from now.
+    return { hold: false, state: { since: null, target: null, movedAt: now } };
+  }
   const jumped = !!prev && (next[0] > prev[1] || next[1] < prev[0]);
-  if (!jumped || !missing()) return { hold: false, since: null };
-  const start = since ?? now;
-  return now - start < holdMs ? { hold: true, since: start } : { hold: false, since: null };
+  if (jumped && now - state.movedAt >= restMs && missing()) return { hold: true, state: { since: now, target: next, movedAt: state.movedAt } };
+  return { hold: false, state: sameRange(prev, next) ? state : { since: null, target: null, movedAt: now } };
 }
 
 /** Spare row slots beyond the most rows a table has rendered at once (see `rowSlots`). */
