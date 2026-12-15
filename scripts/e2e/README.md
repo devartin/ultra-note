@@ -147,6 +147,12 @@ the desktop engine.
   (`FAIL <spec> … — ENVIRONMENT PROBLEM again: …`). A spec that passes despite a reload gets a `note:` line.
   `E2E_NO_RETRY=1` turns the retry off. A release build (`frontendDist` from a private `vite build`, see above) has no
   Vite client, so none of this can happen there: use one when a run must not depend on other people's dev server.
+- **The backend does one-off work 3 s after an unlock.** `background.rs` `on_unlock` waits `AFTER_UNLOCK_DELAY`, then
+  writes the month's net-worth snapshot (when Money is installed) and nudges the calendar sync; screens showing that
+  data reload it once (Home's 300 ms reload debounces). That is a reload after a real change, not an idle loop, but an
+  idle check that overlaps it counts the timers: a fast first run reaches Home about 1–2 s after the unlock. Call
+  `waitUnlockFollowUp(s)` (flows.mjs; it uses `s.unlockedBy`, which `onboardPlain` / `onboardEncrypted` set when Home
+  shows) before such a check, as motion-idle does.
 - **WebKitWebDriver input degrades within a session.** After a button-2 (right-click) pointer action, or after about
   ten minutes of one long session, pointer actions can stop sending `pointerdown` (Radix menus and toolbar menus no
   longer open) and Shift goes missing from typed text (`:` arrives as `;`, capitals as lower case). The app itself

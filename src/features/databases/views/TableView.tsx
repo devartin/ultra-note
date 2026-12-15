@@ -37,7 +37,7 @@ import { CellView, isRightAligned, MiniCheck, RowIcon } from '../properties/Cell
 import { TypeIcon } from '../properties/meta';
 import { AddPropertyMenu, PropertyMenu } from '../properties/PropertyMenu';
 import { useController, type ControllerSnapshot } from '../ViewController';
-import { HOLD_MS, holdRows, rowSlots, visibleRows } from '../windowing';
+import { HOLD_MS, holdRows, NO_HOLD, rowSlots, visibleRows, type HoldState } from '../windowing';
 import { EmptyRows } from './EmptyRows';
 import { RollText } from './RollText';
 import { revealScrollLeft } from './tableScroll';
@@ -171,15 +171,9 @@ interface RowProps {
 }
 
 const Row = memo(function Row({ row, index, cols, title, range, padLeft, padRight, active, selected, wrap, readOnly, canDrag, top, height, wrapRows, measure, onCell, onSelect, onOpen, onToggle, onDragHandle, dropLine }: RowProps) {
-  // The hover controls (drag handle, row checkbox, Open) mount the first time the row is pointed at or focused, and
-  // whenever it is selected or holds the keyboard cell: a jump through a long table lays out forty fresh rows, and
-  // their invisible controls (three icons each) were a third of that layout (r5-perf-scroll). Once mounted they stay
-  // for that row, so the hover fade still runs both ways; a pooled row element showing another row starts without
-  // them (a pointer resting on it arms it again on its next move).
-  const [armedFor, setArmedFor] = useState<Id | null>(null);
-  const armed = !!row && armedFor === row.id;
-  const controls = armed || selected || active >= 0;
-  const arm = armed || !row ? undefined : () => setArmedFor(row.id);
+  // Every row carries its controls (row checkbox, Open, drag handle), shown on hover, selection or keyboard focus, so
+  // a screen reader finds "Select row" and "Open in side peek" on each row and Tab reaches them. Pooled row elements
+  // (r5-perf-scroll) keep them across jumps: only their labels and state change.
   const el = useRef<HTMLDivElement | null>(null);
   const setEl = useCallback((n: HTMLDivElement | null) => {
     el.current = n;
@@ -188,10 +182,11 @@ const Row = memo(function Row({ row, index, cols, title, range, padLeft, padRigh
   const rowId = row?.id;
   // This element showed another row until this render (pooled slots): its cells change state in place, and that must
   // not play as a change (a checkbox tick drawing in, a cap fading) while rows scroll by. `data-swap` turns the
-  // row's transitions off for that one style change (databases.css); the row's next render (an edit, a hover arming
-  // its controls) drops it, so a person's own change still animates.
+  // row's transitions off for that one style change (databases.css); the row's next render (an edit, or the pointer
+  // or focus arriving, which re-render it once) drops it, so a person's own change and the hover fade still animate.
   const shownId = useRef(rowId);
   const swapped = shownId.current !== rowId;
+  const [, unswap] = useReducer((n: number) => n + 1, 0);
   useLayoutEffect(() => {
     shownId.current = rowId;
     // A row element that now shows another row (pooled slots, or a move/delete shifting rows under it) lets go of
@@ -242,13 +237,11 @@ const Row = memo(function Row({ row, index, cols, title, range, padLeft, padRigh
               {plainText(v?.t === 'text' ? v.v : []) || 'Untitled'}
             </span>
             {row.hasBody ? <span className="edb-has-body" title="Has page content" /> : null}
-            {controls ? (
-              <span className="edb-open">
-                <button type="button" className="edb-open-btn" onClick={(e) => (e.stopPropagation(), onOpen(row.id))} title="Open in side peek">
-                  <PanelRight size={12} aria-hidden /> Open
-                </button>
-              </span>
-            ) : null}
+            <span className="edb-open">
+              <button type="button" className="edb-open-btn" onClick={(e) => (e.stopPropagation(), onOpen(row.id))} title="Open in side peek">
+                <PanelRight size={12} aria-hidden /> Open
+              </button>
+            </span>
           </>
         ) : (
           <CellView prop={p} cell={v} wrap={wrap[p.id]} onChange={ro ? undefined : (nv) => onToggle(row, p, nv)} readOnly={ro} />
@@ -268,21 +261,18 @@ const Row = memo(function Row({ row, index, cols, title, range, padLeft, padRigh
       aria-selected={selected || undefined}
       data-drop={dropLine ?? undefined}
       data-swap={swapped ? '' : undefined}
-      onPointerEnter={arm}
-      onPointerMove={arm}
-      onFocus={arm}
+      onPointerEnter={swapped ? unswap : undefined}
+      onFocus={swapped ? unswap : undefined}
     >
       <div className="edb-gutter">
-        {controls && canDrag && onDragHandle ? (
+        {canDrag && onDragHandle ? (
           <span className="edb-drag" onPointerDown={(e) => onDragHandle(e, row, index)} aria-label="Drag to reorder" role="button" tabIndex={-1}>
             <GripVertical size={14} aria-hidden />
           </span>
         ) : null}
-        {controls ? (
-          <span className="edb-rowcheck" onClick={(e) => e.stopPropagation()}>
-            <MiniCheck checked={selected} onChange={(on) => onSelect(row.id, on, false)} label={`Select ${rowTitle(row, title.prop.id) || 'row'}`} />
-          </span>
-        ) : null}
+        <span className="edb-rowcheck" onClick={(e) => e.stopPropagation()}>
+          <MiniCheck checked={selected} onChange={(on) => onSelect(row.id, on, false)} label={`Select ${rowTitle(row, title.prop.id) || 'row'}`} />
+        </span>
       </div>
       {cell(title, 0, true)}
       <div className="edb-pad" style={{ width: padLeft }} />
@@ -409,6 +399,10 @@ export function TableView() {
     getScrollElement: () => scrollRef.current,
     estimateSize: () => rowH,
     overscan: OVERSCAN,
+    // Revealing a row at the bottom (ArrowDown past the last row in view, a new row): the rows start below the sticky
+    // header (one row tall), which the virtualiser's offsets leave out, and the sticky footer (one row tall) covers
+    // the scroller's last row, so the row ends that much higher or it stays out of sight.
+    scrollPaddingEnd: 2 * rowH,
     measureElement: wrapAny ? (el) => (el as HTMLElement).getBoundingClientRect().height : undefined,
   });
   const items = virtualizer.getVirtualItems();
@@ -418,27 +412,28 @@ export function TableView() {
     if (!grouped && snap.ready) void controller.ensureRange(first, last);
   }, [first, last, grouped, controller, snap.ready]);
 
-  // r5-perf-scroll: a jump onto rows that are still loading keeps the rows already in the DOM (out of view now) for up
-  // to HOLD_MS instead of mounting placeholders, and row elements are pooled (keyed by slot), so the rows that arrive
-  // replace the text of row elements already there and paint once (windowing.ts holdRows, rowSlots). Flat tables with
-  // fixed row heights only: grouped tables and wrapped (measured) rows keep per-row keys and placeholders.
+  // r5-perf-scroll: a jump from rest onto rows that are still loading keeps the rows already in the DOM (out of view
+  // now) for up to HOLD_MS instead of mounting placeholders, and row elements are pooled (keyed by slot), so the rows
+  // that arrive replace the text of row elements already there and paint once (windowing.ts holdRows, rowSlots). A
+  // scroll still on the move (a thumb drag) never holds: it shows each range as it comes, placeholders included. Flat
+  // tables with fixed row heights only: grouped tables and wrapped (measured) rows keep per-row keys and placeholders.
   const pooled = !grouped && !wrapAny;
   const shownRef = useRef<VirtualItem[]>([]);
-  const holdSince = useRef<number | null>(null);
+  const holdState = useRef<HoldState>(NO_HOLD);
   const [holdTick, rehold] = useReducer((n: number) => n + 1, 0);
   let shown = items;
   if (pooled && items.length) {
     const prev = shownRef.current;
-    const h = holdRows(prev.length ? [prev[0].index, prev[prev.length - 1].index] : null, [first, last], () => items.some((it) => !controller.rowAt(it.index)), holdSince.current, performance.now());
-    holdSince.current = h.since;
+    const h = holdRows(prev.length ? [prev[0].index, prev[prev.length - 1].index] : null, [first, last], () => items.some((it) => !controller.rowAt(it.index)), holdState.current, performance.now());
+    holdState.current = h.state;
     if (h.hold) shown = prev;
-  } else holdSince.current = null;
+  } else holdState.current = NO_HOLD;
   const holding = shown !== items;
   useLayoutEffect(() => {
     shownRef.current = shown;
   });
   useEffect(() => {
-    const since = holdSince.current;
+    const since = holdState.current.since;
     if (!holding || since === null) return;
     // Placeholders after HOLD_MS if the rows are slow (a re-render re-checks; the hold ends earlier when they land).
     const t = window.setTimeout(rehold, Math.max(0, since + HOLD_MS - performance.now()) + 1);

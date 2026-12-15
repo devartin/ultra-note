@@ -9,7 +9,7 @@
 // window allows none at all.
 import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
-import { waitBoot, onboardPlain, onboardEncrypted, endSession, waitHome, holdDevReloads } from '../lib/flows.mjs';
+import { waitBoot, onboardPlain, onboardEncrypted, endSession, waitHome, holdDevReloads, waitUnlockFollowUp } from '../lib/flows.mjs';
 import { installIdleProbe, idleWindow, formatIdle } from '../../gates/idle-probe.mjs';
 import { startMutationLog, mutationLog, describeMutations } from '../lib/mutations.mjs';
 
@@ -42,6 +42,11 @@ export default async function run({ shots }) {
     try {
       await waitBoot(s, u);
       await onboardPlain(s, u, { apps: ['Money'] });
+      // The backend's one-off work 3 s after the unlock (the month's net-worth snapshot, with Money installed) makes Home
+      // reload once; on a fast release run that landed inside Home's idle window, whose 300 ms reload debounces then
+      // counted as idle timers. Measure once it is over: a reload after a real change is not an idle loop.
+      const followUp = await waitUnlockFollowUp(s);
+      report.push(`after the unlock's follow-up work: waited ${followUp.waited} ms, last data event at ${followUp.lastEvent ?? 'none'} ms`);
       await installIdleProbe(s);
       const go = async (hash) => {
         await s.exec('location.hash=arguments[0]', [hash]);

@@ -149,6 +149,44 @@ export async function waitHome(s, ms = 60000) {
   throw new Error('Home did not open');
 }
 
+/** How long the backend waits after an unlock before its follow-up work (src-tauri/src/background.rs `AFTER_UNLOCK_DELAY`). */
+const AFTER_UNLOCK_MS = 3000;
+
+/**
+ * Wait until the backend's one-off work after an unlock is over. 3 s after an unlock it writes the month's net-worth
+ * snapshot (when Money is installed) and nudges the calendar sync (background.rs `on_unlock`); a screen showing that
+ * data reloads it once, and an idle check overlapping that reload counts its debounce timers (motion-idle's Home step
+ * on a fast release run). Waits until `AFTER_UNLOCK_MS` after `s.unlockedBy` (set by `onboardPlain` /
+ * `onboardEncrypted` once Home showed, so the unlock was before it), then until no `db:changed` or `page:changed`
+ * arrived for `quietMs`. Returns how long it waited and when the last such event came (ms from the start, or null).
+ */
+export async function waitUnlockFollowUp(s, { quietMs = 1000, maxMs = 20000 } = {}) {
+  const t0 = Date.now();
+  const until = (s.unlockedBy ?? t0) + AFTER_UNLOCK_MS;
+  const ids = await s
+    .execAsync(
+      `const done=arguments[arguments.length-1];const T=window.__TAURI_INTERNALS__;window.__e2eDataEventAt=null;` +
+        `const cb=T.transformCallback(()=>{window.__e2eDataEventAt=Date.now()});` +
+        `Promise.all(['db:changed','page:changed'].map(ev=>T.invoke('plugin:event|listen',{event:ev,target:{kind:'Any'},handler:cb}).then(id=>[ev,id],()=>null)))` +
+        `.then(ids=>done(ids.filter(Boolean)))`,
+    )
+    .catch(() => []);
+  let last = null;
+  while (Date.now() - t0 < maxMs) {
+    last = await s.exec('return window.__e2eDataEventAt').catch(() => last);
+    const now = Date.now();
+    if (now >= until && now - Math.max(t0, last ?? 0) >= quietMs) break;
+    await sleep(100);
+  }
+  await s
+    .exec(
+      `const T=window.__TAURI_INTERNALS__;for(const [ev,id] of arguments[0])T.invoke('plugin:event|unlisten',{event:ev,eventId:id}).catch(()=>{});return true`,
+      [ids],
+    )
+    .catch(() => undefined);
+  return { waited: Date.now() - t0, lastEvent: last === null ? null : last - t0 };
+}
+
 /**
  * Finish first run without a password (screen 1, then "Not now"). `apps` are card labels or app ids (0.3.x labels are
  * mapped); Tasks is picked too unless `tasks: false`, as 0.3.x pre-ticked it. Returns on Home once the apps are built.
@@ -158,6 +196,8 @@ export async function onboardPlain(s, u, { name = 'Alex', apps = [], tasks = tru
   await u.click('Not now');
   await u.click('Start using Ultranote');
   await waitHome(s);
+  // Home shows only for an open workspace: the unlock was before this (see waitUnlockFollowUp).
+  s.unlockedBy = Date.now();
   await u.waitText('Start here', 30000).catch(() => undefined);
   if (waitApps) await waitForApps(s, u);
   await sleep(500);
@@ -193,6 +233,7 @@ export async function onboardEncrypted(s, u, { name = 'Alex', apps = [], tasks =
   await u.click("I've saved my recovery key");
   await u.click('Start using Ultranote');
   await waitHome(s);
+  s.unlockedBy = Date.now();
   if (waitApps) await waitForApps(s, u);
   await sleep(500);
   return { words };
