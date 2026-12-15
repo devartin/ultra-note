@@ -43,6 +43,12 @@ interface SetupState {
   workspaceId: Id | null;
   /** True when this session built (or is building) something: Home shows the progress section. */
   active: boolean;
+  /**
+   * The shell has just opened and `resumeSetup` is still finding out whether a first run cut short left apps to build.
+   * Home does not settle before the answer, so a resumed build's rows (and the wait for its apps) are there from its
+   * first settled frame.
+   */
+  checking: boolean;
   dismiss(): void;
 }
 
@@ -51,6 +57,7 @@ export const useSetup = create<SetupState>()((set) => ({
   running: false,
   workspaceId: null,
   active: false,
+  checking: false,
   dismiss: () => set({ active: false }),
 }));
 
@@ -106,16 +113,13 @@ let runningFor: Id | null = null;
  */
 export async function resumeSetup(workspaceId: Id): Promise<void> {
   if (runningFor) return;
-  const plan = await kvGet<SetupPlan>("plan");
-  if (!plan) return;
-  // Quitting on the recovery-key screen still left a usable workspace: first run counts as done from here on.
-  void completeFirstRun().catch(() => undefined);
-  if (!plan.apps?.length) return;
-  const built = new Set((await kvGet<string[]>("built")) ?? []);
-  const instances: LifeAppInstance[] = await api.lifeapp.instances({ workspaceId }).catch(() => []);
-  const installed = new Map(instances.filter((i) => !i.detached).map((i) => [i.appId, i.id]));
-  const todo = plan.apps.filter((a) => !built.has(a) && !installed.has(a));
-  if (!todo.length) return;
+  useSetup.setState({ checking: true });
+  const left = await leftToBuild(workspaceId).catch(() => null);
+  if (!left || runningFor) {
+    useSetup.setState({ checking: false });
+    return;
+  }
+  const { plan, todo, installed, built } = left;
   runningFor = workspaceId;
   // The rows say what really exists (r3-x-resume): an app the workspace has is done, one still to build is pending,
   // and one built earlier that is no longer there (removed or detached since) is left out: it is neither ready nor
@@ -124,6 +128,7 @@ export async function resumeSetup(workspaceId: Id): Promise<void> {
     workspaceId,
     active: true,
     running: true,
+    checking: false,
     rows: plan.apps
       .filter((appId) => todo.includes(appId) || installed.has(appId))
       .map((appId) => ({
@@ -143,6 +148,21 @@ export async function resumeSetup(workspaceId: Id): Promise<void> {
       .refreshLifeapps()
       .catch(() => undefined);
   }
+}
+
+/** What the saved plan still lacks, or null when there is nothing to build (no plan, or every app built or present). */
+async function leftToBuild(workspaceId: Id): Promise<{ plan: SetupPlan; todo: string[]; installed: Map<string, Id>; built: Set<string> } | null> {
+  const [plan, builtList] = await Promise.all([kvGet<SetupPlan>("plan"), kvGet<string[]>("built")]);
+  if (!plan) return null;
+  // Quitting on the recovery-key screen still left a usable workspace: first run counts as done from here on.
+  void completeFirstRun().catch(() => undefined);
+  const built = new Set(builtList ?? []);
+  // Every app built is the usual case on a later launch: it needs no look at the workspace's apps.
+  if (!plan.apps?.some((a) => !built.has(a))) return null;
+  const instances: LifeAppInstance[] = await api.lifeapp.instances({ workspaceId }).catch(() => []);
+  const installed = new Map(instances.filter((i) => !i.detached).map((i) => [i.appId, i.id]));
+  const todo = plan.apps.filter((a) => !built.has(a) && !installed.has(a));
+  return todo.length ? { plan, todo, installed, built } : null;
 }
 
 async function buildOne(workspaceId: Id, appId: string, built: Set<string>): Promise<void> {

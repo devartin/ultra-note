@@ -1511,6 +1511,44 @@ mod tests {
         check("EUR", '€');
     }
 
+    /// r5-apps-currency: Investments values its holdings in the workspace's base currency. Money in another currency
+    /// leaves them out of its figures (no exchange rates are kept) instead of adding dollars to pounds; back in the
+    /// base currency it counts them again.
+    #[test]
+    fn money_counts_investments_only_in_their_currency() {
+        use super::super::finance;
+        let (_dir, store) = finance::test_support::temp_store();
+        let ws = store.workspace_list().unwrap().remove(0).id;
+        let cur =
+            |code: &str, fmt: &str| json!({"code": code, "numberFormat": fmt, "monthStartDay": 1});
+        let install = |app: &str, answers: serde_json::Value| {
+            let req: emp_store::LifeappInstall = serde_json::from_value(json!({
+                "appId": app, "answers": answers, "mode": "quick", "disabledKeys": [], "workspaceId": ws,
+                "sampleData": true
+            }))
+            .unwrap();
+            store
+                .lifeapp_install(&req, &emp_store::NoProgress)
+                .unwrap()
+                .instance_id
+        };
+        let money = install("money-hq", json!({"currency": cur("GBP", "en-GB")}));
+        install("portfolio", json!({}));
+        let today = finance::local_today(&store);
+        let counted = || {
+            finance::portfolio_marks_cached(&store, None, &money, today, None)
+                .unwrap()
+                .is_some()
+        };
+        assert!(!counted(), "dollar holdings counted in a pound net worth");
+        let mut a = store.lifeapp_raw_answers(&money).unwrap();
+        a.insert("currency".into(), cur("USD", "en-US"));
+        store
+            .lifeapp_tuneup_apply(&money, &a, &[], &emp_store::NoProgress)
+            .unwrap();
+        assert!(counted(), "Money in the base currency left Investments out");
+    }
+
     #[test]
     fn ids_are_restricted() {
         assert!(app_id("id", "money-hq").is_ok());

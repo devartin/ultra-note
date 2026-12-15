@@ -408,9 +408,10 @@ export async function loadTaskTags(): Promise<TaskTags | null> {
  * The last contexts, areas, lists and Money categories read (each palette or capture field load refreshes them), so a
  * preview whose caller passes none (Home's capture field) can still say what a #tag sets. Warmed on first need.
  */
-const seen: { taskTags: TaskTags | null; categories: { id: Id; name: string }[] | null; loading: Promise<unknown> | null } = {
+const seen: { taskTags: TaskTags | null; categories: { id: Id; name: string }[] | null; currency: string | null; loading: Promise<unknown> | null } = {
   taskTags: null,
   categories: null,
+  currency: null,
   loading: null,
 };
 function warm(load: () => Promise<unknown>): void {
@@ -500,6 +501,14 @@ export interface MoneyTarget {
   txns: DbSchema;
   accounts: { id: Id; name: string }[];
   categories: { id: Id; name: string }[];
+  /** The currency Money keeps its amounts in: the one chosen in its setup (the amount column's), else the vault's. */
+  currency: string;
+}
+
+/** The currency of Money's amount column, else the workspace base currency. */
+function amountCurrency(txns: DbSchema): string {
+  const code = prop(txns, "txn.amount")?.config.currency;
+  return typeof code === "string" && /^[A-Z]{3}$/.test(code) ? code : selectBaseCurrency(useSettings.getState());
 }
 
 /**
@@ -510,6 +519,7 @@ export async function loadMoneyTarget(): Promise<MoneyTarget | null> {
   try {
     const t = await readMoneyTarget();
     seen.categories = t?.categories ?? null;
+    seen.currency = t?.currency ?? null;
     return t;
   } catch {
     return null;
@@ -538,7 +548,7 @@ async function readMoneyTarget(): Promise<MoneyTarget | null> {
         return { id: r.id, name: v && v.t === "text" ? v.v.map((x) => x.text).join("") : "" };
       })
     : [];
-  return { instanceId: money.id, txns, accounts, categories };
+  return { instanceId: money.id, txns, accounts, categories, currency: amountCurrency(txns) };
 }
 
 const LAST_ACCOUNT = { ns: "ui.capture", key: "lastAccount" } as const;
@@ -560,7 +570,7 @@ async function commitMoney(c: Extract<Capture, { kind: "money" }>, accountId: Id
   const values: Record<Id, CellValue> = {
     [s.database.primaryPropId]: text(c.payee),
     [r["txn.date"]]: { t: "date", v: { start: dayIso(c.date), time: false } },
-    [r["txn.amount"]]: { t: "money", v: Number(c.amount).toFixed(2), cur: selectBaseCurrency(useSettings.getState()) },
+    [r["txn.amount"]]: { t: "money", v: Number(c.amount).toFixed(2), cur: t.currency },
     [r["txn.account"]]: { t: "relation", v: [acct.id] },
   };
   if (cat && r["txn.category"]) values[r["txn.category"]] = { t: "relation", v: [cat.id] };
@@ -598,7 +608,7 @@ export async function commitCapture(
 /** One-line description of what Enter will do, for the capture row and the Home field. */
 export function describeCapture(
   c: Capture,
-  ctx: { lifeOs: boolean; money: boolean; account?: string | null; categories?: { id: Id; name: string }[]; taskTags?: TaskTags | null },
+  ctx: { lifeOs: boolean; money: boolean; account?: string | null; categories?: { id: Id; name: string }[]; currency?: string | null; taskTags?: TaskTags | null },
 ): { title: string; meta: string[] } {
   if (c.kind === "error") return { title: c.message, meta: [] };
   if (c.kind === "task") {
@@ -616,8 +626,9 @@ export function describeCapture(
   }
   if (c.kind === "note") return { title: `Note: ${c.text}`, meta: ["Today’s note"] };
   const n = Number(c.amount);
-  // Formatted the region's way ("−12,50 €" in Germany), not always in English (EE-15).
-  const amt = formatMoney({ amount: c.amount.replace(/^-/, ""), currency: selectBaseCurrency(useSettings.getState()) });
+  // Formatted the region's way ("−12,50 €" in Germany), not always in English (EE-15), in Money's currency.
+  const currency = ctx.currency ?? seen.currency ?? selectBaseCurrency(useSettings.getState());
+  const amt = formatMoney({ amount: c.amount.replace(/^-/, ""), currency });
   const meta = [shortDay(c.date)];
   if (c.category) {
     const cats = ctx.categories ?? seen.categories;

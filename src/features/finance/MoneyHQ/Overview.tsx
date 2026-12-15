@@ -36,6 +36,7 @@ import { Figure } from "../shared/Figure";
 import { debtFreeKind, loadDebtPlanChoice, STRATEGY_LABEL, useDebtPlanChoice } from "../shared/debtPlanChoice";
 import { prefetchRead, readKey, useAsync, useDbChanged, useScrubIdx, useScrubStore, type ScrubStore } from "../shared/hooks";
 import { InsightCard, Pending, Quiet, Section } from "../shared/ui";
+import { baseCurrency } from "../shared/currency";
 import { localInsights } from "./insights";
 import { debtInputs, debtPlanStart, ledgerRead, overdrawnAccounts, useLedgerCtx } from "./ledger";
 import { useMoney, type MoneyDest } from "./MoneyHQ";
@@ -367,6 +368,7 @@ function NetWorthHero({ chart }: { chart: boolean }) {
             tooltip={false}
             onScrub={scrub.set}
             summaryLabel="Net worth"
+            currency={l.currency || baseCurrency()}
             loading={s.loading && !s.data}
             // One point per month: in your first month there is nothing to compare yet (fix1 e2e-b#5).
             empty={data.length < 2 ? "Your trend appears once there’s a second month to compare" : undefined}
@@ -943,7 +945,7 @@ function CashFlow() {
         // A secondary card: its placeholder does not count as loading for the Overview's route-ready (top of file).
         <Pending kind="chart" />
       ) : (
-        <c.Sankey nodes={nodes} links={data?.links ?? []} height={SANKEY_HEIGHT} summaryLabel={`Cash flow, ${monthLabel(month)}`} />
+        <c.Sankey nodes={nodes} links={data?.links ?? []} height={SANKEY_HEIGHT} currency={l.currency || baseCurrency()} summaryLabel={`Cash flow, ${monthLabel(month)}`} />
       )}
     </Section>
   );

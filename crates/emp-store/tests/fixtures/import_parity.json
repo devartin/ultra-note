@@ -1961,17 +1961,11 @@
     ],
     [
      "0",
-     {
-      "t": "rating",
-      "v": 1.0
-     }
+     "bad"
     ],
     [
      "-2",
-     {
-      "t": "rating",
-      "v": 1.0
-     }
+     "bad"
     ],
     [
      "4.5",
@@ -2000,10 +1994,7 @@
     ],
     [
      "-0.5",
-     {
-      "t": "rating",
-      "v": 1.0
-     }
+     "bad"
     ],
     [
      "abc",
@@ -2015,10 +2006,7 @@
     ],
     [
      "(3)",
-     {
-      "t": "rating",
-      "v": 1.0
-     }
+     "bad"
     ],
     [
      "5",
@@ -2036,10 +2024,7 @@
     ],
     [
      "5.5%",
-     {
-      "t": "rating",
-      "v": 1.0
-     }
+     "bad"
     ]
    ],
    "config": {},
@@ -2064,10 +2049,7 @@
     ],
     [
      "11",
-     {
-      "t": "rating",
-      "v": 10.0
-     }
+     "bad"
     ],
     [
      "0.5",
@@ -2085,10 +2067,7 @@
     ],
     [
      "10.5",
-     {
-      "t": "rating",
-      "v": 10.0
-     }
+     "bad"
     ]
    ],
    "config": {
@@ -2146,17 +2125,11 @@
     ],
     [
      "150",
-     {
-      "t": "progress",
-      "v": 1.0
-     }
+     "bad"
     ],
     [
      "-1",
-     {
-      "t": "progress",
-      "v": 0.0
-     }
+     "bad"
     ],
     [
      "100",
@@ -2192,17 +2165,11 @@
     ],
     [
      "1e3",
-     {
-      "t": "progress",
-      "v": 1.0
-     }
+     "bad"
     ],
     [
      "(50)",
-     {
-      "t": "progress",
-      "v": 0.0
-     }
+     "bad"
     ]
    ],
    "config": {},
@@ -6299,14 +6266,6 @@
        "t": "phone",
        "v": "+1 555"
       },
-      "Prog": {
-       "t": "progress",
-       "v": 1.0
-      },
-      "Stars": {
-       "t": "rating",
-       "v": 1.0
-      },
       "State": {
        "t": "status",
        "v": "Done"
@@ -6380,10 +6339,6 @@
        "t": "select",
        "v": "Novel"
       },
-      "Prog": {
-       "t": "progress",
-       "v": 0.0
-      },
       "Stars": {
        "t": "rating",
        "v": 5.0
@@ -6430,10 +6385,6 @@
       "Prog": {
        "t": "progress",
        "v": 0.5
-      },
-      "Stars": {
-       "t": "rating",
-       "v": 1.0
       },
       "State": {
        "t": "status",
@@ -7065,7 +7016,7 @@
      }
     ],
     "warnings": [
-     "43 values couldn’t be converted and were left empty."
+     "47 values couldn’t be converted and were left empty."
     ]
    },
    "target": {

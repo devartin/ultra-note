@@ -79,8 +79,9 @@ describe('table import warnings (mock parity with Rust)', () => {
     const r = await (await api.db.importCsv({ grantId, target: { databaseId: db.id, mapping } })).result;
     expect(r.inserted).toBe(4);
     // Emma: abc, maybe, Poem, Poetry, not a url, someday, cheap, 9 stars (of 5), lots, "BRK B", weekly (11);
-    // Ulysses: example.com (no scheme) and a price with 9 decimals (2). The desktop app says the same.
-    expect(r.warnings).toEqual(['13 values couldn’t be converted and were left empty.']);
+    // Hamlet's 0 stars (below one star: fix round 5); Ulysses: example.com (no scheme) and a price with 9 decimals (2).
+    // The desktop app says the same.
+    expect(r.warnings).toEqual(['14 values couldn’t be converted and were left empty.']);
 
     const after = await api.db.getSchema({ id: db.id });
     const names = (p: string) => ((after.properties.find((x) => x.id === id(p))!.config.options ?? []) as { name: string }[]).map((o) => o.name);
@@ -98,7 +99,7 @@ describe('table import warnings (mock parity with Rust)', () => {
     expect(cell(0, 'Tags')).toEqual([opt('Tags', 'Fiction'), opt('Tags', 'Classic')]);
     for (const p of ['Pages', 'Done', 'Kind', 'Tags', 'Site', 'When', 'Price', 'Stars', 'Read', 'Symbol', 'Repeat']) expect([p, cell(1, p)]).toEqual([p, null]);
     expect(cell(1, 'Mail')).toBe('anything');
-    expect([cell(2, 'Pages'), cell(2, 'Done'), cell(2, 'Kind'), cell(2, 'Stars'), cell(2, 'Symbol')]).toEqual([-3, false, opt('Kind', 'Novel'), 1, 'MSFT:XNAS']);
+    expect([cell(2, 'Pages'), cell(2, 'Done'), cell(2, 'Kind'), cell(2, 'Stars'), cell(2, 'Symbol')]).toEqual([-3, false, opt('Kind', 'Novel'), null, 'MSFT:XNAS']);
     expect(cell(2, 'Tags')).toEqual([opt('Tags', 'Fiction')]);
     expect(cell(2, 'Site')).toBe('mailto:x@example.com');
     expect(cell(2, 'When')).toEqual({ start: '2026-11-26T15:00:00Z', time: true });

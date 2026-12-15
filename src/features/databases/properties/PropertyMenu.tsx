@@ -8,13 +8,13 @@ import {
   ArrowDownWideNarrow, ArrowLeft, ArrowLeftToLine, ArrowRightToLine, ArrowUpNarrowWide, ChevronRight, Copy, EyeOff, Filter, Group,
   Settings2, Trash2, WrapText,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as RP from '@radix-ui/react-popover';
 import { api, runJob } from '@/backend';
 import type { DbSchema, Id, Property, PropType, View } from '@/backend/types';
 import { cn } from '@/lib/cn';
 import { notify } from '@/stores/toasts';
-import { useUndo } from '@/stores/undo';
+import { useUndo, type UndoCommand } from '@/stores/undo';
 import { AlertDialog } from '@/ui/AlertDialog';
 import { keepOpenForTopLayer } from '@/ui/layer';
 import { Button } from '@/ui/Button';
@@ -26,9 +26,9 @@ import { useToastPressKeepsFocus } from './keepOpen';
 import { needsSetup, PropertyConfig, savePropConfig } from './PropertyConfig';
 import { TypeIcon } from './meta';
 
-function MenuBtn({ icon, children, onClick, destructive, trailing, disabled }: { icon?: ReactNode; children: ReactNode; onClick?: () => void; destructive?: boolean; trailing?: ReactNode; disabled?: boolean }) {
+function MenuBtn({ icon, children, onClick, destructive, trailing, disabled, describedBy }: { icon?: ReactNode; children: ReactNode; onClick?: () => void; destructive?: boolean; trailing?: ReactNode; disabled?: boolean; describedBy?: string }) {
   return (
-    <button type="button" className="emp-menu-item w-full" data-destructive={destructive ? '' : undefined} data-disabled={disabled ? '' : undefined} disabled={disabled} onClick={onClick}>
+    <button type="button" className="emp-menu-item w-full" data-destructive={destructive ? '' : undefined} data-disabled={disabled ? '' : undefined} disabled={disabled} aria-describedby={describedBy} onClick={onClick}>
       {icon ? <span className="emp-menu-icon">{icon}</span> : null}
       <span className="emp-menu-label text-left">{children}</span>
       {trailing ? <span className="emp-menu-trail">{trailing}</span> : null}
@@ -138,13 +138,36 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
   };
   const convert = async (to: PropType) => {
     setBusy(true);
-    try {
-      await runJob(api.db.propertyConvert(to === 'select' || to === 'multi_select' || to === 'status' ? { id: prop.id, to } : { id: prop.id, to, config: defaultConfig(to) }));
+    const req = to === 'select' || to === 'multi_select' || to === 'status' ? { id: prop.id, to } : { id: prop.id, to, config: defaultConfig(to) };
+    // Converts, and finds the version the store saved just before (the newest pre_bulk one of this database): restoring
+    // it puts the old type and every old value back.
+    const run = async () => {
+      await runJob(api.db.propertyConvert(req));
       await reloadSchema(dbId);
+      const versions = await api.version.list({ targetId: dbId, targetKind: 'db_schema' }).catch(() => []);
+      return versions.find((v) => v.reason === 'pre_bulk')?.id ?? null;
+    };
+    try {
+      let saved = await run();
       // Earlier cell edits can't be undone across a type change (their values were converted): Ctrl+Z must not
-      // silently revert one of them. The previous schema is kept as a version.
+      // silently revert one of them. The change itself can be undone, from its message or with Ctrl+Z.
       useUndo.getState().clear();
-      notify.success(`Changed “${prop.name}” to ${TYPE_META[to].label}`);
+      const done = `Changed “${prop.name}” to ${TYPE_META[to].label}`;
+      if (saved) {
+        const cmd: UndoCommand = {
+          label: 'Type change',
+          do: async () => {
+            saved = await run();
+          },
+          undo: async () => {
+            if (!saved) return;
+            await api.version.restore({ id: saved });
+            await reloadSchema(dbId);
+          },
+        };
+        useUndo.getState().push(cmd);
+        notify.undo(done, () => useUndo.getState().undoCommand(cmd).then(() => undefined), { type: 'success' });
+      } else notify.success(done);
       setPage('edit');
     } catch (e) {
       notify.fromError(e, "Couldn’t change the type");
@@ -164,6 +187,16 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
   const targets = conversionTargets(prop.type);
   const types = CREATE_ORDER.filter((t) => targets.includes(t));
   const keeps = (to: PropType) => keepsValues(prop.type, to);
+  const fixedTypeNote = useId();
+  // What happens to the values, said for the change at hand (rating and progress adjust numbers as well as clearing).
+  const convertNote = (to: PropType) =>
+    keeps(to)
+      ? 'Every value is kept, and you can undo the change.'
+      : to === 'rating'
+        ? 'Numbers are rounded to whole stars. Anything below 1, above 5 or not a number is cleared. You can undo the change.'
+        : to === 'progress'
+          ? 'Numbers up to 1 are read as fractions (0.5 is 50%) and larger ones as percentages. Anything outside 0–100% or not a number is cleared. You can undo the change.'
+          : 'Values that don’t fit the new type are cleared. You can undo the change.';
 
   return (
     <>
@@ -211,9 +244,15 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
                         Edit property
                       </MenuBtn>
                       {!isTitle ? (
-                        <MenuBtn icon={<TypeIcon type={prop.type} size={16} />} disabled={!types.length} onClick={() => setPage('type')} trailing={<><span>{TYPE_META[prop.type].label}</span>{types.length ? <ChevronRight size={14} /> : null}</>}>
+                        <MenuBtn icon={<TypeIcon type={prop.type} size={16} />} disabled={!types.length} describedBy={types.length ? undefined : fixedTypeNote} onClick={() => setPage('type')} trailing={<><span>{TYPE_META[prop.type].label}</span>{types.length ? <ChevronRight size={14} /> : null}</>}>
                           Type
                         </MenuBtn>
+                      ) : null}
+                      {/* A type with no in-place change says why rather than just greying out (fix round 5). */}
+                      {!isTitle && !types.length ? (
+                        <p id={fixedTypeNote} className="edb-prop-note">
+                          This type can’t change. Add a new property to use another one.
+                        </p>
                       ) : null}
                       <div className="emp-menu-sep" />
                     </>
@@ -355,11 +394,7 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
           if (!busy) onOpenChange(false);
         }}
         title={confirm && confirm !== 'delete' ? `Change to ${TYPE_META[confirm.to].label}?` : ''}
-        description={
-          confirm && confirm !== 'delete' && keeps(confirm.to)
-            ? 'Every value is kept. A version of the database is saved first, so you can go back from its history.'
-            : 'Values that don’t fit the new type are cleared. A version of the database is saved first, so you can go back from its history.'
-        }
+        description={confirm && confirm !== 'delete' ? convertNote(confirm.to) : ''}
         tone={confirm && confirm !== 'delete' && keeps(confirm.to) ? undefined : 'warning'}
         confirmLabel={busy ? 'Converting…' : 'Change type'}
         onConfirm={() => confirm && confirm !== 'delete' && convert(confirm.to)}

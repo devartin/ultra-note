@@ -820,7 +820,7 @@ function Palette({ initialScope, initialQuery, onClose, escRef, warm = false }: 
         // one ↓ away (Flow r2 §2.7: prefix grammar, capture row first, the page second).
         let captureRow: Item | null = null;
         if (capture && extras) {
-          const d = extras.describeCapture(capture, { lifeOs: hasLifeOs, money: hasMoney, account: account?.name, categories: moneyTarget?.categories, taskTags });
+          const d = extras.describeCapture(capture, { lifeOs: hasLifeOs, money: hasMoney, account: account?.name, categories: moneyTarget?.categories, currency: moneyTarget?.currency, taskTags });
           const failed = capture.kind === "error";
           captureRow = {
             id: "capture:row",

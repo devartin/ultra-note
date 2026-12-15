@@ -260,6 +260,7 @@ const Row = memo(function Row({ row, index, cols, title, range, padLeft, padRigh
     <div
       ref={setEl}
       data-index={index}
+      data-row={row.id}
       className={cn('edb-tr', selected && 'is-selected', row.sample && 'is-sample')}
       style={style}
       role="row"
@@ -953,7 +954,8 @@ export function TableView() {
                   Edit property
                 </Button>
               </MenuTrigger>
-              <MenuContent width={220} side="top">
+              {/* The editor opens as the menu closes: focus going back to "Edit property" would count as leaving it and close it at once. */}
+              <MenuContent width={220} side="top" noReturnFocus>
                 {schema.properties
                   .filter((p) => !isReadOnlyType(p.type) && p.type !== 'title' && p.type !== 'secret')
                   .map((p) => (
@@ -962,7 +964,8 @@ export function TableView() {
                       icon={<TypeIcon type={p.type} size={16} />}
                       onSelect={() => {
                         const bar = document.querySelector('.edb-bulk');
-                        if (bar) setBulkEdit({ prop: p, rect: bar.getBoundingClientRect() });
+                        // After the menu has let go of the focus (it holds it while open), so the editor's field keeps it.
+                        if (bar) setTimeout(() => setBulkEdit({ prop: p, rect: bar.getBoundingClientRect() }), 0);
                       }}
                     >
                       {p.name}
@@ -983,7 +986,7 @@ export function TableView() {
         ) : null}
       </AnimatePresence>
       {bulkEdit ? (
-        <CellEditorPopover anchor={new DOMRect(bulkEdit.rect.left, bulkEdit.rect.top - 8, 1, 1)} overlay={false} onOutside={() => setBulkEdit(null)}>
+        <CellEditorPopover anchor={new DOMRect(bulkEdit.rect.left, bulkEdit.rect.top - 4, 1, 1)} side="top" label={`Set “${bulkEdit.prop.name}” for ${selected.size} ${selected.size === 1 ? 'row' : 'rows'}`} overlay={false} onOutside={() => setBulkEdit(null)}>
           <CellEditor
             databaseId={schema.database.id}
             prop={bulkEdit.prop}

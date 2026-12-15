@@ -16,7 +16,7 @@ import type {
 } from '../../types';
 import type { MockCallCtx, MockCtx, MockHandlers } from '../ctx';
 import { mockDayFirst } from '../lib/settings';
-import { convertValue, eqIgnoreAsciiCase, importCell, importSpecs, inferColumnType, MAX_COLUMNS, OPTION_PALETTE, rustDisplay, rustTrim, SAMPLE_ROWS, splitList } from '../lib/tableImport';
+import { asciiLower, convertValue, eqIgnoreAsciiCase, importCell, importSpecs, inferColumnType, MAX_COLUMNS, OPTION_PALETTE, rustDisplay, rustTrim, SAMPLE_ROWS, splitList } from '../lib/tableImport';
 import { fnv1a } from '@/lib/hash';
 import { compareKeys, generateNKeysBetween } from '@/lib/fractional-index';
 import { aggregate, aggregateNumber } from '@/features/databases/engine/aggregate';
@@ -1233,20 +1233,31 @@ export function createDatabase(ctx: MockCtx, input: NewDatabase): { page: PageMe
 
 // ───────────────────────────────────────────────────────────────────────────── conversions (§8.2)
 
+/** Rust `MAX_OPTIONS`: the most options a choice property holds. */
+const MAX_CHOICE_OPTIONS = 1_000;
+
 /**
  * Rust `conversion_options`: the options a conversion to a choice type starts with. The old ones when converting
- * between choices, else one per distinct value (split at commas for a multi-select, compared ignoring ASCII case, at
- * most 200) in palette colours in order. Status options sit in "To do" unless they had a group, other options lose
- * theirs, and a status with no values gets the default three.
+ * between choices, else one per distinct value (split at commas for a multi-select, compared ignoring ASCII case) in
+ * palette colours in order. Status options sit in "To do" unless they had a group, other options lose theirs, and a
+ * status with no values gets the default three. More distinct values than a choice property holds (1,000) refuse the
+ * conversion, so one the menu says keeps values never clears any.
  */
 function conversionOptions(ctx: MockCtx, from: PropRecord, to: PropType, values: CellValue[]): Partial<SelectOption>[] {
   let opts: Partial<SelectOption>[] = optionsOf(from).map((o) => ({ ...o }));
   if (!opts.length) {
     const seen: string[] = [];
+    const folded = new Set<string>();
     for (const v of values) {
       const text = rustDisplay(v, from);
       for (const n of to === 'multi_select' ? splitList(text) : [rustTrim(text)]) {
-        if (n && !seen.some((x) => eqIgnoreAsciiCase(x, n)) && seen.length < 200) seen.push(n);
+        if (!n || folded.has(asciiLower(n))) continue;
+        folded.add(asciiLower(n));
+        if (seen.length === MAX_CHOICE_OPTIONS) {
+          const kind = to === 'multi_select' ? 'multi-select' : to === 'status' ? 'status' : 'select';
+          fail('INVALID', `“${from.name}” has more than 1,000 different values, more than a ${kind} can hold. Nothing was changed.`, 'to');
+        }
+        seen.push(n);
       }
     }
     opts = seen.map((name, i) => ({ id: optionId(ctx), name, color: OPTION_PALETTE[i % OPTION_PALETTE.length] }));
@@ -1528,14 +1539,15 @@ export const handlers: MockHandlers = {
     // Only the conversions the "Change type" menu offers, as Rust's `conversion_supported` (engine/convert.ts).
     if (!canConvert(p.type, req.to)) fail('INVALID', 'This property can’t change to that type. Add a new property instead.', 'to');
     const rows = liveRows(ctx, p.databaseId);
-    // pre_bulk schema version (restorable)
-    ctx.versions.create({ targetId: p.databaseId, targetKind: 'db_schema', reason: 'pre_bulk', label: `Before converting “${p.name}”`, snapshot: { propId: p.id, property: stripProp(p), rows: rows.map((r) => ({ id: r.id, v: r.values[p.id] })) } });
     const from = structuredClone(p);
     const config = normalizeConfig(ctx, req.to, req.config);
     if (req.to === 'select' || req.to === 'multi_select' || req.to === 'status') {
       const values = rows.map((r) => r.values[p.id]).filter((v): v is CellValue => !!v);
+      // Before anything is written: too many distinct values refuses the whole conversion (Rust rolls back).
       config.options = normalizeConfig(ctx, req.to, { options: conversionOptions(ctx, from, req.to, values) }).options;
     }
+    // pre_bulk schema version (restorable)
+    ctx.versions.create({ targetId: p.databaseId, targetKind: 'db_schema', reason: 'pre_bulk', label: `Before converting “${p.name}”`, snapshot: { propId: p.id, property: stripProp(p), rows: rows.map((r) => ({ id: r.id, v: r.values[p.id] })) } });
     if (req.to === 'money' && !(req.config && 'currency' in req.config)) config.currency = 'USD';
     T.props(ctx).update(p.id, (x) => {
       x.type = req.to;
@@ -2197,22 +2209,37 @@ export function setup(ctx: MockCtx): void {
   });
 
   // Schema-version restore (pre_bulk conversions): put the property's type/config and its cell values back.
+  // As Rust `db_schema_version_restore`: the property keeps its current name and gets its old type and settings back;
+  // each row gets its old value, and a row with none keeps today's value when it is valid for the old type (rows added
+  // since). A deleted property can't be restored this way, and the current state is kept as a pre_restore version.
   ctx.versions.onRestore('db_schema', (targetId, snapshot) => {
     const snap = snapshot as { propId?: Id; property?: Property; rows?: { id: Id; v?: CellValue }[] };
-    if (!snap?.propId || !snap.property) return T.dbs(ctx).get(targetId)?.schemaRev ?? 0;
-    const pid = snap.propId;
-    if (T.props(ctx).get(pid)) {
-      T.props(ctx).update(pid, (x) => {
-        x.type = snap.property!.type;
-        x.config = structuredClone(snap.property!.config);
-        x.name = snap.property!.name;
-        delete x.deletedAt;
-      });
-    }
-    for (const r of snap.rows ?? []) {
-      if (!T.rows(ctx).get(r.id)) continue;
+    const pid = snap?.propId;
+    const was = snap?.property;
+    if (!pid || !was) throw new BackendError('INTEGRITY', 'unreadable schema version');
+    const cur = T.props(ctx).get(pid);
+    if (!cur || cur.databaseId !== targetId) throw new BackendError('NOT_FOUND', 'property not found');
+    if (cur.deletedAt) throw new BackendError('INVALID', 'This property was deleted, so its old values can’t be put back.');
+    const live = liveRows(ctx, targetId);
+    ctx.versions.create({ targetId, targetKind: 'db_schema', reason: 'pre_restore', snapshot: { propId: pid, property: stripProp(cur), rows: live.map((r) => ({ id: r.id, v: r.values[pid] })) } });
+    T.props(ctx).update(pid, (x) => {
+      x.type = was.type;
+      x.config = structuredClone(was.config);
+    });
+    const restored = T.props(ctx).require(pid);
+    const old = new Map((snap.rows ?? []).map((r) => [r.id, r.v]));
+    for (const r of live) {
+      const before = old.get(r.id);
+      let next: CellValue | null = before ? structuredClone(before) : null;
+      if (!before && r.values[pid]) {
+        try {
+          next = sanitizeValue(ctx, restored, r.values[pid], r.id);
+        } catch {
+          next = null;
+        }
+      }
       T.rows(ctx).update(r.id, (x) => {
-        if (r.v) x.values[pid] = structuredClone(r.v);
+        if (next) x.values[pid] = next;
         else delete x.values[pid];
       });
     }

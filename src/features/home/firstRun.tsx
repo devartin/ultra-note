@@ -226,14 +226,16 @@ const NO_ROWS: readonly { appId: string; state: string }[] = [];
 
 /**
  * Whether first-run setup is still to land an app that adds a part to Home's day: being built, or built and not yet in
- * the workspace's app list. Home's settle waits on it (bounded by its cap), so a first run resumed on relaunch comes
- * up whole instead of growing To do and the habits line after it settled (fix1 e2e-a#6). Apps without a part on Home
+ * the workspace's app list, or (just after the unlock) not yet known because the shell is still checking for a build
+ * cut short. Home's settle waits on it (bounded by its landing cap), so a first run resumed on relaunch comes up whole
+ * instead of growing To do and the habits line after it settled (fix1 e2e-a#6). Apps without a part on Home
  * (Investments, Taxes, Spreadsheet Studio) build in the background without holding anything.
  */
 export function useSetupLandingOnHome(): boolean {
+  const checking = useSetup((s) => s.checking);
   const rows = useSetup((s) => (s.active && s.running ? s.rows : NO_ROWS));
   const installed = useWorkspace((s) => s.lifeapps);
-  return rows.some((r) => HOME_APPS.has(r.appId) && r.state !== "error" && (r.state !== "done" || !installed.some((a) => a.appId === r.appId && !a.detached)));
+  return checking || rows.some((r) => HOME_APPS.has(r.appId) && r.state !== "error" && (r.state !== "done" || !installed.some((a) => a.appId === r.appId && !a.detached)));
 }
 
 /**

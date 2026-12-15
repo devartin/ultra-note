@@ -7,6 +7,10 @@
 import { describe, expect, test } from "vitest";
 import { mockApi } from "@/test/helpers";
 import { evalExpr, fmtMoney, fmtMonths, fmtPct, interpolate } from "./engine/expr";
+import { noteAppCurrency } from "@/features/finance/shared/currency";
+import { fmtWhole } from "@/features/finance/shared/format";
+import { describeCapture, parseCapture } from "@/features/search/capture";
+import { useNav } from "@/stores/nav";
 
 async function fresh() {
   const { api, backend } = await mockApi({ seed: "empty" });
@@ -80,5 +84,47 @@ describe("app amounts in the currency you chose", () => {
     const { text } = await pageText(api, ws.id, p, "Rebalance planner");
     expect(text).toContain("€50");
     expect(text).not.toContain("$");
+  });
+
+  test("Investments count in Money only in their own currency", { timeout: 60_000 }, async () => {
+    // Rust `portfolio_instance_for`: Investments values holdings in the workspace's base currency and no exchange rates
+    // are kept, so Money set up in pounds leaves the dollar portfolio out of its net worth rather than adding it.
+    const { api, ws } = await fresh();
+    const gbp = { currency: { code: "GBP", numberFormat: "en-GB", monthStartDay: 1 } };
+    const m = (await (await api.lifeapp.install({ appId: "money-hq", answers: gbp, mode: "quick", disabledKeys: [], workspaceId: ws.id, sampleData: true })).result).instanceId;
+    await (await api.lifeapp.install({ appId: "portfolio", answers: {}, mode: "quick", disabledKeys: [], workspaceId: ws.id, sampleData: true })).result;
+    const { month } = await api.finance.glance({ instanceId: m });
+    const pounds = await api.finance.overview({ instanceId: m, month });
+    expect(pounds.netWorth.currency).toBe("GBP");
+    expect(pounds.investments, "dollar holdings counted in a pound net worth").toBeUndefined();
+
+    const saved = ((await api.lifeapp.instances({ workspaceId: ws.id })).find((i) => i.id === m) as unknown as { answers?: Record<string, unknown> }).answers ?? {};
+    const usd = { ...saved, currency: { code: "USD", numberFormat: "en-US", monthStartDay: 1 } };
+    await (await api.lifeapp.tuneupApply({ instanceId: m, answers: usd, acceptConflicts: [] })).result;
+    const dollars = await api.finance.overview({ instanceId: m, month });
+    expect(dollars.netWorth.currency).toBe("USD");
+    expect(dollars.investments?.currency, "Money in the base currency counts Investments").toBe("USD");
+  });
+  test("Money's screens and quick capture show the app's currency", { timeout: 60_000 }, async () => {
+    // The figures Money's screens add up themselves (Assets, Debts, budget lines) and the capture preview used the
+    // workspace's base currency: "$21,594" beside a "£7,344" net worth on desktop (r5-apps-currency).
+    const { api, ws } = await fresh();
+    const gbp = { currency: { code: "GBP", numberFormat: "en-GB", monthStartDay: 1 } };
+    const m = (await (await api.lifeapp.install({ appId: "money-hq", answers: gbp, mode: "quick", disabledKeys: [], workspaceId: ws.id, sampleData: false })).result).instanceId;
+    const { month } = await api.finance.glance({ instanceId: m });
+    noteAppCurrency(m, (await api.finance.overview({ instanceId: m, month })).netWorth.currency);
+    try {
+      useNav.getState().reset({ t: "app", instanceId: m });
+      expect(fmtWhole(21594)).toBe("£21,594");
+      useNav.getState().reset({ t: "app", instanceId: "another-app" });
+      expect(fmtWhole(21594), "another app keeps the base currency").toBe("$21,594");
+      useNav.getState().reset({ t: "home" });
+      expect(fmtWhole(21594)).toBe("$21,594");
+    } finally {
+      useNav.getState().reset({ t: "home" });
+    }
+    const c = parseCapture("-12.50 coffee", new Date(2026, 10, 26, 15, 30));
+    if (c?.kind !== "money") throw new Error(String(c?.kind));
+    expect(describeCapture(c, { lifeOs: false, money: true, account: "Current account", currency: "GBP" }).title).toBe("−£12.50 coffee");
   });
 });

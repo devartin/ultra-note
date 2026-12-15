@@ -15,6 +15,7 @@ import { Skeleton } from "@/ui/Skeleton";
 import { dayLabel, fmtMoney, todayIso, fmtWhole, toMoney } from "./shared/format";
 import { useAsync, useDbChanged } from "./shared/hooks";
 import { Section } from "./shared/ui";
+import { baseCurrency } from "./shared/currency";
 import { useLedgerCtx } from "./MoneyHQ/ledger";
 import { occurrences } from "./MoneyHQ/recurrence";
 
@@ -88,7 +89,7 @@ export default function Forecast({ instanceId }: { instanceId: Id }) {
           {/* The fan reveals once, when the forecast first arrives; a horizon switch redraws in place (brief §4: no
               replayed arrival choreography). */}
           <div className="fh-fan" key={fc.data ? 1 : 0} data-reveal="">
-          <FanChart data={data} height={300} xFormat={(v) => dayLabel(String(v))} target={fc.data?.threshold !== undefined && p10min !== null && p10min < fc.data.threshold * 4 + 1500 ? { value: fc.data.threshold, label: "Low-balance threshold" } : undefined} loading={fc.loading && !fc.data} summaryLabel={`Projected balance, ${checking?.name ?? "cash on hand"}`} />
+          <FanChart data={data} height={300} currency={l.currency || baseCurrency()} xFormat={(v) => dayLabel(String(v))} target={fc.data?.threshold !== undefined && p10min !== null && p10min < fc.data.threshold * 4 + 1500 ? { value: fc.data.threshold, label: "Low-balance threshold" } : undefined} loading={fc.loading && !fc.data} summaryLabel={`Projected balance, ${checking?.name ?? "cash on hand"}`} />
           </div>
           <div className="flex items-center gap-5 mt-3 text-caption text-tertiary">
             <span className="inline-flex items-center gap-1.5"><i className="fh-key" style={{ background: "var(--text-primary)" }} />Actual</span>

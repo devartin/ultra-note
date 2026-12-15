@@ -1,3 +1,4 @@
+import { createContext, useContext } from "react";
 import { currencySymbol } from "@/lib/format";
 import { selectBaseCurrency, useSettings } from "@/stores/settings";
 import { currencyDecimals, formatMoney, parseMoneyInput } from "@/lib/money";
@@ -10,9 +11,12 @@ export interface MoneyFieldProps extends Omit<NumberFieldProps, "value" | "onCha
   onChange: (amount: string | null) => void;
   /** Commit only (blur, Enter, steps): use it for writes that persist. */
   onCommit?: (amount: string | null) => void;
-  /** ISO 4217 code. Defaults to the workspace base currency (Settings, General). */
+  /** ISO 4217 code. Defaults to the surrounding `MoneyFieldCurrency`, else the workspace base currency (Settings, General). */
   currency?: string;
 }
+
+/** The default currency of the money inputs inside it (a Money app’s screens: the currency chosen in its setup). */
+export const MoneyFieldCurrency = createContext<string | null>(null);
 
 /**
  * Money input (§5.2): NumberField semantics with currency symbol prefix and currency-precision formatting.
@@ -20,7 +24,8 @@ export interface MoneyFieldProps extends Omit<NumberFieldProps, "value" | "onCha
  */
 export function MoneyField({ value, onChange, onCommit, currency: currencyProp, ...rest }: MoneyFieldProps) {
   const base = useSettings(selectBaseCurrency);
-  const currency = currencyProp ?? base;
+  const inherited = useContext(MoneyFieldCurrency);
+  const currency = currencyProp ?? inherited ?? base;
   const digits = currencyDecimals(currency);
   const num = value === null || value === "" ? null : Number(value);
   return (

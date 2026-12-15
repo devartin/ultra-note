@@ -118,4 +118,51 @@ describe('type conversions match Rust (shared golden fixture)', () => {
     }
     expect(out).toEqual([]);
   });
+
+  // Fix round 5 (r3), like type_convert.rs conversion_past_the_option_cap_is_refused: more different values than a
+  // choice property holds is refused and nothing changes (no version left behind); exactly 1,000 converts.
+  it('refuses a conversion past 1,000 different values and changes nothing', async () => {
+    const { api, backend } = await mockApi();
+    const ws = backend.ctx.workspaceId();
+    for (const distinct of [1_000, 1_001]) {
+      const made = await api.db.create({ workspaceId: ws, parentId: null, title: 'Many', inline: false, properties: [{ name: 'Name', type: 'title' }, { name: 'Code', type: 'text' }] });
+      const p = made.schema.properties.find((x) => x.name === 'Code')!;
+      const text = (s: string): CellValue => ({ t: 'text', v: [{ text: s }] }) as CellValue;
+      for (let i = 0; i < distinct; i++) await api.db.rowCreate({ databaseId: made.page.id, values: { [p.id]: text(`code ${i}`) } });
+      await api.db.rowCreate({ databaseId: made.page.id, values: { [p.id]: text('CODE 0') } }); // a case-only repeat is the same option
+      const run = api.db.propertyConvert({ id: p.id, to: 'select' }).then((j) => j.result);
+      const versions = async () => (await api.version.list({ targetId: made.page.id, targetKind: 'db_schema' })).filter((v) => v.reason === 'pre_bulk').length;
+      const after = async () => (await api.db.getSchema({ id: made.page.id })).properties.find((x) => x.id === p.id)!;
+      if (distinct === 1_000) {
+        expect(optionsOf(await run)).toHaveLength(1_000);
+        expect(await versions()).toBe(1);
+      } else {
+        await expect(run).rejects.toMatchObject({ code: 'INVALID', message: '“Code” has more than 1,000 different values, more than a select can hold. Nothing was changed.' });
+        expect((await after()).type).toBe('text');
+        expect(await versions()).toBe(0);
+      }
+    }
+  }, 60_000); // 2,000 rows made one by one: slow when the whole suite runs at once
+
+  // Like type_convert.rs cleared_values_come_back_on_undo: the "Undo" on the change's message restores the newest
+  // pre_bulk version, which brings back the old type and every value the conversion cleared.
+  it('restoring the pre_bulk version undoes a lossy conversion', async () => {
+    const { api, backend } = await mockApi();
+    const ws = backend.ctx.workspaceId();
+    const made = await api.db.create({ workspaceId: ws, parentId: null, title: 'Scores', inline: false, properties: [{ name: 'Name', type: 'title' }, { name: 'Score', type: 'number' }] });
+    const p = made.schema.properties.find((x) => x.name === 'Score')!;
+    const inputs = [3, 0, -1, 7, 2.5];
+    for (const n of inputs) await api.db.rowCreate({ databaseId: made.page.id, values: { [p.id]: { t: 'number', v: n } } });
+    const values = async () => {
+      const q = await api.db.query({ databaseId: made.page.id, window: { offset: 0, limit: 10 }, reqId: 1 });
+      if (!('rows' in q)) throw new Error('no rows');
+      return (q.rows as RowDTO[]).map((r) => (r.values[p.id] as { v?: unknown } | undefined)?.v ?? null);
+    };
+    await (await api.db.propertyConvert({ id: p.id, to: 'rating', config: { max: 5, icon: 'star' } })).result;
+    expect(await values()).toEqual([3, null, null, null, 3]);
+    const pre = (await api.version.list({ targetId: made.page.id, targetKind: 'db_schema' })).find((v) => v.reason === 'pre_bulk')!;
+    await api.version.restore({ id: pre.id });
+    expect((await api.db.getSchema({ id: made.page.id })).properties.find((x) => x.id === p.id)!.type).toBe('number');
+    expect(await values()).toEqual(inputs);
+  });
 });

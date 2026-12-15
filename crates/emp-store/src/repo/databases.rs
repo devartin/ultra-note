@@ -39,10 +39,10 @@ use crate::{Progress, Result, Store, StoreError};
 
 /// Maximum properties per database.
 pub const MAX_PROPERTIES: usize = 500;
-/// Maximum options per select property.
+/// Maximum options per select property. A conversion to a choice type makes one option per distinct value and is
+/// refused when there are more (fix round 5: SPEC §8.2 said 200 and cleared the rest, while the menu said "keeps
+/// values").
 pub const MAX_OPTIONS: usize = 1_000;
-/// Options created by a text → select conversion (SPEC §8.2).
-pub const CONVERT_MAX_OPTIONS: usize = 200;
 
 /// Palette used for new options, in order (SPEC §17.4 "assigned colours from the palette in order").
 pub const OPTION_PALETTE: [BlockColor; 9] = [
@@ -1464,9 +1464,10 @@ pub fn convert_value(
 }
 
 /// The options a conversion to a choice type starts with: the old ones when converting between choices, else one
-/// per distinct value (split at commas for a multi-select, compared ignoring ASCII case, at most
-/// [`CONVERT_MAX_OPTIONS`]), coloured from the palette in order. Status options sit in "To do" unless they had a
-/// group; other options lose theirs. A status with no values gets the default three.
+/// per distinct value (split at commas for a multi-select, compared ignoring ASCII case), coloured from the palette in
+/// order. Status options sit in "To do" unless they had a group; other options lose theirs. A status with no values
+/// gets the default three. More distinct values than a choice property holds ([`MAX_OPTIONS`]) refuse the conversion,
+/// so a conversion the menu says keeps values never clears any.
 fn conversion_options(
     from: &Property,
     to: PropType,
@@ -1475,6 +1476,7 @@ fn conversion_options(
     let mut opts: Vec<SelectOption> = from.select_options();
     if opts.is_empty() {
         let mut seen: Vec<String> = Vec::new();
+        let mut folded: HashSet<String> = HashSet::new();
         for v in values {
             let text = cells::display(&v, from);
             let names: Vec<&str> = if to == PropType::MultiSelect {
@@ -1483,12 +1485,24 @@ fn conversion_options(
                 vec![text.trim()]
             };
             for n in names {
-                if !n.is_empty()
-                    && !seen.iter().any(|x| x.eq_ignore_ascii_case(n))
-                    && seen.len() < CONVERT_MAX_OPTIONS
-                {
-                    seen.push(n.to_owned());
+                if n.is_empty() || !folded.insert(n.to_ascii_lowercase()) {
+                    continue;
                 }
+                if seen.len() == MAX_OPTIONS {
+                    return Err(StoreError::invalid_field(
+                        "to",
+                        format!(
+                            "“{}” has more than 1,000 different values, more than a {} can hold. Nothing was changed.",
+                            from.name,
+                            match to {
+                                PropType::MultiSelect => "multi-select",
+                                PropType::Status => "status",
+                                _ => "select",
+                            }
+                        ),
+                    ));
+                }
+                seen.push(n.to_owned());
             }
         }
         opts = seen
@@ -2182,7 +2196,7 @@ impl Store {
                 .ok_or(StoreError::NotFound("property"))?;
             if row.deleted_at.is_some() {
                 return Err(StoreError::invalid(
-                    "restore the property from the trash first",
+                    "This property was deleted, so its old values can’t be put back.",
                 ));
             }
             let current = row.to_property();

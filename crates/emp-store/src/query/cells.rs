@@ -705,17 +705,28 @@ pub fn from_text_order(p: &Property, s: &str, day_first: bool) -> Option<CellVal
         PropType::Phone => CellValue::Phone {
             v: Some(t.to_owned()),
         },
+        // Whole stars from 1 to 10 (`validate` then clears anything above the property's maximum). A value outside
+        // that doesn't fit and is cleared, not moved to the nearest end: `0` or `-2` is no rating, not one star.
         PropType::Rating => {
             let n = parse_number(t)?.round();
-            CellValue::Rating {
-                v: Some(n.clamp(1.0, 10.0)),
+            if !(1.0..=10.0).contains(&n) {
+                return None;
             }
+            CellValue::Rating { v: Some(n) }
         }
+        // `50%` and `0.5` are half done; a bare number above 1 is a percentage (`50`). Anything outside 0–100% is
+        // cleared rather than moved to the nearest end (fix round 5).
         PropType::Progress => {
             let n = parse_number(t)?;
-            CellValue::Progress {
-                v: Some(if n > 1.0 { n / 100.0 } else { n }.clamp(0.0, 1.0)),
+            let f = if n > 1.0 && !t.ends_with('%') {
+                n / 100.0
+            } else {
+                n
+            };
+            if !(0.0..=1.0).contains(&f) {
+                return None;
             }
+            CellValue::Progress { v: Some(f) }
         }
         PropType::Ticker => CellValue::Ticker {
             v: Some(t.to_ascii_uppercase()),

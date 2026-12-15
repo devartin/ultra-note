@@ -420,7 +420,11 @@ textarea.edb-input { height: auto; padding: 6px 8px; resize: none; line-height: 
   border-radius: var(--radius-sm); background: var(--bg-overlay); box-shadow: var(--elev-2); color: var(--loss-text);
   font-size: 12px; line-height: 16px; animation: emp-fade-in var(--dur-fast) var(--ease-out);
 }
+/* In a popover editor (setting many rows at once) the hint is a line of the popover, under the field. */
+.edb-editor-pop .edb-editor-hint { position: static; width: auto; max-width: none; padding: 0 8px 8px; border-radius: 0; background: none; box-shadow: none; }
 .edb-editor-pop { padding: 0; border-radius: var(--radius-lg); background: var(--bg-overlay); box-shadow: var(--elev-2); overflow: hidden; }
+/* What a popover editor sets when it isn't over a cell (the selection bar's "Edit property"). */
+.edb-editor-label { padding: 8px 8px 0; color: var(--text-secondary); font-size: 12px; line-height: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .edb-text-editor {
   display: block; width: 100%; min-height: var(--row-table); max-height: 320px; padding: 9px 8px; border: 0; outline: 0; resize: none;
   background: transparent; color: var(--text-primary); font: inherit; font-size: calc(13rem / 14); line-height: calc(18 / 13);
@@ -481,6 +485,8 @@ textarea.edb-input { height: auto; padding: 6px 8px; resize: none; line-height: 
 .edb-prop-head { display: flex; align-items: center; gap: 6px; padding: 4px 4px 6px; }
 .edb-prop-head-icon { width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--border); display: inline-flex; align-items: center; justify-content: center; color: var(--text-secondary); flex: none; }
 .edb-prop-edit { display: flex; flex-direction: column; gap: 8px; padding: 2px 4px 6px; }
+/* Under a disabled "Type" row: why it can't change (lines up with the row's label, after the 16px icon). */
+.edb-prop-note { margin: -2px 0 4px; padding: 0 8px 0 32px; color: var(--text-secondary); font-size: 12px; line-height: 16px; }
 .edb-prop-back { display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 2px; font-size: calc(13rem / 14); }
 .edb-back { width: 24px; height: 24px; border-radius: 6px; border: 0; background: transparent; color: var(--text-secondary); display: inline-flex; align-items: center; justify-content: center; }
 .edb-back:hover { background: var(--state-hover); color: var(--text-primary); }

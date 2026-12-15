@@ -783,6 +783,33 @@ fn write_build(
 
 // ───────────────────────────────────────────────────────────────────────────── on-disk fingerprints
 
+/// The cells of a row the app made that hold links arriving from other rows: the far side of each two-way relation
+/// the app leaves empty in that row. Filing a transaction under the Checking account the app made adds it to the
+/// account's `Transactions`, which is no edit of the account, so its fingerprint takes those cells as the app wrote
+/// them and a tune-up does not call the account yours.
+fn as_made_links(
+    d: &DbRec,
+    made: &build::RowRec,
+    values: &mut BTreeMap<String, crate::query::CellValue>,
+) {
+    use crate::query::CellValue;
+    use crate::query::config::HasConfig;
+    for p in &d.props {
+        if p.payload.relation().dual_prop().is_none() {
+            continue;
+        }
+        match made.payload.values.get(&p.id) {
+            Some(CellValue::Relation { v }) if !v.is_empty() => {}
+            Some(v) => {
+                values.insert(p.id.clone(), v.clone());
+            }
+            None => {
+                values.remove(&p.id);
+            }
+        }
+    }
+}
+
 pub(crate) fn disk_fingerprint(
     tx: &Connection,
     codec: &Codec,
@@ -851,14 +878,20 @@ pub(crate) fn disk_fingerprint(
             gv.iter().map(|(a, b)| (a.as_str(), b)).collect();
         return Ok(Some(fp::database(&title, &pr, &vr)));
     }
-    if b.dbs.iter().any(|d| d.rows.iter().any(|r| r.id == id)) {
+    if let Some((d, made)) = b
+        .dbs
+        .iter()
+        .find_map(|d| d.rows.iter().find(|r| r.id == id).map(|r| (d, r)))
+    {
         let Some((row, _, deleted)) = crate::repo::rows::load_row(tx, codec, id)? else {
             return Ok(None);
         };
         if deleted.is_some() {
             return Ok(None);
         }
-        return Ok(Some(fp::row(&row.payload.values)));
+        let mut values = row.payload.values;
+        as_made_links(d, made, &mut values);
+        return Ok(Some(fp::row(&values)));
     }
     if b.reminders.iter().any(|r| r.id == id) {
         let raw: Option<(i64, i64, i64, Vec<u8>)> = tx

@@ -50,6 +50,7 @@ import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
 import { waitBoot, onboardPlain, onboardEncrypted, endSession, waitHome } from '../lib/flows.mjs';
 import { fakeCommand } from '../lib/ipc.mjs';
+import { setWindowSize } from '../lib/shell.mjs';
 
 export const name = 'crosslane-apps';
 
@@ -167,7 +168,7 @@ async function currencyChecks(s, u, check, tag, ch0) {
 // leaves nothing to do; a money column whose currency you set yourself is a conflict that is kept when declined and
 // moved when taken. With `inUi` the Home glance, the Overview and the Accounts table are read on screen too (the
 // workspace must be the window's current one).
-async function ledgerCurrencyChecks(s, u, check, tag, ch0, wsId, inUi) {
+async function ledgerCurrencyChecks(s, u, check, tag, ch0, wsId, inUi, port) {
   const cur = (code, numberFormat) => ({ code, numberFormat, monthStartDay: 1 });
   const settle = async (job) => waitFor(async () => ((await call(s, 'job_list', {})).some((x) => x.jobId === job?.ok?.jobId) ? null : true), 60000, 'the job').catch(() => false);
   const j = await ipc(s, 'lifeapp_install', { appId: 'money-hq', answers: { currency: cur('GBP', 'en-GB') }, mode: 'quick', disabledKeys: [], workspaceId: wsId, sampleData: true, onEvent: `__CHANNEL__:${ch0}` });
@@ -186,7 +187,13 @@ async function ledgerCurrencyChecks(s, u, check, tag, ch0, wsId, inUi) {
       check(money.length > 0, `${tag} ledger ${when}: ${title} has no money column`);
       const off = money.filter((p) => p.config?.currency !== code).map((p) => `${p.name}=${p.config?.currency}`);
       check(!off.length, `${tag} ledger ${when}: ${title} money columns not in ${code}: ${off.join(', ')}`);
-      const rows = (await call(s, 'db_query', { databaseId: id, window: { offset: 0, limit: 1000 }, reqId: 31 })).rows;
+      // Every row, a window (at most 500) at a time.
+      const rows = [];
+      for (let offset = 0; ; offset += 500) {
+        const page = await call(s, 'db_query', { databaseId: id, window: { offset, limit: 500 }, reqId: 31 });
+        rows.push(...page.rows);
+        if (!page.rows.length || rows.length >= page.total) break;
+      }
       const bad = [];
       for (const r of rows) for (const p of money) if (r.values[p.id]?.t === 'money' && r.values[p.id].cur !== code) bad.push(`${p.name}:${r.values[p.id].v} ${r.values[p.id].cur}`);
       check(!bad.length, `${tag} ledger ${when}: ${bad.length} amounts in ${title} not in ${code}: ${bad.slice(0, 3).join(', ')}`);
@@ -213,13 +220,68 @@ async function ledgerCurrencyChecks(s, u, check, tag, ch0, wsId, inUi) {
       return t && !/^\s*$/.test(t) ? t : null;
     }, 20000, 'the Money glance').catch(() => '');
     check(!!glance && !other.test(glance) && (!/\d/.test(glance) || glance.includes(sym)), `${tag} ledger ${when}: Home's Money line reads ${JSON.stringify(glance)}`);
+    if (sym === '£') {
+      // Quick capture writes and previews the amount in Money's currency, not the workspace's.
+      const field = await s.find('input.hm-capture-input');
+      await s.click(field);
+      await s.type(field, '-12.50 coffee r5');
+      const preview = await waitFor(async () => {
+        const t = await s.exec(`return (document.querySelector('.hm-capture')?.innerText||'').replace(/\\s+/g,' ').trim()`);
+        return t && /12[.,]50/.test(t) && !/No account|Money isn’t set up/.test(t) ? t : null;
+      }, 10000, 'the capture preview').catch(() => '');
+      check(preview.includes('£12.50') && !other.test(preview), `${tag} ledger ${when}: Home's capture preview reads ${JSON.stringify(preview)}`);
+      await s.keys(KEY.enter);
+      await waitFor(async () => ((await s.exec(`return [...document.querySelectorAll('.emp-toast')].map(e=>e.innerText).join(' ')`)).includes('Added to Money') ? true : null), 8000, 'the capture toast').catch(() => false);
+      const txns = await dbIdOf('Transactions');
+      const sc = txns ? await call(s, 'db_get_schema', { id: txns }) : null;
+      const amount = sc?.database.roles?.['txn.amount'];
+      const rows = [];
+      for (let offset = 0; sc; offset += 500) {
+        const page = await call(s, 'db_query', { databaseId: txns, window: { offset, limit: 500 }, reqId: 32 });
+        rows.push(...page.rows);
+        if (!page.rows.length || rows.length >= page.total) break;
+      }
+      const row = rows.find((r) => (r.values[sc.database.primaryPropId]?.v ?? []).map?.((x) => x.text).join('') === 'coffee r5');
+      check(row?.values[amount]?.cur === 'GBP', `${tag} ledger ${when}: the captured coffee is ${JSON.stringify(row?.values[amount] ?? null)}`);
+    }
     await u.route(`#/app/${m.id}`);
     const ov = await waitFor(async () => {
       const t = await s.exec(`return document.querySelector('main')?.innerText ?? ''`);
       return t.includes(sym) ? t : null;
     }, 20000, 'the Overview').catch(async () => s.exec(`return document.querySelector('main')?.innerText ?? ''`));
     check(ov.includes(sym) && !other.test(ov), `${tag} ledger ${when}: the Money Overview shows ${JSON.stringify((ov.match(/.{0,40}[$£€].{0,20}/g) ?? []).slice(0, 4))}`);
-    await u.shot(`r5-ledger-${tag}-${when.replace(/\W+/g, '-')}`);
+    // Money's charts describe their figures (the summary read aloud) in the app's currency too, not in dollars.
+    const described = [];
+    for (const tab of ['', 'accounts', 'debt', 'forecast']) {
+      if (tab) await u.route(`#/app/${m.id}/${tab}`);
+      const labels = await waitFor(async () => {
+        const l = await s.exec(`return [...document.querySelectorAll('main figure.emp-chart')].map((f) => f.getAttribute('aria-label') || '').filter((t) => /\\d/.test(t))`);
+        return l.length ? l : null;
+      }, 10000, `the charts on ${tab || 'Overview'}`).catch(() => []);
+      // The Overview once its charts have drawn (axis ticks in the app's currency too).
+      if (!tab) await u.shot(`r5-ledger-${tag}-${when.replace(/\W+/g, '-')}`);
+      if (!tab && sym === '£' && port) {
+        // The same Overview in the dark theme, and in a 900 px window: figures and chart in pounds, nothing wider than
+        // the page.
+        await s.exec(`document.documentElement.setAttribute('data-theme','dark')`);
+        await sleep(300);
+        await u.shot(`r5-ledger-${tag}-pounds-dark`);
+        await s.exec(`document.documentElement.setAttribute('data-theme','light')`);
+        const [w0, h0] = await s.exec(`return [window.outerWidth, window.outerHeight]`);
+        await setWindowSize(s, port, 900, 900);
+        await sleep(600);
+        const wide = await s.exec(`const m=document.querySelector('main');return m?{scroll:m.scrollWidth,client:m.clientWidth}:null`);
+        check(!!wide && wide.scroll <= wide.client + 1, `${tag} ledger ${when}: the Overview at 900 px is wider than the page: ${JSON.stringify(wide)}`);
+        await u.shot(`r5-ledger-${tag}-pounds-900`);
+        await setWindowSize(s, port, w0, h0);
+        await sleep(400);
+      }
+      described.push(...labels);
+      const bad = labels.filter((t) => other.test(t));
+      check(!bad.length, `${tag} ledger ${when}: Money's ${tab || 'Overview'} charts read ${JSON.stringify(bad.slice(0, 2))}`);
+    }
+    console.log(`${name} ${tag} ${when}: ${described.length} chart summaries, ${described.filter((t) => t.includes(sym)).length} in ${sym}`);
+    check(described.some((t) => t.includes(sym)), `${tag} ledger ${when}: no Money chart describes an amount in ${sym}`);
     const acc = await dbIdOf('Accounts');
     if (acc) {
       await u.route(`#/page/${acc}`);
@@ -232,6 +294,21 @@ async function ledgerCurrencyChecks(s, u, check, tag, ch0, wsId, inUi) {
   };
   await amountsIn('GBP', 'set up in pounds');
   await figuresIn('GBP', 'set up in pounds');
+  // Investments values its holdings in the base currency (dollars here) and no exchange rates are kept, so Money in
+  // pounds leaves them out of its net worth instead of adding dollars to pounds; Money in dollars counts them.
+  const base = (await call(s, 'settings_get', {}))?.vault?.baseCurrency ?? 'USD';
+  const counted = async () => {
+    const g = await call(s, 'finance_glance', { instanceId: m.id, fresh: true });
+    return (await call(s, 'finance_overview', { instanceId: m.id, month: g.month })).investments ?? null;
+  };
+  const worth0 = (await call(s, 'finance_overview', { instanceId: m.id, month: (await call(s, 'finance_glance', { instanceId: m.id, fresh: true })).month })).netWorth?.amount;
+  const pj = await ipc(s, 'lifeapp_install', { appId: 'portfolio', answers: {}, mode: 'quick', disabledKeys: [], workspaceId: wsId, sampleData: true, onEvent: `__CHANNEL__:${ch0 + 4}` });
+  check(!pj.err, `${tag} ledger: Investments failed to set up: ${JSON.stringify(pj.err)}`);
+  await settle(pj);
+  const inv0 = await counted();
+  check(base === 'USD' && inv0 === null, `${tag} ledger: Money in pounds counts Investments (base ${base}) as ${JSON.stringify(inv0)}`);
+  const worth1 = (await call(s, 'finance_overview', { instanceId: m.id, month: (await call(s, 'finance_glance', { instanceId: m.id, fresh: true })).month })).netWorth?.amount;
+  check(worth1 === worth0, `${tag} ledger: setting up Investments moved the pound net worth from ${worth0} to ${worth1}`);
   await onScreen('£', /[$€]/, 'pounds');
 
   const listed = (d) => [...(d.update ?? []).map((x) => `${x.key}[${x.fields.join('+')}]${x.conflict ? ' (conflict)' : ''}`), ...(d.add ?? []).map((x) => `add ${x.key}`), ...(d.remove ?? []).map((x) => `remove ${x.key}`)];
@@ -271,6 +348,14 @@ async function ledgerCurrencyChecks(s, u, check, tag, ch0, wsId, inUi) {
     const last = listed(await call(s, 'lifeapp_tuneup_preview', { instanceId: m.id, answers: gbp }));
     check(!last.length, `${tag} ledger: after taking the app's version a tune-up lists ${JSON.stringify(last)}`);
   }
+  // Back in the base currency Money counts Investments again.
+  const usd = { currency: cur(base, 'en-US') };
+  const a4 = await ipc(s, 'lifeapp_tuneup_apply', { instanceId: m.id, answers: usd, acceptConflicts: [], onEvent: `__CHANNEL__:${ch0 + 5}` });
+  check(!a4.err, `${tag} ledger: the ${base} tune-up failed: ${JSON.stringify(a4.err)}`);
+  await settle(a4);
+  await amountsIn(base, `after the tune-up to ${base}`);
+  const inv1 = await counted();
+  check(inv1?.currency === base, `${tag} ledger: Money in ${base} leaves Investments out (${JSON.stringify(inv1)})`);
 }
 
 export default async function run({ shots }) {
@@ -1499,7 +1584,7 @@ export default async function run({ shots }) {
     await onboardEncrypted(s2, u2, { name: 'Kim', apps: [], tasks: false });
     await currencyChecks(s2, u2, check, 'encrypted', 4310);
     // In the window's own workspace (it has no apps yet), so Home and the Overview are read on screen.
-    await ledgerCurrencyChecks(s2, u2, check, 'encrypted', 4330, (await call(s2, 'workspace_list', {})).find((w) => !/^Currency /.test(w.name)).id, true);
+    await ledgerCurrencyChecks(s2, u2, check, 'encrypted', 4330, (await call(s2, 'workspace_list', {})).find((w) => !/^Currency /.test(w.name)).id, true, port);
     const errs = (await u2.errors()).filter((e) => !/ResizeObserver/.test(e));
     check(!errs.length, `encrypted: console errors: ${errs.join(' | ').slice(0, 500)}`);
   } catch (e) {

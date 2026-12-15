@@ -59,7 +59,7 @@ export function editorKind(p: Property): 'overlay' | 'popover' | 'none' {
  * reason `'escape'` so the table can take focus back for its arrow keys. Radix's own Escape handling runs before the
  * editor sees the key, so it only acts when focus is outside the editor.
  */
-export function CellEditorPopover({ anchor, overlay, width, children, onOutside }: { anchor: DOMRect; overlay: boolean; width?: number; children: ReactNode; onOutside: (why: 'escape' | 'outside') => void }) {
+export function CellEditorPopover({ anchor, overlay, width, side = 'bottom', label, children, onOutside }: { anchor: DOMRect; overlay: boolean; width?: number; side?: 'top' | 'bottom'; label?: string; children: ReactNode; onOutside: (why: 'escape' | 'outside') => void }) {
   const ref = useMemo(() => ({ current: { getBoundingClientRect: () => anchor } }), [anchor]);
   const contentRef = useRef<HTMLDivElement>(null);
   const mounted = useRef(true);
@@ -76,7 +76,7 @@ export function CellEditorPopover({ anchor, overlay, width, children, onOutside 
       <RP.Anchor virtualRef={ref as never} />
       <RP.Portal>
         <RP.Content
-          side="bottom"
+          side={side}
           align="start"
           sideOffset={overlay ? -anchor.height : 4}
           alignOffset={0}
@@ -100,6 +100,7 @@ export function CellEditorPopover({ anchor, overlay, width, children, onOutside 
             setTimeout(() => mounted.current && onOutside('escape'), 0);
           }}
         >
+          {label ? <div className="edb-editor-label">{label}</div> : null}
           {children}
         </RP.Content>
       </RP.Portal>
@@ -255,7 +256,7 @@ function TickerEditor({ prop, cell, onCommit, onClose, initialText }: CellEditor
 
 // ───────────────────────────────────────────────────────────────────────────── numbers
 
-function NumberEditor({ prop, cell, onCommit, onClose, initialText }: CellEditorProps) {
+function NumberEditor({ prop, row, cell, onCommit, onClose, initialText }: CellEditorProps) {
   const cfg = numberConfig(prop);
   const pct = cfg.format === 'percent';
   const orig = cell?.t === 'number' && cell.v !== null ? (pct ? +(cell.v * 100).toFixed(6) : cell.v) : null;
@@ -275,7 +276,7 @@ function NumberEditor({ prop, cell, onCommit, onClose, initialText }: CellEditor
     if (!Number.isFinite(n)) {
       if (reason === 'escape' || reason === 'outside') {
         done.current = true;
-        refusedNotSaved(v, 'number');
+        refusedNotSaved(v, 'number', row !== null);
         return onClose(reason);
       }
       setErr(true);
@@ -333,11 +334,14 @@ function RefusedHint({ id, children }: { id: string; children: ReactNode }) {
   );
 }
 
-/** A refused value dropped by clicking away or by Escape says so rather than vanishing (fix round 5). */
-function refusedNotSaved(text: string, kind: 'amount' | 'number') {
+/**
+ * A refused value dropped by clicking away or by Escape says so rather than vanishing (fix round 5). Without a row (the
+ * selection bar setting many rows, a template's default) nothing was written anywhere.
+ */
+function refusedNotSaved(text: string, kind: 'amount' | 'number', oneCell: boolean) {
   const t = text.trim();
   const shown = t.length > 40 ? `${t.slice(0, 40)}…` : t;
-  notify.warning('Not saved', { description: `“${shown}” isn’t ${kind === 'amount' ? 'an amount' : 'a number'}, so the cell kept its value.` });
+  notify.warning('Not saved', { description: `“${shown}” isn’t ${kind === 'amount' ? 'an amount' : 'a number'}, so ${oneCell ? 'the cell kept its value' : 'nothing changed'}.` });
 }
 
 /** The decimal mark people type in the current format locale (`,` in de-DE, fr-FR, …). */
@@ -345,7 +349,7 @@ function localeDecimal(): '.' | ',' {
   return numberFormat({}).formatToParts(1.5).find((p) => p.type === 'decimal')?.value === ',' ? ',' : '.';
 }
 
-function MoneyEditor({ prop, cell, onCommit, onClose, initialText }: CellEditorProps) {
+function MoneyEditor({ prop, row, cell, onCommit, onClose, initialText }: CellEditorProps) {
   const cur = moneyCurrency(prop, cell);
   const orig = cell?.t === 'money' ? (cell.v ?? '') : '';
   // Typing follows the import's rule (r5-db-moneyparse): `(12)` is −12 and `1e3` or `12abc` is refused, not stored as
@@ -368,7 +372,7 @@ function MoneyEditor({ prop, cell, onCommit, onClose, initialText }: CellEditorP
     if (amt === null) {
       if (reason === 'escape' || reason === 'outside') {
         done.current = true;
-        refusedNotSaved(v, 'amount');
+        refusedNotSaved(v, 'amount', row !== null);
         return onClose(reason);
       }
       setErr(true);
