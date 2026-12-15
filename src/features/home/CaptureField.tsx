@@ -65,7 +65,7 @@ export const CaptureField = memo(function CaptureField({ autoFocus = false }: { 
     };
   }, [wantsTags, taskTags, tasks, extras]);
 
-  const preview = parsed && extras ? extras.describeCapture(parsed, { lifeOs: tasks, money: hasMoney, account: account?.name, categories: target?.categories, taskTags }) : null;
+  const preview = parsed && extras ? extras.describeCapture(parsed, { lifeOs: tasks, money: hasMoney, account: account?.name, categories: target?.categories, currency: target?.currency, taskTags }) : null;
   // Without Tasks a plain line is a to-do in today's note, so say "To-do", as the placeholder does.
   const previewTitle = parsed?.kind === "task" && !tasks ? `To-do: ${parsed.title}` : preview?.title;
   // An amount ("−12.50 coffee") with no Money app can't be saved anywhere: offer to set Money up instead of Enter.

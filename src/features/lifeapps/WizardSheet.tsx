@@ -57,6 +57,7 @@ import { Review } from "./steps/Review";
 import { SliderStep } from "./steps/Slider";
 import type { Recommendation, StepProps } from "./steps/types";
 import { tuneupLines, tuneupRows, type TuneupLine } from "./tuneupSummary";
+import { chosenCurrency } from "./engine/expr";
 import { useWizard } from "./wizardStore";
 import "./lifeapps.css";
 
@@ -110,13 +111,15 @@ export function WizardSheet() {
   const appTitle = appId ? identity(appId).name : "App";
   const workspace = useWorkspace((s) => s.workspace);
   const encrypted = useVault((s) => s.status?.encrypted ?? true);
-  const currency = useSettings((s) => s.vault?.baseCurrency ?? "USD");
+  const vaultCurrency = useSettings((s) => s.vault?.baseCurrency ?? "USD");
   const reduced = useReducedMotionPref();
 
   const [manifest, setManifest] = useState<LifeAppManifest | null>(null);
   const [phase, setPhase] = useState<Phase>("loading");
   const [mode, setMode] = useState(initialMode);
   const [answers, setAnswers] = useState<Record<string, unknown>>({});
+  // Amounts asked for after the currency step (balances, budgets, bills) are in the currency chosen there.
+  const currency = chosenCurrency(answers) ?? vaultCurrency;
   const [stored, setStored] = useState<Record<string, unknown> | null>(null);
   const [index, setIndex] = useState(0);
   const [dir, setDir] = useState(1);

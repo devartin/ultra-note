@@ -71,6 +71,13 @@ function useLastLoaded<T>(value: T | null): T | null {
 const SETTLE_QUIET_MS = 40;
 /** A section that never finishes loading does not keep the rest of Home hidden for longer than this. */
 const SETTLE_MAX_MS = 1200;
+/**
+ * A first run cut short and resumed after the unlock builds its apps while Home opens. Home holds its body for them up
+ * to this long (counted from when it opened), so To do and the habits line are in when it appears rather than pushing
+ * everything down a moment later (fix1 e2e-a#6). Only that path waits this long; a build that takes longer still
+ * lands, it just arrives after Home settled.
+ */
+const SETTLE_LANDING_MAX_MS = 4000;
 
 /**
  * Home's body appears whole (1.0 brief §4, skeleton → content without jumps): it stays transparent until no
@@ -78,11 +85,13 @@ const SETTLE_MAX_MS = 1200;
  * Getting started (which wait on the workspace's first-run state) popped in above the capture field after the
  * first paint and pushed everything down. The date above it paints at once.
  */
-function useSettled(ref: RefObject<HTMLElement | null>): boolean {
+function useSettled(ref: RefObject<HTMLElement | null>, landing: boolean): boolean {
   const [settled, setSettled] = useState(false);
+  const openedAt = useRef(0);
   useLayoutEffect(() => {
     const el = ref.current;
     if (settled || !el) return;
+    if (!openedAt.current) openedAt.current = performance.now();
     let quiet = 0;
     const idle = () => !el.querySelector("[data-route-busy]");
     const arm = () => {
@@ -92,13 +101,14 @@ function useSettled(ref: RefObject<HTMLElement | null>): boolean {
     const mo = new MutationObserver(arm);
     mo.observe(el, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-route-busy"] });
     arm();
-    const cap = window.setTimeout(() => setSettled(true), SETTLE_MAX_MS);
+    const left = (landing ? SETTLE_LANDING_MAX_MS : SETTLE_MAX_MS) - (performance.now() - openedAt.current);
+    const cap = window.setTimeout(() => setSettled(true), Math.max(0, left));
     return () => {
       mo.disconnect();
       window.clearTimeout(quiet);
       window.clearTimeout(cap);
     };
-  }, [ref, settled]);
+  }, [ref, settled, landing]);
   return settled;
 }
 
@@ -452,8 +462,8 @@ export default function HomePage() {
   const date = formatLongDay(today);
   const pageRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
-  const settled = useSettled(bodyRef);
   const landing = useSetupLandingOnHome();
+  const settled = useSettled(bodyRef, landing);
   useListKeys(pageRef);
 
   return (

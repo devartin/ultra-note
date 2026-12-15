@@ -57,6 +57,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { inflateSync } from 'node:zlib';
 import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
 import { waitBoot, onboardPlain, endSession, waitHome, holdDevReloads } from '../lib/flows.mjs';
@@ -70,6 +71,21 @@ async function invoke(s, cmd, req) {
   const r = await s.execAsync(
     `const done=arguments[arguments.length-1];window.__TAURI_INTERNALS__.invoke(arguments[0],{req:arguments[1]}).then(v=>done({ok:true,v:v===undefined?null:JSON.parse(JSON.stringify(v))}),e=>done({ok:false,e:JSON.stringify(e)}))`,
     [cmd, req],
+  );
+  if (!r.ok) throw new Error(`${cmd}: ${r.e}`);
+  return r.v;
+}
+
+/** Runs a job command (`req.onEvent` is a Tauri channel) and resolves with the job's result once its `done` event arrives. */
+async function job(s, cmd, req, ms = 20000) {
+  const r = await s.execAsync(
+    `const done=arguments[arguments.length-1];const T=window.__TAURI_INTERNALS__;let over=false;` +
+      `const finish=(v)=>{if(over)return;over=true;clearTimeout(t);done(v);};const t=setTimeout(()=>finish({ok:false,e:'no done event in '+arguments[2]+' ms'}),arguments[2]);` +
+      `const cb=T.transformCallback((raw)=>{if(!raw||'end' in raw)return;const ev=raw.message;` +
+      `if(ev&&ev.kind==='done')finish({ok:true,v:ev.result===undefined?null:JSON.parse(JSON.stringify(ev.result))});` +
+      `else if(ev&&ev.kind==='error')finish({ok:false,e:JSON.stringify(ev.error)});});` +
+      `T.invoke(arguments[0],{req:{...arguments[1],onEvent:'__CHANNEL__:'+cb}}).catch((e)=>finish({ok:false,e:JSON.stringify(e)}));`,
+    [cmd, req, ms],
   );
   if (!r.ok) throw new Error(`${cmd}: ${r.e}`);
   return r.v;
@@ -114,6 +130,61 @@ async function realClick(s, css, txt = '', ms = 6000) {
     await sleep(200);
   }
   throw new Error(`no ${css} with "${txt}"`);
+}
+
+/**
+ * The pixels of a PNG screenshot as WebKitWebDriver writes it (8-bit RGB or RGBA, not interlaced): `at(x, y)` gives
+ * `[r, g, b]`. A computed style can say red while something painted over it is grey (fix round 5 review: the refused
+ * money value), so what the person sees is checked on the screenshot itself.
+ */
+function pngPixels(buf) {
+  let p = 8;
+  let w = 0;
+  let h = 0;
+  let depth = 0;
+  let colour = 0;
+  const idat = [];
+  while (p + 8 <= buf.length) {
+    const len = buf.readUInt32BE(p);
+    const type = buf.toString('ascii', p + 4, p + 8);
+    const data = buf.subarray(p + 8, p + 8 + len);
+    if (type === 'IHDR') {
+      w = data.readUInt32BE(0);
+      h = data.readUInt32BE(4);
+      depth = data[8];
+      colour = data[9];
+      if (data[12]) throw new Error('interlaced PNG');
+    } else if (type === 'IDAT') idat.push(data);
+    else if (type === 'IEND') break;
+    p += 12 + len;
+  }
+  if (depth !== 8 || (colour !== 2 && colour !== 6)) throw new Error(`unsupported PNG (bit depth ${depth}, colour type ${colour})`);
+  const bpp = colour === 6 ? 4 : 3;
+  const stride = w * bpp;
+  const raw = inflateSync(Buffer.concat(idat));
+  const out = Buffer.alloc(h * stride);
+  for (let y = 0; y < h; y++) {
+    const filter = raw[y * (stride + 1)];
+    const src = y * (stride + 1) + 1;
+    for (let x = 0; x < stride; x++) {
+      const a = x >= bpp ? out[y * stride + x - bpp] : 0;
+      const b = y ? out[(y - 1) * stride + x] : 0;
+      const c = x >= bpp && y ? out[(y - 1) * stride + x - bpp] : 0;
+      let pred = 0;
+      if (filter === 1) pred = a;
+      else if (filter === 2) pred = b;
+      else if (filter === 3) pred = (a + b) >> 1;
+      else if (filter === 4) {
+        const q = a + b - c;
+        const pa = Math.abs(q - a);
+        const pb = Math.abs(q - b);
+        const pc = Math.abs(q - c);
+        pred = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+      }
+      out[y * stride + x] = (raw[src + x] + pred) & 255;
+    }
+  }
+  return { w, h, at: (x, y) => [...out.subarray(y * stride + x * bpp, y * stride + x * bpp + 3)] };
 }
 
 /** Real pointer actions (`[{type:'pointerMove'…}]`), released afterwards. */
@@ -599,19 +670,132 @@ export default async function run({ shots }) {
         await sleep(700);
         return editorState();
       };
-      for (const bad of ['1e3', '12abc']) {
-        const st = await typeMoney(bad);
-        check(st.open && st.invalid, `typing “${bad}” into a money cell was not refused (${JSON.stringify(st)})`);
-        if (st.open) {
+      // Fix round 5 review: the refusal must be seen, not only be in the DOM. The editor's own ring (which paints over
+      // the field) turns red on screen, a line under the cell says what to type, and a refused value dropped with
+      // Escape says “Not saved” rather than vanishing. Checked on the screenshot's pixels, light then dark.
+      const ringPixels = async (tag) => {
+        const r = await s.exec(`const o=document.querySelector('.edb-editor-overlay');if(!o)return null;const b=o.getBoundingClientRect();return {l:b.left,t:b.top,r:b.right,b:b.bottom,dpr:window.devicePixelRatio||1}`);
+        if (!r) return null;
+        const file = join(shots, `${name}-7a-money-ring-${tag}.png`);
+        await s.shot(file);
+        const img = pngPixels(readFileSync(file));
+        const px = (x, y) => img.at(Math.min(img.w - 1, Math.max(0, Math.floor(x * r.dpr))), Math.min(img.h - 1, Math.max(0, Math.floor(y * r.dpr))));
+        const midX = (r.l + r.r) / 2;
+        const midY = (r.t + r.b) / 2;
+        return [px(midX, r.t + 1), px(midX, r.b - 1.5), px(r.l + 1, midY)];
+      };
+      const reddish = ([red, g, b]) => red - Math.max(g, b) >= 50;
+      const theme0 = await s.exec(`return document.documentElement.getAttribute('data-theme')`);
+      for (const [bad, theme] of [['1e3', 'light'], ['12abc', 'dark']]) {
+        await s.exec(`document.documentElement.setAttribute('data-theme',arguments[0])`, [theme]);
+        await sleep(300);
+        if (bad === '1e3') {
+          // The ring of an editor with nothing refused is not red (so the check below can tell the two apart).
+          await dbl('Price');
+          const calm = await ringPixels('calm');
+          check(!!calm && !calm.some(reddish), `an open money editor's ring is red before anything was refused: ${JSON.stringify(calm)}`);
           await s.keys(KEY.escape);
           await sleep(500);
         }
+        const st = await typeMoney(bad);
+        check(st.open && st.invalid, `typing “${bad}” into a money cell was not refused (${JSON.stringify(st)})`);
+        if (st.open) {
+          const ring = await ringPixels(`refused-${theme}`);
+          check(!!ring && ring.every(reddish), `in ${theme}, the ring of a money editor holding the refused “${bad}” is not red on screen: ${JSON.stringify(ring)}`);
+          const hint = await s.exec(
+            `const h=document.querySelector('.edb-editor-hint');const i=document.querySelector('.edb-editor input');if(!h)return null;const b=h.getBoundingClientRect();const top=document.elementFromPoint(b.left+b.width/2,b.top+b.height/2);return {text:h.innerText.trim(),described:i?.getAttribute('aria-describedby')===h.id,onTop:!!top&&h.contains(top),inView:b.top>=0&&b.bottom<=innerHeight&&b.left>=0&&b.right<=innerWidth}`,
+          );
+          check(!!hint && /^Type an amount, like 1,234\.50 or -12\.$/.test(hint.text) && hint.described && hint.onTop && hint.inView, `in ${theme}, a refused amount shows no readable hint under the cell: ${JSON.stringify(hint)}`);
+          await u.shot(`7a-money-refused-${theme}`);
+          await s.keys(KEY.escape);
+          await waitFor(
+            () => s.exec(`return [...document.querySelectorAll('.emp-toast')].some(t=>/Not saved/.test(t.innerText)&&t.innerText.includes(arguments[0]))`, [bad]),
+            4000,
+            `Escape with the refused “${bad}” says “Not saved”`,
+          ).catch((e) => problems.push(e.message));
+          check(!(await editorState()).open, `Escape did not close the money editor holding the refused “${bad}”`);
+        }
         check((await price()) === '19.99', `typing “${bad}” into a money cell stored ${await price()}`);
       }
+      if (theme0 === null) await s.exec(`document.documentElement.removeAttribute('data-theme')`);
+      else await s.exec(`document.documentElement.setAttribute('data-theme',arguments[0])`, [theme0]);
+      await sleep(300);
       const st = await typeMoney('(12)');
       check(!st.open, `“(12)” left the money editor open (${JSON.stringify(st)})`);
       check((await price()) === '-12', `typing “(12)” into a money cell stored ${await price()}, not −12`);
       await invoke(s, 'db_rows_update', { updates: [{ id: (await rows())[0].id, values: { [P.Price.id]: { t: 'money', v: '19.99', cur: 'USD' } } }] });
+    }
+    // ── 7a-bulk. Fix round 5 review (r3): the selection bar's “Edit property” opens an editor that stays open (the menu
+    // used to hand the focus back to its button, which counted as leaving the editor and closed it at once). Two rows
+    // get one money value: a refused value is marked, says what to type and changes nothing; “(5)” stores −5 on both
+    // rows and says “Updated 2 rows”.
+    {
+      const beta = await invoke(s, 'db_row_create', { databaseId: dbc.page.id, values: { [title]: ROW('Beta'), [P.Price.id]: { t: 'money', v: '7', cur: 'USD' } } });
+      const prices = async () => (await rows()).map((r) => r.values[P.Price.id]?.v ?? null);
+      const clickAt = (p) => pointer(s, [{ type: 'pointerMove', origin: 'viewport', x: p.x, y: p.y, duration: 20 }, { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }]);
+      const centre = (script) => s.exec(`const e=(()=>{${script}})();if(!e)return null;const r=e.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}`);
+      try {
+        await waitFor(() => s.exec(`return document.querySelectorAll('.edb-table [data-index]').length === 2`), 8000, 'the second row shows');
+        const before = await prices();
+        const all = await centre(`return document.querySelector('.edb-table [aria-label="Select all rows"]')`);
+        check(!!all, 'the table has no “Select all rows” box');
+        if (all) await clickAt(all);
+        await waitFor(() => s.exec(`return /^2 selected/.test(document.querySelector('.edb-bulk')?.innerText.trim()||'')`), 4000, 'the selection bar for 2 rows');
+        await sleep(600); // the bar has risen into place
+        // What is under the button's centre (a toast from the steps before can float over the bar for a few seconds).
+        const under = `const b=[...document.querySelectorAll('.edb-bulk button')].find(b=>b.innerText.trim()==='Edit property');if(!b)return 'no button';const r=b.getBoundingClientRect();const t=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return b.contains(t)?'button':(t?.className||t?.tagName||'nothing')+''`;
+        await waitFor(async () => (await s.exec(under)) === 'button', 8000, 'the Edit property button is uncovered').catch(async (e) => problems.push(`${e.message}: ${await s.exec(under)}`));
+        const edit = await centre(`return [...document.querySelectorAll('.edb-bulk button')].find(b=>b.innerText.trim()==='Edit property')`);
+        if (edit) await clickAt(edit);
+        await waitFor(() => s.exec(`return [...document.querySelectorAll('[role=menuitem]')].some(b=>b.innerText.trim()==='Price')`), 4000, 'the Edit property menu').catch(async (e) => {
+          throw new Error(`${e.message} (clicked ${JSON.stringify(edit)}; under it: ${await s.exec(under)}; menu items ${JSON.stringify(await s.exec(`return [...document.querySelectorAll('[role=menuitem]')].map(b=>b.innerText.trim())`))})`);
+        });
+        await sleep(300); // the menu has grown into place
+        // The same for the Price row: a toast can float over the menu too (it belongs to no menu, so a press on it keeps
+        // the menu open and picks nothing).
+        const underItem = `const b=[...document.querySelectorAll('[role=menuitem]')].find(b=>b.innerText.trim()==='Price');if(!b)return 'no item';const r=b.getBoundingClientRect();const t=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return b.contains(t)?'item':(t?.className||t?.tagName||'nothing')+''`;
+        await waitFor(async () => (await s.exec(underItem)) === 'item', 8000, 'the Price row is uncovered').catch(async (e) => problems.push(`${e.message}: ${await s.exec(underItem)}`));
+        // Watch the page from the press on, so a failure says what happened (opened and closed, or never opened).
+        await s.exec(
+          `window.__bulk=[];const t0=performance.now();const tick=()=>{const p=document.querySelector('.edb-editor-pop');const a=document.activeElement;const l=Math.round(performance.now()-t0)+'ms pop='+!!p+' input='+!!p?.querySelector('input')+' menu='+!!document.querySelector('[role=menu]')+' focus='+(a?.tagName||'')+'.'+String(a?.className||'').slice(0,24);const w=window.__bulk;if(!w.length||w[w.length-1].replace(/^\\d+ms /,'')!==l.replace(/^\\d+ms /,''))w.push(l);if(performance.now()-t0<4000)requestAnimationFrame(tick)};requestAnimationFrame(tick)`,
+        );
+        const item = await centre(`return [...document.querySelectorAll('[role=menuitem]')].find(b=>b.innerText.trim()==='Price')`);
+        if (item) await clickAt(item);
+        await waitFor(() => s.exec(`return !!document.querySelector('.edb-editor-pop input')`), 4000, 'the bulk editor opens').catch(async (e) => {
+          throw new Error(`${e.message} (clicked ${JSON.stringify(item)}; under it: ${await s.exec(underItem)}; ${JSON.stringify(await s.exec('return window.__bulk'))})`);
+        });
+        await sleep(800); // it stays open: nothing closes it once the menu has gone
+        const st = await s.exec(
+          `const i=document.querySelector('.edb-editor-pop input');const l=document.querySelector('.edb-editor-pop .edb-editor-label');const pop=document.querySelector('.edb-editor-pop');const bar=document.querySelector('.edb-bulk');const a=pop?.getBoundingClientRect(),b=bar?.getBoundingClientRect();return {open:!!i,focus:!!i&&document.activeElement===i,label:l?.innerText.trim()??null,menu:!!document.querySelector('[role=menu]'),clear:!!a&&!!b&&a.bottom<=b.top+1}`,
+        );
+        check(st.open && st.focus && st.label === 'Set “Price” for 2 rows' && !st.menu && st.clear, `the selection bar's Edit property → Price editor: ${JSON.stringify(st)}`);
+        if (st.open) {
+          await typeText(s, '1e3');
+          await s.keys(KEY.enter);
+          await sleep(700);
+          const refused = await s.exec(
+            `const i=document.querySelector('.edb-editor-pop input');const h=document.querySelector('.edb-editor-pop .edb-editor-hint');if(!h)return {open:!!i,hint:null};const b=h.getBoundingClientRect();const top=document.elementFromPoint(b.left+b.width/2,b.top+b.height/2);return {open:!!i,invalid:i?.getAttribute('aria-invalid')==='true',hint:h.innerText.trim(),onTop:!!top&&h.contains(top),inView:b.top>=0&&b.bottom<=innerHeight}`,
+          );
+          check(refused.open && refused.invalid && /^Type an amount, like 1,234\.50 or -12\.$/.test(refused.hint ?? '') && refused.onTop && refused.inView, `a refused amount in the bulk editor: ${JSON.stringify(refused)}`);
+          check(JSON.stringify(await prices()) === JSON.stringify(before), `a refused bulk amount changed the rows: ${JSON.stringify(await prices())} (was ${JSON.stringify(before)})`);
+          await u.shot('7a-bulk-refused');
+          await s.exec(`const i=document.querySelector('.edb-editor-pop input');if(i)i.select()`);
+          await typeText(s, '(5)');
+          await s.keys(KEY.enter);
+          await waitFor(() => s.exec(`return [...document.querySelectorAll('.emp-toast')].some(t=>t.innerText.includes('Updated 2 rows'))`), 5000, 'the “Updated 2 rows” toast').catch((e) => problems.push(e.message));
+          await waitFor(async () => JSON.stringify(await prices()) === JSON.stringify(['-5', '-5']), 5000, '“(5)” stored as −5 on both rows').catch(async (e) => problems.push(`${e.message}: ${JSON.stringify(await prices())}`));
+          await u.shot('7a-bulk-updated');
+        }
+      } catch (e) {
+        problems.push(`bulk edit from the selection bar: ${e.message}`);
+      }
+      await s.keys(KEY.escape).catch(() => undefined);
+      await sleep(300);
+      const clear = await centre(`return document.querySelector('.edb-bulk button[aria-label="Clear selection"]')`);
+      if (clear) await clickAt(clear);
+      await invoke(s, 'db_rows_delete', { ids: [beta.id] });
+      await invoke(s, 'db_rows_update', { updates: [{ id: (await rows())[0].id, values: { [P.Price.id]: { t: 'money', v: '19.99', cur: 'USD' } } }] });
+      await waitFor(() => s.exec(`return document.querySelectorAll('.edb-table [data-index]').length === 1 && !document.querySelector('.edb-bulk')`), 6000, 'the table is back to one row').catch((e) => problems.push(e.message));
     }
     // ── 7a'. Fix round 5 (r5-db-popovers): a toast floats over a cell editor and a property menu without belonging to
     // them. Pressing it (the URL editor's Copy raises “Copied”, Ctrl+L raises “Link copied”) leaves both open, and the
@@ -677,6 +861,154 @@ export default async function run({ shots }) {
         problems.push(`toast over a cell editor: ${e.message}`);
         await s.keys(KEY.escape).catch(() => undefined);
       }
+    }
+    // ── 7a''. Fix round 5 review: “Change type” offers only what the desktop app converts, says “keeps values” only when
+    // it does, and a Text column holding a date becomes a Date column holding that date (it used to be offered, then
+    // refused with a raw “unsupported” toast). Every pair in the shared table (type_convert.json, which the Rust and
+    // browser-preview tests check) converts here without an error.
+    {
+      const fixture = JSON.parse(readFileSync(new URL('../../../crates/emp-store/tests/fixtures/type_convert.json', import.meta.url), 'utf8'));
+      const failed = [];
+      const sweep = await invoke(s, 'db_create', { workspaceId: ws, parentId: null, title: 'Type changes', inline: false, properties: [] });
+      for (const m of fixture.matrix) {
+        for (const to of m.targets) {
+          const p = await invoke(s, 'db_property_create', { databaseId: sweep.page.id, name: `${m.from} to ${to}`, type: m.from, config: {} });
+          try {
+            const got = await job(s, 'db_property_convert', { id: p.id, to });
+            if (got?.type !== to) failed.push(`${m.from} → ${to} gave ${got?.type}`);
+          } catch (e) {
+            failed.push(`${m.from} → ${to}: ${e.message}`);
+          }
+        }
+      }
+      check(failed.length === 0, `the desktop app refuses conversions the menu offers: ${failed.join('; ')}`);
+      // Fix round 5 review (r3): numbers outside a rating's or a progress bar's range are cleared, not clamped (0 and
+      // −1 used to become one star, 150 a full bar), and restoring the version saved first brings them all back.
+      {
+        const nums = [3, 0, -1, 7, 2.5];
+        const score = await invoke(s, 'db_property_create', { databaseId: sweep.page.id, name: 'Score', type: 'number', config: {} });
+        const done = await invoke(s, 'db_property_create', { databaseId: sweep.page.id, name: 'Done', type: 'number', config: {} });
+        const pcts = [0.5, 50, 150, -1, 1];
+        for (const [i, n] of nums.entries()) await invoke(s, 'db_row_create', { databaseId: sweep.page.id, values: { [score.id]: { t: 'number', v: n }, [done.id]: { t: 'number', v: pcts[i] } } });
+        const vals = async (id) => (await invoke(s, 'db_query', { databaseId: sweep.page.id, window: { offset: 0, limit: 10 }, reqId: Math.floor(Math.random() * 1e6) })).rows.map((r) => r.values[id]?.v ?? null);
+        await job(s, 'db_property_convert', { id: score.id, to: 'rating', config: { max: 5, icon: 'star' } });
+        check(JSON.stringify(await vals(score.id)) === JSON.stringify([3, null, null, null, 3]), `3, 0, −1, 7, 2.5 as a 5-star rating: ${JSON.stringify(await vals(score.id))}`);
+        await job(s, 'db_property_convert', { id: done.id, to: 'progress', config: { display: 'bar' } });
+        check(JSON.stringify(await vals(done.id)) === JSON.stringify([0.5, 0.5, null, null, 1]), `0.5, 50, 150, −1, 1 as progress: ${JSON.stringify(await vals(done.id))}`);
+        const versions = await invoke(s, 'version_list', { targetId: sweep.page.id, targetKind: 'db_schema' });
+        const pre = versions.find((v) => v.reason === 'pre_bulk');
+        if (pre) await invoke(s, 'version_restore', { id: pre.id });
+        check(JSON.stringify(await vals(done.id)) === JSON.stringify(pcts), `restoring the version saved before the change gives ${JSON.stringify(await vals(done.id))}`);
+      }
+      // Fix round 5 review (r3): a column with more different values than a choice property holds (1,000) is refused in
+      // plain words and nothing changes, so “keeps values” stays true (the cap was 200, and values past it were dropped).
+      {
+        const many = await invoke(s, 'db_create', { workspaceId: ws, parentId: null, title: 'Many codes', inline: false, properties: [{ name: 'Code', type: 'text' }] });
+        const code = (await invoke(s, 'db_get_schema', { id: many.page.id })).properties.find((p) => p.name === 'Code');
+        let ids = [(await invoke(s, 'db_row_create', { databaseId: many.page.id, values: {} })).id];
+        while (ids.length < 1001) ids = [...ids, ...(await invoke(s, 'db_rows_duplicate', { ids: ids.slice(0, 1001 - ids.length) })).map((r) => r.id)];
+        for (let i = 0; i < ids.length; i += 500) {
+          await invoke(s, 'db_rows_update', { updates: ids.slice(i, i + 500).map((id, k) => ({ id, values: { [code.id]: ROW(`code ${i + k}`) } })) });
+        }
+        let refusal = null;
+        try {
+          await job(s, 'db_property_convert', { id: code.id, to: 'select' });
+        } catch (e) {
+          refusal = e.message;
+        }
+        check(/“Code” has more than 1,000 different values, more than a select can hold\. Nothing was changed\./.test(refusal ?? ''), `converting 1,001 different values to a select: ${refusal ?? 'it was made'}`);
+        const after = (await invoke(s, 'db_get_schema', { id: many.page.id })).properties.find((p) => p.id === code.id);
+        const left = (await invoke(s, 'version_list', { targetId: many.page.id, targetKind: 'db_schema' })).filter((v) => v.reason === 'pre_bulk').length;
+        check(after?.type === 'text' && left === 0, `after the refused change Code is ${after?.type} with ${left} versions saved`);
+        await invoke(s, 'page_delete', { ids: [many.page.id] });
+      }
+      await invoke(s, 'page_delete', { ids: [sweep.page.id] });
+
+      const due = await invoke(s, 'db_property_create', { databaseId: dbc.page.id, name: 'Due', type: 'text', config: {} });
+      const row0 = (await rows())[0].id;
+      await invoke(s, 'db_rows_update', { updates: [{ id: row0, values: { [due.id]: ROW('2026-12-01') } }] });
+      const vis = (await invoke(s, 'db_get_schema', { id: dbc.page.id })).views[0].visibleProps;
+      await invoke(s, 'db_view_update', { id: sc.views[0].id, patch: { visibleProps: [...vis.filter((x) => x !== due.id), due.id] } });
+      await waitFor(async () => (await col('Due')) >= 0, 8000, 'the Due column shows').catch((e) => problems.push(e.message));
+      const clickAt = (p) => pointer(s, [{ type: 'pointerMove', origin: 'viewport', x: p.x, y: p.y, duration: 20 }, { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }]);
+      const centre = (script, args = []) => s.exec(`const e=(()=>{${script}})();if(!e)return null;e.scrollIntoView({block:'nearest',inline:'center'});const r=e.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}`, args);
+      try {
+        const head = await centre(`return [...document.querySelectorAll('[role=columnheader]')].find(h=>h.innerText.trim()==='Due')`);
+        check(!!head, 'the Due column header is not on screen');
+        if (head) await clickAt(head);
+        await waitFor(() => s.exec(`return !!document.querySelector('.edb-prop-menu')`), 4000, 'the Due property menu');
+        const typeItem = await centre(`return [...document.querySelectorAll('.edb-prop-menu .emp-menu-item')].find(b=>b.innerText.trim().startsWith('Type'))`);
+        if (typeItem) await clickAt(typeItem);
+        await waitFor(() => s.exec(`return !!document.querySelector('.edb-type-list')`), 4000, 'the Change type list');
+        await sleep(400);
+        const offered = await s.exec(`return [...document.querySelectorAll('.edb-type-list .emp-menu-item')].map(b=>b.innerText.replace(/\\s+/g,' ').trim())`);
+        const want = ['Number', 'Money', 'Select keeps values', 'Multi-select keeps values', 'Status keeps values', 'Date', 'Checkbox', 'URL', 'Email', 'Phone', 'Rating', 'Progress', 'Ticker'];
+        check(JSON.stringify(offered) === JSON.stringify(want), `a Text column offers ${JSON.stringify(offered)} (want ${JSON.stringify(want)})`);
+        await u.shot('7a-change-type-list');
+        const date = await centre(`return [...document.querySelectorAll('.edb-type-list .emp-menu-item')].find(b=>b.innerText.trim()==='Date')`);
+        if (date) await clickAt(date);
+        await waitFor(() => s.exec(`return !!document.querySelector('[role=alertdialog]')`), 4000, 'the Change to Date dialog');
+        const ask = await s.exec(`return document.querySelector('[role=alertdialog]').innerText.replace(/\\s+/g,' ')`);
+        // It promises only what the app does (fix round 5 review r3): no “history” to go back to, an Undo instead.
+        check(/Change to Date\?/.test(ask) && /Values that don’t fit the new type are cleared\. You can undo the change\./.test(ask) && !/Every value is kept|history/.test(ask), `the Change to Date dialog says: ${ask}`);
+        const go = await centre(`return [...document.querySelectorAll('[role=alertdialog] button')].find(b=>b.innerText.trim()==='Change type')`);
+        if (go) await clickAt(go);
+        await waitFor(async () => (await invoke(s, 'db_get_schema', { id: dbc.page.id })).properties.find((p) => p.id === due.id)?.type === 'date', 8000, 'Due becomes a Date column').catch((e) => problems.push(e.message));
+        const v = (await rows())[0].values[due.id] ?? null;
+        check(v?.t === 'date' && v.v?.start === '2026-12-01', `the converted Due cell holds ${JSON.stringify(v)} (want the date 2026-12-01)`);
+        // The message follows the change by a moment (the app first finds the saved version its Undo puts back).
+        const toastTexts = () => s.exec(`return [...document.querySelectorAll('.emp-toast')].map(t=>t.innerText.replace(/\\s+/g,' ').trim())`);
+        await waitFor(async () => (await toastTexts()).some((t) => t.includes('Changed “Due” to Date')), 5000, 'the “Changed “Due” to Date” message').catch(() => undefined);
+        const toasts = await toastTexts();
+        check(toasts.some((t) => t.includes('Changed “Due” to Date')) && !toasts.some((t) => /Couldn’t change the type|unsupported/i.test(t)), `after changing Due to Date the toasts say ${JSON.stringify(toasts)}`);
+        await u.shot('7a-changed-to-date');
+        // The change's message carries an Undo that puts the old type and every old value back (fix round 5 review r3).
+        await s.keys(KEY.escape).catch(() => undefined);
+        await sleep(300);
+        const undo = await s.exec(`const b=[...document.querySelectorAll('.emp-toast')].filter(t=>t.innerText.includes('Changed “Due” to Date')).map(t=>[...t.querySelectorAll('button')].find(b=>b.innerText.trim()==='Undo')).find(Boolean);if(!b)return null;const r=b.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}`);
+        check(!!undo, 'the “Changed “Due” to Date” message has no Undo');
+        if (undo) {
+          await clickAt(undo);
+          await waitFor(async () => (await invoke(s, 'db_get_schema', { id: dbc.page.id })).properties.find((p) => p.id === due.id)?.type === 'text', 8000, 'Undo makes Due a Text column again').catch((e) => problems.push(e.message));
+          const back = (await rows())[0].values[due.id] ?? null;
+          check(back?.t === 'text' && JSON.stringify(back.v).includes('2026-12-01'), `after Undo the Due cell holds ${JSON.stringify(back)} (want the text 2026-12-01)`);
+          await waitFor(async () => /2026-12-01/.test((await cellText('Due')) ?? ''), 5000, 'the table shows the text again').catch(async (e) => problems.push(`${e.message}: ${await cellText('Due')}`));
+          await u.shot('7a-change-undone');
+        }
+      } catch (e) {
+        problems.push(`changing a Text column to Date: ${e.message}`);
+      }
+      await s.keys(KEY.escape).catch(() => undefined);
+      await sleep(400);
+      if ((await s.exec(`return !!document.querySelector('.edb-prop-menu')`)) === true) await s.keys(KEY.escape).catch(() => undefined);
+      await invoke(s, 'db_view_update', { id: sc.views[0].id, patch: { visibleProps: vis.filter((x) => x !== due.id) } });
+      await sleep(400);
+    }
+    // ── 7a'''. Fix round 5 review (r3): a type with no change in place (Files & media) says why its Type row is greyed out.
+    {
+      const att = await invoke(s, 'db_property_create', { databaseId: dbc.page.id, name: 'Attachments', type: 'files', config: {} });
+      const vis = (await invoke(s, 'db_get_schema', { id: dbc.page.id })).views[0].visibleProps;
+      await invoke(s, 'db_view_update', { id: sc.views[0].id, patch: { visibleProps: [...vis.filter((x) => x !== att.id), att.id] } });
+      await waitFor(async () => (await col('Attachments')) >= 0, 8000, 'the Attachments column shows').catch((e) => problems.push(e.message));
+      const clickAt = (p) => pointer(s, [{ type: 'pointerMove', origin: 'viewport', x: p.x, y: p.y, duration: 20 }, { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }]);
+      const head = await s.exec(`const h=[...document.querySelectorAll('[role=columnheader]')].find(h=>h.innerText.trim()==='Attachments');if(!h)return null;h.scrollIntoView({block:'nearest',inline:'center'});const r=h.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}`);
+      if (head) await clickAt(head);
+      try {
+        await waitFor(() => s.exec(`return !!document.querySelector('.edb-prop-menu')`), 4000, 'the Attachments property menu');
+        await sleep(400);
+        const row = await s.exec(
+          `const b=[...document.querySelectorAll('.edb-prop-menu .emp-menu-item')].find(x=>x.innerText.trim().startsWith('Type'));const n=b&&document.getElementById(b.getAttribute('aria-describedby')||'');if(!n)return {disabled:b?.disabled??null,note:null};const r=n.getBoundingClientRect();const top=document.elementFromPoint(r.left+8,r.top+r.height/2);return {disabled:b.disabled,note:n.innerText.trim(),onTop:!!top&&n.contains(top)}`,
+        );
+        check(row.disabled === true && row.note === 'This type can’t change. Add a new property to use another one.' && row.onTop, `a Files & media column's Type row: ${JSON.stringify(row)}`);
+        await u.shot('7a-type-fixed-note');
+      } catch (e) {
+        problems.push(`the Type row of a Files & media column: ${e.message}`);
+      }
+      await s.keys(KEY.escape).catch(() => undefined);
+      await sleep(400);
+      await invoke(s, 'db_view_update', { id: sc.views[0].id, patch: { visibleProps: vis.filter((x) => x !== att.id) } });
+      await invoke(s, 'db_property_delete', { id: att.id });
+      await sleep(400);
     }
     // Rename the view from its tab's context menu.
     const tab = await s.exec(`const t=document.querySelector('.edb-tab');const r=t.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}`);

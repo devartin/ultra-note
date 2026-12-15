@@ -941,3 +941,142 @@ fn currency_tuneup_moves_money_columns_and_cells() {
         );
     }
 }
+
+/// r5-apps-currency (desktop, capture): filing a transaction under an account the app made adds it to the account's
+/// `Transactions`, which is no edit of the account. A tune-up with the same answers lists nothing, a currency tune-up
+/// moves the account's Currency without calling it yours and keeps its transactions, and a real edit of the account
+/// is still a conflict.
+#[test]
+fn a_transaction_filed_under_an_app_account_does_not_make_it_yours() {
+    use emp_store::query::model::RowCreate;
+    for encrypted in [false, true] {
+        let e = common::env(encrypted);
+        register_packs(&e.store);
+        let cur =
+            |code: &str, fmt: &str| json!({"code": code, "numberFormat": fmt, "monthStartDay": 1});
+        let mut a = obj(json!({
+            "currency": cur("GBP", "en-GB"),
+            "accounts": [{"name": "Checking", "type": "checking", "balance": 1000, "onBudget": true}]
+        }));
+        let m = e
+            .store
+            .lifeapp_install_in(
+                &LifeappInstall {
+                    app_id: "money-hq".into(),
+                    answers: a.clone(),
+                    mode: Mode::Quick,
+                    disabled_keys: vec![],
+                    workspace_id: e.workspace(),
+                    sample_data: false,
+                },
+                None,
+                &NoProgress,
+            )
+            .unwrap();
+        let k = e.store.lifeapp_key_map(&m.instance_id).unwrap();
+        let p = |db: &str, key: &str| k[&format!("{db}.prop:{key}")].clone();
+        let checking = e
+            .store
+            .db_row_titles(&k["accounts"])
+            .unwrap()
+            .into_iter()
+            .find(|(_, t)| t == "Checking")
+            .map(|(id, _)| id)
+            .expect("no Checking account");
+        let txn = e
+            .store
+            .db_row_create(RowCreate {
+                database_id: k["transactions"].clone(),
+                values: Some(
+                    [
+                        (
+                            p("transactions", "amount"),
+                            CellValue::Money {
+                                v: Some("-12.50".into()),
+                                cur: "GBP".into(),
+                            },
+                        ),
+                        (
+                            p("transactions", "account"),
+                            CellValue::Relation {
+                                v: vec![checking.clone()],
+                            },
+                        ),
+                    ]
+                    .into_iter()
+                    .collect(),
+                ),
+                ..RowCreate::default()
+            })
+            .unwrap()
+            .id;
+        let account_cell = |prop: &str| {
+            e.store
+                .db_query_all(&k["accounts"], None)
+                .unwrap()
+                .into_iter()
+                .find(|r| r.id == checking)
+                .and_then(|r| r.values.get(&p("accounts", prop)).cloned())
+        };
+        let linked = || match account_cell("transactions") {
+            Some(CellValue::Relation { v }) => v,
+            other => panic!("Checking · Transactions is {other:?}"),
+        };
+        assert_eq!(linked(), vec![txn.clone()], "the link has no far side");
+
+        let same = e.store.lifeapp_tuneup_preview(&m.instance_id, &a).unwrap();
+        assert!(
+            keys(&same).0.is_empty(),
+            "same answers (encrypted {encrypted}) list {:?}",
+            keys(&same).0
+        );
+
+        a.insert("currency".into(), cur("EUR", "de-DE"));
+        let d = e.store.lifeapp_tuneup_preview(&m.instance_id, &a).unwrap();
+        assert!(
+            d.update.iter().all(|u| !u.conflict),
+            "a currency tune-up (encrypted {encrypted}) lists {:?}",
+            keys(&d).0
+        );
+        assert!(
+            d.update.iter().any(|u| u.key == "accounts.row:Checking"),
+            "Checking's Currency is not listed: {:?}",
+            keys(&d).0
+        );
+        e.store
+            .lifeapp_tuneup_apply(&m.instance_id, &a, &[], &NoProgress)
+            .unwrap();
+        assert_eq!(
+            account_cell("currency").map(|c| emp_store::query::cells::plain_text(&c)),
+            Some("EUR".to_owned())
+        );
+        assert_eq!(linked(), vec![txn.clone()], "the tune-up dropped the link");
+        let again = e.store.lifeapp_tuneup_preview(&m.instance_id, &a).unwrap();
+        assert!(
+            keys(&again).0.is_empty(),
+            "a second tune-up lists {:?}",
+            keys(&again).0
+        );
+
+        // Your own edit of the account is still yours.
+        e.store
+            .db_rows_update(vec![RowUpdate::one(
+                &checking,
+                &p("accounts", "low_threshold"),
+                Some(CellValue::Money {
+                    v: Some("250".into()),
+                    cur: "EUR".into(),
+                }),
+            )])
+            .unwrap();
+        a.insert("currency".into(), cur("GBP", "en-GB"));
+        let d = e.store.lifeapp_tuneup_preview(&m.instance_id, &a).unwrap();
+        assert!(
+            d.update
+                .iter()
+                .any(|u| u.key == "accounts.row:Checking" && u.conflict),
+            "your edit of Checking is not a conflict: {:?}",
+            keys(&d).0
+        );
+    }
+}

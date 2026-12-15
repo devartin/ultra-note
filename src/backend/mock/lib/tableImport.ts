@@ -67,7 +67,7 @@ export function rustTrim(s: string): string {
 }
 
 /** `to_ascii_lowercase` / `to_ascii_uppercase` / `eq_ignore_ascii_case`: only A-Z and a-z change. */
-const asciiLower = (s: string) => s.replace(/[A-Z]+/g, (m) => m.toLowerCase());
+export const asciiLower = (s: string) => s.replace(/[A-Z]+/g, (m) => m.toLowerCase());
 const asciiUpper = (s: string) => s.replace(/[a-z]+/g, (m) => m.toUpperCase());
 export const eqIgnoreAsciiCase = (a: string, b: string) => a.length === b.length && asciiLower(a) === asciiLower(b);
 
@@ -429,17 +429,21 @@ function fromText(p: Property, s: string, dayFirst: boolean): CellValue | null {
     case 'phone':
       return utf8Len(t) <= 64 ? { t: 'phone', v: t } : null;
     case 'rating': {
+      // Whole stars from 1 up to the maximum; anything outside is cleared, not moved to the nearest end (fix round 5).
       const n = parseNumberText(t);
       if (n === null) return null;
-      const v = clamp(roundHalfAway(n), 1, 10);
+      const v = roundHalfAway(n);
       // RatingConfig.max is a u32 (anything else reads as the default, 5), clamped to 1-10.
       const cfg = p.config.max;
       const max = clamp(typeof cfg === 'number' && Number.isInteger(cfg) && cfg >= 0 && cfg <= 4_294_967_295 ? cfg : 5, 1, 10);
-      return v > max ? null : { t: 'rating', v };
+      return v < 1 || v > max ? null : { t: 'rating', v };
     }
     case 'progress': {
+      // `50%` and `0.5` are half done, a bare number above 1 is a percentage; outside 0-100% is cleared (Rust).
       const n = parseNumberText(t);
-      return n === null ? null : { t: 'progress', v: clamp(n > 1 ? n / 100 : n, 0, 1) };
+      if (n === null) return null;
+      const f = n > 1 && !t.endsWith('%') ? n / 100 : n;
+      return f >= 0 && f <= 1 ? { t: 'progress', v: f } : null;
     }
     case 'ticker': {
       const v = asciiUpper(t);

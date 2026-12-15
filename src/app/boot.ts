@@ -89,6 +89,29 @@ function preloadShellWhenIdle(): void {
   const cap = window.setTimeout(run, PRELOAD_AFTER_MAX_MS);
 }
 
+/** Longest `readsLeft` holds the shell back: one round trip is a few ms; past this the reads simply leave later. */
+const READS_LEFT_MAX_MS = 40;
+
+/**
+ * Resolve once every invoke asked so far has left for Rust (r5-perf-unlock). Under Tauri's isolation pattern an
+ * invoke goes to the backend only after an asynchronous round trip through the isolation frame (it encrypts the
+ * message), so reads asked right before the shell's first render (≈200–350 ms of one task) otherwise wait behind
+ * it, and Rust starts on Home's reads only once that render is over. Messages pass through the frame in order, so
+ * one cheap answer (`app_info`: no store access) means the reads before it are with Rust, which answers them while
+ * the shell renders. The browser mock answers in the same task; nothing to wait for there.
+ */
+function readsLeft(): Promise<void> {
+  if (backendMode !== 'tauri') return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const cap = window.setTimeout(resolve, READS_LEFT_MAX_MS);
+    const done = () => {
+      window.clearTimeout(cap);
+      resolve();
+    };
+    api.app.info().then(done, done);
+  });
+}
+
 /**
  * Tell Rust when the first screen after this unlock has its data and has painted (`emp:route-ready`): the vault's
  * post-unlock work (search index, integrity check, maintenance) waits for that, so it does not compete with Home's
@@ -229,10 +252,18 @@ export async function enterShell(opts: { route?: AppRoute } = {}): Promise<void>
   }
   if (!isContentRoute(route)) route = { t: 'home' };
   pendingRoute = null;
+  // First run continues in the background: the apps picked in onboarding build with progress on Home, and a build
+  // cut short by quitting picks up where it stopped (1.0 brief §2.5). Started before the shell renders: Home holds a
+  // placeholder while it checks for an unfinished build (`useSetupLandingOnHome`), so its two reads leave with Home's
+  // own below rather than after the shell's first render (r5-perf-unlock).
+  if (ws) void resumeSetup(ws.id).catch(() => undefined);
   // A Home start paints without the editor chunk; any other start route warms it now. Home's own reads leave now,
   // while the shell renders, rather than from Home's effects after its first long frames (r5-perf-unlock).
   if (route.t === 'home') {
-    if (ws) primeHome(firstRun);
+    if (ws) {
+      primeHome(firstRun);
+      await readsLeft();
+    }
     preloadShellWhenIdle();
   } else void preloadShell();
   reportSettledOnce();
@@ -254,9 +285,6 @@ export async function enterShell(opts: { route?: AppRoute } = {}): Promise<void>
   }
   setPhase(ws ? 'shell' : 'onboarding');
   mark('shell:ready');
-  // First run continues in the background: the apps picked in onboarding build with progress on Home, and a build
-  // cut short by quitting picks up where it stopped (1.0 brief §2.5).
-  if (ws) void resumeSetup(ws.id).catch(() => undefined);
 }
 
 /**

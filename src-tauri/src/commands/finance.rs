@@ -2242,14 +2242,21 @@ impl PortfolioMarks {
     }
 }
 
-/// The Portfolio instance installed next to Money HQ instance `money_id` (same workspace), if any.
+/// The Portfolio instance installed next to Money HQ instance `money_id` (same workspace), if any, whose value counts
+/// in Money's figures: only while Money's figures are in the workspace's base currency, the one Investments values
+/// its holdings in. No exchange rates are kept, so Money set up in pounds never adds dollars to its net worth
+/// (r5-apps-currency; accounts in another currency are left out the same way).
 fn portfolio_instance_for(store: &Store, money_id: &str) -> ApiResult<Option<String>> {
     let (ws, _) = find_instance(store, money_id)?;
-    Ok(store
+    let Some(pf) = store
         .lifeapp_instances(&ws)?
         .into_iter()
         .find(|i| i.app_id == "portfolio" && !i.detached)
-        .map(|i| i.id))
+        .map(|i| i.id)
+    else {
+        return Ok(None);
+    };
+    Ok((layout_at(store, money_id)?.currency == base_currency(store)).then_some(pf))
 }
 
 /// What a cache-only valuation could not price from the market caches; [`refresh_marks`] fetches it in the

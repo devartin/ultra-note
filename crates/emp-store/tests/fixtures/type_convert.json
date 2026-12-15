@@ -657,6 +657,7 @@
    "dayFirst": false,
    "from": "text",
    "fromConfig": {},
+   "note": "below 1 star or above the max clears (no clamping)",
    "out": {
     "type": "rating",
     "values": [
@@ -665,19 +666,13 @@
       "v": 4.0
      },
      null,
-     {
-      "t": "rating",
-      "v": 1.0
-     },
+     null,
      {
       "t": "rating",
       "v": 5.0
      },
      null,
-     {
-      "t": "rating",
-      "v": 1.0
-     }
+     null
     ]
    },
    "to": "rating",
@@ -698,6 +693,7 @@
    "dayFirst": false,
    "from": "text",
    "fromConfig": {},
+   "note": "outside 0–100% clears (no clamping)",
    "out": {
     "type": "progress",
     "values": [
@@ -709,10 +705,7 @@
       "t": "progress",
       "v": 0.5
      },
-     {
-      "t": "progress",
-      "v": 1.0
-     },
+     null,
      {
       "t": "progress",
       "v": 0.5
@@ -987,6 +980,7 @@
    "dayFirst": false,
    "from": "number",
    "fromConfig": {},
+   "note": "below 1 star or above the max clears (no clamping)",
    "out": {
     "type": "rating",
     "values": [
@@ -995,18 +989,12 @@
       "v": 3.0
      },
      null,
-     {
-      "t": "rating",
-      "v": 1.0
-     },
+     null,
      {
       "t": "rating",
       "v": 3.0
      },
-     {
-      "t": "rating",
-      "v": 1.0
-     }
+     null
     ]
    },
    "to": "rating",
@@ -1041,6 +1029,7 @@
    "dayFirst": false,
    "from": "number",
    "fromConfig": {},
+   "note": "outside 0–100% clears (no clamping)",
    "out": {
     "type": "progress",
     "values": [
@@ -1052,14 +1041,8 @@
       "t": "progress",
       "v": 0.5
      },
-     {
-      "t": "progress",
-      "v": 1.0
-     },
-     {
-      "t": "progress",
-      "v": 0.0
-     },
+     null,
+     null,
      {
       "t": "progress",
       "v": 1.0

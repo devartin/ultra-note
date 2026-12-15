@@ -20,6 +20,8 @@ import { IconButton } from "@/ui/IconButton";
 import type { TabItem } from "@/ui/Tabs";
 import { addMonths, monthLabel, todayIso } from "../shared/format";
 import { readKey, useAsync, useDbChanged } from "../shared/hooks";
+import { noteAppCurrency } from "../shared/currency";
+import { MoneyFieldCurrency } from "@/ui/MoneyField";
 import { Disclaimer, HubPage, Quiet } from "../shared/ui";
 import { useFinanceImportRequest, type FinanceImportFile } from "../ImportWizard/request";
 import { LedgerContext, useLedger } from "./ledger";
@@ -94,6 +96,9 @@ export default function MoneyHQ({ instanceId, tab }: MoneyHQProps) {
   const ledger = useLedger(instanceId);
   const overview = useAsync(() => api.finance.overview({ instanceId, month }), [instanceId, month], { cacheKey: readKey("finance_overview", { instanceId, month }) });
   useDbChanged(ledger.dbIds, overview.reload, 260);
+  // Figures formatted on this screen default to the currency chosen in the app's setup, not the vault's (r5-apps-currency).
+  const appCurrency = ledger.currency || overview.data?.netWorth.currency || "";
+  noteAppCurrency(instanceId, appCurrency);
 
   // Old routes: the Net worth tab now lives in Accounts.
   useEffect(() => {
@@ -189,6 +194,7 @@ export default function MoneyHQ({ instanceId, tab }: MoneyHQProps) {
   return (
     <Ctx.Provider value={ctx}>
       <LedgerContext.Provider value={ledger}>
+        <MoneyFieldCurrency.Provider value={appCurrency || null}>
         <HubPage
           icon={Wallet}
           tone="jade"
@@ -235,6 +241,7 @@ export default function MoneyHQ({ instanceId, tab }: MoneyHQProps) {
           {importOpen ? <ImportWizard instanceId={instanceId} open onOpenChange={(o) => !o && setImportOpen(null)} initialFile={importOpen.file} /> : null}
           {rulesOpen ? <RulesEditor instanceId={instanceId} open={rulesOpen} onOpenChange={setRulesOpen} /> : null}
         </Suspense>
+        </MoneyFieldCurrency.Provider>
       </LedgerContext.Provider>
     </Ctx.Provider>
   );

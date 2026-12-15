@@ -25,6 +25,7 @@ import {
   type ProvisionOpts,
 } from '../seed/finance';
 import { createRng } from '../rng';
+import { vaultSettings } from '../lib/settings';
 import { debtMinimum } from '../../figures';
 
 const DAY = 86_400_000;
@@ -389,6 +390,12 @@ function balances(l: Ledger, day: string): Map<Id, number> {
 /** Portfolio valuation hook (provided by commands/portfolio.ts). */
 type ValueAt = (ctx: MockCtx, day: string) => number | null;
 
+/**
+ * Whether Portfolio's value counts in Money's figures in `base`: only in Investments' currency, the workspace's base
+ * currency (no exchange rates are kept), as Rust `portfolio_instance_for` (r5-apps-currency).
+ */
+const countsPortfolio = (ctx: MockCtx, base: string) => base === (vaultSettings(ctx).baseCurrency || 'USD');
+
 function investmentValue(ctx: MockCtx, day: string): number | null {
   const fn = ctx.services.get<ValueAt>('portfolio.valueAt');
   if (!fn) return null;
@@ -416,11 +423,12 @@ export interface NetWorthPoint {
  *  - only accounts in the base currency count (the ledger keeps no FX rates; Rust reports others as missing rates);
  *  - when Portfolio is installed, its market value (holdings at the day's price + cash) replaces the ledger balances
  *    of every open investment account, once (§16.8); otherwise investment accounts count at their ledger balance.
+ *    `withPortfolio` is false while Money's figures are in a currency other than Portfolio's (see `countsPortfolio`).
  */
-export function netWorthAt(ctx: MockCtx, l: Ledger, day: string, bal = balances(l, day), base = 'USD'): NetWorthPoint {
+export function netWorthAt(ctx: MockCtx, l: Ledger, day: string, bal = balances(l, day), base = 'USD', withPortfolio = true): NetWorthPoint {
   let assets = 0;
   let liabilities = 0;
-  const inv = investmentValue(ctx, day);
+  const inv = withPortfolio ? investmentValue(ctx, day) : null;
   for (const a of l.accounts) {
     if (a.closed || (a.currency && a.currency !== base)) continue;
     if (a.type === 'investment' && inv !== null) continue;
@@ -1914,8 +1922,9 @@ export const handlers: MockHandlers = {
     const today = ctx.clock.today();
     const month = validMonth(ctx, req.month);
     const cur = set.baseCurrency;
-    const nw = netWorthAt(ctx, l, today, undefined, cur);
-    const nw30 = netWorthAt(ctx, l, addDays(today, -30), undefined, cur);
+    const pf = countsPortfolio(ctx, cur);
+    const nw = netWorthAt(ctx, l, today, undefined, cur, pf);
+    const nw30 = netWorthAt(ctx, l, addDays(today, -30), undefined, cur, pf);
     const b = computeBudget(ctx, l, month > today.slice(0, 7) ? month : today.slice(0, 7));
     const cm = b.cats.get(month) ?? new Map<Id, CatMonth>();
     const pc = pace(ctx, month);
@@ -1980,12 +1989,13 @@ export const handlers: MockHandlers = {
     const n = span[req.range];
     if (n === undefined && req.range !== 'all') ctx.fail('INVALID', 'Range must be 6m, 1y, 3y, 5y or all', { field: 'range' });
     const to = today.slice(0, 7);
-    const firsts = [l.txns.reduce<string | null>((m, t) => (m === null || t.date < m ? t.date : m), null), portfolioFirstDate(ctx)].filter((d): d is string => !!d);
+    const pf = countsPortfolio(ctx, cur);
+    const firsts = [l.txns.reduce<string | null>((m, t) => (m === null || t.date < m ? t.date : m), null), pf ? portfolioFirstDate(ctx) : null].filter((d): d is string => !!d);
     const earliest = firsts.length ? firsts.reduce((a, b2) => (a < b2 ? a : b2)).slice(0, 7) : to;
     const from = n !== undefined ? addMonths(to, -(n - 1)) : earliest;
     const points = new Map<string, NetWorthPoint>();
     for (let m = from > earliest ? from : earliest; m <= to; m = addMonths(m, 1)) {
-      points.set(m, netWorthAt(ctx, l, m === to ? today : `${m}-${String(daysInMonth(m)).padStart(2, '0')}`, undefined, cur));
+      points.set(m, netWorthAt(ctx, l, m === to ? today : `${m}-${String(daysInMonth(m)).padStart(2, '0')}`, undefined, cur, pf));
     }
     for (const [m, p] of manualSnapshots(ctx, set)) if (m >= from && m < to) points.set(m, p);
     const months = [...points.keys()].sort();

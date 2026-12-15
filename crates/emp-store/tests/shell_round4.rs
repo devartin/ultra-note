@@ -82,10 +82,11 @@ fn every_value_a_property_cannot_hold_is_left_empty_and_counted() {
         .unwrap();
     assert_eq!(r.inserted, 4);
     // Emma's row: abc, maybe, Poem, Poetry, not a url, someday, cheap, 9 stars (of 5), lots, "BRK B", weekly (11);
-    // Ulysses's row: example.com (no scheme) and a price with 9 decimals (2).
+    // Hamlet's 0 stars (below one star, so not a rating: fix round 5); Ulysses's row: example.com (no scheme) and a
+    // price with 9 decimals (2).
     assert_eq!(
         r.warnings,
-        vec!["13 values couldn’t be converted and were left empty.".to_owned()]
+        vec!["14 values couldn’t be converted and were left empty.".to_owned()]
     );
 
     let after = e.store.db_get_schema(&db.page.id).unwrap();
@@ -132,7 +133,7 @@ fn every_value_a_property_cannot_hold_is_left_empty_and_counted() {
     }
     assert_eq!(cell(1, "Mail"), Some(json!("anything")));
 
-    // Hamlet: (3) is minus three, "novel" matches Novel, the unknown tag is dropped, 0 stars is one star.
+    // Hamlet: (3) is minus three, "novel" matches Novel, the unknown tag is dropped, 0 stars is left empty.
     assert_eq!(cell(2, "Pages"), Some(json!(-3.0)));
     assert_eq!(cell(2, "Done"), Some(json!(false)));
     assert_eq!(
@@ -148,7 +149,7 @@ fn every_value_a_property_cannot_hold_is_left_empty_and_counted() {
         cell(2, "When"),
         Some(json!({"start": "2026-11-26T15:00:00Z", "time": true}))
     );
-    assert_eq!(cell(2, "Stars"), Some(json!(1.0)));
+    assert_eq!(cell(2, "Stars"), None);
     assert_eq!(cell(2, "Symbol"), Some(json!("MSFT:XNAS")));
 
     // Ulysses: 1e3 pages, ✔ is ticked, a date range.

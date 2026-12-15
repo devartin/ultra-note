@@ -24,6 +24,7 @@ import { Skeleton } from "@/ui/Skeleton";
 import { DebtRace } from "./DebtRace";
 import { StackedAreaChart } from "./shared/charts";
 import { addMonths, monthLabel, num, fmtWhole } from "./shared/format";
+import { baseCurrency } from "./shared/currency";
 import { Quiet, Section } from "./shared/ui";
 import { debtInputs, debtPlanStart, sumCents, useLedgerCtx } from "./MoneyHQ/ledger";
 import { useMoney } from "./MoneyHQ/MoneyHQ";
@@ -266,6 +267,7 @@ export default function DebtPlanner() {
             includeZero
             xFormat={(v) => monthLabel(String(v), true) + ` '${String(v).slice(2, 4)}`}
             summaryLabel="Total debt by strategy"
+            currency={l.currency || baseCurrency()}
             loading={!plans}
           />
           <div className="flex items-center gap-4 mt-2 text-caption text-tertiary" style={{ fontWeight: 400 }}>

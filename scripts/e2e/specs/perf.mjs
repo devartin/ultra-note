@@ -8,6 +8,9 @@
 //   - database warm query (50 rows) and a window at row 5,000 of 10,000 (IPC)          ≤ 25 ms / ≤ 8 ms
 //     and that scroll rendered: the table scrolled to rows 2,500 / 5,000 / 7,500 →
 //     those rows painted (median of the three)                                         ≤ 100 ms
+//     after each jump, every row on screen shows the row Rust has at its position (row elements are reused,
+//     r5-perf-scroll), and an ordinary fast scroll from there (90 frames of 100 px) shows
+//     no loading rows on screen (release)                                              0 frames
 //   - Money Overview with 20,000 transactions (route change → `emp:route-ready`, which marks the Overview's
 //     primary content on screen with its real numbers: the net worth figure, the side metrics, the budget, recent
 //     transactions and upcoming bills; the charts, spending by category and insights follow it, 3d M1):
@@ -465,15 +468,66 @@ async function promptVisit(s, hash, after, since) {
 /**
  * The 10,000-row table open, scrolled to its middle, a quarter and three quarters down → the frame on which the rows
  * there are painted with their data (no loading rows left): the window query and the render together, as the person
- * sees it. The median of the three.
+ * sees it. The median of the three (`ms`). After each jump, and after an ordinary scroll from the last one
+ * (`wheelScroll`), the rows on screen are compared with Rust's (`paintedRows`): `wrong` lists what did not match.
  */
-async function scrollPaint(s) {
+async function scrollPaint(s, tableId) {
   const t = [];
+  const wrong = [];
   for (const at of [0.5, 0.25, 0.75]) {
     t.push(await scrollPaintAt(s, at));
     await sleep(400);
+    wrong.push(...(await paintedRows(s, tableId)));
   }
-  return med(t);
+  const wheel = await wheelScroll(s);
+  await sleep(400);
+  wrong.push(...(await paintedRows(s, tableId)));
+  return { ms: med(t), wrong, wheelLoading: wheel.loading };
+}
+
+/**
+ * The rows on screen against Rust: each row element inside the scroller must carry the id (`data-row`) and the title
+ * of the row `db_query` has at its index, and none may still be loading. A flat table reuses its row elements across
+ * jumps (TableView pooled slots, r5-perf-scroll): this is what catches an element left showing another row's content.
+ * Returns up to five mismatches.
+ */
+async function paintedRows(s, tableId) {
+  const r = await inPage(
+    s,
+    `const sc=document.querySelector('.edb-table-scroll');if(!sc)return {bad:['no table on screen']};
+     const box=sc.getBoundingClientRect();
+     const onScreen=[...sc.querySelectorAll('.edb-tr')].filter(r=>{const b=r.getBoundingClientRect();return b.bottom>box.top&&b.top<box.bottom});
+     const bad=onScreen.filter(r=>r.classList.contains('is-loading')).map(()=>'a row on screen is still loading');
+     const rows=onScreen.filter(r=>r.dataset.index!==undefined);
+     if(!rows.length)return {bad:['no rows on screen']};
+     const idx=rows.map(r=>Number(r.dataset.index));const lo=Math.min(...idx),hi=Math.max(...idx);
+     const sch=await inv('db_get_schema',{id:arg});const tp=sch.database.primaryPropId;
+     const q=await inv('db_query',{databaseId:arg,viewId:sch.views[0].id,window:{offset:lo,limit:hi-lo+1},reqId:41});
+     for(const r of rows){
+       const i=Number(r.dataset.index);const w=q.rows[i-lo];
+       const want=w?((w.values[tp]&&w.values[tp].v)||[]).map(x=>x.text||'').join('')||'Untitled':null;
+       const got=(r.querySelector('.edb-title-text')||{}).textContent||'';
+       if(!w||r.dataset.row!==w.id||got!==want)bad.push('row '+i+' shows '+(r.dataset.row||'?')+' "'+got+'", Rust has '+(w?w.id+' "'+want+'"':'none'));
+     }
+     return {bad:bad.slice(0,5)};`,
+    tableId,
+  ).catch((e) => ({ bad: [`could not compare the rows on screen: ${e.message}`] }));
+  return r.bad;
+}
+
+/**
+ * Ordinary scrolling from where the jumps left the table (r5-perf-scroll): 90 frames of 100 px each, a fast flick of
+ * the wheel through about three pages of rows, counting the frames on which a row inside the scroller showed as
+ * loading. The neighbouring pages the table asks for ahead must keep up with it.
+ */
+async function wheelScroll(s) {
+  return s.execAsync(
+    `const [done]=arguments;const sc=document.querySelector('.edb-table-scroll');if(!sc){done({loading:NaN});return}
+     const box=sc.getBoundingClientRect();let k=0,loading=0;
+     const seen=()=>[...sc.querySelectorAll('.edb-tr.is-loading')].some(r=>{const b=r.getBoundingClientRect();return b.bottom>box.top&&b.top<box.bottom});
+     const step=()=>{if(k>0&&seen())loading++;if(k===90){done({loading});return}k++;sc.scrollTop+=100;requestAnimationFrame(step)};
+     requestAnimationFrame(step);`,
+  );
 }
 
 async function scrollPaintAt(s, at) {
@@ -664,7 +718,10 @@ async function measureLaunches(dataHome, shots, log, { encrypted = false, seeded
         if (docId) row.idle.document = await idleOn(s, dataHome, `#/page/${docId}`);
         if (tableId) {
           await open(s, `#/db/${tableId}`);
-          row.scrollPaint = await scrollPaint(s);
+          const sp = await scrollPaint(s, tableId);
+          row.scrollPaint = sp.ms;
+          row.scrollRows = sp.wrong;
+          row.wheelLoading = sp.wheelLoading;
           await u.shot('table-scrolled');
           row.idle.table = await idleOn(s, dataHome, null);
         }
@@ -720,7 +777,7 @@ export default async function run({ shots }) {
     log(
       `${label} (${RELEASE ? 'release' : 'debug'} limits, median of ${rows.length}): window ${p('window')} ms, ` +
         (enc ? `unlock→Home ${p('unlockToHome')} ms (${rows.map((r) => r.unlockToHome).join('/')}; parts, median: ${unlockSummary(rows)})` : `Home ${p('home')} ms`) +
-        `, warm query ${first.queryWarm} ms, scroll window ${first.scrollWindow} ms (painted ${first.scrollPaint} ms), ` +
+        `, warm query ${first.queryWarm} ms, scroll window ${first.scrollWindow} ms (painted ${first.scrollPaint} ms; ordinary scroll: loading rows on ${first.wheelLoading} of 90 frames), ` +
         `Money Overview right after Home ${p('moneyPrompt')} ms (${list('moneyPrompt')}; opened ${list('promptAfter')} ms after Home settled; its first-frame reads took ${list('promptReads')} ms in Rust, the last answered at ${list('promptReadsAt')} ms from the route change, asked again by the visit ${later.map((r) => r.promptAskedAgain?.length ?? '—').join('/') || '—'} of ${later.map((r) => r.promptIpc ?? '—').join('/') || '—'} calls; cold ledger build ${p('coldBuild')} ms: ${list('coldBuild')}; parts ${later.map((r) => JSON.stringify(r.coldParts ?? {})).join(' ')}), ` +
         `after Home's warm-up ${first.moneyOverview} ms, repeat ${first.moneyOverviewAgain} ms, after an edit elsewhere ${first.moneyAfterOtherEdit} ms ` +
         `(finance_overview ${first.overviewIpc} ms, finance_ledger ${first.ledgerIpc} ms), Tasks ${first.tasksRoute} ms, Habits ${first.habitsRoute} ms, ` +
@@ -741,6 +798,9 @@ export default async function run({ shots }) {
     if (first.queryWarm !== undefined) check(first.queryWarm <= LIMIT.query, `${label}: warm database query ${first.queryWarm} ms (limit ${LIMIT.query})`);
     if (first.scrollWindow !== undefined) check(first.scrollWindow <= LIMIT.scroll, `${label}: scroll window ${first.scrollWindow} ms (limit ${LIMIT.scroll})`);
     if (first.scrollPaint !== undefined) check(first.scrollPaint <= LIMIT.scrollPaint, `${label}: scrolling the ${N.table}-row table to its middle painted after ${first.scrollPaint} ms (limit ${LIMIT.scrollPaint})`);
+    if (first.scrollRows) check(!first.scrollRows.length, `${label}: after scrolling the ${N.table}-row table, rows on screen do not show the row at their position: ${first.scrollRows.join('; ')}`);
+    // Debug builds answer and render several times slower than the brief's release numbers assume: reported there only.
+    if (RELEASE && first.wheelLoading !== undefined) check(first.wheelLoading === 0, `${label}: an ordinary fast scroll through the ${N.table}-row table showed loading rows on ${first.wheelLoading} of 90 frames`);
     if (first.moneyOverview !== undefined) {
       check(first.moneyOverview <= LIMIT.money, `${label}: Money Overview ${first.moneyOverview} ms with ${N.txns} transactions after Home's warm-up (limit ${LIMIT.money})`);
       check(first.moneyOverviewAgain <= LIMIT.money, `${label}: Money Overview repeat visit ${first.moneyOverviewAgain} ms (limit ${LIMIT.money})`);

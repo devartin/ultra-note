@@ -9,6 +9,7 @@ mod common;
 
 use common::{Env, env};
 use emp_store::NoProgress;
+use emp_store::model::VersionTargetKind;
 use emp_store::query::cells;
 use emp_store::query::config::HasConfig;
 use emp_store::query::model::*;
@@ -215,4 +216,158 @@ fn every_offered_conversion_is_made() {
             assert_eq!(got.kind, *to);
         }
     }
+}
+
+/// Fix round 5 (r3): a column with more different values than a choice property holds (1,000) is refused in plain
+/// words and nothing changes (the type, every value, and no version left behind), so "Every value is kept" stays
+/// true. Exactly 1,000 (case-only repeats count once) converts, and every value finds its option.
+#[test]
+fn conversion_past_the_option_cap_is_refused() {
+    let e = env(false);
+    let ws = e.workspace();
+    for (distinct, to) in [
+        (1_000usize, PropType::Select),
+        (1_001, PropType::Select),
+        (1_001, PropType::MultiSelect),
+    ] {
+        let db = e
+            .store
+            .db_create(DbCreate::new(&ws, None, "Many").with_properties(vec![
+                PropertySpec::new("Name", PropType::Title),
+                PropertySpec::new("Code", PropType::Text),
+            ]))
+            .unwrap();
+        let p = db.schema.property_named("Code").unwrap().clone();
+        let mut rows: Vec<std::collections::BTreeMap<String, CellValue>> = (0..distinct)
+            .map(|i| [(p.id.clone(), CellValue::text(&format!("code {i}")))].into())
+            .collect();
+        // A case-only repeat is the same option.
+        rows.push([(p.id.clone(), CellValue::text("CODE 0"))].into());
+        e.store
+            .db_rows_insert_bulk(&db.page.id, rows, None)
+            .unwrap();
+        let got = e.store.db_property_convert(&p.id, to, None, &NoProgress);
+        let schema = e.store.db_get_schema(&db.page.id).unwrap();
+        let after = schema.property(&p.id).unwrap();
+        let pre_bulk = e
+            .store
+            .version_list(&db.page.id, VersionTargetKind::DbSchema)
+            .unwrap()
+            .into_iter()
+            .filter(|v| v.reason == "pre_bulk")
+            .count();
+        // Every row, a window (at most 500) at a time.
+        let mut rows = Vec::new();
+        while rows.len() < distinct + 1 {
+            let mut req = QueryRequest::new(&db.page.id, None, 500);
+            req.window.offset = rows.len();
+            let QueryResponse::Rows(page) = e.store.db_query(req).unwrap() else {
+                panic!("unexpected notModified");
+            };
+            assert!(!page.rows.is_empty());
+            rows.extend(page.rows);
+        }
+        if distinct <= 1_000 {
+            let to = got.unwrap();
+            assert_eq!(to.select_options().len(), 1_000);
+            assert_eq!(after.kind, PropType::Select);
+            assert_eq!(pre_bulk, 1);
+            assert!(
+                rows.iter()
+                    .all(|r| matches!(r.values.get(&p.id), Some(CellValue::Select { v: Some(_) })))
+            );
+        } else {
+            let err = got.unwrap_err();
+            assert_eq!(err.code(), "INVALID");
+            let kind = if to == PropType::MultiSelect {
+                "multi-select"
+            } else {
+                "select"
+            };
+            let emp_store::StoreError::Invalid { message, .. } = err else {
+                panic!("expected Invalid, got {err:?}");
+            };
+            assert_eq!(
+                message,
+                format!(
+                    "“Code” has more than 1,000 different values, more than a {kind} can hold. Nothing was changed."
+                )
+            );
+            assert_eq!(after.kind, PropType::Text);
+            assert_eq!(pre_bulk, 0, "the refused change leaves no version");
+            assert_eq!(rows.len(), distinct + 1);
+            assert!(
+                rows.iter()
+                    .all(|r| matches!(r.values.get(&p.id), Some(CellValue::Text { .. })))
+            );
+        }
+    }
+}
+
+/// Fix round 5 (r3): ratings and progress outside their range are cleared, not clamped, and the "Undo" on the
+/// change's message (restoring the newest pre_bulk version) brings every cleared value back with the old type.
+#[test]
+fn cleared_values_come_back_on_undo() {
+    let e = env(false);
+    let ws = e.workspace();
+    let db = e
+        .store
+        .db_create(DbCreate::new(&ws, None, "Scores").with_properties(vec![
+            PropertySpec::new("Name", PropType::Title),
+            PropertySpec::new("Score", PropType::Number),
+        ]))
+        .unwrap();
+    let p = db.schema.property_named("Score").unwrap().clone();
+    let inputs = [3.0, 0.0, -1.0, 7.0, 2.5];
+    for n in inputs {
+        e.store
+            .db_row_create(RowCreate::new(&db.page.id).with(&p.id, CellValue::number(n)))
+            .unwrap();
+    }
+    let values = |e: &Env| -> Vec<Value> {
+        let QueryResponse::Rows(page) = e
+            .store
+            .db_query(QueryRequest::new(&db.page.id, None, 10))
+            .unwrap()
+        else {
+            panic!("unexpected notModified");
+        };
+        page.rows
+            .iter()
+            .map(|r| {
+                r.values.get(&p.id).map_or(Value::Null, |v| {
+                    serde_json::to_value(v).unwrap()["v"].clone()
+                })
+            })
+            .collect()
+    };
+    let config = json!({ "max": 5, "icon": "star" }).as_object().cloned();
+    e.store
+        .db_property_convert(&p.id, PropType::Rating, config, &NoProgress)
+        .unwrap();
+    assert_eq!(
+        values(&e),
+        [
+            json!(3.0),
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            json!(3.0)
+        ]
+    );
+
+    let pre = e
+        .store
+        .version_list(&db.page.id, VersionTargetKind::DbSchema)
+        .unwrap()
+        .into_iter()
+        .find(|v| v.reason == "pre_bulk")
+        .unwrap();
+    e.store.version_restore(&pre.id).unwrap();
+    let schema = e.store.db_get_schema(&db.page.id).unwrap();
+    assert_eq!(schema.property(&p.id).unwrap().kind, PropType::Number);
+    assert_eq!(
+        values(&e),
+        inputs.iter().map(|n| json!(n)).collect::<Vec<_>>()
+    );
 }

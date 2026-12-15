@@ -74,3 +74,35 @@ describe("resuming first-run setup says what really exists (r3-x-resume)", () =>
     expect(await instances()).toEqual(["life-os", "money-hq"]);
   });
 });
+
+describe("Home knows when a relaunch is still checking for a cut-short build (fix1 e2e-a#6)", () => {
+  test("checking is on from the call until the rows are up, and off at once when nothing is left", { timeout: 30_000 }, async () => {
+    const { api } = (await import("@/backend")) as typeof import("@/backend");
+    const { resumeSetup, useSetup } = await import("./setup");
+    const [ws] = await api.workspace.list();
+
+    // Everything built: the check answers from the plan alone.
+    await api.kv.set({ ns: "ui.onboarding", key: "built", value: ["life-os", "habits", "money-hq"] });
+    const quiet = resumeSetup(ws.id);
+    expect(useSetup.getState().checking).toBe(true);
+    await quiet;
+    expect(useSetup.getState().checking).toBe(false);
+
+    // Habits (removed earlier) is still to build: the rows replace the check in one step.
+    await api.kv.set({ ns: "ui.onboarding", key: "plan", value: { apps: ["life-os", "habits"], name: "Sam", at: Date.now() } });
+    await api.kv.set({ ns: "ui.onboarding", key: "built", value: ["life-os"] });
+    const seen: { checking: boolean; running: boolean; rows: number }[] = [];
+    const stop = useSetup.subscribe((s) => seen.push({ checking: s.checking, running: s.running, rows: s.rows.length }));
+    const build = resumeSetup(ws.id);
+    expect(useSetup.getState().checking).toBe(true);
+    await build;
+    stop();
+    expect(seen.some((s) => s.checking && s.running)).toBe(false);
+    expect(seen.find((s) => s.running)).toMatchObject({ checking: false, rows: 2 });
+    expect(useSetup.getState()).toMatchObject({ checking: false, running: false });
+    expect(useSetup.getState().rows.map((r) => [r.appId, r.state])).toEqual([
+      ["life-os", "done"],
+      ["habits", "done"],
+    ]);
+  });
+});
