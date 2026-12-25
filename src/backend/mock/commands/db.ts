@@ -2341,7 +2341,12 @@ export function setup(ctx: MockCtx): void {
 
   // Rows in search (§5.9 '#' prefix and plain queries): titles plus what the row's visible text-like values say (as Rust
   // `index_rows`): amounts, days and linked rows too, and its note. Hidden properties hold an app's own keys, such as a transaction's import id.
-  const longDay = (d: string) => new Date(`${d.slice(0, 10)}T12:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+  // One formatter for every date: a new one for each made a search over a few rows take 70 ms.
+  const longDays = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+  const longDay = (d: string) => {
+    const day = new Date(`${d.slice(0, 10)}T12:00:00`);
+    return Number.isNaN(day.getTime()) ? d : longDays.format(day);
+  };
   const titleOf = (id: Id): string | undefined => {
     const r = T.rows(ctx).get(id);
     const primary = r && !r.deletedAt ? T.dbs(ctx).get(r.databaseId)?.primaryPropId : undefined;

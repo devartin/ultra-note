@@ -149,8 +149,10 @@ fn serve(args: Args, data_dir: PathBuf, token: String) -> Result<(), String> {
     // Paths Tauri derives from the identifier must never be the installed app's.
     context.config_mut().identifier = "com.devartin.ultranote.devbridge".into();
 
-    let builder = tauri::Builder::default()
-        .activate_ignoring_other_apps(false)
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.activate_ignoring_other_apps(false);
+    let builder = builder
         .plugin(
             tauri_plugin_opener::Builder::new()
                 .open_js_links_on_click(false)

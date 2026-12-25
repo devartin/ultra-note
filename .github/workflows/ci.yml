@@ -70,7 +70,8 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       # Includes the Phase 0 ratchets (src/test/guards: style, copy, emoji, token contrast).
-      - run: npx vitest run --passWithNoTests
+      # 15 s a test instead of 5: these runners take two to three times as long as a laptop. A stuck test still fails.
+      - run: npx vitest run --passWithNoTests --testTimeout=15000
       - run: npx vite build
       # Phase 0 bundle budget: +5% per chunk, new chunk > 50 KB, Home boot > +3% (scripts/bundle-baseline.json).
       - name: Bundle budget
