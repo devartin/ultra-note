@@ -74,6 +74,10 @@ backup first: a workspace opened in 1.0 may not open in 0.3 again.
 - If a workspace file cannot be opened, Ultranote says so and offers to try again or restore, instead of starting over.
 - Copied passwords and recovery keys leave the clipboard by themselves.
 
+### Fixed
+- The desktop app of 0.3.0 crashed when opening Home and five of the six apps.
+- App zoom works on every keyboard, also where plus and minus are elsewhere, such as on a German one.
+
 ### For contributors
 - The binding documents are `docs/design/ULTRANOTE-1.0.md` (what the product is) and `docs/design/LOOK.md` (how it looks).
 - GitHub Actions are pinned to full commit SHAs, and only the release build may write to the repository.
