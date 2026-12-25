@@ -5,6 +5,9 @@ What changed in Ultranote, newest first. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- Changing the setup of an app no longer clears the undo steps of other open spreadsheets.
+
 ## [1.0.0] — 2026-12-25
 
 The app is now called **Ultranote** and was rebuilt to be understood at first sight. Workspaces from 0.3 open in 1.0. Save a

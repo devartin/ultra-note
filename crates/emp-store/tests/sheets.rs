@@ -467,7 +467,9 @@ fn dropdown_lists_and_filled_sheets_are_saved() {
         .sheet_add(&wb, Some("Summary"), Some(&sheet), Some(content))
         .unwrap();
     assert_eq!((s2.name.as_str(), s2.frozen.rows), ("Summary", 1));
-    e.store.sheets_drop_cache();
+    // Read back from the disk. `sheets_drop_cache` would also empty the spreadsheets of the tests beside this one.
+    e.store.lock().unwrap();
+    e.store.unlock(&pw(PASSWORD)).unwrap();
     let v = e.store.sheet_list_values(&sheet, 5, 0).unwrap().unwrap();
     assert_eq!((v.values.len(), v.strict), (2, true));
     assert!(e.store.sheet_list_values(&sheet, 0, 0).unwrap().is_none());

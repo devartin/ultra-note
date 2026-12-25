@@ -2455,7 +2455,7 @@ impl Store {
                 None => Vec::new(),
             };
             let mut changed = restored;
-            let mut wb_changed = false;
+            let mut wb_changed: Vec<String> = Vec::new();
             let mut fps = inst.payload.fingerprints.clone();
             let new_fp = b2.fingerprints();
             let add: BTreeSet<&str> = d.add.iter().map(String::as_str).collect();
@@ -2616,7 +2616,7 @@ impl Store {
                 } else if let Some(w) = b2.workbooks.iter().find(|w| w.id == c.id) {
                     tx.prepare_cached("DELETE FROM sheets WHERE workbook_id = ?1")?.execute([&w.id])?;
                     wb_write_rows(tx, codec, w)?;
-                    wb_changed = true;
+                    wb_changed.push(w.id.clone());
                 } else if let Some(r) = b2.reminders.iter().find(|r| r.id == c.id) {
                     let rev: i64 = tx.query_row("SELECT rev FROM reminders WHERE id = ?1", [&r.id], |x| x.get(0))?;
                     let e = codec.encode(&RecordLoc::row(TableTag::Reminders, &r.id, u64::try_from(rev + 1).unwrap_or(0)), &r.payload)?;
@@ -2685,9 +2685,8 @@ impl Store {
             Ok((changed, metas, wb_changed, to_trash, dropped_rows))
         })?;
         Self::unindex_rows(&s, &dropped_rows);
-        if wb_changed {
-            crate::repo::workbooks::prune_engines(true);
-        }
+        // Only theirs: another open spreadsheet keeps its undo steps.
+        crate::repo::workbooks::forget_engines(&s, &wb_changed);
         if !to_trash.is_empty() {
             self.page_delete(&to_trash)?;
         }
